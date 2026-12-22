@@ -406,7 +406,8 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
 /// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const HEAD_ONLY: [&str; 6] = [
+    const HEAD_ONLY: [&str; 7] = [
+        ".write_members",
         ".write_join =",
         "volume.write_join",
         "volume().write_join",
@@ -503,6 +504,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
+        "(report.writes_submitted, report.write_members)",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
@@ -573,8 +575,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
+        ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
-        ("owner_tests.rs".to_owned(), 4),
+        ("owner_tests.rs".to_owned(), 5),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
@@ -736,6 +739,52 @@ fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
     let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
     let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
     assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
+fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() {
+    let read = concat!("recovery_report().warm_reads", "_peak");
+    let names = |text: &str| {
+        let dense: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        dense.contains(read)
+    };
+    let (report, member) = read.split_once('.').unwrap();
+    for sample in [
+        format!("let peak = Some(volume.{read});"),
+        format!("let peak = volume\n    .{report}\n    .{member};"),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::warm_reads_peak(warm.volume())",
+        "let warm = volume.recovery_report().warm;",
+        "assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn warm_reads_peak<").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `warm_reads_peak` | ").count(), 1);
+    assert!(!names(start), "binding_start.rs");
+    assert_eq!(names(head), head != start, "binding.rs");
 }
 
 #[test]
@@ -906,6 +955,7 @@ const HELD: &str = "held";
 const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
+const PEAK: &str = "peak";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1032,7 +1082,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
-const REPLACEMENTS: [(&str, &str, &str); 61] = [
+const REPLACEMENTS: [(&str, &str, &str); 63] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1233,6 +1283,11 @@ const REPLACEMENTS: [(&str, &str, &str); 61] = [
             "    let _ = count;\n",
             "    crate::storage::UnitDone::Written { slot, unit }\n",
         ),
+    ),
+    (
+        RUN,
+        "    (report.writes_submitted, report.write_members)\n",
+        "    (report.writes_submitted, report.writes_submitted)\n",
     ),
     (
         VERDICT,
@@ -1851,6 +1906,11 @@ const REPLACEMENTS: [(&str, &str, &str); 61] = [
             "_on(cpus, payload, units, slots)\n",
         ),
         FIXTURE_START,
+    ),
+    (
+        PEAK,
+        concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
+        concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
         SOAK,
@@ -2987,7 +3047,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let built =
         format!("release=\"$({units}cargo test --locked -p kestrike --lib --release --no-run \\");
     let built_tail = "  2>&1 | built)\"";
-    let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+    let cases = if first { "--lib" } else { "--test cell_unit" };
+    let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
     let binder = format!(
         "binder=\"$({units}cargo build --locked --release -p kestrike --bin kestrike-bind \\"
     );
@@ -4805,7 +4866,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
-        .replace(UNITS, "");
+        .replace(UNITS, "")
+        .replacen(" --lib -- storage::", " --test cell_unit -- storage::", 1)
+        .replacen(" --lib --release -- ", " --test cell_unit --release -- ", 1);
     let own_tail = tail(later).replacen(own, "\n", 1);
     let part = |text: &str, from: &str, to: &str| {
         let at = text.find(from).unwrap_or_else(|| panic!("{from}"));
@@ -9504,7 +9567,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
     let body = function(first, "unarmed");
     assert_eq!(body, function(later, "unarmed"));
     assert_eq!(body.lines().count(), 8);
-    for (block, units) in [(first, UNITS), (later, "")] {
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
         let lines = commands(block);
         let calls: Vec<usize> = (0..lines.len())
             .filter(|&at| lines[at].starts_with("unarmed "))
@@ -9515,7 +9578,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
             _ => panic!("{} calls of unarmed", calls.len()),
         };
         let around = |at: usize| (lines[at - 1], lines[at], lines[at + 1]);
-        let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+        let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
         assert_eq!(
             around(release),
             (
@@ -10114,11 +10177,15 @@ impl Bound {
     }
 
     pub(crate) fn record(&self) -> Option<Vec<u8>> {
-        match std::fs::read(mappings_path(&self.state)) {
-            Ok(record) => Some(record),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => panic!("the mappings record: {error}"),
-        }
+        standing_record(&self.state)
+    }
+}
+
+pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
+    match super::binding::read_bytes(&mappings_path(state), 1 << 20, |_| true) {
+        Ok(record) => Some(record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the mappings record: {error}"),
     }
 }
 
@@ -16365,6 +16432,31 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
         "a path beside the state: {held:?}"
     );
     assert!(bound.state.join("exact").is_file(), "the state path itself");
+}
+
+#[test]
+fn each_block_of_the_recipe_runs_the_cell_s_cases_in_the_target_that_builds_them() {
+    let [first, later] = blocks();
+    let cell = "storage::device::spdk::hardware_tests::cell::";
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
+        let runs: Vec<&str> = commands(block)
+            .into_iter()
+            .filter(|line| line.contains("cargo test ") && line.contains(" -- "))
+            .filter(|line| !line.ends_with(" --list"))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                format!("  cargo test --locked -p kestrike {cases} -- {cell}"),
+                format!("{units}cargo test --locked -p kestrike {cases} --release -- \\"),
+            ]
+        );
+    }
+    let root = include_str!("mod.rs");
+    assert!(
+        root.contains("    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };"),
+        "the tree's unit_test! hands the cases of cell/ to cell_unit"
+    );
 }
 
 const LATER_TREES: &str =

@@ -15150,7 +15150,7 @@ fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
 /// read. None earns a hit.
 #[test]
 fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read() {
-    use super::super::{Answer, Event};
+    use super::super::{Answer, Event, Surfaced};
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
@@ -15170,7 +15170,7 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
         loss: None,
     };
     let mut quiet = flight(Vec::new());
-    quiet.surface(2, Some(tenure));
+    quiet.surface(2, Some(tenure), &mut fleet.cells[at].world.events);
     assert_eq!(quiet.surfaced, None, "no byte surfaced");
     let events = fleet.cells[at].world.events.len();
     let served = fleet.cycles.work.served;
@@ -15179,31 +15179,60 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     assert_eq!(fleet.cells[at].world.events.len(), events);
     let mut cut = flight(vec![7, 8]);
     let earlier = Tenure { g: 3, a: 8 };
-    cut.surface(2, Some(earlier));
-    assert_eq!(cut.surfaced, Some((Some(earlier), true)));
-    cut.surface(3, Some(tenure));
+    cut.surface(2, Some(earlier), &mut fleet.cells[at].world.events);
+    let first = Surfaced {
+        high_water: Some(earlier),
+        accepted: true,
+        place: events,
+    };
+    assert_eq!(cut.surfaced, Some(first));
+    cut.surface(3, Some(tenure), &mut fleet.cells[at].world.events);
     assert_eq!(
         cut.surfaced,
-        Some((Some(earlier), true)),
+        Some(first),
         "the first surfacing turn's reading"
     );
+    let mut refused = flight(vec![7]);
+    refused.surface(3, Some(tenure), &mut fleet.cells[at].world.events);
+    let second = Surfaced {
+        high_water: Some(tenure),
+        accepted: false,
+        place: events + 1,
+    };
+    assert_eq!(
+        refused.surfaced,
+        Some(second),
+        "a route that refused a frame"
+    );
+    let rows = &fleet.cells[at].world.events[events..];
+    assert!(
+        matches!(rows, [Event::Surfaced, Event::Surfaced]),
+        "each flight reserved one row at its first byte"
+    );
+    fleet.interrupt(refused);
     fleet.interrupt(cut);
-    assert_eq!(fleet.cycles.work.interrupted, 2);
+    assert_eq!(fleet.cycles.work.interrupted, 3);
     assert_eq!(
         fleet.cycles.work.served, served,
         "an interrupted GET earns no hit"
     );
-    let world = &fleet.cells[at].world;
-    assert_eq!(world.events.len(), events + 1);
-    let Some(Event::Read {
-        n: read,
-        tenure: of,
-        high_water,
-        accepted,
-        answer: Answer::Cut(label, bytes),
-    }) = world.events.last()
+    let [
+        Event::Read {
+            n: read,
+            tenure: of,
+            high_water,
+            accepted,
+            answer: Answer::Cut(label, bytes),
+        },
+        Event::Read {
+            high_water: later,
+            accepted: admitted,
+            answer: Answer::Cut(_, rest),
+            ..
+        },
+    ] = &fleet.cells[at].world.events[events..]
     else {
-        panic!("the last event is no read cut short");
+        panic!("each interrupted GET's read cut short stands in the row its flight reserved");
     };
     assert_eq!(
         (*read, *of, *high_water, *accepted),
@@ -15211,29 +15240,141 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     );
     assert!(*label == super::super::first(n), "the object's first label");
     assert_eq!(bytes, &[7, 8]);
-    let mut refused = flight(vec![7]);
-    refused.surface(3, Some(tenure));
-    assert_eq!(
-        refused.surfaced,
-        Some((Some(tenure), false)),
-        "a route that refused a frame"
-    );
-    fleet.interrupt(refused);
-    assert_eq!(fleet.cycles.work.interrupted, 3);
-    assert_eq!(fleet.cycles.work.served, served);
-    let world = &fleet.cells[at].world;
-    assert_eq!(world.events.len(), events + 2, "a second cut read");
-    let Some(Event::Read {
-        high_water,
-        accepted,
-        answer: Answer::Cut(_, bytes),
-        ..
-    }) = world.events.last()
-    else {
-        panic!("the last event is no read cut short");
+    assert_eq!((*later, *admitted), (Some(tenure), false));
+    assert_eq!(rest, &[7]);
+}
+
+#[test]
+fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
+    use super::super::{content, first};
+    use super::oracles::{Admission, Admitted};
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let (at, n) = (0, 1);
+    let tenure = Tenure { g: 3, a: 10 };
+    let shard = fleet.cells[at].placement.shard;
+    let whole = content(n, first(n));
+    let flight = |bytes: Vec<u8>, unrouted: u32| Flight {
+        at,
+        id: crate::net::requests::RequestId::from_wire(1),
+        n,
+        purpose: Purpose::Background,
+        unrouted,
+        bytes,
+        tenure,
+        pages: vec![1],
+        surfaced: None,
+        loss: None,
     };
-    assert_eq!((*high_water, *accepted), (Some(tenure), false));
-    assert_eq!(bytes, &[7]);
+    let other = content(n, crate::oracle::Label(101));
+    assert!(other.len() == whole.len() && other != whole);
+    let arms = [
+        (whole[..whole.len() - 1].to_vec(), 2, 0),
+        (other, 2, 0),
+        (whole.clone(), 3, 0),
+        (whole.clone(), 2, 1),
+    ];
+    for (bytes, unrouted, stamps) in arms {
+        let mut cut = flight(bytes, unrouted);
+        cut.surface(2, Some(tenure), &mut fleet.cells[at].world.events);
+        fleet.interrupt(cut);
+        assert_eq!(fleet.admissions.len(), stamps);
+    }
+    let hit = Admission {
+        shard,
+        tenure,
+        admitted: Admitted::Hit,
+        pages: vec![1],
+    };
+    assert_eq!(fleet.admissions, [hit]);
+    let fence = degraded::fence_of(tenure);
+    let judged = |versions: Vec<u64>| {
+        oracles::fenced_before_admission(&[(shard, vec![versions])], &fleet.admissions)
+    };
+    assert_eq!(judged(vec![fence]), Verdict::Pass);
+    let named = format!("shard {} tenure {tenure:?} Hit", shard.get());
+    let late = Verdict::Fail(oracles::FENCE_ORDER, named);
+    assert_eq!(judged(vec![0, fence]), late);
+}
+
+/// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
+/// its client surfaced join the shard's history as one read cut short. s1's owner takes a neighbour GET of object 6
+/// and, two turns behind the send, has its one DATA fragment on the link. It then withdraws under a recorded
+/// holder, as its duties withdraw it once the volume record ends its attach, and sends no COMPLETE. The client
+/// hands the fragment to the application in the next turn, and its retries run out against the withdrawn owner.
+/// The read is judged against the object's content under the GET's tenure, with the route's high-water and the
+/// client's admission of the turn the bytes surfaced: the shard's history passes with it, and the GET settles
+/// unserved.
+#[test]
+fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_short() {
+    use super::super::{Answer, Event, content, first};
+    use crate::failover::serving::{Cause, Event as Authority};
+    let (at, n) = (1, 6);
+    let config = Config::lost_alone(10);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let mut met = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let events = fleet.cells[at].world.events.len();
+        let settled = fleet.neighbours.len();
+        fleet.send(live, at, n, Purpose::Neighbour);
+        let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
+            let gets = fleet.flights.iter().filter(|get| get.at == at);
+            gets.map(|get| get.bytes.clone()).collect()
+        };
+        fleet.turn(live);
+        fleet.turn(live);
+        let sent = "premise: two turns behind the send the GET is in flight with no byte";
+        assert_eq!(surfaced(fleet), [Vec::<u8>::new()], "{sent}");
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+        (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+        fleet.turn(live);
+        let cut = "premise: the client surfaced the DATA of the withdrawn owner, with no outcome";
+        assert_eq!(surfaced(fleet), std::slice::from_ref(&whole), "{cut}");
+        live[at].as_mut().expect("the boot tenure").unrouted += 1;
+        fleet.drain(live)?;
+        let [
+            Event::Read {
+                n: read,
+                tenure: of,
+                high_water,
+                accepted,
+                answer: Answer::Cut(label, bytes),
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no single read cut short in the row its first byte reserved");
+        };
+        assert_eq!(
+            (*read, *of, *high_water, *accepted),
+            (n, tenure, Some(tenure), true)
+        );
+        assert!(*label == first(n), "the object's first label");
+        assert_eq!(bytes, &whole, "the one fragment the client surfaced");
+        let gets = fleet.neighbours[settled..].iter();
+        met = Some(gets.map(|get| (get.at, get.served)).collect::<Vec<_>>());
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let gets = met.expect("the GET settled");
+    assert_eq!(gets, [(at, false)], "the GET settles unserved");
+    let retained = &report.evidence.retention[at];
+    assert_eq!(
+        retained.judged,
+        Judged::Passed,
+        "the shard's history with the cut"
+    );
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of

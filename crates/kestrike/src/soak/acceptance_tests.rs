@@ -16,6 +16,7 @@ use super::output::{Descriptor, Output, Sink, Threaded};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
+use crate::native::registration_tests::UndoStep;
 use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
 use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
@@ -23,7 +24,7 @@ use crate::storage::device::connect::{
     HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
-    Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
+    Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded,
 };
 use crate::storage::test_platform::TestPlatform;
@@ -31,6 +32,8 @@ use crate::storage::{
     BufferArena, CommandToken, DeviceRange, Disk, DmaRange, Named, OpenReport, Provenance,
     RefusalReason, ReservationCommand, SpdkAttachError, Unreported,
 };
+
+mod gates;
 
 /// The scripted controller's Get Features reads back this host identifier.
 fn own() -> Pair {
@@ -204,7 +207,7 @@ fn reserving(
         &setup.lock,
         registration,
         provenance,
-        Named::of(&nvme).unwrap(),
+        (Named::of(&nvme).unwrap(), None),
         limits().unwrap(),
         out,
         reserve,
@@ -280,7 +283,15 @@ fn attaching<'l>(
         claim: &mut claim,
     };
     let (host, lock) = (setup.host(), &setup.lock);
-    attach::<Scripted>(host, lock, registration, provenance, nvme, limits, within)
+    attach::<Scripted>(
+        host,
+        lock,
+        registration,
+        provenance,
+        nvme,
+        limits,
+        (within, None),
+    )
 }
 
 /// The final flush follows `AllocQpair` and precedes `Disconnect`.
@@ -975,7 +986,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     out,
                     reserved,
@@ -1450,7 +1461,7 @@ fn stepped(
         lock,
         registration,
         provenance,
-        device,
+        (device, None),
         limits().unwrap(),
         out,
         reserved,
@@ -1805,7 +1816,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
-                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                 limits().unwrap(),
                 &mut Closed,
                 reserved,
@@ -1866,7 +1877,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Shared(out),
                     reserved,
@@ -2633,7 +2644,7 @@ struct Stalled {
     stepping: std::thread::JoinHandle<()>,
     /// The native call log as the stalled call read it, sent from inside that call.
     entered: std::sync::mpsc::Receiver<Vec<Call>>,
-    held: std::sync::mpsc::Receiver<(String, Vec<Call>)>,
+    held: std::sync::mpsc::Receiver<(String, Vec<Call>, Vec<UndoStep>)>,
     locks: std::path::PathBuf,
 }
 
@@ -2643,10 +2654,19 @@ type Install = fn(Box<dyn FnOnce()>);
 struct Hooks {
     deadlines: Deadlines,
     entering: std::sync::mpsc::Sender<Vec<Call>>,
-    unregistering: Box<dyn FnOnce()>,
+    mapped: bool,
+    undoing: (UndoStep, Box<dyn FnOnce()>),
 }
 
 fn apart(bdf: &'static str, hooks: impl FnOnce(&mut Hooks) + Send + 'static) -> Stalled {
+    apart_live(bdf, Live::Recorded, hooks)
+}
+
+fn apart_live(
+    bdf: &'static str,
+    live: Live,
+    hooks: impl FnOnce(&mut Hooks) + Send + 'static,
+) -> Stalled {
     let (deadlines, supervisor) = (Deadlines::default(), Arc::new(Contained::default()));
     let written = Arc::new(Mutex::new(Vec::new()));
     let (entering, entered) = std::sync::mpsc::channel();
@@ -2654,32 +2674,33 @@ fn apart(bdf: &'static str, hooks: impl FnOnce(&mut Hooks) + Send + 'static) -> 
     let (locating, located) = std::sync::mpsc::channel();
     let (armed, containing, out) = (deadlines.clone(), supervisor.clone(), written.clone());
     let stepping = std::thread::spawn(move || {
-        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let setup = recorded_attach(0, live, bdf);
         let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
         locating.send(locks).unwrap();
         let mut installed = Hooks {
             deadlines: armed.clone(),
             entering,
-            unregistering: Box::new(|| {}),
+            mapped: false,
+            undoing: (UndoStep::Spdk, Box::new(|| {})),
         };
         hooks(&mut installed);
-        HELD.set(Some(Box::new(move |why: &str| {
-            holding.send((why.to_owned(), calls())).unwrap();
-        })));
         let mappings = setup.lock.mappings().unwrap();
         let provenance = Provenance {
             instance: &mappings.instance,
             boot: &mappings.boot,
         };
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-        let registration =
-            registration_tests::unregistering_behind(&env, &arena, installed.unregistering);
+        let (registration, undone) =
+            registration_tests::undoing_behind(&env, &arena, installed.mapped, installed.undoing);
+        HELD.set(Some(Box::new(move |why: &str| {
+            holding.send((why.to_owned(), calls(), undone())).unwrap();
+        })));
         drop(step::<Scripted>(
             setup.host(),
             &setup.lock,
             registration,
             provenance,
-            Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+            (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
             limits().unwrap(),
             &mut Shared(out),
             arming(armed, containing),
@@ -2725,7 +2746,7 @@ impl Stalled {
         self.supervisor.0.load(Ordering::SeqCst)
     }
 
-    fn held(&self) -> (String, Vec<Call>) {
+    fn held(&self) -> (String, Vec<Call>, Vec<UndoStep>) {
         self.held
             .recv_timeout(SETTLED)
             .expect("the step's thread parked in `hold`")
@@ -2876,7 +2897,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut out,
                     arming(deadlines.clone(), supervisor.clone()),
@@ -2933,7 +2954,7 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -2957,7 +2978,11 @@ const LATENESS: [(&str, Late); 2] = [
 ];
 
 fn parked(step: &Stalled, bdf: &str, why: &str) -> Vec<Call> {
-    let (reason, log) = step.held();
+    parked_undone(step, bdf, why).0
+}
+
+fn parked_undone(step: &Stalled, bdf: &str, why: &str) -> (Vec<Call>, Vec<UndoStep>) {
+    let (reason, log, undone) = step.held();
     assert_eq!(reason, why, "{bdf}");
     step.contained_once();
     assert!(
@@ -2969,7 +2994,7 @@ fn parked(step: &Stalled, bdf: &str, why: &str) -> Vec<Call> {
         !step.stepping.is_finished(),
         "{bdf}: the owner stays parked"
     );
-    log
+    (log, undone)
 }
 
 #[test]
@@ -2977,7 +3002,9 @@ fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_
     child(
         "a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration",
         || {
-            for (bdf, (how, late)) in ["0000:5d:02.0", "0000:5d:02.1"].into_iter().zip(LATENESS) {
+            let bdfs = ["0000:5d:02.0", "0000:5d:02.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let step = apart(bdf, move |hooks| {
                     let deadlines = hooks.deadlines.clone();
                     Scripted::on_connect(Box::new(move || {
@@ -3002,7 +3029,9 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
     child(
         "an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call",
         || {
-            for (bdf, (how, late)) in ["0000:5d:08.0", "0000:5d:08.1"].into_iter().zip(LATENESS) {
+            let bdfs = ["0000:5d:08.0", "0000:5d:08.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let supervisor = Arc::new(Contained::default());
                 let containing = supervisor.clone();
                 let (holding, held) = std::sync::mpsc::channel();
@@ -3040,7 +3069,7 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                         provenance,
                         nvme,
                         limits,
-                        within,
+                        (within, None),
                     ));
                 });
                 let locks = located
@@ -3079,36 +3108,20 @@ fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
     child(
         "a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage",
         || {
-            let bdfs = [
-                "0000:5d:04.0",
-                "0000:5d:04.1",
-                "0000:5d:04.2",
-                "0000:5d:04.3",
-            ];
-            let stages = [false, false, true, true];
-            let lates = LATENESS.into_iter().chain(LATENESS);
-            for ((bdf, unregistering), (how, late)) in bdfs.into_iter().zip(stages).zip(lates) {
+            let bdfs = ["0000:5d:04.0", "0000:5d:04.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
                 let step = apart(bdf, move |hooks| {
                     let deadlines = hooks.deadlines.clone();
-                    let crossing = Box::new(move || clocked(&deadlines, Deadline::Stop, late));
-                    if unregistering {
-                        hooks.unregistering = crossing;
-                    } else {
-                        Scripted::on_admin_poll(crossing);
-                    }
+                    Scripted::on_admin_poll(Box::new(move || {
+                        clocked(&deadlines, Deadline::Stop, late);
+                    }));
                 });
-                let (why, armed) = if unregistering {
-                    (
-                        "the stop outlived its deadline at its unregistration",
-                        vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown],
-                    )
-                } else {
-                    (
-                        "the stop outlived its deadline at its proven disable",
-                        vec![Deadline::Attach, Deadline::Stop],
-                    )
-                };
-                let log = parked(&step, bdf, why);
+                let log = parked(
+                    &step,
+                    bdf,
+                    "the stop outlived its deadline at its proven disable",
+                );
                 assert!(
                     log.contains(&Call::Free),
                     "{how}: the disable was proven: {log:?}"
@@ -3116,7 +3129,7 @@ fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
                 assert!(!log.contains(&Call::Detach), "{how}: {log:?}");
                 assert_eq!(
                     began(&step.deadlines),
-                    armed,
+                    [Deadline::Attach, Deadline::Stop],
                     "{how}: the deadlines that began"
                 );
                 assert_eq!(step.written(), accepted_ebs(bdf), "{how}");
@@ -3149,7 +3162,7 @@ fn a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call() 
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut out,
                     refusing(nth + 1, deadlines.clone(), supervisor.clone()),
@@ -3227,7 +3240,7 @@ fn a_refused_detach_at_the_teardown_s_deadline_is_contained_and_one_inside_it_is
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -3287,7 +3300,7 @@ fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_insi
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     arming(deadlines.clone(), supervisor.clone()),
@@ -3906,7 +3919,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 &setup.lock,
                 registration,
                 provenance,
-                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                 limits().unwrap(),
                 &mut out,
                 reserved,
@@ -4095,7 +4108,7 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
                     &setup.lock,
                     registration,
                     provenance,
-                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
                     limits().unwrap(),
                     &mut Vec::new(),
                     reserved,
@@ -4200,6 +4213,72 @@ impl std::io::Write for Partial {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// The step's claim stands ahead of its environment, whose initialization is given the recorded address. Another
+/// device took that address: the claim refuses under the device lock with the pair the host read, the step's
+/// refusal is printed as a refused attach's is, and the step ends refused with no native call, so no environment
+/// was initialized and nothing connected; the device lock is free behind it. With the recorded pair at the
+/// address the claim is taken, prints nothing, and holds the device lock for the step's attach.
+#[test]
+fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another_device_took_the_address()
+ {
+    use super::acceptance::claimed;
+    use crate::storage::device::DeviceClaim;
+    const BDF: &str = "0000:5c:1f.4";
+    child(
+        "the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another_device_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let device = Named::of(&nvme).unwrap();
+            let stamp = |device: u16| {
+                let file = setup.host().pci(BDF).join("device");
+                std::fs::write(file, format!("{device:#06x}\n")).unwrap();
+            };
+            stamp(0x0011);
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, device, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with(
+                    "verdict=refused reason=SpdkAttachError::Identity part=pci read=1d0f:0011\n"
+                ),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal precedes every native call: {:?}",
+                calls()
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            stamp(nvme.pci.1);
+            let mut out = Watched::default();
+            let claim = claimed(setup.host(), provenance, device, &mut out);
+            assert!(claim.is_ok(), "the recorded pair is claimed");
+            assert!(out.bytes.is_empty(), "a claim that is taken prints nothing");
+            assert!(
+                matches!(
+                    DeviceClaim::acquire(setup.host(), &nvme),
+                    Err(SpdkAttachError::DeviceLock(_))
+                ),
+                "the step holds the device lock for its attach"
+            );
+        },
+    );
 }
 
 #[test]

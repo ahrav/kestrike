@@ -220,7 +220,7 @@ pub(super) fn configure_binding<'l>(
             config,
             Some(limits),
             Some(own()),
-            registration,
+            (registration, None),
         )
     }
 }
@@ -840,13 +840,23 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
-/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
+/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`, and the device's `vendor` and `device`
+/// files with the pair the fixtures record unless a case records another ([`stamp_pci`]).
 pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(target, pci.join("driver")).unwrap();
+    stamp_pci(host, bdf, (0x1d0f, 0x8061));
+}
+
+/// Writes the `vendor` and `device` files of `bdf` with `pair`, as the kernel shows a device's PCI identity: the
+/// pair an attach holds to the recorded one ahead of its connect.
+pub(crate) fn stamp_pci(host: &crate::bind::Host, bdf: &str, pair: (u16, u16)) {
+    let pci = host.pci(bdf);
+    std::fs::write(pci.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+    std::fs::write(pci.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
 }
 
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
@@ -876,6 +886,7 @@ fn recorded_in(
     nvme.sector_size = 1 << recorded.fields.lbads;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    stamp_pci(setup.host(), bdf, recorded.pci);
     setup
 }
 
@@ -888,6 +899,7 @@ pub(crate) enum Live {
     Nmic1,
     NoQpair,
     DetachRefused,
+    Unconnected,
 }
 
 pub(crate) fn grant_transfer(max_transfer: u32) {
@@ -916,7 +928,9 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair | Live::Unconnected => {
+            recorded
+        }
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -948,6 +962,9 @@ pub(crate) fn recorded_attach(
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
     assert!(attached().remove(bdf));
+    if let Live::Unconnected = live {
+        SCRIPT.with_borrow_mut(|script| script.controller = None);
+    }
     setup
 }
 
@@ -2879,6 +2896,34 @@ fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAtt
 }
 
 #[test]
+fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attach_as_an_unpaused_one()
+ {
+    let attach = |bdf: &'static str, paused: Option<super::disk_tests::Paused>| {
+        std::thread::spawn(move || {
+            let setup = recorded_attach(0, Live::Recorded, bdf);
+            if let Some(paused) = paused {
+                Scripted::entering(Call::Pci, paused);
+            }
+            (attach_refusal(&setup), calls())
+        })
+    };
+    let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    let (pause, paused) = super::disk_tests::pause();
+    let attaching = attach("0000:ae:0d.1", Some(paused));
+    pause.entered();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = None;
+        script.namespace_data = None;
+    });
+    assert_eq!(calls(), [], "this thread's script logged no call");
+    pause.resume();
+    let (refusal, log) = attaching.join().unwrap();
+    assert_eq!((&refusal, &log), (&plain.0, &plain.1));
+    let at = log.iter().position(|call| *call == Call::Pci).unwrap();
+    assert!(log[at + 1..].contains(&Call::NamespaceData), "{log:?}");
+}
+
+#[test]
 fn spdk_attach_error_mappings() {
     let bdf = "0000:ae:00.0";
     let setup = recorded_attach(0, Live::Recorded, bdf);
@@ -3451,6 +3496,8 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
         bdf: "0000:ab:1f.6".into(),
         ..session.clone()
     };
+    // The claim holds the pair the host shows at its address, so the other address shows a function too.
+    bind_driver(&host, &other.bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(&host, &other).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
@@ -3499,6 +3546,8 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    // The claim holds the pair its own host shows at the address.
+    bind_driver(elsewhere.host(), bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
