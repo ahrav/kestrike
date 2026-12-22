@@ -477,7 +477,7 @@ statements, and what does not:
   staging-name match (`staged_record`) and of the sweep that acts on its matches alone (`swept`), with no case.
   That a `kestrike-soak` run's receipt check follows a link at every name of `soak-store` and under the two
   prefixes is a reading of the check's code (`Locked::open_receipt`); 0 such refusals were read on a host. The
-  order of a kept line and the tool's last line is the code of the tool's `ended`, which cases beside it hold; 0
+  order of a kept line and the tool's verdict or refusal line is the code of the tool's `ended`, which cases beside it hold; 0
   kept lines were read on a host. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
@@ -1165,7 +1165,7 @@ What the read does not see:
     and a refusal's line still follows them. That is the order of the tool's writes and no more: two separate
     streams show no order between them, and each write waits a bounded time for its stream, so a stream that
     stalls can show fewer lines than the tool wrote. A kept line reports what the sweep found and decides
-    nothing about the run. The tool's last line and its exit status do: wherever this runbook names a run that
+    nothing about the run. The tool's verdict or refusal line and its exit status do: wherever this runbook names a run that
     printed `bound` or `released` and exited 0, or a refusal's line, a run that printed kept lines beside it is
     such a run. Behind each of those outcomes the entry goes through the reads, the move and the sync below.
     Behind `bound` and exit 0 the bind stands and no second bind follows; the entry refuses the next write of
@@ -1467,7 +1467,7 @@ What the read does not see:
   a write that the error stream took need not appear in the unit's journal, and a `start-fail` run
   in the foreground has no unit and no unit journal. So a journal that holds neither line shows
   nothing.
-  A release that prints a kept staging entry's line beside its last line stands, or
-  is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
-  kept staging entry, and the kept line is no reason to run the release again.
+  A release that prints a kept staging entry's line stands by `released` and exit 0, or is refused by its refusal's
+  line, as this field reads them, wherever the kept line stands among its lines: the entry goes through the
+  Deviation's item on a kept staging entry, and the kept line is no reason to run the release again.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.
