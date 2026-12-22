@@ -574,6 +574,133 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
+const CITED: [(&str, &str, &str); 6] = [
+    (
+        "a-final-status-never-replaces-a-successors",
+        "starting-mutant-hand-over-after-start",
+        "violation finalNeverReplacesSuccessor",
+    ),
+    (
+        "a-final-status-never-replaces-a-successors",
+        "starting-mutant-final-status-taken-late",
+        "violation takenInOrder",
+    ),
+    (
+        "a-final-status-never-replaces-a-successors",
+        "starting-mutant-start-over-a-running-incarnation",
+        "violation oneAtATime",
+    ),
+    (
+        "a-final-status-never-replaces-a-successors",
+        "starting-mutant-serve-before-starting",
+        "violation startingFirst",
+    ),
+    (
+        "a-final-status-never-replaces-a-successors",
+        "starting-mutant-leave-before-starting",
+        "violation startingFirst",
+    ),
+    (
+        "mint-single-reach-tenure-model",
+        "mint-mutant-write-skips-a-version-at-the-write",
+        "violation InDomain",
+    ),
+];
+
+fn unrecorded_citations<'v>(obligations: &'v Value) -> Vec<(&'v str, &'v str, &'v str)> {
+    let born = crate::quint_check::names_tests::born();
+    let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
+    let runner = runner.expect("the runner lists its cases");
+    let added = json::parse_unique(include_str!("../quint_check/added_cases.json"))
+        .expect("the added cases are JSON");
+    let added: BTreeSet<&str> = array(get(&added, "cases"))
+        .iter()
+        .map(|case| text(get(case, "name")))
+        .collect();
+    let unrecorded = |name: &str| {
+        let mut own = runner.iter().map(Case::fields);
+        let listed = own.any(|f| f.name == name && born.iter().any(|b| b.family == f.family));
+        listed || added.contains(name)
+    };
+    let mut cited = Vec::new();
+    for record in array(get(obligations, "records")) {
+        if text(get(record, "job")) != "quint" {
+            continue;
+        }
+        for control in array(get(record, "controls")) {
+            let name = text(get(control, "test"));
+            if unrecorded(name) {
+                let violation = text(get(control, "violation"));
+                cited.push((text(get(record, "id")), name, violation));
+            }
+        }
+    }
+    cited
+}
+
+#[test]
+fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_its_violation() {
+    let obligations = tree_json("verification/obligations.json");
+    assert_eq!(unrecorded_citations(&obligations), CITED);
+    let edited = |edit: &dyn Fn(&mut Vec<Value>, usize, usize)| {
+        let mut planted = obligations.clone();
+        let Value::Object(document) = &mut planted else {
+            panic!("the obligations are an object");
+        };
+        let Some(Value::Array(records)) = document.get_mut("records") else {
+            panic!("the obligations hold records");
+        };
+        let at = |id: &str| {
+            let named = |record: &Value| text(get(record, "id")) == id;
+            records.iter().position(named).expect("a cited record")
+        };
+        let (starting, mint) = (at(CITED[0].0), at(CITED[5].0));
+        edit(records, starting, mint);
+        planted
+    };
+    let controls = |record: &mut Value| {
+        let Value::Object(record) = record else {
+            panic!("a record is an object");
+        };
+        let Some(Value::Array(controls)) = record.get_mut("controls") else {
+            panic!("a record holds controls");
+        };
+        std::mem::take(controls)
+    };
+    let placed = |record: &mut Value, placed: Vec<Value>| {
+        let Value::Object(record) = record else {
+            panic!("a record is an object");
+        };
+        record.insert("controls", Value::Array(placed));
+    };
+    let cites = |control: &Value| text(get(control, "test")) == CITED[5].1;
+    let lost = edited(&|records, _, mint| {
+        let mut held = controls(&mut records[mint]);
+        held.retain(|control| !cites(control));
+        placed(&mut records[mint], held);
+    });
+    assert_eq!(unrecorded_citations(&lost), CITED[..5]);
+    let repeated = edited(&|records, _, mint| {
+        let mut held = controls(&mut records[mint]);
+        let again = held.iter().find(|control| cites(control)).cloned();
+        held.extend(again);
+        placed(&mut records[mint], held);
+    });
+    assert_eq!(unrecorded_citations(&repeated).len(), 7);
+    let exchanged = edited(&|records, starting, mint| {
+        let mut held = controls(&mut records[mint]);
+        let at = held.iter().position(cites).expect("the mint's citation");
+        let moved = held.remove(at);
+        placed(&mut records[mint], held);
+        let mut held = controls(&mut records[starting]);
+        held.push(moved);
+        placed(&mut records[starting], held);
+    });
+    let moved = unrecorded_citations(&exchanged);
+    assert_eq!(moved.len(), 6);
+    assert_ne!(moved, CITED);
+}
+
 #[test]
 fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
     let registry = tree_json("verification/quint/expected.json");
