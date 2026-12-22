@@ -15,6 +15,7 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -24,7 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
+use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac, unicast};
 use super::held_directory::HeldDirectory;
 use super::host::serial_of;
 use super::identity::{format_pci, parse_pci};
@@ -372,7 +373,9 @@ pub struct EniBinding {
     pub original_driver: String,
     pub original_override: Option<String>,
     pub net: NetState,
-    /// Each peer's address and the MAC of its next hop.
+    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for an address, a MAC
+    /// that names one station: it refuses, as `Format("eni.next_hops")`, an all-zero MAC, a group MAC and a
+    /// second MAC for one address, and it admits a pair that repeats and one MAC under two addresses.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -562,7 +565,7 @@ pub(crate) const FORMAT_VERSION: u32 = {
     version
 };
 
-/// One `eni.next_hops` entry at its longest, `255.255.255.255@ff:ff:ff:ff:ff:ff`, with its `;` separator.
+/// One `eni.next_hops` entry at its longest, `255.255.255.255@fe:ff:ff:ff:ff:ff`, with its `;` separator.
 const NEXT_HOP_BYTES: u64 = 34;
 
 /// The file's byte bound: the next hops of [`MAX_PEERS`] peers at their longest, plus 1 MiB for the other fields.
@@ -1386,11 +1389,16 @@ impl Mappings {
                 next_hops,
             ] = fields(ENI, eni);
             let cidr = parse_cidr(given(cidr)?).ok_or(MappingsError::Format(cidr.0))?;
+            // The start's stations send to the first MAC recorded for a peer's address, so a second MAC for
+            // that address is refused here: there it would be dropped with no line said.
+            let mut stations = BTreeMap::new();
             let next_hops = split(given(next_hops)?)
                 .iter()
                 .map(|hop| {
                     let (ip, mac) = hop.split_once('@')?;
-                    Some((ip.parse().ok()?, parse_mac(mac)?))
+                    let ip: Ipv4Addr = ip.parse().ok()?;
+                    let mac = parse_mac(mac).filter(|&mac| unicast(mac))?;
+                    (*stations.entry(ip).or_insert(mac) == mac).then_some((ip, mac))
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;

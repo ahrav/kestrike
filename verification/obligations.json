@@ -13325,6 +13325,30 @@
       "reference": "the cycle-order derivation in the interleaved-callers test's documentation; the first call at minimum + 3 runs Fills, Certify and Reclaim on this storage and persists Expiry, and the control's call, which restarts at Fills, fails the start check in the second round"
     },
     {
+      "id": "mappings-read-refuses-a-next-hop-that-names-no-single-station",
+      "property": "O2.47",
+      "transition": "Mappings::read of a valid owner file whose eni.next_hops value alone is replaced: the first peer's MAC by all zeros; by the same MAC with its group bit set; a second entry of the first peer's address under another MAC, behind another peer's entry; and the first peer's pair repeated behind a second address that carries the same MAC",
+      "invariant": "a mappings file the read admits records one MAC for each peer address, and that MAC names one station: the decode of eni.next_hops refuses with Format(\"eni.next_hops\") a MAC that the writer's own rule refuses (unicast of bind/eni.rs: all zeros or a group address) and a second entry of one peer address under another MAC than its first, in the file's order, so the start's stations (native::dataplane::stations), which take the first MAC recorded for a peer's address, send to no MAC that names no single station and drop no recorded MAC unsaid; a pair that repeats with its MAC and one MAC under two addresses are admitted and read in the file's order, so every record the writer returns, one pair for each requested peer, is read as written; the encoder reads each record back through the same read and the staging sweep proves a staged file by it, so both refuse what it refuses",
+      "job": "workspace",
+      "tests": [
+        "bind::mappings_tests::a_next_hop_under_the_all_zero_mac_is_refused_naming_the_field",
+        "bind::mappings_tests::a_next_hop_under_a_group_mac_is_refused_naming_the_field",
+        "bind::mappings_tests::a_peer_address_under_two_macs_is_refused_naming_the_field",
+        "bind::mappings_tests::a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order"
+      ],
+      "controls": [
+        {
+          "test": "bind::mappings_tests::a_next_hop_under_a_group_mac_is_refused_naming_the_field",
+          "violation": "matches!(read, Err(MappingsError::Format(\"eni.next_hops\")))"
+        },
+        {
+          "test": "bind::mappings_tests::a_peer_address_under_two_macs_is_refused_naming_the_field",
+          "violation": "matches!(read, Err(MappingsError::Format(\"eni.next_hops\")))"
+        }
+      ],
+      "reference": "each text is the encoder's own text of a valid record with the value of eni.next_hops replaced by a literal the case writes, and the expected refusal and the expected pairs are written in the case and not read from the decode; each control names a case and the assertion of its body that fails with one clause taken out of the decode, the writer's rule on the MAC for the first and the one MAC of an address for the second: on the read as it stood before the refusals, the tree of the commit that added the cases, the all-zero text, the group text and the two-MAC text each parsed, and their three cases failed on that assertion with the next hops as written, the zero MAC, 0b:00:00:00:01:00 and both MACs of 10.0.1.9, while the admitted case passed; the writer's rule over neighbor entries is held by bind::eni_tests::untrusted_neighbor_entries_refuse_without_removal"
+    },
+    {
       "id": "marklog-model",
       "property": "MarksFillPrefix; OneSlotPerKey; LoadsBeforeOrAfter; ReturnedMarksAreDurable",
       "transition": "batches of page reads whose raised marks the log records in place or by a whole replacement, crashes inside a batch's log write, the other writer's writes and restarts, over three coverage pages of versions 1 to 3, one client process at a time and a log file of six slots in the finite marklog model",
