@@ -207,6 +207,8 @@
           "The hold of one shard stops no release of another shard's receipt",
           "An owner entry that is missing or unread does not show the hold resolved",
           "No item: no receipt exists",
+          "Where step 1's list holds an impaired or lost volume, open the case of step 3's Action with `{escalation_provider}`, naming each.",
+          "Escalate to `{escalation_owner}` with the rows, the listing and the read, and stop, as step A1's Deviation does for a lone loss.",
           "the receipt reads `held: false`: nothing to release; stop",
           "The request's generation is more than one above the record's",
           "The request's generation is at or below the shard record's"]},
