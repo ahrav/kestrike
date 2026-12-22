@@ -1294,36 +1294,44 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     ///
     /// WINDOW-IS-AVAILABILITY: a Report-basis window starts at the submission time of a Report this volume submitted and judged, so [`Self::authority_terminal`] applies that Report's [`Event::OwnHolder`] and this dispatcher rejects every [`Event::OwnHolder`] as [`serving::Rejection::Unsupported`].
+    ///
+    /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
+        if let Event::OwnHolder(_) = event {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
+        let record = self.record_basis();
         let event = match event {
-            Event::OwnHolder(_) => {
-                let state = self.authority.machine.state();
-                return Outcome::Rejected(serving::Rejection::Unsupported { state });
-            }
-            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
-                Event::Metadata {
-                    token,
-                    now: now.max(own),
-                    kind,
-                }
-            }
+            Event::Metadata { token, now, kind } if faulted || record => Event::Metadata {
+                token,
+                now: now.max(own),
+                kind,
+            },
             Event::Metadata { token, now, kind } => {
                 let live = self.authority.machine.metadata(&token, own, kind);
                 if !matches!(live, Outcome::Admitted(_)) {
                     return live;
                 }
-                Event::Metadata { token, now, kind }
+                let faulted_at = self.authority.faulted_at;
+                Event::Metadata {
+                    token,
+                    now: faulted_at.map_or(now, |at| now.max(at)),
+                    kind,
+                }
             }
-            // A Report-basis `Expire` with `now > own` closes the gate window at `own` and records `now` as the close stamp.
-            Event::Expire { now } if !self.record_basis() && now > own => {
-                self.authority_apply(Event::Expire { now: own });
-                Event::Expire { now }
+            Event::Expire { now } if record => Event::Expire { now: now.min(own) },
+            Event::Expire { now } => {
+                // The step at `own` cuts a window end above `own` to `own`; the step at `now` raises the recorded close to at least `now`.
+                if now > own {
+                    self.authority_apply(Event::Expire { now: own });
+                }
+                event
             }
-            _ if !self.record_basis() => event,
+            event if !record => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
-            Event::Expire { now } => Event::Expire { now: now.min(own) },
             Event::ReadFailed { sent_at } if sent_at > own => {
                 self.authority_apply(Event::ReadFailed { sent_at: own });
                 Event::Expire { now: own }
