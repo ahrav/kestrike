@@ -45,6 +45,16 @@ thread_local! {
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
+    static THRESHOLD: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `threshold` returns the current thread's self-suspicion threshold setting, initially `None`.
+pub(super) fn threshold() -> Option<usize> {
+    THRESHOLD.get()
+}
+
+pub(crate) fn set_threshold(value: Option<usize>) {
+    THRESHOLD.set(value);
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a

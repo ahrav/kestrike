@@ -3,11 +3,12 @@ use crate::failover::arbiter::{ArbiterBounds, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::beat::BeatError;
 use crate::failover::detect::host::{WatchBounds, WatchRefusal};
-use crate::failover::report::{Health, Members};
+use crate::failover::report::{Ended, Health, Members, Metadata, held_tenure};
 use crate::failover::retire::Target;
-use crate::host::agent::tests::slices;
+use crate::host::agent::tests::{set_threshold, slices};
 use crate::host::agent::{Outputs, SELF_SUSPECT, Synced};
-use crate::host::link::Inbound;
+use crate::host::link::{Inbound, Incarnation};
+use crate::storage::{LoadCause, LoadRefusal};
 
 const H: u64 = 1_000_000;
 const STEP: u64 = H / 2;
@@ -100,6 +101,9 @@ struct Mesh {
     watched: Vec<u32>,
     yields_after: Option<usize>,
     streak: BTreeMap<u64, usize>,
+    held: BTreeMap<(u64, u32), u64>,
+    bumps: bool,
+    side: fn(u64) -> u8,
     seen: Seen,
 }
 
@@ -126,6 +130,9 @@ impl Mesh {
             watched: Vec::new(),
             yields_after: None,
             streak: BTreeMap::new(),
+            held: BTreeMap::new(),
+            bumps: false,
+            side: whole,
             seen: Seen::default(),
         }
     }
@@ -161,11 +168,16 @@ impl Mesh {
 
     fn step(&mut self) {
         let now = self.lab.cell.now_us + self.sub * STEP;
+        if self.bump_held(now) {
+            self.refresh();
+        }
         let known = Gauge::known(1, 4);
         let mut nominated = Vec::new();
         let alive = self.alive();
         for &number in &alive {
             let Mail { beats, probes } = self.mail.remove(&number).unwrap_or_default();
+            let mut statuses = self.statuses[&number].clone();
+            statuses.extend(self.held_statuses(number, now));
             let (beats, probes) = (slices(&beats), slices(&probes));
             let headroom = Headroom {
                 ram: known,
@@ -180,7 +192,7 @@ impl Mesh {
                 placement: &self.placement,
             };
             let inputs = Inputs {
-                statuses: &self.statuses[&number],
+                statuses: &statuses,
                 heartbeats: &beats,
                 probes: &probes,
                 sync: self.sync.then_some(sync),
@@ -218,12 +230,12 @@ impl Mesh {
         nominated: &mut Vec<(u64, u32, Target)>,
     ) {
         for (to, bytes) in out.heartbeats {
-            if alive.contains(&to.get()) {
+            if alive.contains(&to.get()) && (self.side)(number) == (self.side)(to.get()) {
                 self.mail.entry(to.get()).or_default().beats.push(bytes);
             }
         }
         for (to, bytes) in out.probes {
-            if alive.contains(&to.get()) {
+            if alive.contains(&to.get()) && (self.side)(number) == (self.side)(to.get()) {
                 let probes = &mut self.mail.entry(to.get()).or_default().probes;
                 probes.push(bytes.to_vec());
             }
@@ -246,6 +258,10 @@ impl Mesh {
                 let line = format!("{now} host {number}: {refusal:?}");
                 self.seen.refused.push(line);
             }
+        }
+        if let Some(refusal) = out.seal_refused {
+            let line = format!("{now} host {number}: seal {refusal:?}");
+            self.seen.refused.push(line);
         }
         let Some(report) = out.report else {
             return;
@@ -452,6 +468,7 @@ enum Fault {
     Hush(u64, u32),
     End(u64),
     Speak(u64, u32),
+    Hold(u64, u32),
 }
 
 fn play(size: (u64, u32), faults: &[(usize, Fault)], watched: &[u32], ticks: usize) -> (Mesh, u64) {
@@ -475,6 +492,10 @@ fn play_with(
                 Fault::Hush(number, shard) => mesh.hush(number, shard),
                 Fault::End(number) => mesh.end(number),
                 Fault::Speak(number, shard) => mesh.quiet.retain(|quiet| *quiet != (number, shard)),
+                Fault::Hold(number, shard) => {
+                    mesh.hush(number, shard);
+                    mesh.held.insert((number, shard), mesh.lab.cell.now_us);
+                }
             }
         }
         mesh.round();
@@ -809,4 +830,249 @@ fn the_ring_holds_in_the_zone_of_48_shards_too() {
     assert_eq!(mesh.health(b, from), [(600, false)]);
     assert_eq!(mesh.rows(x), [(HELD.to_owned(), RUN_TICKS)]);
     assert_eq!(mesh.rows(y), [(HELD.to_owned(), RUN_TICKS)]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turned {
+    Final(u64),
+    Starting(u64),
+    Recovering(u64),
+}
+
+const RUN_US: u64 = 2 * H;
+
+fn turned(elapsed_us: u64) -> Option<Turned> {
+    let (mut start, mut cycle) = (0, 0);
+    loop {
+        let backoff = (1u64 << cycle.min(3)) * H;
+        return match elapsed_us {
+            at if at == start => Some(Turned::Final(cycle)),
+            at if at == start + backoff => Some(Turned::Starting(cycle + 1)),
+            at if at == start + backoff + H => Some(Turned::Recovering(cycle + 1)),
+            at if at < start + backoff + RUN_US => None,
+            _ => {
+                start += backoff + RUN_US;
+                cycle += 1;
+                continue;
+            }
+        };
+    }
+}
+
+impl Mesh {
+    fn holds(&self, now: u64) -> Vec<(u64, u32, Turned)> {
+        let held = self.held.iter();
+        let turns = held.filter_map(|(&(number, shard), &since)| {
+            let record = &self.records[shard as usize - 1];
+            let owns = record.owner == host(number) && !self.lab.dead.contains(&number);
+            let turn = turned(now.checked_sub(since)?)?;
+            owns.then_some((number, shard, turn))
+        });
+        turns.collect()
+    }
+
+    fn bump_held(&mut self, now: u64) -> bool {
+        let recovering = |turn: &(u64, u32, Turned)| matches!(turn.2, Turned::Recovering(_));
+        let due: Vec<u32> = (self.holds(now).iter().filter(|turn| recovering(turn)))
+            .map(|turn| turn.1)
+            .collect();
+        if !self.bumps || due.is_empty() {
+            return false;
+        }
+        let mut client = owner(self.lab.cell.store());
+        for number in due {
+            let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
+            client.bump(&read.unwrap()).unwrap();
+        }
+        true
+    }
+
+    fn held_statuses(&self, number: u64, now: u64) -> Vec<Status> {
+        let own = self.holds(now).into_iter().filter(|turn| turn.0 == number);
+        let statuses = own.map(|(_, number, turn)| {
+            let record = &self.records[number as usize - 1];
+            let target = Target::of(record);
+            let (cycle, phase) = match turn {
+                Turned::Final(cycle) => (cycle, Phase::Held),
+                Turned::Starting(cycle) => (cycle, Phase::Starting),
+                Turned::Recovering(cycle) => (cycle, Phase::Recovering),
+            };
+            let incarnation = Incarnation::new(u64::from(number) + 1 + cycle).unwrap();
+            let run = (number + cycle as u32, incarnation);
+            let entry = VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                tenure: held_tenure(target),
+                phase: Some(Phase::Held),
+                ended: Some(Ended::Held),
+                metadata: Some(Metadata::Unloadable),
+                load_refusal: Some(LoadRefusal::Unrestorable),
+                load_cause: Some(LoadCause::Clock),
+                served: Some(0),
+                ..VolumeEntry::unobserved(record.active, record.shard)
+            };
+            assert!(entry.held_load());
+            Status {
+                target: Some(target),
+                entry: (phase == Phase::Held).then_some(entry),
+                ended: Some(Ended::Held),
+                ..Status::idle(record.shard, record.active, run, phase)
+            }
+        });
+        statuses.collect()
+    }
+}
+
+fn play_held(held: &[(u64, u32)], bumps: bool, watched: &[u32], ticks: usize) -> (Mesh, u64) {
+    let mut mesh = Mesh::settled(ZONE);
+    mesh.bumps = bumps;
+    mesh.watched = watched.to_vec();
+    let from = mesh.lab.cell.now_us;
+    for &(number, shard) in held {
+        mesh.hush(number, shard);
+        mesh.held.insert((number, shard), from);
+    }
+    for tick in 0..ticks {
+        mesh.round();
+        if tick == 8 {
+            for &number in watched {
+                let able = mesh.able(number);
+                mesh.seen.able.insert(number, able);
+            }
+        }
+    }
+    (mesh, from)
+}
+
+#[test]
+fn two_owners_whose_recoveries_hold_on_hosts_that_stand_for_each_other_never_move() {
+    let (a, b, x, y) = RING;
+    let held_row = "Protected, Some(DeviceFailureHold)";
+    for (bumps, taken, row, attempts) in [(false, 40, held_row, 1), (true, 100, HELD, 902)] {
+        let (mesh, from) = play_held(&[(a, x)], bumps, &[x], 30);
+        mesh.show(&format!("control: one held owner, bumps {bumps}"), from);
+        assert_eq!(mesh.moves(from), [(13, a, 13, 40), (x, a, b, taken)]);
+        assert_eq!(mesh.health(a, from), [(0, false), (taken + 5, true)]);
+
+        let (mesh, from) = play_held(&[(a, x), (b, y)], bumps, &[x, y], RUN_TICKS);
+        mesh.show(&format!("ring of two held owners, bumps {bumps}"), from);
+        assert_eq!(mesh.moves(from), [(13, a, 13, 40), (44, b, 16, 40)]);
+        assert_eq!(mesh.health(a, from), [(0, false)]);
+        assert_eq!(mesh.health(b, from), [(0, false)]);
+        assert_eq!(mesh.seen.unhealthy_reports[&a], RUN_TICKS);
+        assert_eq!(mesh.seen.unhealthy_reports[&b], RUN_TICKS);
+        assert_eq!(mesh.rows(x), [(row.to_owned(), RUN_TICKS)]);
+        assert_eq!(mesh.rows(y), [(row.to_owned(), RUN_TICKS)]);
+        assert_eq!(mesh.seen.overdue_ticks[&x] + mesh.seen.overdue_ticks[&y], 0);
+        assert_eq!(mesh.seen.able[&x].len() + mesh.seen.able[&y].len(), 18);
+        assert_eq!(mesh.lab.cell.shard(x).attempts, attempts);
+        assert_eq!(mesh.seen.refused, Vec::<String>::new());
+    }
+}
+
+fn whole(_: u64) -> u8 {
+    0
+}
+
+fn lone(number: u64) -> u8 {
+    u8::from(number == 13)
+}
+
+fn third(number: u64) -> u8 {
+    u8::from(number.is_multiple_of(3))
+}
+
+fn halves(number: u64) -> u8 {
+    u8::from(number > 15)
+}
+
+fn play_at(
+    threshold: usize,
+    side: fn(u64) -> u8,
+    faults: &[(usize, Fault)],
+    ticks: usize,
+) -> (Mesh, u64) {
+    set_threshold(Some(threshold));
+    let mut mesh = Mesh::settled(ZONE);
+    set_threshold(None);
+    mesh.side = side;
+    let from = mesh.lab.cell.now_us;
+    for tick in 0..ticks {
+        for (_, fault) in faults.iter().filter(|(at, _)| *at == tick) {
+            match *fault {
+                Fault::Hush(number, shard) => mesh.hush(number, shard),
+                Fault::End(number) => mesh.end(number),
+                Fault::Speak(number, shard) => mesh.quiet.retain(|quiet| *quiet != (number, shard)),
+                Fault::Hold(number, shard) => {
+                    mesh.hush(number, shard);
+                    mesh.held.insert((number, shard), mesh.lab.cell.now_us);
+                }
+            }
+        }
+        mesh.round();
+    }
+    (mesh, from)
+}
+
+fn takers(mesh: &Mesh, from: u64) -> (usize, usize, u64) {
+    let moves = mesh.moves(from);
+    let cut = moves
+        .iter()
+        .filter(|moved| (mesh.side)(moved.2) != 0)
+        .count();
+    let last = moves.iter().map(|moved| moved.3).max().unwrap_or(0);
+    (cut, moves.len() - cut, last)
+}
+
+#[test]
+fn a_threshold_of_eleven_moves_the_shards_of_lost_hosts_and_a_cut_off_side_still_starts_none() {
+    let three = [(0, Fault::End(3)), (0, Fault::End(13)), (0, Fault::End(23))];
+    let spaced = [(0, Fault::End(3)), (1, Fault::End(13)), (2, Fault::End(23))];
+    let partition: Vec<(usize, Fault)> = (1..=10).map(|n| (0, Fault::End(3 * n))).collect();
+    let chain = [(14, 43), (15, 44), (16, 45)].map(|(n, shard)| (0, Fault::Hold(n, shard)));
+    let ten: Vec<(usize, Fault)> = (1..=10)
+        .map(|n| (0, Fault::Hold(3 * n, 3 * n as u32 - 1)))
+        .collect();
+    let at = |threshold, faults: &[(usize, Fault)]| {
+        let (mesh, from) = play_at(threshold, whole, faults, 120);
+        let suspecting = mesh.seen.repair_turns.len();
+        (mesh.moves(from), suspecting)
+    };
+    let cut = |threshold, side| {
+        let (mesh, from) = play_at(threshold, side, &[], 60);
+        (takers(&mesh, from), mesh.seen.repair_turns.len())
+    };
+    let all_at = |moves: &[(u32, u64, u64, u64)], tenths| moves.iter().all(|m| m.3 == tenths);
+
+    assert_eq!(at(3, &three), (vec![], 27));
+    assert_eq!(
+        at(3, &spaced).0[6..],
+        [(22, 23, 22, 1240), (52, 23, 24, 1240)]
+    );
+    assert_eq!(at(3, &partition), (vec![], 20));
+    assert_eq!(cut(3, lone), ((0, 3, 40), 1));
+    assert_eq!(cut(3, third), ((0, 0, 0), 30));
+    assert_eq!(cut(3, halves), ((0, 0, 0), 30));
+    assert_eq!(at(3, &chain).0, []);
+    assert_eq!(at(3, &ten).0, []);
+
+    let (moves, suspecting) = at(11, &three);
+    assert!(moves.len() == 8 && all_at(&moves, 40) && suspecting == 0);
+    assert_eq!(
+        at(11, &spaced).0[6..],
+        [(22, 23, 22, 240), (52, 23, 24, 240)]
+    );
+    let (moves, suspecting) = at(11, &partition);
+    assert!(moves.len() == 24 && all_at(&moves, 40) && suspecting == 0);
+    assert_eq!(cut(11, lone), ((0, 3, 40), 1));
+    assert_eq!(cut(11, third), ((0, 24, 40), 10));
+    assert_eq!(cut(11, halves), ((0, 0, 0), 30));
+    let moved = [
+        (13, 14, 13, 40),
+        (45, 16, 17, 40),
+        (44, 15, 16, 50),
+        (43, 14, 15, 60),
+    ];
+    assert_eq!(at(11, &chain).0, moved);
+    let moves = at(11, &ten).0;
+    assert!(moves.len() == 24 && all_at(&moves, 40));
 }
