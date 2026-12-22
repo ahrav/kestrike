@@ -137,7 +137,8 @@ one of another instance or identity than the approval's target and the operator 
 `restoration.json`; evidence a run, a restore or a seal still holds; a `restoration.json`, `stopped.json`, `abort.json`
 or `collected.json` whose lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor
 `abort.json` (a run that ended
-unrecorded, whose outcome is unknown); a `roles.json` of another package than the approval's; a `stopped.json` that does
+unrecorded, whose outcome is unknown: this refusal ends with GD-2's restoration steps as the catalog holds them at that
+restore); a `roles.json` of another package than the approval's; a `stopped.json` that does
 not show this stop read from the request's time to restore's start; with no abort, a `--reviewed`; with `abort.json`
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
 missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong caller. It reads `stopped.json` before

@@ -828,6 +828,12 @@ fn restore_refuses_an_unrecorded_end_and_an_undeclared_instance() {
     case.assert_restore_refused(None, "injection/stop.json holds the keys");
     replace_mark(&injection, "stop.json", &stop);
     case.assert_restore_refused(None, "neither stopped.json nor abort.json");
+    let ending = format!(
+        "restore records nothing; follow GD-2's restoration steps, as the catalog holds them at \
+         this restore: {}; nothing written\n",
+        super::steps()
+    );
+    assert!(case.output().ends_with(&ending), "{}", case.output());
     fs::write(injection.join("stopped.json"), "{}").expect("stopped.json is written");
     match crate::host_stop_support::at_mut(&mut case.operator, &["instances"]) {
         Value::Array(instances) => instances.retain(|id| *id != string(TARGET)),

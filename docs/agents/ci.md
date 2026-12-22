@@ -3066,7 +3066,10 @@ the catalog's steps are no longer those whose digest ends the mark's
 `detail`, the form leaves `steps` open as well and says to copy them from
 the line the aborted run printed behind `GD-2's restoration steps: `. Where
 `abort.json` cannot be read, or is a mark `restore` refuses whatever record
-is given, the refusal ends with that reason and no form. `restore` serves runs of this
+is given, the refusal ends with that reason and no form. A `restore` of a
+run that left neither `stopped.json` nor `abort.json`, as a killed run does,
+refuses and ends its line with GD-2's restoration steps as the catalog holds
+them at that restore. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with

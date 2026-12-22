@@ -22,7 +22,7 @@ use crate::host_stop::{
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
-use crate::text::Text;
+use crate::text::{Text, text};
 
 /// The times a ready read is dated against: restore's start, a wall reading; the latest time among
 /// the stop, the stopped report and the abort; and the stopped report's time where one stands.
@@ -89,10 +89,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let shown = self.stands_in(&injection, "stopped.json")?;
         let aborted = self.stands_in(&injection, "abort.json")?;
         if !(aborted || shown) {
-            return Err(refused(
+            return Err(Halt::refused(text!(
                 "the run ended with neither stopped.json nor abort.json, so its outcome is \
-                 unknown and restore records nothing; follow GD-2's restoration steps",
-            ));
+                 unknown and restore records nothing; follow GD-2's restoration steps, as the \
+                 catalog holds them at this restore: ",
+                self.gd2.steps(),
+            )));
         }
         let what = Text::from("injection/roles.json");
         let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
