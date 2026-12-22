@@ -1473,9 +1473,12 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     // The word ahead of a repetition is the path's last only where the repetition stands
     // directly behind it and `as` stands behind that repetition's mark. In the first and the
     // third source `as` stands inside the repetition behind `PROGRAM`, behind the mark of an
-    // inner one, and in the second `::` stands between `PROGRAM` and the repetition. A reader
-    // that takes the last word ahead of the outermost repetition for the word that `as`
-    // renames refuses the first and the third, and one that takes it across `::` the second.
+    // inner one. In the second and the fourth `::` stands between `PROGRAM` and the
+    // repetition, which stands once or more in the one and may stand no time in the other,
+    // and in the fifth a comma stands there, so the repetition opens another entry of the
+    // `use`. A reader that takes the last word ahead of the outermost repetition for the
+    // word that `as` renames refuses the first and the third, one that takes it across `::`
+    // the fourth, and one that takes it across a comma the fifth.
     for apart in [
         ruled(
             "$($($m:ident),+)?",
@@ -1486,6 +1489,11 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
             "use crate::PROGRAM::$($name)::+ as TOOL;",
         ),
         ruled("$($($m:ident),+)?", "use PROGRAM$(::$($m)::+ as TOOL)?;"),
+        ruled(
+            "$($name:ident),*",
+            "use crate::PROGRAM::$($name)::* as TOOL;",
+        ),
+        ruled("$($m:ident),*", "use crate::{PROGRAM, $($m)::* as TOOL};"),
     ] {
         assert_eq!(launched(&source(&apart)), [] as [&str; 0], "{apart}");
     }
