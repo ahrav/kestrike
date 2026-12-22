@@ -151,9 +151,13 @@
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
   not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
-  (`Client::invalidate` in `net/client.rs`): with a new `invalidate` call, which returns a new request field,
-  draining `take_invalidated` between calls, until an `Invalidated` carries the request of a call it made for that
-  interval. The owner joins a resend of a pair it still holds to that pair, and holds a resend of a committed pair
+  (`Client::invalidate` in `net/client.rs`): it keeps polling the client and takes each acknowledgment with
+  `take_invalidated` after a poll, and where none carries the request of a call it made for that key and
+  interval, an earlier call's among them, it sends a new `invalidate` call, which returns a new request field.
+  The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
+  or was held with no wire asker; a resend under another session is held as a row of its own, under the same
+  limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
+  of its pair. A resend of a committed pair is held
   as a new pair, under the same limit, which a page write of its own acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
@@ -196,10 +200,15 @@
   `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
   client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
-  Escalate to `{escalation_store}` with the host and return to step 2.
+  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no `Invalidated`
+  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted, also where the gauge
+  stands below its limit and the three counters stand still, since a reply the owner's ring or the client's inbox
+  dropped moves none of them. Record the key, the interval and the request field of each call, keep the
+  invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the gauges before and after.
+- **Evidence:** the gauges before and after; for an INVALIDATE with no acknowledgment at `{store_wait}`, its key,
+  its interval and the request field of each call.
 
 ## Store restore
 

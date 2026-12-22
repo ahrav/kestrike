@@ -41,10 +41,13 @@ operation can still resume in place, so neither the copy's arrival nor its admis
 that holds `OPERATIONS_MAX` (64) accepted operations answers `Full` to every new operation that no earlier check
 refuses, and nothing inside that tenure clears it: the roll intake keeps one ledger a tenure and acts on `Accept`
 alone (`admit_request` in `host/duties_roll.rs`), so no remote caller sees `Full`, or any other refusal, as a typed
-answer. A resend, which the loop sends as the same operation under a new sequence (`Deploy::send` in
-`failover/zone_loop/deploy.rs`), meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
-operation, an earlier one reads consumed, busy lasts while another operation or a roll runs, so the request waits
-for that to end, and `Full` stays for the rest of the tenure; a new tenure starts an empty ledger. A copy of an
+answer. The loop sends an operation again, as the same operation under a new sequence, only behind a delivery
+that read `Unknown` and once its resend interval has passed (`Deploy::resend` and `Deploy::send` in
+`failover/zone_loop/deploy.rs`); a delivery the transport accepted is final, also where the owner then refuses
+the copy. Each copy meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
+operation and an earlier one reads consumed; a copy refused busy is dropped with its sequence kept as seen, so
+once the other operation or the roll has ended only a later copy under a higher sequence can be accepted; and
+`Full` stays for the rest of the tenure, so only a new tenure, which starts an empty ledger, accepts. A copy of an
 operation the tenure has not accepted that arrives at or below the highest sequence the tenure saw reads
 `LowSequence`, ahead of busy and `Full`. A restart
 withdraws
@@ -105,7 +108,10 @@ abandoned action is accounted for.
 - **Precondition:** step 1; the qualifying page is recorded with its alarm id, or `{approver}`, not the requester,
   checked the action ids. Every command the controller sent before its stop has its decision read: a command with
   no decision read still waits in the loop's queue (`ZoneLoop::command`), a later tick admits it (a `Handoff`
-  needs no authorization), and its action is then no part of the list this step reads. `ZoneLoop::command`
+  needs no authorization), and its action is then no part of the list this step reads. A submission that
+  `ZoneLoop::command` refused has that refusal, as the controller recorded it for that submission, in a decision's
+  place; a submission with neither a recorded refusal nor a decision read is unresolved and counts as queued.
+  `ZoneLoop::command`
   refuses a command, in this order, `Closed` while no deploy phase is open, `Full` when `COMMANDS_MAX` (64)
   commands wait for the next phase, and `Oversized` for a `Start` or a `Rollback` whose release lists more than
   `MAX_HOSTS` (4,096) colors or more than 4,097 format sets (`failover/zone_loop/deploy.rs`). A refused command
@@ -167,7 +173,7 @@ abandoned action is accounted for.
   `failover/zone_loop/deploy.rs`), and one more for each repeat of the list read. An `Abandon` that
   `ZoneLoop::command` refuses was never queued, and its resend meets the queue as it then stands: `Closed` until
   a deploy phase opens, and `Full` until the next deploy phase takes the queue. `Oversized` answers a `Start` or a
-  `Rollback` alone, on every resend, until the release is cut to its bounds.
+  `Rollback` alone, where neither `Closed` nor `Full` answers first, until the release is cut to its bounds.
 - **Deviation:** an action is admitted after the authorization's end: escalate, whatever the action. One rule
   covers a restart of the release, the transfer of a `Handoff` command and the gate's one retry of a handoff that
   resumed in place. The retry is no failure of the stop: past the end the gate admits a handoff again, never a
