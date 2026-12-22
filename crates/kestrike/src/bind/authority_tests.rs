@@ -2569,6 +2569,8 @@ fn imds_and_mapping_mismatches_refuse_before_publication() {
         AdmissionError,
     );
     let mut cases: Vec<Case<'_>> = vec![];
+    let zone = super::authority::state_file_cause(AdmissionError::Az);
+    assert!(zone.ends_with("or is another zone than the assignment names"));
     for (instance, az, expected) in [
         ("i-other", "us-east-1a", AdmissionError::Instance),
         ("i-0123456789abcdef0", "us-east-1b", AdmissionError::Az),

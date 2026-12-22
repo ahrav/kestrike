@@ -660,8 +660,7 @@ pub fn soak_bound<W: Write>(
     let _serving = Serving::start(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
         .map_err(|error| format!("registration: {}", error.refusal()))?;
-    let metadata = crate::bind::Imds::connect(60)
-        .map_err(|error| format!("instance metadata: {error}; {METADATA_OPTIONS}"))?;
+    let metadata = crate::bind::Imds::connect(60).map_err(|error| unconnected(&error))?;
     // A refusal after the connect detaches the controller; one whose
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
@@ -693,15 +692,19 @@ pub fn soak_bound<W: Write>(
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
 
-pub(super) struct Asked<'m> {
-    metadata: &'m dyn crate::bind::Metadata,
-    failed: std::sync::Mutex<Option<Unanswered>>,
+fn unconnected(error: &std::io::Error) -> String {
+    format!("instance metadata: {error}; {METADATA_OPTIONS}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Asked<'m> {
+    metadata: &'m dyn crate::bind::Metadata,
+    failed: std::sync::OnceLock<Unanswered>,
+}
+
 pub(super) struct Unanswered {
     path: String,
     status: Option<u16>,
+    unusable: bool,
     text: String,
 }
 
@@ -709,15 +712,12 @@ impl<'m> Asked<'m> {
     pub(super) fn over(metadata: &'m dyn crate::bind::Metadata) -> Self {
         Self {
             metadata,
-            failed: std::sync::Mutex::new(None),
+            failed: std::sync::OnceLock::new(),
         }
     }
 
-    pub(super) fn failed(&self) -> Option<Unanswered> {
-        let failed = self.failed.lock();
-        failed
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    pub(super) fn failed(self) -> Option<Unanswered> {
+        self.failed.into_inner()
     }
 }
 
@@ -725,13 +725,11 @@ impl crate::bind::Metadata for Asked<'_> {
     fn get(&self, path: &str) -> std::io::Result<String> {
         let got = self.metadata.get(path);
         if let Err(error) = &got {
-            let mut failed = self
-                .failed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            failed.get_or_insert_with(|| Unanswered {
+            use std::io::ErrorKind::{FileTooLarge, InvalidData};
+            self.failed.get_or_init(|| Unanswered {
                 path: path.to_owned(),
                 status: crate::bind::Answered::of(error),
+                unusable: matches!(error.kind(), InvalidData | FileTooLarge),
                 text: error.to_string(),
             });
         }
@@ -766,6 +764,10 @@ pub(super) fn attach_refusal(
             ),
             Some(_) => format!(
                 "the instance metadata service answered the read of {} with an error ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None if failed.unusable => format!(
+                "the instance metadata service's answer for {} is one the soak cannot read ({}); {METADATA_OPTIONS}",
                 failed.path, failed.text
             ),
             None => format!(
@@ -1168,10 +1170,10 @@ pub(super) fn shape_refusal(refusal: crate::storage::device::ShapeRefusal) -> St
     use crate::storage::device::{ShapeRefusal, TableError};
     let words = match refusal {
         ShapeRefusal::Table(TableError::DepthExceedsDevice { depth, queue_depth }) => format!(
-            "the device's queue takes {queue_depth} commands, fewer than the shape's {depth}; "
+            "the driver's effective queue takes {queue_depth} commands, fewer than the shape's {depth}; "
         ),
         ShapeRefusal::Transfer { granted, buffer } => format!(
-            "the device's largest transfer of {granted} bytes is below the shape's buffer of {buffer} bytes; "
+            "the driver's largest usable transfer of {granted} bytes is below the shape's buffer of {buffer} bytes; "
         ),
         ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => String::new(),
     };
@@ -1482,7 +1484,7 @@ mod operator_input_tests {
 mod attach_refusal_tests {
     use std::io;
 
-    use super::{Asked, METADATA_OPTIONS, asked, attach_refusal};
+    use super::{Asked, METADATA_OPTIONS, asked, attach_refusal, unconnected};
     use crate::bind::{Answered, Metadata};
     use crate::failover::admission::AdmissionError;
     use crate::failover::assignment::AssignmentError;
@@ -1502,6 +1504,14 @@ mod attach_refusal_tests {
             Err::<(), _>(SpdkAttachError::Authority(admission))
         })
         .unwrap_err()
+    }
+
+    struct By<'e>(&'e (dyn Fn() -> io::Error + Sync));
+
+    impl Metadata for By<'_> {
+        fn get(&self, _: &str) -> io::Result<String> {
+            Err((self.0)())
+        }
     }
 
     struct ByPath;
@@ -1530,7 +1540,7 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::Assignment(AssignmentError::Length),
-                "assignment, signed by host.key for this instance, volume and attachment, is absent, short, or no private file of this user",
+                "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user",
             ),
             (
                 AdmissionError::Assignment(AssignmentError::Version),
@@ -1538,7 +1548,7 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::Assignment(AssignmentError::Tag),
-                "assignment's tag does not verify under host.key: the two files come from different signings",
+                "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed",
             ),
             (
                 AdmissionError::Assignment(AssignmentError::Field),
@@ -1554,11 +1564,11 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::RecordCodec(RecordError::Torn),
-                "authority, this attachment's local record, does not decode",
+                "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode",
             ),
             (
                 AdmissionError::Binding,
-                "authority or mappings names another instance, volume, attachment or boot than the assignment and this host",
+                "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read",
             ),
             (
                 AdmissionError::Volume,
@@ -1566,7 +1576,7 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::Unattached,
-                "mappings records a device kind the driver does not attach",
+                "mappings records a device whose kind, identity, namespace or geometry the driver does not attach",
             ),
             (
                 AdmissionError::Retained,
@@ -1574,7 +1584,7 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::AttemptConsumed,
-                "the volume record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
+                "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
             ),
             (
                 AdmissionError::DurableWrite,
@@ -1582,19 +1592,19 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::StateDirectory,
-                "the state directory fails its rule: a 0700 directory of this user outside /run and /var/run, on a file system other than tmpfs and ramfs",
+                "the state directory was not shown to meet its rule: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs",
             ),
             (
                 AdmissionError::OverflowUser,
-                "the state directory's owner reads as the kernel's overflow user",
+                "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged",
             ),
             (
                 AdmissionError::Instance,
-                "the host, the instance metadata service and the assignment name no one instance",
+                "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances",
             ),
             (
                 AdmissionError::Az,
-                "the instance metadata service's availability zone could not be read or is no zone name",
+                "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names",
             ),
             (
                 AdmissionError::DeleteOnTermination,
@@ -1647,7 +1657,7 @@ mod attach_refusal_tests {
         assert_eq!(
             refused(AdmissionError::Instance, &another),
             format!(
-                "attach: {error}\nkestrike-soak: attach: the host, the instance metadata service and the assignment name no one instance"
+                "attach: {error}\nkestrike-soak: attach: the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
             )
         );
         let az = SpdkAttachError::Authority(AdmissionError::Az);
@@ -1665,16 +1675,54 @@ mod attach_refusal_tests {
                 "attach: {error}\nkestrike-soak: attach: the instance metadata service answered the read of instance-id with an error (the instance metadata service answered status 500); {METADATA_OPTIONS}"
             )
         );
+        for (kind, answered, words) in [
+            (
+                io::ErrorKind::NotFound,
+                Some(404),
+                "the instance metadata service answered the read of instance-id with an error",
+            ),
+            (
+                io::ErrorKind::InvalidData,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::FileTooLarge,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::ConnectionRefused,
+                None,
+                "no answer from the instance metadata service for instance-id",
+            ),
+        ] {
+            let error = || match answered {
+                Some(status) => io::Error::new(kind, Answered(status)),
+                None => io::Error::from(kind),
+            };
+            let refused = asked(&By(&error), |metadata| {
+                let _ = metadata.get("instance-id");
+                Err::<(), _>(SpdkAttachError::Authority(AdmissionError::Instance))
+            });
+            let line = format!("{words} ({}); {METADATA_OPTIONS}", error());
+            assert!(refused.unwrap_err().ends_with(&line), "{line}");
+            assert_eq!(
+                unconnected(&error()),
+                format!("instance metadata: {}; {METADATA_OPTIONS}", error())
+            );
+        }
         let first = Asked::over(&ByPath);
-        let reads = [
-            first.get("instance-id").is_ok(),
-            first.get("placement/availability-zone").is_ok(),
-            first.get("mac").is_ok(),
-        ];
+        let replies = ["instance-id", "placement/availability-zone", "mac"]
+            .map(|path| first.get(path).map_err(|error| error.kind()));
         assert_eq!(
-            reads,
-            [false, false, true],
-            "premise: two reads fail, then one answers"
+            replies,
+            [
+                Err(io::ErrorKind::TimedOut),
+                Err(io::ErrorKind::InvalidData),
+                Ok("answered".to_owned())
+            ],
+            "two reads fail, then one answers, each reply as the service gave it"
         );
         assert_eq!(
             attach_refusal(&az, first.failed()),

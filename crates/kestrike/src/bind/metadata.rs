@@ -255,7 +255,7 @@ pub(super) fn body(mut response: String) -> io::Result<String> {
             response.drain(..start);
             Ok(response)
         }
-        404 => Err(io::ErrorKind::NotFound.into()),
+        404 => Err(io::Error::new(io::ErrorKind::NotFound, Answered(code))),
         code => Err(io::Error::new(io::ErrorKind::InvalidData, Answered(code))),
     }
 }

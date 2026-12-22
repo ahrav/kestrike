@@ -22,13 +22,13 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
             "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user"
         }
         AdmissionError::Assignment(AssignmentError::Length) => {
-            "assignment, signed by host.key for this instance, volume and attachment, is absent, short, or no private file of this user"
+            "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user"
         }
         AdmissionError::Assignment(AssignmentError::Version) => {
             "assignment holds a version this binary does not read"
         }
         AdmissionError::Assignment(AssignmentError::Tag) => {
-            "assignment's tag does not verify under host.key: the two files come from different signings"
+            "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed"
         }
         AdmissionError::Assignment(AssignmentError::Field) => {
             "assignment holds a field this binary refuses"
@@ -40,35 +40,37 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
             "authority holds another key incarnation than the assignment names for this attachment"
         }
         AdmissionError::RecordCodec(_) => {
-            "authority, this attachment's local record, does not decode"
+            "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode"
         }
         AdmissionError::Binding => {
-            "authority or mappings names another instance, volume, attachment or boot than the assignment and this host"
+            "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read"
         }
         AdmissionError::Volume => {
             "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
         }
-        AdmissionError::Unattached => "mappings records a device kind the driver does not attach",
+        AdmissionError::Unattached => {
+            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach"
+        }
         AdmissionError::Retained => {
             "an authority-refused record of this attachment and key incarnation stands in the state directory"
         }
         AdmissionError::AttemptConsumed => {
-            "the volume record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
+            "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
         }
         AdmissionError::DurableWrite => {
             "authority could not be written and synced in the state directory"
         }
         AdmissionError::StateDirectory => {
-            "the state directory fails its rule: a 0700 directory of this user outside /run and /var/run, on a file system other than tmpfs and ramfs"
+            "the state directory was not shown to meet its rule: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs"
         }
         AdmissionError::OverflowUser => {
-            "the state directory's owner reads as the kernel's overflow user"
+            "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged"
         }
         AdmissionError::Instance => {
-            "the host, the instance metadata service and the assignment name no one instance"
+            "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
         }
         AdmissionError::Az => {
-            "the instance metadata service's availability zone could not be read or is no zone name"
+            "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names"
         }
         AdmissionError::DeleteOnTermination => {
             "assignment's delete-on-termination setting disagrees with the attachment's reach"

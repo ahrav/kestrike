@@ -143,14 +143,28 @@ impl ArenaFailure {
             nodes => format!("nodes {}", nodes.join(", ")),
         };
         let words = |code: OsCode| std::io::Error::from_raw_os_error(code.0).to_string();
+        let page = if pages == 1 { "page" } else { "pages" };
+        let (asked, free) = (
+            format!("{pages} huge{page} of {size} on {nodes}"),
+            format!(
+                "{pages} free {size} {page} on {nodes} beyond the native environment's draw from the same pool"
+            ),
+        );
         let line = match self.error {
             InitError::Os {
-                phase: phase @ (InitPhase::Map | InitPhase::Populate),
+                phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
             } => format!(
-                "the {phase:?} of {pages} hugepages of {size} on {nodes} failed: {}; reserve {pages} free \
-                 {size} pages on {nodes} beyond the native environment's draw from the same pool, and run again",
+                "the Map of {asked} failed: {}; reserve {free}, and run again",
+                words(code)
+            ),
+            InitError::Os {
+                phase: InitPhase::Populate,
+                code: code @ OsCode(libc::EFAULT),
+                ..
+            } => format!(
+                "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit; reserve {free}, or raise that limit, and run again",
                 words(code)
             ),
             InitError::Os {

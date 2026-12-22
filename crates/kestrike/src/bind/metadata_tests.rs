@@ -382,12 +382,12 @@ fn ib_http_framing_admits_only_complete_supported_responses() {
 }
 
 #[test]
-fn an_answer_of_a_status_other_than_200_and_404_carries_its_status_and_every_other_refusal_none() {
+fn an_answer_of_a_status_other_than_200_carries_its_status_and_every_other_refusal_none() {
     for (response, status) in [
         ("HTTP/1.1 401 Unauthorized\r\n\r\n", Some(401)),
         ("HTTP/1.1 403 Forbidden\r\n\r\n", Some(403)),
         ("HTTP/1.1 500 Internal\r\n\r\nx", Some(500)),
-        ("HTTP/1.1 404 Not Found\r\n\r\n", None),
+        ("HTTP/1.1 404 Not Found\r\n\r\n", Some(404)),
         ("garbage", None),
         ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", None),
     ] {

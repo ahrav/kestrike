@@ -105,8 +105,14 @@ use crate::storage::{OpenReason, Session};
 /// The soak store's directory under the state directory.
 pub const STORE_DIR: &str = "soak-store";
 
+macro_rules! restore {
+    () => {
+        "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory"
+    };
+}
+
 /// The operator step for a store refusal that every later run repeats.
-const RESTORE: &str = "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+pub(super) const RESTORE: &str = restore!();
 
 /// A link-count refusal during reload means the watermark file decoded successfully.
 const UNLINK: &str = "the file decodes, so keep it: remove its other names, which `find -samefile` lists on its mount, and run again";
@@ -116,13 +122,25 @@ const UNLINK: &str = "the file decodes, so keep it: remove its other names, whic
 const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
-const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+const PRIVATE_WATERMARK: &str = concat!(
+    "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise ",
+    restore!()
+);
 
-pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+pub(super) const PRIVATE_STORE: &str = concat!(
+    "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: ",
+    restore!()
+);
 
-const PRIVATE_RECORD: &str = "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+const PRIVATE_RECORD: &str = concat!(
+    "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise ",
+    restore!()
+);
 
-const UNREAD_RECORD: &str = "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+const UNREAD_RECORD: &str = concat!(
+    "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: ",
+    restore!()
+);
 
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
@@ -397,21 +415,20 @@ impl LocalStore {
     ///
     /// `admits` propagates metadata errors and returns `InvalidData` when a file violates the record requirements:
     /// regular file, UID `owner`, permission bits 0600, one hard link, and length at most
-    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`LinkedRecord`].
+    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`UnfitRecord::Linked`].
     fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        let named = |cause: fn(String) -> UnfitRecord| unfit(path, cause);
-        if !meta.is_file() || !private {
-            return Err(named(UnfitRecord::Shared));
+        if !private {
+            return Err(unfit(path, UnfitRecord::Shared));
         }
         if meta.len() > RECORD_LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(unfit(path, |name| UnfitRecord::Long(name, meta.len())));
         }
         match meta.nlink() {
             1 => Ok(()),
-            0 => Err(io::ErrorKind::InvalidData.into()),
-            _ => Err(named(UnfitRecord::Linked)),
+            0 => Err(unfit(path, UnfitRecord::Removed)),
+            _ => Err(unfit(path, UnfitRecord::Linked)),
         }
     }
 
@@ -511,7 +528,7 @@ impl LocalStore {
     }
 }
 
-fn unfit(path: &Path, cause: fn(String) -> UnfitRecord) -> io::Error {
+fn unfit(path: &Path, cause: impl FnOnce(String) -> UnfitRecord) -> io::Error {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     io::Error::new(io::ErrorKind::InvalidData, cause(name.into_owned()))
 }
@@ -520,17 +537,17 @@ fn unfit(path: &Path, cause: fn(String) -> UnfitRecord) -> io::Error {
 enum UnfitRecord {
     Shared(String),
     Linked(String),
+    Long(String, u64),
+    Removed(String),
 }
 
 impl UnfitRecord {
-    fn linked(error: &io::Error) -> bool {
-        let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
-        matches!(cause, Some(Self::Linked(_)))
+    fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
     }
 
-    fn shared(error: &io::Error) -> bool {
-        let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
-        matches!(cause, Some(Self::Shared(_)))
+    fn linked(error: &io::Error) -> bool {
+        matches!(Self::of(error), Some(Self::Linked(_)))
     }
 }
 
@@ -542,6 +559,11 @@ impl std::fmt::Display for UnfitRecord {
                 "the record file {name} is not a regular file of this user with mode 0600"
             ),
             Self::Linked(name) => write!(f, "the record file {name} has more than one hard link"),
+            Self::Long(name, length) => write!(
+                f,
+                "the record file {name} holds {length} bytes, more than the {RECORD_LIMIT} of a record file"
+            ),
+            Self::Removed(name) => write!(f, "the record file {name} was removed behind its open"),
         }
     }
 }
@@ -1181,7 +1203,7 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 fn unopened(error: io::Error) -> Unopened {
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
-        _ if Linked::shared(&error) => PRIVATE_WATERMARK,
+        _ if FileLog::unowned(&error) => PRIVATE_WATERMARK,
         io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
         _ => return Unopened::other(format!("soak watermark: {error}")),
     };
@@ -1205,14 +1227,16 @@ impl Unopened {
         Self::Other(text.into())
     }
 
-    fn unread(what: &str, error: &io::Error) -> Self {
-        let text = format!("{what}: {error}");
-        match error.kind() {
-            _ if UnfitRecord::linked(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
-            _ if UnfitRecord::shared(error) => Self::Records(format!("{text}; {PRIVATE_RECORD}")),
-            io::ErrorKind::InvalidData => Self::Records(format!("{text}; {UNREAD_RECORD}")),
-            _ => Self::Other(text),
-        }
+    fn unread(error: &io::Error) -> Self {
+        let text = format!("soak store: {error}");
+        let step = match UnfitRecord::of(error) {
+            Some(UnfitRecord::Linked(_)) => UNLINK_RECORD,
+            Some(UnfitRecord::Shared(_)) => PRIVATE_RECORD,
+            Some(UnfitRecord::Long(..) | UnfitRecord::Removed(_)) => RESTORE,
+            None if error.kind() == io::ErrorKind::InvalidData => UNREAD_RECORD,
+            None => return Self::Other(text),
+        };
+        Self::Records(format!("{text}; {step}"))
     }
 }
 
@@ -1255,7 +1279,7 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     // always means a lost log, which the client refuses.
     let first = store
         .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| Unopened::unread("soak store", &error))?
+        .map_err(|error| Unopened::unread(&error))?
         .is_none();
     if first {
         match log.load() {
@@ -1317,9 +1341,7 @@ fn open_over<S: Store>(
                 StoreError::Codec(codec) => Unopened::Records(format!(
                     "soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}"
                 )),
-                StoreError::Regression(regression @ Regression::Value(key))
-                    if key == Key::Shard(shard) =>
-                {
+                StoreError::Regression(regression @ Regression::Value(_)) => {
                     Unopened::other(format!(
                         "soak store: shard {SHARD} fell below or reused the mark its watermark holds \
                          (Regression({regression:?})); {RESTORE}"

@@ -556,7 +556,7 @@ fn stored(store: &Path) -> Result<Vec<String>, ErrorKind> {
 }
 
 /// The text the store gives for a watermark whose bytes are [`DAMAGED`].
-const UNREAD: &str = "soak watermark: invalid data";
+const UNREAD: &str = "soak watermark: invalid data; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";

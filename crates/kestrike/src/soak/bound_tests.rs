@@ -18,7 +18,9 @@ use super::{
 };
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
-use crate::native::{ArenaRegistration, Environment, RegistrationStep, registration_tests};
+use crate::native::{
+    ArenaRegistration, Capacity, Environment, Memlock, RegistrationStep, registration_tests,
+};
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
@@ -34,9 +36,8 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
 use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, InitError, InitPhase, Native,
-    Operation, OsCode, PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority,
-    SpdkDisk, Storage,
+    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, Native, Operation, OsCode,
+    PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -462,9 +463,6 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
     }
 }
 
-/// If `Op::Populate` fails and the platform refuses the rollback unmap, the
-/// arena error identifies the retained mapping. `early_exit` reports that
-/// error before the storage finalization error.
 #[test]
 fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
     let (platform, arena_log) = logged_platform(Some(Fail {
@@ -495,14 +493,12 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
     );
 }
 
+/// If `Op::Populate` fails and the platform refuses the rollback unmap, the
+/// arena error identifies the retained mapping. `early_exit` reports that
+/// error before the storage finalization error.
 #[test]
 fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_report() {
     let (mut storage, storage_log) = logged_storage(Some(REFUSED_UNMAP));
-    let refused = InitError::Os {
-        phase: InitPhase::Populate,
-        region: Region::Buffers,
-        code: OsCode(libc::EIO),
-    };
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::Populate,
         ordinal: 1,
@@ -533,7 +529,6 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
             std::io::Error::from_raw_os_error(libc::EIO)
         )
     );
-    assert!(matches!(refused, InitError::Os { .. }));
     let message = early_exit(error.clone(), &mut storage, None);
     let report = message
         .strip_prefix(error.as_str())
@@ -1074,7 +1069,10 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
     let serving = serving_arena();
     assert_eq!(
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
-        Some(RegistrationStep::Capacity),
+        Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
+            limit: 4 << 20,
+            extent: 8 << 20,
+        }))),
         "the soak run's arena of 8 MiB is refused under that limit"
     );
     let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
@@ -1196,7 +1194,7 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
             address,
             (QUEUE_ENTRIES, 131_072),
             closed,
-            "the device's largest transfer of 131072 bytes is below the shape's buffer of 262144 bytes; \
+            "the driver's largest usable transfer of 131072 bytes is below the shape's buffer of 262144 bytes; \
              Transfer { granted: 131072, buffer: 262144 }",
         );
     }
@@ -1214,7 +1212,7 @@ fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_t
             address,
             (16, max_transfer),
             closed,
-            "the device's queue takes 12 commands, fewer than the shape's 16; \
+            "the driver's effective queue takes 12 commands, fewer than the shape's 16; \
              Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
         );
     }

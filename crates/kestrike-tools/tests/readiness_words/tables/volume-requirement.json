@@ -105,7 +105,7 @@
    "ends": "The repository records 0 attaches and 0 device captures of a gp3 volume or an io2 volume without Multi-Attach, and the one capture of a Multi-Attach io2 volume below: no record shows what a volume of the first two types reports. Step 1's read of the type and the Multi-Attach setting ran 2 times, on 2026-12-16, by the holder of the volumes and outside a run of this runbook, in the form step 1 gives, with aws-cli 2.38.0. 1 run against a Multi-Attach io2 volume printed one line, `io2`, a tab and `True`; 1 run against a gp3 volume printed one line, `gp3`, a tab and `False`. Each printed nothing on standard error and exited 0. The read ran 0 times against an io2 volume without Multi-Attach, 0 times against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind. "},
   {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
-   "region": [{"section": "## What has been run"}, {"flat": true}, {"after": "- The Multi-Attach io2 capture:"}, {"before": "- What a miss costs:"}],
+   "region": [{"section": "## What has been run"}, {"after": "- The Multi-Attach io2 capture:"}, {"before": "- What a miss costs:"}],
    "in": ["on 2026-12-18, under a build at `daf8fe0c7a`",
           "`model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=17179869184`",
           "`volatile_write_cache=false`",

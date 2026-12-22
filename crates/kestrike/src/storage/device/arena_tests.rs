@@ -611,13 +611,27 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
         ),
         (
             Op::Populate,
-            libc::ENOMEM,
+            libc::EFAULT,
             &[0, 1][..],
             format!(
-                "the Populate of 2 hugepages of 2 MiB on nodes 0, 1 failed: {}; reserve 2 free 2 MiB pages on \
-                 nodes 0, 1 beyond the native environment's draw from the same pool, and run again",
-                words(libc::ENOMEM)
+                "the Populate of 2 hugepages of 2 MiB on nodes 0, 1 failed: {}, as it does where the pages run \
+                 short there or this process's hugetlb control group is at its limit; reserve 2 free 2 MiB pages \
+                 on nodes 0, 1 beyond the native environment's draw from the same pool, or raise that limit, and \
+                 run again",
+                words(libc::EFAULT)
             ),
+        ),
+        (
+            Op::Populate,
+            libc::ENOMEM,
+            &[0][..],
+            format!("the Populate of Buffers failed: {}", words(libc::ENOMEM)),
+        ),
+        (
+            Op::Protect,
+            libc::ENOMEM,
+            &[0][..],
+            format!("the Protect of Buffers failed: {}", words(libc::ENOMEM)),
         ),
         (
             Op::Protect,
@@ -683,7 +697,7 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
     assert_eq!(
         short.refusal(&one_gib),
         format!(
-            "the Map of 1 hugepages of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB pages on node 0 \
+            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB page on node 0 \
              beyond the native environment's draw from the same pool, and run again",
             words(libc::ENOMEM)
         )
@@ -969,7 +983,7 @@ fn native_hugepage_node_shortage_fails_at_populate() {
             InitError::Os {
                 phase: InitPhase::Populate,
                 region: Region::Buffers,
-                ..
+                code: OsCode(libc::EFAULT),
             }
         ),
         "{failure:?}"
