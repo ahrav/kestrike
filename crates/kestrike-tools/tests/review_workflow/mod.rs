@@ -1293,10 +1293,10 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
     }
 }
 
-/// The compare is the job's first step, so it ends the job ahead of the checkout and of every
-/// step that reads the pull request's commit or asks the code host. [`Workflow::job`] holds the
-/// step's keys to `name`, `env` and `run`, so the step runs in every job and its status ends the
-/// job.
+/// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
+/// checkout and of every step that reads the pull request's commit or asks the code host.
+/// [`Workflow::job`] holds the step's keys to `name`, `env` and `run`, so the step runs in every
+/// job and its status ends the job.
 #[test]
 fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
     let workflow = Workflow::read();
