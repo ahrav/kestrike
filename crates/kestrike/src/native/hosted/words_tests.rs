@@ -267,6 +267,18 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     for unread in [Some(failed), Some(""), None] {
         assert_eq!(check(unread, SEED, CYCLE, (4, 100)), Some("check:status"));
     }
+    // So is a line whose first word only begins with `ok`, one that holds a word that is no pair, and one that gives a key twice, a wrong value first and the right one last. Each is written here as a line, since a map holds a key once.
+    let good = line(&whole);
+    let tagged = good.replacen("ok", "okay", 1);
+    let stray = good.replacen(" miss=", " stray miss=", 1);
+    let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
+    for unread in [&tagged, &stray, &twice] {
+        assert_ne!(unread, &good);
+        let read = check(Some(unread), SEED, CYCLE, (4, 100));
+        assert_eq!(read, Some("check:status"), "{unread}");
+    }
+    // A bare `ok` is a status that was read: it holds no fact, and the first fact fails.
+    assert_eq!(check(Some("ok"), SEED, CYCLE, (4, 100)), Some("check:fill"));
     // The words of another seed, another cycle and another count each fail a whole status.
     let whole = line(&whole);
     assert_eq!(
@@ -307,6 +319,11 @@ fn step(service: &mut Service, handle: &Handle, line: &str) -> String {
 /// The state directory `state`, held open as a start holds its own.
 fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).expect("the state directory opens")
+}
+
+/// The rule of owner a word holds its socket to: root and the user of the case's thread.
+fn rule() -> Trusted {
+    super::super::trust().expect("the rule of owner")
 }
 
 /// Sets a service's stop flag as it goes. A scope's body holds one, so a body that fails stops its service ahead of the scope's join and the case reports its failure.
@@ -522,6 +539,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
         prepared: "Published".to_owned(),
         put: Ok(put.ticket),
         gets: vec![Ok(get.expect("the table takes the get").ticket)],
+        sent: false,
     };
     let stopper = thread::spawn(move || runtime.stop());
     let began = Instant::now();
@@ -539,6 +557,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
         prepared: "Expired".to_owned(),
         put: Err(Refusal::Busy),
         gets: Vec::new(),
+        sent: true,
     };
     let reply = unprepared.reply(&counts(8, 3, 8), true);
     let expected = "failed code=check:prepared prepared=Expired put=RefusedBusy:unadmitted gets= ";
@@ -568,10 +587,10 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
-        assert_eq!(asked(&state, "status", LIMIT).as_deref(), Ok("ok"));
-        let missed = asked(&state, "miss --seed 7 --limit-ms 30000", LIMIT).unwrap();
+        assert_eq!(asked(&state, rule(), "status", LIMIT).as_deref(), Ok("ok"));
+        let missed = asked(&state, rule(), "miss --seed 7 --limit-ms 30000", LIMIT).unwrap();
         assert!(missed.starts_with("ok miss=255.7:Missing us="), "{missed}");
-        let status = asked(&state, "status", LIMIT);
+        let status = asked(&state, rule(), "status", LIMIT);
         assert_eq!(status.as_deref(), Ok("ok miss=255.7:Missing"));
         for refused in [
             "serve",
@@ -579,7 +598,7 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
             "status --seed 7",
             "status -- extra",
         ] {
-            let reply = asked(&state, refused, LIMIT);
+            let reply = asked(&state, rule(), refused, LIMIT);
             assert_eq!(reply.as_deref(), Ok("failed code=check:words"), "{refused}");
         }
         let mut cut = UnixStream::connect(state.join(SOCKET)).unwrap();
@@ -589,7 +608,7 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         cut.read_to_end(&mut reply).unwrap();
         assert!(reply.is_empty(), "a frame that was cut gets no reply");
         let stop = "loaded-stop --seed 7 --gets 1 --limit-ms 30000";
-        let asker = scope.spawn(|| asked(&state, stop, LIMIT));
+        let asker = scope.spawn(|| asked(&state, rule(), stop, LIMIT));
         let ended = service.join().expect("the service returns");
         let (loaded, stream) = ended.expect("the loaded stop ends the service");
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
@@ -606,7 +625,8 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     });
     // The case's own listener goes first, so the word meets a refused connect and no socket that stays silent.
     drop(listener);
-    let unserved = asked(&state, "status", LIMIT).expect_err("no service listens behind the stop");
+    let unserved =
+        asked(&state, rule(), "status", LIMIT).expect_err("no service listens behind the stop");
     assert!(unserved.contains("requests"), "{unserved}");
 }
 
@@ -627,7 +647,7 @@ fn the_service_ends_between_two_connections_once_its_stop_reads_true() {
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
-        assert_eq!(asked(&state, "status", LIMIT).as_deref(), Ok("ok"));
+        assert_eq!(asked(&state, rule(), "status", LIMIT).as_deref(), Ok("ok"));
         stopped.store(true, Ordering::SeqCst);
         assert!(service.join().expect("the service returns").is_none());
     });
@@ -697,7 +717,14 @@ fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
         ),
     ];
     for ((put, get), reply) in rows {
-        let line = graded("Published", &met(put), &[met(get)], &counts(8, 3, 8), true);
+        let line = graded(
+            "Published",
+            &met(put),
+            &[met(get)],
+            true,
+            &counts(8, 3, 8),
+            true,
+        );
         assert_eq!(line, reply);
     }
 }
@@ -732,7 +759,7 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
             let mut reply = String::new();
             asker.read_to_string(&mut reply).is_ok() && reply.ends_with('\n')
         });
-        let status = asked(&state, "status", LIMIT);
+        let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
         assert!(service.join().expect("the service returns").is_none());
         assert!(answered, "each put is answered");
@@ -761,7 +788,7 @@ fn a_step_whose_asker_left_is_not_run() {
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
-        let status = asked(&state, "status", LIMIT);
+        let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
         assert!(service.join().expect("the service returns").is_none());
         assert_eq!(
@@ -797,10 +824,264 @@ fn a_state_directory_whose_path_passes_a_socket_address_serves_a_word() {
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
-        let status = asked(&state, "status", LIMIT);
+        let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
         assert!(service.join().expect("the service returns").is_none());
         assert_eq!(status.as_deref(), Ok("ok"));
     });
     drop(runtime);
+}
+
+/// A LOADED STOP REPLIES BEHIND THE END RECORD, the count of first sends: a load whose get the engine admitted and whose first frame the transport never took fails the reply with `check:sent`, beside a put and a get that each read `Stopped` with its admission published and beside counts that pass. The polling thread makes one turn behind the load's submit, which publishes both admissions and takes no frame of the get; the load's wait then ends at its limit, and the stop comes ahead of another turn.
+///
+/// The case rejects a reply that takes `Stopped` with an admission as a get in flight: such a get reached no transport, and a stop that met it shows no stop under load.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_load_whose_get_the_transport_never_took_fails_the_reply_beside_its_admission() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let before = first_sends(&handle);
+    let _shut = gate.stall();
+    let [.., read, object] = Object::fill(SEED);
+    let deadline_us = handle.now_us() + 300_000;
+    let unsent = thread::scope(|scope| {
+        let prepared = "Published".to_owned();
+        let load = scope.spawn(|| Loaded::load(&handle, prepared, (object, read), 1, deadline_us));
+        // The table holds the put and the get once both are submitted; no turn was made.
+        let began = Instant::now();
+        while handle.counters().entries_in_use < 2 {
+            assert!(began.elapsed() < PROMPT, "the load is submitted");
+            thread::yield_now();
+        }
+        gate.step();
+        load.join().expect("the load's wait ends at its limit")
+    });
+    assert_eq!(first_sends(&handle), before, "no frame of the get left");
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    assert_eq!(stopper.join().unwrap().outcome, Some(Outcome::Stopped));
+    let reply = unsent.reply(&counts(8, 3, 8), true);
+    let expected = "failed code=check:sent prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
+    assert_eq!(reply, expected);
+}
+
+/// A worker of `concurrent-gets` whose thread the system refuses makes no get: the step fails with `check:concurrent` by its count, the workers that started are joined and their gets stand in the fact, and the service answers the next word and stops in order. The refusal is the system's own: the worker asks for a stack no address space holds. It is set ahead of the first worker and then ahead of the third of four.
+///
+/// The case rejects a step that unwinds out of the service where a thread is refused, which would end the start with no release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_on() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let filled = step(&mut service, &handle, "fill --seed 7 --limit-ms 30000");
+    assert!(filled.starts_with("ok "), "{filled}");
+    let line = "concurrent-gets --seed 7 --threads 4 --gets 8 --limit-ms 30000";
+    for (first, made) in [(0_u32, 0_u32), (2, 4)] {
+        UNSTARTED.set(Some(first));
+        let reply = step(&mut service, &handle, line);
+        UNSTARTED.set(None);
+        assert!(
+            reply.starts_with("failed code=check:concurrent concurrent=4/8;"),
+            "{reply}"
+        );
+        let fact = pairs(&reply)["concurrent"];
+        let counts = fact["4/8;".len()..].split(',');
+        let counted: u32 = counts
+            .filter(|reading| !reading.is_empty())
+            .map(|reading| reading.rsplit_once(':').expect("a count").1)
+            .map(|count| count.parse::<u32>().expect("a number of gets"))
+            .sum();
+        assert_eq!(counted, made, "workers from {first} on did not start");
+        let status = step(&mut service, &handle, "status");
+        assert_eq!(pairs(&status)["concurrent"], fact, "{status}");
+    }
+    let whole = step(&mut service, &handle, line);
+    assert!(whole.starts_with("ok concurrent=4/8;"), "{whole}");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// ONE LINE EACH WAY bounds a request's frame from its accept: a peer that sends one byte each 200 ms and no line feed gets no reply, and the service takes the next connection about [`TOLD`] behind that accept, though each of its reads met a byte in time.
+///
+/// The case rejects a bound that each read begins anew, under which the status waits until the slow peer ends, eight seconds on.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_frame_sent_a_byte_at_a_time_ends_at_its_bound_and_the_service_takes_the_next_word() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let listener = listening(&held(&state)).expect("the socket binds");
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
+        let _stops = Stops(&stopped);
+        let began = Instant::now();
+        let mut slow = UnixStream::connect(state.join(SOCKET)).unwrap();
+        let trickle = scope.spawn(move || {
+            for _ in 0..40 {
+                if slow.write_all(b"s").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            let mut reply = Vec::new();
+            let _ = slow.read_to_end(&mut reply);
+            reply
+        });
+        let status = asked(&state, rule(), "status", LIMIT);
+        let waited = began.elapsed();
+        stopped.store(true, Ordering::SeqCst);
+        assert!(service.join().expect("the service returns").is_none());
+        assert_eq!(status.as_deref(), Ok("ok"));
+        assert!(
+            waited < TOLD + Duration::from_secs(3),
+            "the status came {waited:?} behind the slow peer's accept"
+        );
+        let reply = trickle.join().expect("the slow peer ends");
+        assert!(
+            reply.is_empty(),
+            "a frame that was not whole in time gets no reply"
+        );
+    });
+    drop(runtime);
+}
+
+/// The asking side reads its reply inside one wait, and a line leaves inside one bound: a reply that arrives a byte each 100 ms with no line feed ends the word about its wait of 400 ms behind its request, and a line of eight megabytes that its reader takes a kilobyte at a time ends about its bound of 300 ms behind its first write, though each read and each write made progress in time.
+///
+/// The case rejects a wait and a bound that each call begins anew, under which the word ends with the peer, three seconds on, and the write with its reader, five seconds on.
+#[test]
+fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let listener = listening(&held(&state)).expect("the socket binds");
+    thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            let began = Instant::now();
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(accepted) => break accepted,
+                    Err(_) => assert!(began.elapsed() < PROMPT, "the word connects"),
+                }
+                thread::yield_now();
+            };
+            stream.set_nonblocking(false).expect("a stream that waits");
+            let mut line = [0; 7];
+            stream.read_exact(&mut line).expect("the request's line");
+            for _ in 0..30 {
+                if stream.write_all(b"o").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            line
+        });
+        let began = Instant::now();
+        let reply = asked(&state, rule(), "status", Duration::from_millis(400));
+        let waited = began.elapsed();
+        assert_eq!(
+            reply,
+            Err("the service sent no whole reply in time".to_owned())
+        );
+        assert!(
+            waited < Duration::from_secs(2),
+            "the word waited {waited:?}"
+        );
+        assert_eq!(&slow.join().expect("the slow service ends"), b"status\n");
+    });
+    let (writer, mut reader) = UnixStream::pair().expect("a pair of streams");
+    let written = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let taken = scope.spawn(|| {
+            let (began, mut taken, mut part) = (Instant::now(), 0, [0; 1024]);
+            while !written.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(5) {
+                match reader.read(&mut part) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => taken += count,
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            taken
+        });
+        let line = vec![b'x'; 8 * 1024 * 1024];
+        let began = Instant::now();
+        let bound = began + Duration::from_millis(300);
+        let left = Within(&writer, bound).write_all(&line);
+        let waited = began.elapsed();
+        written.store(true, Ordering::SeqCst);
+        assert!(left.is_err(), "eight megabytes do not leave in the bound");
+        assert!(
+            waited < Duration::from_secs(2),
+            "the write waited {waited:?}"
+        );
+        let taken = taken.join().expect("the reader ends");
+        assert!(
+            taken > 0 && taken < line.len(),
+            "the line left in part: {taken} bytes"
+        );
+    });
+}
+
+/// A word reaches the entry `requests` it read and no other: the entry is pinned with no link followed and held to the rule of owner, and the connect runs through the pin. A socket a start bound is reached, also where a link to another listener took its name behind the pin; a link, a regular file and a socket that others can write are each refused ahead of any byte sent, and the link's listener gets no connection.
+///
+/// The case rejects a connect by the entry's name, which follows a link at that name to whatever listens behind it.
+#[test]
+fn a_word_reaches_the_socket_it_read_and_neither_a_link_nor_an_entry_of_another_kind() {
+    let scratch = Scratch::new("words");
+    let (state, other) = (scratch.path("state"), scratch.path("other"));
+    for directory in [&state, &other] {
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(directory).unwrap();
+    }
+    let ours = listening(&held(&state)).expect("the socket binds");
+    let theirs = listening(&held(&other)).expect("the other socket binds");
+    let entry = state.join(SOCKET);
+    let pin = pinned(&held(&state), rule()).expect("the socket a start bound");
+    std::fs::remove_file(&entry).unwrap();
+    std::os::unix::fs::symlink(other.join(SOCKET), &entry).unwrap();
+    let through = dialed(&pin).expect("the pinned socket listens");
+    assert!(
+        ours.accept().is_ok(),
+        "the connect reaches the socket that was read"
+    );
+    assert!(
+        theirs.accept().is_err(),
+        "the link's listener gets no connection"
+    );
+    drop(through);
+    let refused = |what: &str| {
+        let refused = asked(&state, rule(), "status", LIMIT).expect_err(what);
+        assert!(
+            refused.contains("requests") && refused.contains("no socket"),
+            "{what}: {refused}"
+        );
+        assert!(theirs.accept().is_err(), "{what}: the other listener");
+    };
+    refused("a link to another listener");
+    std::fs::remove_file(&entry).unwrap();
+    std::fs::write(&entry, b"").unwrap();
+    refused("a regular file");
+    std::fs::remove_file(&entry).unwrap();
+    drop(ours);
+    let open = listening(&held(&state)).expect("the socket binds again");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o666)).unwrap();
+    refused("a socket that others can write");
+    assert!(open.accept().is_err(), "the open socket gets no connection");
 }

@@ -1494,6 +1494,8 @@ mod words {
     fn service(state: &Path, replies: &[&str]) -> std::thread::JoinHandle<Vec<String>> {
         use std::io::{BufRead, Write};
         let listener = std::os::unix::net::UnixListener::bind(state.join("requests")).unwrap();
+        // As a served start sets it: a word reaches no socket that its group or others can write.
+        mode(&state.join("requests"), 0o600);
         let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
         std::thread::spawn(move || {
             let mut lines = Vec::new();
@@ -1592,6 +1594,9 @@ mod words {
             (passed.as_str(), 0),
             (unstarted, 1),
             ("failed code=check:miss miss=Expired us=0", 1),
+            // A reply's first word is read whole: `ok` alone passes, and a longer word that begins with it does not.
+            ("ok", 0),
+            ("okay", 1),
         ] {
             let scripted = service(&dir, &[reply; 7]);
             for (words, line) in table {
@@ -1658,8 +1663,16 @@ mod words {
         let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
         let wrong = get.replacen(&fill[0], &flipped, 1);
         let short = concurrent.replacen("4/100;", "3/100;", 1);
+        // Three statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, and a key given twice, a wrong value first and the right one last.
+        let good = status(&get, published, &concurrent);
+        let tagged = good.replacen("ok", "okay", 1);
+        let stray = good.replacen(" miss=", " stray miss=", 1);
+        let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
         let cases = [
             (status(&get, published, &concurrent), result(true, "null")),
+            (tagged, result(false, "\"check:status\"")),
+            (stray, result(false, "\"check:status\"")),
+            (twice, result(false, "\"check:status\"")),
             (
                 status(&wrong, published, &concurrent),
                 result(false, "\"check:get\""),
@@ -1701,6 +1714,47 @@ mod words {
             result(false, "\"check:status\"")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A word and `check requests` reach no listener through a link at `requests`: the entry is held to the rule of owner and no link is followed, so the word exits 1 with a line that names the entry, the check prints `check:status`, and the listener behind the link receives the one line of the word that names its own directory.
+    ///
+    /// The case rejects a connect by the entry's name, which hands the word's line, a `loaded-stop` among them, to whatever listens behind the link, and the check's verdict to that listener's reply.
+    #[test]
+    fn a_word_and_a_check_of_requests_reach_no_listener_through_a_link_at_requests() {
+        let (dir, other) = (scratch("linked-words"), scratch("linked-words-other"));
+        let scripted = service(&other, &["ok"]);
+        std::os::unix::fs::symlink(other.join("requests"), dir.join("requests")).unwrap();
+        let linked = word(&dir, &["status"]);
+        let stderr = String::from_utf8_lossy(&linked.stderr);
+        assert_eq!(linked.status.code(), Some(1), "{stderr}");
+        assert!(linked.stdout.is_empty());
+        assert!(
+            stderr.contains("requests") && stderr.contains("no socket"),
+            "{stderr}"
+        );
+        let check = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        let checked = word(&dir, &check);
+        assert_eq!(checked.status.code(), Some(0));
+        let line = String::from_utf8_lossy(&checked.stdout);
+        assert!(line.contains("\"check:status\""), "{line}");
+        // The listener's one reply goes to the word that names its directory: neither call above reached it.
+        let own = word(&other, &["status"]);
+        assert_eq!(own.status.code(), Some(0));
+        assert_eq!(own.stdout, b"ok\n");
+        assert_eq!(scripted.join().unwrap(), ["status\n"]);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
     }
 
     /// A request word and `check requests` whose standard output refuses their line exit 1 and say so on the error stream, as `check` does: descriptor 1 is open for reading alone, and a write to it fails as a write to a bad descriptor. The case rejects a step that takes such a write as done and exits 0 with no line.

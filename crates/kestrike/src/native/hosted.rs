@@ -353,9 +353,9 @@ fn staged_pairs(
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
 /// how long a served start waits on an output stream that does not
-/// take its ready line whole, and how long each end of the request
-/// words' channel waits on a write of its line and the service on a
-/// read of a connection's frame.
+/// take its ready line whole, how long a line of the request words'
+/// channel has to leave whole, and how long a connection has, from its
+/// accept, to send its frame whole.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines.
@@ -2341,11 +2341,11 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return 1;
             }
             let reply = admitted_state(&state)
-                .and_then(|()| words::asked(&state, &line, ask.wait()))
+                .and_then(|trusted| words::asked(&state, trusted, &line, ask.wait()))
                 .and_then(|reply| said(&format!("{reply}\n")).map(|()| reply));
             match reply {
-                // A word exits by its reply: 0 where the step passed.
-                Ok(reply) => u8::from(!reply.starts_with("ok")),
+                // A word exits by its reply: 0 where the step passed, which a first word of `ok`, whole, says.
+                Ok(reply) => u8::from(words::passed(&reply).is_none()),
                 Err(refused) => failed(refused),
             }
         }
@@ -2360,7 +2360,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             if !file_size_signal_blocked() {
                 return 1;
             }
-            let status = admitted_state(&state).and_then(|()| words::asked(&state, "status", TOLD));
+            let status = admitted_state(&state)
+                .and_then(|trusted| words::asked(&state, trusted, "status", TOLD));
             let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
             // The verdict's line goes out first; why no status was read follows on the error stream.
             let written = said(&result(reason));
@@ -2376,13 +2377,14 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 }
 
 /// Admits `state`, a request word's state directory, by the rule of the
-/// program's directories: the socket a word connects to is an entry of a
-/// directory no other user can change.
-fn admitted_state(state: &Path) -> Result<(), String> {
-    let admitted = trust().and_then(|trusted| private(&Host::system(), state, trusted));
-    admitted
-        .map(drop)
-        .map_err(|refused| format!("--state: {refused}"))
+/// program's directories, and returns the rule of owner it was admitted
+/// by, which the word holds the socket to: the socket a word connects to
+/// is an entry of a directory no other user can change, and itself one of
+/// root's or of this user's.
+fn admitted_state(state: &Path) -> Result<Trusted, String> {
+    let admitted =
+        trust().and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted));
+    admitted.map_err(|refused| format!("--state: {refused}"))
 }
 
 /// Writes `line`, which ends with its line feed, through a duplicate of

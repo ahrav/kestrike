@@ -279,10 +279,21 @@
 //! own words, over the Unix stream socket `requests` of the state
 //! directory, which a served start binds ahead of its `READY` line at mode
 //! 0600, prints the one line that comes back and exits by it: 0 for a reply
-//! that reads `ok`, 1 for one that reads `failed`, whose first pair is
-//! `code=check:<fact>`, and 1, with the reason on the error stream, where
-//! no service listens, no whole reply came within the step's limit and
-//! one minute, or standard output refuses the line. The service runs each
+//! whose first word is `ok`, whole, 1 for one that reads `failed`, whose
+//! first pair is `code=check:<fact>`, or any other, and 1, with the reason
+//! on the error stream, where
+//! no service listens, the entry `requests` is none a served start binds,
+//! no whole reply came within the step's limit and
+//! one minute, or standard output refuses the line. A word reads the entry
+//! through the state directory as it holds it, follows no link there, and
+//! connects only to a socket that root or this user owns and that neither
+//! its group nor others can write. Its bound for the reply starts behind
+//! its connect, which waits as the system has it where the service's queue
+//! of connections is full; behind the connect the request's line leaves
+//! within two seconds and the whole reply is read within the step's limit
+//! and one minute, however its bytes arrive. The service gives a
+//! connection two seconds from its accept for its whole line, and takes a
+//! stop that came meanwhile ahead of that line's step. It runs each
 //! step but `status` through its runtime's public
 //! handle, one request word at a time, and decides nothing of a request:
 //! it submits again only a request the table refused for want of a free
@@ -316,7 +327,9 @@
 //!   pressure fails the step and stands in its reply; the step submits it
 //!   no second time. `--gets` is no fewer than `--threads`, so each thread
 //!   makes a get, and a thread makes no get at or behind the step's
-//!   deadline: a step cut there fails.
+//!   deadline: a step cut there fails. So does a step for one of whose
+//!   threads the system has no thread: that worker makes no get, the
+//!   others are waited for, and the service answers on.
 //! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
 //!   `miss` and `concurrent`, each as its last step left it, a start's puts
 //!   in one fact and the miss with the name of the key it read. It makes no
@@ -339,11 +352,15 @@
 //!   only where the first put was published, the load's put ended `Stopped`
 //!   with its admission published, and not `NotStarted` or `Published`,
 //!   each get ended `Stopped` with its
-//!   admission published, the second count is lower than the first, the
+//!   admission published, the engine counted each get's first send ahead
+//!   of the stop, the second count is lower than the first, the
 //!   third equals the first with no allowance for the environment's share,
 //!   and the `end` record stands with its verdict of `ok`; the code names
 //!   the first that fails,
-//!   `prepared`, `put`, `get`, `held`, `freed` or `end`. Where the port's
+//!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. A stop
+//!   that came at `--limit-ms` with a get's first frame not yet taken by
+//!   the transport fails with `check:sent`, though that get reads
+//!   `Stopped` with its admission: it met no stop under load. Where the port's
 //!   stop stays unproven the start parks, no reply is sent, and the word
 //!   ends at 1 once its wait has passed. The start's own status and its
 //!   `end` record keep the rule of a `serve`. An order that runs `check`
@@ -351,9 +368,15 @@
 //!   start has exited, `check` answers `check:running`.
 //!
 //! `check requests` is a process apart that holds no lock: it asks the
-//! service for its status, derives each object from its own `--seed` and
-//! `--cycle`, and prints the same one line as `check`, `RESULT` with `ok`,
-//! `open` null and `reason_code`. `ok` is true only where the fill set's
+//! service for its status, derives each object's bytes and digest from its
+//! own `--seed` and `--cycle`, and prints the same one line as `check`,
+//! `RESULT` with `ok`,
+//! `open` null and `reason_code`. Which puts the start made it takes from
+//! the status: it holds each put of the put fact to that seed and cycle and
+//! asks a read of each, and no word gives it the places an order expects.
+//! A status is read only where its first word is `ok`, whole, and every
+//! other word is a pair of a key given once. `ok` is true only where the
+//! fill set's
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of that seed and cycle and reads
 //! `Published`, the gets of all of them read `Complete` with the digest of
