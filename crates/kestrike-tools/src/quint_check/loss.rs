@@ -1096,10 +1096,6 @@ fn run_mutants() -> Vec<(&'static str, &'static str, Vec<String>, Mutations)> {
 type Replacements = &'static [(&'static str, &'static str)];
 type Refusals = &'static [(&'static str, &'static str)];
 
-/// Each guarded search names the statement it keeps, its root, its mutations and the refusals it must reach,
-/// each with the name of the case that reaches it. With the spare naming's judgment out, a typed flip of
-/// shard 2 reads at `unused` a spare whose record names shard 1, shard 1's replacement, or one whose record
-/// names no shard, shard 1's first volume; `activates` refuses both, and each record has its own case.
 macro_rules! refused_spare {
     ($named:literal) => {
         concat!(
@@ -1109,6 +1105,10 @@ macro_rules! refused_spare {
     };
 }
 
+/// Each guarded search names the statement it keeps, its root, its mutations and the refusals it must reach,
+/// each with the name of the case that reaches it. With the spare naming's judgment out, a typed flip of
+/// shard 2 reads at `unused` a spare whose record names shard 1, shard 1's replacement, or one whose record
+/// names no shard, shard 1's first volume; `activates` refuses both, and each record has its own case.
 const GUARDS: &[(&str, &str, &str, Replacements, Refusals)] = &[(
     "flip-refuses-foreign-spare",
     "madeKeepsShard",
