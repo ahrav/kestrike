@@ -148,22 +148,19 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             (libc::SYS_fcntl, &query),
             (libc::SYS_pidfd_open, &[]),
         ]);
-        let forged = Arc::new(Mutex::new(None::<i64>));
+        let forged = Arc::new(Mutex::new(None::<libc::seccomp_notif_resp>));
         let answered = Arc::new(AtomicUsize::new(0));
         let (forges, counts) = (Arc::clone(&forged), Arc::clone(&answered));
         let attended = attending_after(id, filter, move |_| {
             let forged = *forges.lock().unwrap_or_else(PoisonError::into_inner);
-            Ok(forged.map_or_else(continued, |result| {
+            Ok(forged.map_or_else(continued, |answer| {
                 let repeated = counts.fetch_add(1, Ordering::SeqCst) > 0;
-                if repeated {
-                    failure(libc::EIO)
-                } else {
-                    value(result)
-                }
+                if repeated { failure(libc::EIO) } else { answer }
             }))
         });
-        let row = |stale: libc::c_int, result: Option<i64>, call: &dyn Fn() -> io::Result<()>| {
-            *forged.lock().unwrap_or_else(PoisonError::into_inner) = result;
+        type Reply = Option<libc::seccomp_notif_resp>;
+        let row = |stale: libc::c_int, answer: Reply, call: &dyn Fn() -> io::Result<()>| {
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = answer;
             answered.store(0, Ordering::SeqCst);
             // SAFETY: `__errno_location` returns the address of the calling
             // thread's `errno`, which lives as long as the thread.
@@ -179,9 +176,9 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
                 "`{call}` returned {result} beside no error number of the kernel's"
             ))
         };
-        let numbered = |errno: libc::c_int| {
+        let numbered = |errno: libc::c_int, answers: usize| {
             let error = io::Error::from_raw_os_error(errno);
-            (Err((error.kind(), Some(errno), error.to_string())), 0)
+            (Err((error.kind(), Some(errno), error.to_string())), answers)
         };
         let mut rows: Vec<(String, Forged, Forged)> = Vec::new();
         type Made = fn(RawFd) -> io::Result<()>;
@@ -194,19 +191,20 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             for (result, read) in [(NARROWED, -1), (BELOW_ERRORS, BELOW_ERRORS)] {
                 rows.push((
                     format!("`{call}` answered {result}"),
-                    row(libc::ECHILD, Some(result), &|| made(held)),
+                    row(libc::ECHILD, Some(value(result)), &|| made(held)),
                     undecoded(call, read),
                 ));
             }
             rows.push((
                 format!("`{call}` of a number with no descriptor"),
                 row(libc::ECHILD, None, &|| made(vacant)),
-                numbered(libc::EBADF),
+                numbered(libc::EBADF, 0),
             ));
         }
+        let below = Some(value(BELOW_ERRORS));
         rows.push((
             format!("`statx` answered {BELOW_ERRORS}"),
-            row(libc::ECHILD, Some(BELOW_ERRORS), &|| {
+            row(libc::ECHILD, below, &|| {
                 seen(held, c"", libc::AT_EMPTY_PATH).map(drop)
             }),
             undecoded("statx", BELOW_ERRORS),
@@ -216,26 +214,29 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             row(libc::ECHILD, None, &|| {
                 seen(vacant, c"", libc::AT_EMPTY_PATH).map(drop)
             }),
-            numbered(libc::EBADF),
+            numbered(libc::EBADF, 0),
         ));
         rows.push((
             format!("`read` answered {BELOW_ERRORS}"),
-            row(libc::EINTR, Some(BELOW_ERRORS), &|| {
-                bounded(read.as_fd(), 64).map(drop)
-            }),
+            row(libc::EINTR, below, &|| bounded(read.as_fd(), 64).map(drop)),
             undecoded("read", BELOW_ERRORS),
         ));
         rows.push((
             "`read` of the pipe's write end".to_owned(),
             row(libc::EINTR, None, &|| bounded(write.as_fd(), 64).map(drop)),
-            numbered(libc::EBADF),
+            numbered(libc::EBADF, 0),
         ));
         rows.push((
             format!("`pidfd_open` answered {BELOW_ERRORS}"),
-            row(libc::ESRCH, Some(BELOW_ERRORS), &|| {
+            row(libc::ESRCH, below, &|| checked.of_process(own).map(drop)),
+            undecoded("pidfd_open", BELOW_ERRORS),
+        ));
+        rows.push((
+            "`pidfd_open` answered `ESRCH`".to_owned(),
+            row(libc::ECHILD, Some(failure(libc::ESRCH)), &|| {
                 checked.of_process(own).map(drop)
             }),
-            undecoded("pidfd_open", BELOW_ERRORS),
+            numbered(libc::ESRCH, 1),
         ));
         rows.push((
             "`pidfd_open` of this process".to_owned(),
@@ -247,7 +248,7 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             .expect("premise: a descriptor number is free");
         rows.push((
             format!("`F_GETFD` answered {BELOW_ERRORS}"),
-            row(libc::ECHILD, Some(BELOW_ERRORS), &|| {
+            row(libc::ECHILD, below, &|| {
                 opened(&root, c"thread-self/status").map(drop)
             }),
             invalid(format!(
@@ -879,9 +880,11 @@ fn a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused
         });
         assert_eq!(answered, Ok(()));
         let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
+        let undecoded = ", which names no open descriptor: `fcntl` returned -5000 beside no error \
+                         number of the kernel's";
         assert!(
             read.as_ref()
-                .is_err_and(|told| told.starts_with(&refused) && told.contains("names no open")),
+                .is_err_and(|told| told.starts_with(&refused) && told.ends_with(undecoded)),
             "{read:?}"
         );
     });
