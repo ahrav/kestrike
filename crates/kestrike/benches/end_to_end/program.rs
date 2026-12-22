@@ -6,9 +6,10 @@
 //! the first active session, creates the samples file and drives the tape through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
 //! `statuses`, the phase's word and the phase's failed puts by wire status as a JSON object, in
-//! which `none` names the puts whose completion read failed with no status. A phase with no
-//! line was not reached, which is no count of zero, and the read-back, which opens no phase,
-//! has no line.
+//! which `none` names the puts that failed with no status: a completion that read failed with
+//! none, and a put whose submit found admission closed for good. A put that ends otherwise is
+//! counted nowhere. A phase with no line was not reached, which is no count of zero, and the
+//! read-back, which opens no phase, has no line.
 //! Behind a file that closed it then prints `samples_sha256`, a space and the SHA-256 of the
 //! bytes the driver wrote into the file, as the driver's dry run prints it.
 //!
@@ -125,8 +126,8 @@ pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     })
 }
 
-/// A phase's failed puts by wire status as a JSON object, `none` for a completion that read
-/// failed with no status.
+/// A phase's failed puts by wire status as a JSON object, `none` for a put that failed with no
+/// status.
 fn counted(counts: &Statuses) -> String {
     let named = |(status, count): (&Option<u16>, &u64)| {
         let name = status.map_or("none".to_owned(), |status| status.to_string());

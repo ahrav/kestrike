@@ -111,11 +111,13 @@ fn the_driver_hears_busy_only_while_every_slot_holds_a_request() {
 
 /// A call that the handle refuses as `Invalid`, and a put whose bytes pass the entry's room, is
 /// admitted and handed over as failed at the next turn, once, with no owner: it gets an error
-/// row and no wait for a deadline, and nothing of it is submitted again. An adapter that
-/// answered `Busy`, kept the request for another submit or put bytes it had not written fails.
+/// row and no wait for a deadline, nothing of it is submitted again, and such a put is no
+/// failed put of the phase's count. An adapter that answered `Busy`, kept the request for
+/// another submit, put bytes it had not written or counted the put fails.
 #[test]
 fn a_call_the_handle_refuses_as_invalid_is_admitted_and_handed_over_as_failed_once() {
     let (mut adapter, double) = rig(4, 8);
+    let _ = adapter.bound(Phase::Load, Bound::Begin);
     script(&double, 1, &[Step::Refuse(Refusal::Invalid)]);
     script(&double, 2, &[Step::Refuse(Refusal::Invalid)]);
     assert_eq!(adapter.get(0, 1), Admission::Admitted);
@@ -127,8 +129,9 @@ fn a_call_the_handle_refuses_as_invalid_is_admitted_and_handed_over_as_failed_on
     at(&double, 1_000);
     assert_eq!(turn(&mut adapter), []);
     let calls = [Call::Get(1), Call::Lend, Call::Put(2), Call::Lend];
-    assert_eq!(double.0.borrow().calls, calls);
+    assert_eq!(submits(&double), calls);
     assert!(double.0.borrow().requests.is_empty());
+    assert_eq!(adapter.statuses(), [(Phase::Load, BTreeMap::new())]);
 }
 
 /// A submit that finds no free entry in the table is kept and submitted again at each turn,
@@ -252,8 +255,9 @@ fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline()
 /// The mapping's rows that end a request at its completion, each handed over once with the
 /// completion's endpoint as the owner and its instant of the engine's admission, and none
 /// submitted again: NO REPLAY for a put that ended `Unknown` or `Expired` among them. A failed
-/// put is the next case's. An adapter that sent an `Unknown` or an `Expired` put again, or
-/// that handed a get's failure over as a miss, fails its row.
+/// put is the next case's, and no put of these rows is one, so the phase's count stays empty.
+/// An adapter that sent an `Unknown` or an `Expired` put again, that handed a get's failure
+/// over as a miss, or that counted every put it hands over as failed, fails its row.
 #[test]
 fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again() {
     use Decision::{Failed, Miss, Published, Refused};
@@ -279,6 +283,7 @@ fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again(
         (true, Outcome::Acknowledged, None, Failed),
     ];
     let (mut adapter, double) = rig(rows.len(), 64);
+    let _ = adapter.bound(Phase::Load, Bound::Begin);
     for (key, (put, outcome, status, _)) in (0..).zip(&rows) {
         let ending: Ending = (*outcome, *status, Some(3), Some(5));
         script(&double, key, &[Step::End(ending)]);
@@ -302,15 +307,16 @@ fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again(
         assert_eq!(turn(&mut adapter), []);
     }
     assert_eq!(submits(&double), submitted);
+    assert_eq!(adapter.statuses(), [(Phase::Load, BTreeMap::new())]);
 }
 
 /// A submit refused `Stopped` finds admission closed for good: the call is admitted and
-/// handed over as failed once, and a held request ends so at the submit that reads it, ahead
-/// of its deadline. A put that ends so is no completion that read failed, so its phase's
-/// count stays empty. An adapter that kept such a request for a later submit, left it to its
-/// deadline, or counted the put as a failed put with no status, fails.
+/// handed over as failed once, a held request ends so at the submit that reads it, ahead of
+/// its deadline, and a put that ends so counts under its phase as a put with no status; the
+/// two gets count nothing. An adapter that kept such a request for a later submit, or left it
+/// to its deadline, fails.
 #[test]
-fn a_submit_refused_stopped_fails_once_and_counts_no_failed_put() {
+fn a_submit_refused_stopped_fails_once_and_counts_a_put_with_no_status() {
     let (mut adapter, double) = rig(4, 0);
     let _ = adapter.bound(Phase::Load, Bound::Begin);
     assert_eq!(adapter.get(0, 1), Admission::Admitted);
@@ -325,7 +331,7 @@ fn a_submit_refused_stopped_fails_once_and_counts_no_failed_put() {
     assert_eq!(turn(&mut adapter), failed);
     at(&double, 300);
     assert_eq!(turn(&mut adapter), []);
-    let stopped = [(Phase::Load, BTreeMap::new())];
+    let stopped = [(Phase::Load, BTreeMap::from([(None, 2)]))];
     assert_eq!(adapter.statuses(), stopped);
     let calls = [
         Call::Get(1),

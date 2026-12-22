@@ -237,10 +237,11 @@ impl<H: Hosted> Adapter<H> {
     }
 
     /// Each measured phase the driver named at its begin, in the run's order, with the count
-    /// of its puts whose completion read failed, under each wire status and under `None` for a
-    /// completion with no status, counted ahead of the word the adapter gives the put. A put
-    /// that ends otherwise is counted nowhere. A phase with no entry was not reached, which is
-    /// no count of zero.
+    /// of its failed puts, counted ahead of the word the adapter gives the put: a put whose
+    /// completion read failed, under its wire status or under `None` where it has none, and
+    /// under `None` as well a put whose submit found admission closed for good. A put that
+    /// ends otherwise is counted nowhere. A phase with no entry was not reached, which is no
+    /// count of zero.
     pub(crate) fn statuses(&self) -> &[(Phase, Statuses)] {
         &self.statuses
     }
@@ -278,9 +279,16 @@ impl<H: Hosted> Adapter<H> {
             Err(Refusal::Invalid) if self.hosted.now_us() >= slot.deadline_us => {
                 Left::Ended(Decision::Refused, None, None)
             }
-            // A request the handle does not take, and admission closed for good: no later
-            // submit can serve either.
-            Err(Refusal::Invalid | Refusal::Stopped) => Left::Ended(Decision::Failed, None, None),
+            // A request the handle does not take: no later submit can serve it.
+            Err(Refusal::Invalid) => Left::Ended(Decision::Failed, None, None),
+            // Admission is closed for good, so no later submit can serve the request. A put
+            // that ends so is counted as a failed put with no status.
+            Err(Refusal::Stopped) => {
+                if slot.put.is_some() {
+                    self.count(None);
+                }
+                Left::Ended(Decision::Failed, None, None)
+            }
         }
     }
 

@@ -140,8 +140,8 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
 /// the file's bytes, which the case takes of the file itself. The header states each whole
 /// number of the settings file, the adapter's two members, this build's word on debug
 /// assertions and both pairs, each digest in its own place. The steady rows are the tape's: 35
-/// hits, five misses and five fills, each read back. Each of the eight phase lines states a
-/// count of the poll's turns.
+/// hits, five misses and five fills, each read back. Each of the eight phase lines states the
+/// count of the poll's turns, and no count stands under the one ahead of it.
 ///
 /// Where `KESTRIKE_END_TO_END_KEEP` names a path, the case leaves a copy of the samples file
 /// there, for the pair program to read.
@@ -205,6 +205,7 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let turned = turned(&file);
     assert_eq!(turned.len(), 8);
     assert!(turned.iter().all(Option::is_some), "{turned:?}");
+    assert!(turned.is_sorted(), "{turned:?}");
 }
 
 /// The samples file of a run of the fixture's tape on `client`, which closes.
@@ -306,13 +307,21 @@ impl Client for Missed {
 
 /// A phase line states the runtime's count of its polling thread's turns as the handle gives
 /// it at that bound: the double counts a million turns and three more for each snapshot, and
-/// a run asks eight bounds. The control: an adapter that keeps the interface's provided body
-/// states the runtime's count on no line, whichever thread or none that body names.
+/// a run asks eight bounds. Two controls: a double whose count falls once gives a file in
+/// which a count stands under the one ahead of it, which the check of the case above
+/// refuses; and an adapter that keeps the interface's provided body states the runtime's
+/// count on no line, whichever thread or none that body names.
 #[test]
 fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
     let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
     let double = serving(&[Some(true)]);
     assert_eq!(turned(&driven(&mut adapter(&double))), counted);
+
+    let falling = serving(&[Some(true)]);
+    falling.0.borrow_mut().turns = Some(|call| Some(if call == 4 { 2 } else { 3 * call }));
+    let fell = turned(&driven(&mut adapter(&falling)));
+    assert_eq!(fell, [0, 3, 6, 9, 2, 15, 18, 21].map(Some));
+    assert!(!fell.is_sorted());
 
     let double = serving(&[Some(true)]);
     let kept = turned(&driven(&mut Unbound(adapter(&double))));
