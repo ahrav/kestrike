@@ -4426,18 +4426,26 @@ const VALUED: [&str; 7] = [
 /// `--all` tests
 /// every package whatever `-p` names, and behind a second `--` the test executable takes each
 /// word as a filter, an option's name among them: the reader takes neither command. A command
-/// with `--no-run` ahead of its `--` builds the test executables and runs none. Behind its `--`,
-/// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`
-/// or `-h` prints the test executable's usage: the reader takes none of these commands, so a
-/// line that runs no test explains no name and stands for no keeper's run. Behind the
+/// with `--no-run` ahead of its `--` builds the test executables and runs none, and one with
+/// Cargo's `--help` there, or with `-h` alone or behind `q`, `r` and `v` in a group of short
+/// options, prints Cargo's usage. Behind its `--`,
+/// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`,
+/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage:
+/// the reader takes none of these commands, so a
+/// line that runs no test explains no name and stands for no keeper's run. A command with
+/// `--config`, `--target` or `--manifest-path` builds with other settings, for another target
+/// or from another workspace than the one whose lists judge the name: the reader takes no such
+/// command. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
 /// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
 /// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
 /// holds its value, which is its next word: the reader takes no command in which that value
-/// equals a name of the same command or is held in one, a name being a word behind the `--`
-/// that opens with no `-` and is no option's value, since such a command runs no test of that
+/// equals a name of the same command or is held in one, or, where the command has no `--exact`,
+/// in the name closed with `::`, by which a module's filter answers for its keeper; a name is a
+/// word behind the `--`
+/// that opens with no `-` and is no option's value, and such a command runs no test of that
 /// name. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
@@ -4480,13 +4488,16 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             "--lib" => library = true,
             "--tests" | "--all-targets" => every = true,
             "--workspace" | "--all" => return None,
-            "--no-run" => return None,
+            "--no-run" | "--help" => return None,
+            "--config" | "--target" | "--manifest-path" => return None,
             "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
                 others = true
             }
             glued
                 if glued.strip_prefix('-').is_some_and(|flags| {
-                    flags.trim_start_matches(['q', 'r', 'v']).starts_with('p')
+                    flags
+                        .trim_start_matches(['q', 'r', 'v'])
+                        .starts_with(['p', 'h'])
                 }) =>
             {
                 return None;
@@ -4504,7 +4515,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }
-    let unrun = |word: &Word| matches!(word.text.as_str(), "--list" | "--bench" | "--help" | "-h");
+    let unrun = |word: &Word| {
+        let text = word.text.as_str();
+        let group = text.starts_with('-') && !text.starts_with("--") && text.contains('h');
+        matches!(text, "--list" | "--bench" | "--help" | "--h") || group
+    };
     if words[names..].iter().any(unrun) {
         return None;
     }
@@ -4516,10 +4531,14 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     if words[names..].windows(2).any(taken) {
         return None;
     }
+    let exact = words[names..].iter().any(|word| word.text == "--exact");
     let named = |at: usize| !words[at].text.starts_with('-') && !valued(&words[at - 1]);
     let left_out = |pair: &[Word]| {
+        let skipped = |name: &str| {
+            name.contains(&pair[1].text) || (!exact && format!("{name}::").contains(&pair[1].text))
+        };
         pair[0].text == "--skip"
-            && (names..words.len()).any(|at| named(at) && words[at].text.contains(&pair[1].text))
+            && (names..words.len()).any(|at| named(at) && skipped(&words[at].text))
     };
     if words[names..].windows(2).any(left_out) {
         return None;
@@ -4534,7 +4553,6 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     } else {
         Reach::Elsewhere
     };
-    let exact = words[names..].iter().any(|word| word.text == "--exact");
     Some(CargoTest {
         reach,
         exact,

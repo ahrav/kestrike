@@ -8316,6 +8316,26 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
             vec![placed.clone()],
         ),
         (
+            format!("-p kestrike --lib --config build.jobs=1 -- --exact {GATE_CASE}"),
+            vec![unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib --config=build.jobs=1 -- --exact {GATE_CASE}"),
+            vec![unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib --target aarch64-unknown-linux-gnu -- --exact {GATE_CASE}"),
+            vec![unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib --manifest-path ../base/Cargo.toml -- --exact {GATE_CASE}"),
+            vec![unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib --target-dir t -- --exact {GATE_CASE}"),
+            vec![],
+        ),
+        (
             format!("-p kestrike --test \"$TARGET\" -- --exact {HOST_CASE}"),
             vec![placed.clone()],
         ),
@@ -8425,6 +8445,13 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -- --bench --exact"),
         unrun("-p kestrike --lib -- --help --exact"),
         unrun("-p kestrike --lib -- -h --exact"),
+        unrun("-p kestrike --lib -- -qh --exact"),
+        unrun("-p kestrike --lib -- --h --exact"),
+        unrun("-p kestrike --lib --help -- --exact"),
+        unrun("-p kestrike --lib -h -- --exact"),
+        unrun("-p kestrike --lib -qh -- --exact"),
+        ("-p kestrike --lib -j8 -- --exact", vec![], vec![]),
+        ("-p kestrike --lib -Fhttp -- --exact", vec![], vec![]),
     ];
     let found: Vec<_> = commands
         .iter()
@@ -8479,6 +8506,7 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
     let unread = format!(
         "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
     );
+    let unread_of = |name: &str| unread.replace(CHURN_CASE, name);
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
     let rows = [
         (
@@ -8486,6 +8514,18 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
                 "-p kestrike --lib -- --exact {CHURN_CASE} --skip storage::churn_tests::another_name"
             ),
             vec![],
+        ),
+        (
+            "-p kestrike --lib -- storage::churn_tests --skip storage::churn_tests::".to_owned(),
+            vec![
+                unnamed.clone(),
+                unread_of("storage::churn_tests"),
+                unread_of("storage::churn_tests::"),
+            ],
+        ),
+        (
+            "-p kestrike --lib -- storage::churn_tests --skip churn_tests::".to_owned(),
+            vec![unnamed.clone(), unread_of("storage::churn_tests")],
         ),
         (
             format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip {CHURN_CASE}"),
