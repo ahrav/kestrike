@@ -456,8 +456,9 @@ impl ReportMemory {
     /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
     /// report's advance. It reads `None` for a baseline, for a report of a boot the reader admitted as
     /// [`BootAdmission::New`], for an advance whose unanswered mark is at or after the preceding advance's stamp (the
-    /// baseline stamp for the first advance), for an advance at a loop time below that stamp, and after an
-    /// unanswered read until the next advance.
+    /// baseline stamp for the first advance), for an advance at a loop time below that stamp, after an unanswered
+    /// read until the next advance, and after a report of a kept earlier boot marks that boot risen until the next
+    /// advance.
     pub(crate) fn gap_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.gap_us
     }
@@ -473,7 +474,8 @@ impl ReportMemory {
     /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an
     /// advance. It returns `false` for a slot at or above [`BOOTS`] and for a sequence at or below the one the slot
     /// holds for the boot, each of which leaves the memory as it was, and for a report that marks its boot as risen
-    /// (`Boot::rose`) and restarts the answered window.
+    /// (`Boot::rose`), which restarts the answered window and clears the held report's gap as
+    /// [`ReportMemory::unanswered`] does.
     fn advance(
         seen: &mut Seen,
         report: &HostReport,
@@ -530,6 +532,7 @@ impl ReportMemory {
                 ..arrived
             });
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
         promoted
     }

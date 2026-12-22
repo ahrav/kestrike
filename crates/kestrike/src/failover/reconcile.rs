@@ -1363,7 +1363,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 .then_some(StandbyRecorded { volume, host })
                 .ok_or(ReconcileError::Conflict);
         }
-        if Attach::of(held, host, bounds) != Attach::Open {
+        if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
@@ -1543,12 +1543,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 };
                 if let Some(fenced) = fenced {
                     // The fence witness remains valid only while `held` retains the standby's enrollment.
-                    if held.enrolled(fenced.witness.standby).is_none() {
+                    let standby = fenced.witness.standby;
+                    if held.enrolled(standby).is_none()
+                        || !standby_listed(held, standby, fenced.peers, fenced.listing)
+                    {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
                     let own = event.instance.or(lookup);
-                    if !mark_room(held, host, own, fenced.peers, &[fenced.listing]) {
+                    if !mark_room(held, host, own, fenced.peers, fenced.listing) {
                         return Err(ReconcileError::Conflict);
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
@@ -3777,22 +3780,39 @@ pub(crate) fn mark_sheds<'a>(
 
 /// `mark_room` checks whether `held` has room for the fence's mark of `owner`'s entry. The record needs a free
 /// sequence number, and either fewer than [`MAX_EVENTS`] events or a [`mark_sheds`] entry that records `own` or an
-/// instance for which [`admits`] of `held` and `peers` returns `false`. `listings` must satisfy the input
-/// contract of [`mark_sheds`].
+/// instance that [`admits`] rejects given `held` and `peers`. `listing` is the caller's listing or [`UNREAD`].
 pub(crate) fn mark_room(
     held: &VolumeRecord,
     owner: Host,
     own: Option<InstanceId>,
     peers: &[Peer],
-    listings: &[&[String]],
+    listing: &[String],
 ) -> bool {
-    debug_assert!(!listings.is_empty(), "room is judged by a listing");
     let free = |at: usize| {
         (held.events[at].instance)
             .is_some_and(|gone| Some(gone) == own || !admits(held, peers, gone))
     };
     let numbered = held.next < u32::MAX;
-    numbered && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, listings).any(free))
+    let listings = [listing];
+    numbered
+        && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, &listings).any(free))
+}
+
+pub(crate) fn standby_listed(
+    held: &VolumeRecord,
+    standby: Host,
+    peers: &[Peer],
+    listing: &[String],
+) -> bool {
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    let row = || {
+        peers
+            .iter()
+            .find(|peer| peer.host == standby)
+            .map(|peer| peer.instance)
+    };
+    let instance = bound.or_else(row);
+    instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
@@ -3830,9 +3850,8 @@ pub(crate) fn detach_ready(
 ) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    let shared = held_elsewhere(held, peers, (host, seq), instance);
-    (event.kind == EventKind::Ended && held.pinned(host, seq).is_none() && !shared)
-        .then_some((seq, instance))
+    let unpinned = event.kind == EventKind::Ended && held.pinned(host, seq).is_none();
+    (unpinned && !held_elsewhere(held, peers, (host, seq), instance)).then_some((seq, instance))
 }
 
 /// `held_elsewhere` checks whether a detach of `instance`, which `host`'s entry `seq` binds, would also remove an
@@ -3892,8 +3911,8 @@ pub(crate) fn relist_ready(
 ) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    let held_by_other = bound(held, instance) || lookup_holds(held, peers, host, instance);
-    (event.kind == EventKind::Gone && !held_by_other).then_some((seq, instance))
+    let held_by_other = || bound(held, instance) || lookup_holds(held, peers, host, instance);
+    (event.kind == EventKind::Gone && !held_by_other()).then_some((seq, instance))
 }
 
 fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord> {

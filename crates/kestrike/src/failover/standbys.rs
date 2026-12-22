@@ -500,6 +500,18 @@ impl Attach {
             (None, None) => Self::Open,
         }
     }
+
+    /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
+    pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
+        match (
+            volume.live(host),
+            Closed::reserving(volume, owner, host, bounds),
+        ) {
+            (_, Some(_)) => Self::Closed,
+            (Some(_), None) => Self::Live,
+            (None, None) => Self::Open,
+        }
+    }
 }
 
 /// Why a volume record admits no attach of a host ([`Attach::Closed`]), the first check of [`Closed::of`] that fails,
@@ -576,6 +588,28 @@ impl Closed {
             None
         }
     }
+
+    /// `owner` identifies the host named as owner in the shard record.
+    pub fn reserving(
+        volume: &VolumeRecord,
+        owner: Host,
+        host: Host,
+        bounds: &Bounds,
+    ) -> Option<Self> {
+        let closed = Self::of(volume, host, bounds);
+        closed.or_else(|| mark_reserved(volume, owner, host).then_some(Self::EntryCap))
+    }
+}
+
+/// TAKEOVER-FENCE reserves one event row for the pending mark on `owner`'s entry.
+pub(crate) fn mark_reserved(volume: &VolumeRecord, owner: Host, host: Host) -> bool {
+    let pending = volume.latest(owner).is_some_and(|(seq, event)| {
+        event.kind == EventKind::Ended
+            && event.instance.is_some()
+            && volume.pinned(owner, seq).is_some()
+    });
+    let new = host != owner && volume.live(host).is_none();
+    new && pending && volume.events.len() + 1 >= MAX_EVENTS
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
