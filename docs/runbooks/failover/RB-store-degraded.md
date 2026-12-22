@@ -264,8 +264,12 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
-  `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
-  pending (`Restart=always` leaves the unit `activating` between two runs). The rollback starts such a unit only
+  `active`, `activating` or `reloading` before this step's first stop, but only if the unit's status and journal
+  show that stop ended a run, or an automatic start the unit had pending (`Restart=always` leaves the unit
+  `activating` between two runs). If they show the unit's last run ended with exit 1 (if that stop reached the
+  run), 2, 3 or 4, leave the unit stopped (for 3 take this step's Deviation); if they cannot distinguish those
+  outcomes, leave it stopped, record which outcome is unknown and escalate to `{escalation_store}` with each
+  record of step R1 that was read. The rollback starts such a unit only
   where step R1's evidence, read as [step 1](#step-1-confirm-the-outage) reads it and immediately ahead of the
   start as in RB-control-plane step 3, shows that no record of another run of step R1 still holds it; that read
   does not see a record that is written between it and the start. A unit that the read shows still held by
