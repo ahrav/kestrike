@@ -6852,18 +6852,31 @@ fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
     );
 }
 
+fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
+    let Value::Object(required) = at_mut(inventory, &["asan", "required"]) else {
+        panic!("the asan entry's required member is an object");
+    };
+    let enrolled = required.get("cell_unit").is_some();
+    if !enrolled {
+        let mut witness = json::Object::new();
+        witness.insert("modules", Value::Array(Vec::new()));
+        witness.insert("tests", Value::Array(Vec::new()));
+        required.insert("cell_unit", Value::Object(witness));
+    }
+    let held = ["asan", "required", "cell_unit", "modules"];
+    *at_mut(inventory, &held) = super::strings_value(modules);
+    if !enrolled {
+        push_name(inventory, &["asan", "targets"], "cell_unit");
+    }
+}
+
 #[test]
 fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
     const PAST: &str = "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit";
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
     scratch.edit("scripts/test-inventory.json", |inventory| {
-        push_name(inventory, &["asan", "targets"], "cell_unit");
-        let witness = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
-        match at_mut(inventory, &["asan", "required"]) {
-            Value::Object(required) => required.insert("cell_unit", witness),
-            other => panic!("{other:?} is no object"),
-        };
+        name_cell_unit(inventory, &["storage"]);
     });
     let found = rule(&scratch, super::asan_entry);
     assert!(found.iter().any(|problem| problem == PAST), "{found:?}");
@@ -6876,6 +6889,55 @@ fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_
         }
     });
     assert_eq!(rule(&scratch, super::asan_entry), [PAST]);
+}
+
+/// For `cell_unit`, the three-tree diagnostics form the comparison baseline. Each other list adds
+/// `refusal` as its only new diagnostic.
+#[test]
+fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three_trees_is_a_problem()
+ {
+    const ABOVE: &str = "storage::device::spdk::hardware_tests";
+    const IO2: &str = "storage::device::spdk::hardware_tests::io2";
+    let refusal = format!(
+        "the asan entry's modules of cell_unit are other than ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
+    );
+    let scratch = Top::new();
+    let problems_with = |modules: &[&str]| {
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            name_cell_unit(inventory, modules);
+        });
+        let mut found = rule(&scratch, super::asan_entry);
+        found.sort();
+        found
+    };
+    let whole = problems_with(&[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
+    assert!(!whole.contains(&refusal), "{whole:?}");
+    let mut refused = whole.clone();
+    refused.push(refusal.clone());
+    refused.sort();
+    let rows: [&[&str]; 10] = [
+        &[CELL_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, CELL_MODULE],
+        &[ABOVE],
+        &[ABOVE, BATCH_MODULE, CELL_MODULE],
+        &[BATCH_MODULE, CELL_MODULE, IO2],
+        &[BATCH_MODULE, CELL_MODULE, GATED_MODULE, IO2],
+        &[ABOVE, BATCH_MODULE, CELL_MODULE, GATED_MODULE],
+        &[CELL_MODULE, BATCH_MODULE, GATED_MODULE],
+        &[BATCH_MODULE, GATED_MODULE, CELL_MODULE],
+    ];
+    for modules in rows {
+        assert_eq!(problems_with(modules), refused, "{modules:?}");
+    }
+    let mut err = Vec::new();
+    let (code, _) = checked(&scratch.scratch.0, &mut err);
+    let printed = String::from_utf8_lossy(&err);
+    let line = format!("select-tests: {refusal}");
+    assert!(
+        code == 2 && printed.lines().any(|printed| printed == line),
+        "{code}: {printed}"
+    );
 }
 
 #[test]

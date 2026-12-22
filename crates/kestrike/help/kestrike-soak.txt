@@ -34,11 +34,14 @@ parks the process.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
-Only recorded kinds the driver attaches pass the mappings check. Each run
-that bumps the shard record in the state directory's `soak-store` consumes
-one attempt, even when it fails later; a refusal ahead of the bump consumes
-none. That store stays with the bound volume for the volume's whole life; a
-store refusal exits 2 before any device access.
+Two checks refuse a tmpfs or ramfs state directory: the path check, ahead of
+the owner lock, and the held directory's check, ahead of the mappings read
+and the soak store's open. Only recorded kinds the driver attaches pass the
+mappings check. Each run that bumps the shard record in the state
+directory's `soak-store` consumes one attempt, even when it fails later; a
+refusal ahead of the bump consumes none. That store stays with the bound
+volume for the volume's whole life; a store refusal exits 2 before any
+device access.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO
@@ -113,20 +116,21 @@ Exit status, each with what stands behind it:
      drain, environment finish or arena release error of a run that
      recorded no failure. What stands behind it follows the place of the
      error. A refused word, a missing or invalid environment value, a
-     refused state directory or owner lock and a mapping of single reach
-     come ahead of the receipt's open: the run makes no receipt, and a
-     receipt that stands keeps its bytes. A receipt the run cannot open or
-     create receives no byte. Every later error ahead of the run's first
-     receipt write, which follows the volume attach, leaves a regular
-     receipt that stood with its bytes and a receipt the open created
-     empty: a mappings file that is missing or does not decode, a kind the
-     driver does not attach, the store, the device claim, the controller
-     attach and each step up to the volume attach, with a stop error
-     behind one of them. An error behind that write leaves the lines the
-     run wrote. In the device acceptance mode the status is a usage or
-     composition error, or a stop or teardown error behind a printed
-     record or refusal; the mode opens no receipt, and what standard
-     output holds is used only under status 0 or 1.
+     refused state directory, one on tmpfs or ramfs among them, a refused
+     owner lock and a mapping of single reach come ahead of the receipt's
+     open: the run makes no receipt, and a receipt that stands keeps its
+     bytes. A receipt the run cannot open or create receives no byte.
+     Every later error ahead of the run's first receipt write, which
+     follows the volume attach, leaves a regular receipt that stood with
+     its bytes and a receipt the open created empty: a mappings file that
+     is missing or does not decode, a kind the driver does not attach, the
+     store, the device claim, the controller attach and each step up to
+     the volume attach, with a stop error behind one of them. An error
+     behind that write leaves the lines the run wrote. In the device
+     acceptance mode the status is a usage or composition error, or a stop
+     or teardown error behind a printed record or refusal; the mode opens
+     no receipt, and what standard output holds is used only under status
+     0 or 1.
   3  Standard output did not take what the program printed: in the device
      acceptance mode the write or the flush of the record or the refusal,
      and for --help or -h the write of this text, returned an error or
