@@ -312,12 +312,16 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
             (Some(0), ""),
             "shard {index}"
         );
-        ended.out.lines().map(str::to_owned).collect()
+        let listed = ended.out.strip_suffix('\n');
+        let listed = listed.unwrap_or_else(|| panic!("shard {index}'s listing ends in no line feed"));
+        let names: Vec<String> = listed.split('\n').map(str::to_owned).collect();
+        let named = |name: &String| !name.is_empty() && !name.contains('\r');
+        assert!(names.iter().all(named), "shard {index} lists a line that is no name");
+        let rising = names.windows(2).all(|pair| pair[0] < pair[1]);
+        assert!(rising, "shard {index}'s names stand in strict name order");
+        names
     };
     let (first, second) = (names("0"), names("1"));
-    let mut sorted = first.clone();
-    sorted.sort();
-    assert_eq!(first, sorted, "a shard's names stand in name order");
     let both: BTreeSet<&String> = first.iter().chain(&second).collect();
     assert_eq!(
         both.len(),
