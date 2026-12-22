@@ -1,6 +1,6 @@
 //! The boundary's calls: over a runtime with no dataplane behind it, whose polling thread a case scripts, and over the hosted client's start that skips the native stages, the bring-up's scripted ones.
 //!
-//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a refused stage returns its number whatever release stands behind it, and a start whose hosted start ends with its network function in reach does not return: it waits on that start's parked polling thread, behind the notice of the function's state; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case writes the value of an enumerator or of a result: each reads it through the boundary's own names.
+//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a start whose places are refused returns the number of `entries` unspent, ahead of every native step; a refused stage returns its number whatever release stands behind it, and a start whose hosted start ends with its network function in reach does not return: it waits on that start's parked polling thread, behind the notice of the function's state; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case but one writes the value of an enumerator or of a result: each reads it through the boundary's own names, and the case of the refused places writes the number its property is.
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
@@ -23,20 +23,29 @@ use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{UP, hosted_start, process_latch};
-use crate::net::driver::table::Table;
+use crate::net::driver::table::{Table, Work};
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
-/// The out-records and words of the calls: integers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type.
-trait Plain: Copy {}
-impl Plain for u64 {}
-impl Plain for StartResult {}
-impl Plain for StopReport {}
-impl Plain for HandleToken {}
-impl Plain for CountersRecord {}
+/// The out-records and words of the calls: integers and raw pointers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type, and read through no pointer of one.
+///
+/// # Safety
+///
+/// Every bit pattern is a value of the type, the bytes of `0xA5` that [`sentinel`] fills it with among them: its members are integers and raw pointers alone, in a record or an array, with no member of fewer values than its bits.
+pub(super) unsafe trait Plain: Copy {}
+// SAFETY: an integer.
+unsafe impl Plain for u64 {}
+// SAFETY: a runtime's token, two integers.
+unsafe impl Plain for StartResult {}
+// SAFETY: four integers.
+unsafe impl Plain for StopReport {}
+// SAFETY: two integers.
+unsafe impl Plain for HandleToken {}
+// SAFETY: integers and arrays of integers.
+unsafe impl Plain for CountersRecord {}
 
 /// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter that a call is to write.
-fn sentinel<T: Plain>() -> T {
+pub(super) fn sentinel<T: Plain>() -> T {
     let mut value = MaybeUninit::<T>::uninit();
     // SAFETY: a `Plain` type takes every bit pattern, and the write fills the whole value.
     unsafe {
@@ -69,14 +78,14 @@ impl<T: Plain> Untouched<T> {
     }
 }
 
-/// The boundary's start over `start`, with `record` and `result` as a C caller passes them.
+/// The boundary's start over `start`, with `record` and `result` as a C caller passes them. `start` stands in the place of the hosted start's first half and gives its runtime whole, so a case's scripted start runs ahead of the places' own preparation and a record it refuses reaches no preparation; nothing is left to launch.
 fn start_over(
     record: *const abi::Config,
     result: *mut StartResult,
     start: impl FnOnce(Config) -> Result<Runtime, StartError>,
 ) -> i32 {
     // SAFETY: each case passes a null pointer, a record whose pointers name storage the case holds, two head words that are not the library's own, or a pointer, a count or a length that the boundary refuses ahead of any read or write, which is the property under test.
-    unsafe { calls::start_over(record, result, start) }
+    unsafe { calls::start_over(record, result, start, tables::prepare, Ok) }
 }
 
 /// A start no refused record reaches.
@@ -84,20 +93,22 @@ fn unreached(_: Config) -> Result<Runtime, StartError> {
     panic!("a refused record calls no start")
 }
 
-/// A runtime with no dataplane behind it: its polling thread tells its starter at once, takes no request and, once admission closes, runs `at_close` and returns `release`.
+/// A runtime with no dataplane behind it: its polling thread tells its starter at once and turns until admission closes, handing each turn's work and time to `turn`; it then runs `at_close` and returns `release`.
 fn bare(
     config: &Config,
     release: Release<Infallible>,
+    turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let shell = Shell::new(Table::new(config.entries, config.limits()));
-    polled(shell, release, at_close)
+    polled(shell, release, turn, at_close)
 }
 
 /// [`bare`], over a shell the case made.
 fn polled(
     shell: Arc<Shell>,
     release: Release<Infallible>,
+    mut turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     spawn(shell, move |shell: &Shell, tell: &mpsc::Sender<Told>| {
@@ -105,6 +116,7 @@ fn polled(
         let mut work = Vec::new();
         loop {
             let (now_us, closed) = shell.lock.drain(&mut work);
+            turn(shell, &mut work, now_us);
             if closed {
                 at_close();
                 return release;
@@ -115,7 +127,7 @@ fn polled(
 }
 
 /// The release of a runtime whose port's stop was proven and nothing else ran.
-fn proven() -> Release<Infallible> {
+pub(super) fn proven() -> Release<Infallible> {
     Ok(ReleaseReport {
         stages: vec![ReleaseStage::PortStop],
     })
@@ -126,20 +138,30 @@ fn started(release: Release<Infallible>) -> RuntimeToken {
     started_behind(release, || {})
 }
 
-/// [`started`], with `at_close` run on the polling thread once it has read the close of admission.
+/// [`started`], with `at_close` run on the polling thread once it has read the close of admission. The polling thread answers no request.
 fn started_behind(
     release: Release<Infallible>,
     at_close: impl FnOnce() + Send + 'static,
 ) -> RuntimeToken {
-    let stated = stated(&config());
+    started_over(&config(), release, |_, _, _| {}, at_close)
+}
+
+/// Starts a bare runtime of `config` through the boundary, whose polling thread hands each turn's work to `turn`, and returns its token.
+pub(super) fn started_over(
+    config: &Config,
+    release: Release<Infallible>,
+    turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
+    at_close: impl FnOnce() + Send + 'static,
+) -> RuntimeToken {
+    let stated = stated(config);
     let mut result = sentinel::<StartResult>();
-    let bare = |config: Config| bare(&config, release, at_close);
+    let bare = |config: Config| bare(&config, release, turn, at_close);
     let code = start_over(&stated.record, &mut result, bare);
     assert_eq!(code, OK, "the record of a valid configuration starts");
     result.runtime
 }
 
-fn stop(runtime: RuntimeToken, report: *mut StopReport) -> i32 {
+pub(super) fn stop(runtime: RuntimeToken, report: *mut StopReport) -> i32 {
     // SAFETY: each case passes a null pointer or a report of its own frame.
     unsafe { calls::stop(runtime, report) }
 }
@@ -149,25 +171,25 @@ fn handle(runtime: RuntimeToken, handle: *mut HandleToken) -> i32 {
     unsafe { calls::handle(runtime, handle) }
 }
 
-fn now_us(handle: HandleToken, now_us: *mut u64) -> i32 {
+pub(super) fn now_us(handle: HandleToken, now_us: *mut u64) -> i32 {
     // SAFETY: each case passes a null pointer or a word of its own frame.
     unsafe { calls::now_us(handle, now_us) }
 }
 
-fn counters(handle: HandleToken, size: u32, record: *mut CountersRecord) -> i32 {
+pub(super) fn counters(handle: HandleToken, size: u32, record: *mut CountersRecord) -> i32 {
     // SAFETY: each case passes a null pointer or a record of its own frame.
     unsafe { calls::counters(handle, size, record) }
 }
 
 /// The handle's token of `runtime`, which the boundary writes.
-fn handle_of(runtime: RuntimeToken) -> HandleToken {
+pub(super) fn handle_of(runtime: RuntimeToken) -> HandleToken {
     let mut token = sentinel::<HandleToken>();
     assert_eq!(handle(runtime, &mut token), OK);
     token
 }
 
 /// The library's own size of the counters' record, as a C caller's `sizeof` gives it.
-const COUNTERS: u32 = size_of::<CountersRecord>() as u32;
+pub(super) const COUNTERS: u32 = size_of::<CountersRecord>() as u32;
 
 /// A panic's payload that panics again where it is dropped, and counts its drops.
 struct Bomb(Arc<AtomicUsize>);
@@ -526,6 +548,84 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
     }
 }
 
+/// The number of `entries` among the start errors, as `kestrike.h` writes it. It is the one number a case of this file writes: a start whose places are refused is to return this number and no other.
+#[cfg(debug_assertions)]
+const ENTRIES: i32 = 122;
+
+/// A start whose places the allocator refuses returns the number of `entries`, which is the number of the handle's own refusal of that field, with its out-parameter untouched and its launch not called: no table, no shell, no polling thread and no stage stands behind it. The reservation is given back, so the next start on the same latch comes up. A start that then finds the process's start taken returns the taken start's number and never reaches the preparation. The refusal is the test allocator's scripted one, armed where the start calls the preparation, and it met the preparation's first reservation; the reserve is a scripted process's latch under the hosted start's own first half, and the runtime that comes up is a bare one whose polling thread keeps the held start until it ends.
+///
+/// The case rejects a preparation behind the launch or ahead of the reservation, another number for a refused preparation, and a refused preparation that keeps the reservation.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_places_are_refused_returns_the_entries_number_unspent_ahead_of_every_native_step()
+{
+    use std::cell::Cell;
+
+    use super::super::runtime::reserved;
+    use crate::native::env::Reservation;
+
+    let latch = process_latch();
+    let valid = config();
+    let stated = stated(&valid);
+    let reserve = |config: Config| reserved(config, || Reservation::of(latch));
+
+    let mut result = Untouched::<StartResult>::new();
+    let (fired, launched) = (Cell::new(0), Cell::new(false));
+    let refused = |entries: u32| {
+        let before = crate::instrument::refusals();
+        crate::instrument::refuse_next();
+        let places = tables::prepare(entries);
+        fired.set(crate::instrument::refusals() - before);
+        places
+    };
+    let unlaunched = |_| {
+        launched.set(true);
+        Err(StartError::Started)
+    };
+    // SAFETY: the record's pointers name storage `stated` holds, and the out-parameter is the case's own.
+    let code =
+        unsafe { calls::start_over(&stated.record, result.out(), reserve, refused, unlaunched) };
+    assert!(!launched.get(), "a refused preparation launches nothing");
+    assert_eq!(fired.get(), 1, "the refusal met the preparation");
+    assert_eq!(code, ENTRIES);
+    let entries = StartError::Config(ConfigError::Entries);
+    assert_eq!(code, abi::start_error(&entries));
+    assert!(result.untouched());
+    assert!(
+        !latch.load(Ordering::SeqCst),
+        "the reservation is given back"
+    );
+
+    let mut result = sentinel::<StartResult>();
+    let prepared = Cell::new(0);
+    let counted = |entries: u32| {
+        prepared.set(prepared.get() + 1);
+        tables::prepare(entries)
+    };
+    let scripted = |held| bare(&valid, proven(), |_, _, _| {}, move || drop(held));
+    // SAFETY: as above, and the out-parameter is a result of this frame.
+    let code =
+        unsafe { calls::start_over(&stated.record, &mut result, reserve, counted, scripted) };
+    assert_eq!((code, prepared.get()), (OK, 1), "the next start comes up");
+    let mut now = sentinel::<u64>();
+    assert_eq!(now_us(handle_of(result.runtime), &mut now), OK);
+
+    let mut taken = Untouched::<StartResult>::new();
+    let unreached = |_| panic!("a taken start launches nothing");
+    // SAFETY: as above.
+    let code =
+        unsafe { calls::start_over(&stated.record, taken.out(), reserve, counted, unreached) };
+    assert_eq!(code, START_STARTED);
+    assert_eq!(prepared.get(), 1, "a taken start prepares nothing");
+    assert!(taken.untouched());
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+}
+
 /// A stop whose polling thread panicked returns the guard's value: the thread's panic comes back through the stop, the token is spent with no report written, a second stop is refused, and the handle given before still answers.
 #[test]
 fn a_stop_whose_polling_thread_panicked_returns_the_guard_s_value_and_spends_its_token() {
@@ -633,7 +733,7 @@ fn pending(signal: libc::c_int) -> bool {
     }
 }
 
-/// The number the boundary's start returns over a hosted start that refuses `stage` with `release` behind it and `times` as the stages that completed.
+/// The number the boundary's start returns over a hosted start that refuses `stage` with `release` behind it and `times` as the stages that completed. The refusal comes from the place of the hosted start's second half, behind the places' preparation, which is where a stage of the public start refuses.
 fn refused_with(
     stage: Stage,
     times: Vec<(bringup::Stage, u64)>,
@@ -642,7 +742,9 @@ fn refused_with(
     let valid = stated(&config());
     let mut result = Untouched::<StartResult>::new();
     let refusal = move |_: Config| Err(StartError::stage(stage, cause(), release, times));
-    let number = start_over(&valid.record, result.out(), refusal);
+    // SAFETY: the record's pointers name storage `valid` holds, and the out-parameter is this frame's own.
+    let number =
+        unsafe { calls::start_over(&valid.record, result.out(), Ok, tables::prepare, refusal) };
     assert!(result.untouched(), "a refused start writes nothing");
     number
 }
@@ -708,7 +810,7 @@ fn a_refused_start_returns_its_stage_s_number_whatever_release_stands_behind_it(
 /// What a start through the boundary did: the number it returned, or what the parking function's hook read on the hosted start's polling thread ahead of its park.
 type Ended = Result<i32, Holding>;
 
-/// Runs the boundary's start, on a thread of its own, over the hosted client's start over the bring-up's scripted stages, whose port's attach refuses and whose scripted network function reads `function` as its command register from the environment's stage on, where the case gives one, and says how it ended. A start that returned has ended its thread, which this joins. A start whose hosted start parks its polling thread does not return: both threads stay to the end of their process, so each case that reaches a park runs its body in a process of its own, and the start's thread's handle is never dropped, so nothing detaches it. The case reads the parking function's own hook, set on the polling thread, for what the park left.
+/// Runs the boundary's start, on a thread of its own, over the hosted client's start over the bring-up's scripted stages, whose port's attach refuses and whose scripted network function reads `function` as its command register from the environment's stage on, where the case gives one, and says how it ended. The scripted start stands in the place of the hosted start's second half, behind the places' preparation, which is where the public start runs its stages and parks. A start that returned has ended its thread, which this joins. A start whose hosted start parks its polling thread does not return: both threads stay to the end of their process, so each case that reaches a park runs its body in a process of its own, and the start's thread's handle is never dropped, so nothing detaches it. The case reads the parking function's own hook, set on the polling thread, for what the park left.
 fn refused_at_the_attach(function: Option<u16>) -> Ended {
     let (tell, told) = mpsc::channel::<Ended>();
     let start = thread::spawn(move || {
@@ -731,7 +833,9 @@ fn refused_at_the_attach(function: Option<u16>) -> Ended {
                 Box::new(|_| {})
             })
         };
-        let _ = tell.send(Ok(start_over(&valid.record, out, hosted)));
+        // SAFETY: the record's pointers name storage `valid` holds, and the out-parameter is this thread's own.
+        let number = unsafe { calls::start_over(&valid.record, out, Ok, tables::prepare, hosted) };
+        let _ = tell.send(Ok(number));
     });
     let ended = (told.recv_timeout(PROMPT))
         .expect("the start returns or its polling thread parks inside the bound");
@@ -962,7 +1066,7 @@ fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
         let start = |config: Config| {
             let shell = Shell::new(Table::new(config.entries, config.limits()));
             shells.push(Arc::downgrade(&shell));
-            polled(shell, proven(), || {})
+            polled(shell, proven(), |_, _, _| {}, || {})
         };
         assert_eq!(start_over(&stated.record, &mut result, start), OK);
         result.runtime
@@ -1133,7 +1237,7 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
 }
 
 /// The time a wake of another thread must arrive within.
-const PROMPT: Duration = Duration::from_secs(30);
+pub(super) const PROMPT: Duration = Duration::from_secs(30);
 
 /// The tables' lock is not held across a stop. One thread's stop waits on a polling thread that has read the close of admission and does not return; meanwhile the clock and the counters answer on another thread through the handle's token. A stop that ran under the lock would keep both waiting until the polling thread returned.
 #[test]

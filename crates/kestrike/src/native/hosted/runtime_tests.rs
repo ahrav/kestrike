@@ -16,6 +16,7 @@ use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
+use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
@@ -23,7 +24,7 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
+    StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -835,6 +836,29 @@ fn a_second_start_reads_started_ahead_of_its_table_and_its_polling_thread() {
         "a second start builds no rig on a thread of its own"
     );
     drop(runtime);
+}
+
+/// A start's first half holds the process's one reservation in the value it returns. While that value lives, a second first half whose configuration passes reads `Started`; once it is dropped unused the process's start is unspent, and a later start over the scripted stages comes up. The reserve is the scripted process's own latch.
+///
+/// The case rejects a first half that leaves the reservation to the second, where two calls would each hold a start, and a held start whose drop leaves the latch set, where a caller that gave its start up could start no more.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free() {
+    let scene = Scripted::new();
+    let latch = scene.latch;
+    let reserve = || Reservation::of(latch);
+    let Ok(held) = reserved(config(), reserve) else {
+        panic!("the first start of a process holds its reservation");
+    };
+    let second = reserved(config(), reserve).err();
+    assert_eq!(second, Some(StartError::Started), "beside a held start");
+    drop(held);
+    let runtime = dark_start(&scene, None);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// Of two starts of one process that overlap, on the public start's own path with a real lock, exactly one gives the runtime and the other reads `Started`, in each of 64 rounds, each a fresh scripted process whose two starts leave a barrier together.
