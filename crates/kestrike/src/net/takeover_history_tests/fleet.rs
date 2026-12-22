@@ -2339,7 +2339,12 @@ fn judge(
         let Some(shard) = placed(row.shard) else {
             return false;
         };
-        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
+        let ended_at_a_drop = |tenure: Tenure| {
+            let mut drops = evidence.drops.iter();
+            drops.any(|drop| (drop.shard, drop.tenure) == (row.shard, tenure))
+        };
+        let logged = (evidence.activations.iter())
+            .filter(|(of, tenure, _)| *of == row.shard && !ended_at_a_drop(*tenure));
         let mut open: Vec<(Tenure, Host)> =
             logged.map(|&(_, tenure, host)| (tenure, host)).collect();
         let takes = |recovered: &Recovered| {

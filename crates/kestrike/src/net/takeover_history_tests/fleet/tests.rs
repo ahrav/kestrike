@@ -1228,6 +1228,8 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     let reopened = faulted.recoveries[0].tenure;
     let beside_a_drop: Edit<'_> =
         &|report| report.shards[hosts::FAULTED].unserved.push((reopened, 2));
+    let refiled: Edit<'_> =
+        &|report| report.shards[hosts::FAULTED].recoveries[0].tenure = dropped.tenure;
     assert!(Tenure::INITIAL < own.tenure);
     let above_a_neighbours_drop: Edit<'_> = &|report| {
         report.evidence.drops[0].tenure = Tenure::INITIAL;
@@ -1338,7 +1340,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     };
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 29] = [
+    let arms: [Arm<'_>; 30] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1439,6 +1441,12 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             "an unserved object listed under a tenure above a recorded drop whose sweep asked no object",
             &cold,
             beside_a_drop,
+            unbacked(4),
+        ),
+        (
+            "the recovery behind a recorded drop refiled under the drop's tenure, beside its unchanged row",
+            &cold,
+            refiled,
             unbacked(4),
         ),
         (
