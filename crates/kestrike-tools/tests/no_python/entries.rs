@@ -1250,7 +1250,9 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
 /// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
 /// that source. The hosted step passes the commit, as the tool on that commit alone does. A
 /// range check that reads the parent as it reads a commit of the range ends with the parent's
-/// refusal and keeps the clean commit from its verdict.
+/// refusal and keeps the clean commit from its verdict. A piece's slot is four words, so the
+/// pieces pass the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verdict() {
     let repo = passing("no-python-range-parent");

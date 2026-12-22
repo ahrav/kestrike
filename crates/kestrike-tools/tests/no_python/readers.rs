@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_pointer_width = "64")]
+use kestrike_tools::tools::no_python::LEFT_PATH;
 use kestrike_tools::tools::no_python::{
-    FOUND, LEFT_PATH, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
+    FOUND, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
 };
 
 use super::entries::{
@@ -262,10 +264,11 @@ fn a_whole_file_and_a_first_line_larger_than_the_bound_have_no_verdict() {
 /// A refusal that names a path of the tree shows it as a fault shows its path: within 4,096
 /// bytes, with the count of the bytes it leaves out behind a cut. Three refusals name one: a
 /// record that repeats a path, a file larger than the bound on one file and a Rust source whose
-/// pieces pass their limit, here 4,000,014 of them. Each meets a path of 4,096 bytes, which its
-/// line holds whole, and one of 5,000, of which its line holds the first 4,096 and counts 904.
-/// Each line is written by hand and is the tool's one line at exit 2. A refusal that writes
-/// its path whole holds all 5,000 bytes and no count.
+/// pieces pass their limit, here 4,000,014 of them at 32 bytes a slot. Each meets a path of
+/// 4,096 bytes, which its line holds whole, and one of 5,000, of which its line holds the first
+/// 4,096 and counts 904. Each line is written by hand and is the tool's one line at exit 2. A
+/// refusal that writes its path whole holds all 5,000 bytes and no count.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_refusal_that_names_a_path_shows_it_within_the_bound_and_counts_the_bytes_it_leaves_out() {
     let repo = passing("no-python-named-path");
