@@ -322,6 +322,70 @@ fn a_record_whose_mount_id_the_kernel_omits_is_refused_ahead_of_every_slot_step(
     );
 }
 
+fn record_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let decoy = root.join("other/shard-1");
+    let held = crate::bind::HeldDirectory::open(&root.join("store")).map_err(|_| NO_STORE)?;
+    let served = || -> Result<Result<bool, (io::ErrorKind, String)>, i32> {
+        let opened = held.regular_placed(std::ffi::OsStr::new("shard-1"), false);
+        let read = opened.and_then(|mut file| {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut file, &mut bytes).map(|_| bytes)
+        });
+        let other = fs::read(&decoy).map_err(|_| NO_STORE)?;
+        Ok(read
+            .map(|bytes| bytes == other)
+            .map_err(|error| (error.kind(), error.to_string())))
+    };
+    let plain = served()?;
+    let descriptors = Path::new("/proc/thread-self/fd");
+    mount_code(Path::new("none"), descriptors, c"tmpfs", 0)?;
+    for descriptor in 0..256 {
+        std::os::unix::fs::symlink(&decoy, descriptors.join(descriptor.to_string()))
+            .map_err(|_| NO_REPORT)?;
+    }
+    let covered = served()?;
+    Ok(vec![
+        format!(
+            "the open returned the other store's bytes, under the kernel's descriptor directory: {plain:?}"
+        ),
+        format!(
+            "the open returned the other store's bytes, under a link at each descriptor number: {covered:?}"
+        ),
+    ])
+}
+
+#[test]
+fn a_record_reopened_under_a_covered_descriptor_directory_is_refused() {
+    run_body(
+        "soak::store::tests::record_mount::a_record_reopened_under_a_covered_descriptor_directory_is_refused",
+        DEADLINE,
+        || {
+            let root = stores("record-descriptor-cover");
+            let seen = rows_of(&root, record_under_covered_descriptors);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let reached = "the mount of the file shard-1 or of its directory could not be read: the reopen \
+                           through /proc/thread-self/fd reached another file than the pinned entry";
+            assert_eq!(
+                seen,
+                [
+                    "the open returned the other store's bytes, under the kernel's descriptor directory: \
+                     Ok(false)"
+                        .to_owned(),
+                    format!(
+                        "the open returned the other store's bytes, under a link at each descriptor number: \
+                         Err((InvalidData, {reached:?}))"
+                    ),
+                ],
+                "a reopen that reaches another file than the pinned record is refused with the cause named"
+            );
+        },
+    );
+}
+
 fn logs(name: &str) -> PathBuf {
     let root = state(name);
     let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));

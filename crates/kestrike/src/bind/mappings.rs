@@ -300,7 +300,8 @@ fn removed_staging(
         return Err(Keeping::Bound(meta.len()));
     }
     if meta.len() > 0 {
-        let file = super::held_directory::reopened(&pinned, false).map_err(Keeping::Unopened)?;
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
         if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
             return Err(Keeping::Unproved);
         }

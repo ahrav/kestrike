@@ -238,7 +238,7 @@ impl HeldDirectory {
     /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
-        reopened_regular(&self.pinned(name)?, write)
+        reopened_regular(name, &self.pinned(name)?, write)
     }
 
     fn pinned(&self, name: &OsStr) -> io::Result<File> {
@@ -260,7 +260,7 @@ impl HeldDirectory {
         let named = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-        reopened_regular(&pinned, write)
+        reopened_regular(path.file_name().unwrap_or(path.as_os_str()), &pinned, write)
     }
 
     /// `mode` specifies the requested permissions when `flags` create an entry.
@@ -385,6 +385,33 @@ impl HeldDirectory {
         Ok(self.place()?.mount == Place::of(other)?.mount)
     }
 
+    pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
+        let pinned = self.pinned(name)?;
+        let cause = match self.shares_mount(&pinned) {
+            Ok(true) => return Ok(pinned),
+            Ok(false) => Misplaced::OtherMount(name.to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                Misplaced::NoMountId(name.to_owned())
+            }
+            Err(error) => Misplaced::Unread(name.to_owned(), error),
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+    }
+
+    pub(crate) fn placed_at(path: &Path) -> io::Result<File> {
+        let (parent, name) = Self::split(path)?;
+        #[cfg(test)]
+        let failed = UNOPENED.take().map(io::Error::from_raw_os_error);
+        #[cfg(not(test))]
+        let failed = None;
+        let opened = failed.map_or_else(|| Self::open(parent), Err);
+        let unread = |error| {
+            let cause = Misplaced::Unread(name.to_owned(), error);
+            io::Error::new(io::ErrorKind::InvalidData, cause)
+        };
+        opened.map_err(unread)?.placed(name)
+    }
+
     /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
     /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
     /// file mounted at `name` stands on a different mount.
@@ -395,17 +422,9 @@ impl HeldDirectory {
     /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] when the mounts
     /// differ, [`Misplaced::NoMountId`] when [`shares_mount`](Self::shares_mount) returns `Unsupported`, and
     /// [`Misplaced::Unread`] for every other error of [`shares_mount`](Self::shares_mount).
+    /// `regular_placed` returns an error when the reopened file and the pinned file have different [`Place`] values.
     pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
-        let pinned = self.pinned(name)?;
-        let cause = match self.shares_mount(&pinned) {
-            Ok(true) => return reopened_regular(&pinned, write),
-            Ok(false) => Misplaced::OtherMount(name.to_owned()),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                Misplaced::NoMountId(name.to_owned())
-            }
-            Err(error) => Misplaced::Unread(name.to_owned(), error),
-        };
-        Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+        reopened_regular(name, &self.placed(name)?, write)
     }
 
     /// `regular_placed_at` holds the directory of `path`'s last component and opens that component in it as
@@ -417,17 +436,8 @@ impl HeldDirectory {
     /// [`regular_placed`](Self::regular_placed). It returns `InvalidData` carrying [`Misplaced::Unread`] for an
     /// error of the parent directory's open, so `NotFound` from this function means that the entry is missing.
     pub(crate) fn regular_placed_at(path: &Path, write: bool) -> io::Result<File> {
-        let (parent, name) = Self::split(path)?;
-        #[cfg(test)]
-        let failed = UNOPENED.take().map(io::Error::from_raw_os_error);
-        #[cfg(not(test))]
-        let failed = None;
-        let opened = failed.map_or_else(|| Self::open(parent), Err);
-        let unread = |error| {
-            let cause = Misplaced::Unread(name.to_owned(), error);
-            io::Error::new(io::ErrorKind::InvalidData, cause)
-        };
-        opened.map_err(unread)?.regular_placed(name, write)
+        let (_, name) = Self::split(path)?;
+        reopened_regular(name, &Self::placed_at(path)?, write)
     }
 
     /// # Errors
@@ -548,7 +558,7 @@ impl HeldDirectory {
 /// # Errors
 ///
 /// `reopened_regular` propagates errors from `pinned.metadata()` and [`reopened`].
-pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
+pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
     let kind = pinned.metadata()?.file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
@@ -559,7 +569,7 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
     if !kind.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reopened(pinned, write)
+    reopened(name, pinned, write)
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
@@ -570,7 +580,9 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
 /// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
 /// descriptor path from a missing record. It returns `Interrupted` when `EINTR` ends the first open attempt and
 /// each of its [`OPEN_RETRIES`] retries. It propagates all other open errors unchanged.
-pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
+/// When the opened file's [`Place`] differs from the pin's, `reopened` returns `InvalidData` carrying [`Misplaced::Unread`] with an `Other` error describing the mismatch.
+/// When a [`Place`] read fails, `reopened` returns `InvalidData` carrying [`Misplaced::Unread`] with that read's error.
+pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
     let access = match write {
         true => libc::O_RDWR,
         false => libc::O_RDONLY,
@@ -578,12 +590,25 @@ pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
-    opened_at(None, &named, flags, 0).map_err(|error| match error.kind() {
+    let file = opened_at(None, &named, flags, 0).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => io::Error::other(format!(
             "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
         )),
         _ => error,
-    })
+    })?;
+    let same = Place::of(&file).and_then(|opened| match opened == Place::of(pinned)? {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            "the reopen through /proc/thread-self/fd reached another file than the pinned entry",
+        )),
+    });
+    match same {
+        Ok(()) => Ok(file),
+        Err(error) => {
+            let cause = Misplaced::Unread(name.to_owned(), error);
+            Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+        }
+    }
 }
 
 fn opened_at(
