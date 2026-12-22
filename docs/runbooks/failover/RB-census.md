@@ -275,13 +275,17 @@
   admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
   comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
   `directory_version` is non-null and equals the file's `version`, and no shard reads `Unobserved` with source
-  `Succession` or `Directory`. Hold the two times as counts of microseconds since the Unix epoch, which read
-  the same in every time zone: `observed_at_us` is such a count, and `stat -c %.6Y -- {directory_file}` prints
-  the last modification as seconds since that epoch with six decimals, which without the point is the count
-  of its microseconds. The tick is later only where `observed_at_us` reads above that count. Both are
-  readings of one clock, the wall clock of `{reconciler_host}`. Record each count with its time in UTC, which
-  `jq -r '.observed_at_us / 1000000 | todate'` on the document prints for the tick and `date -u -d @<seconds>`
-  for the seconds that `stat` printed. The version comparison binds the document to the file. Without it the two other
+  `Succession` or `Directory`. Hold the times as counts of whole seconds since the Unix epoch, which read the
+  same in every time zone. `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
+  and its time in UTC, a line each. Take those lines from the read of the document that gives the proof's
+  other parts, since a second read can meet a later tick's document. `stat -c '%F %Y' -- {directory_file}` and
+  `stat -L -c %Y -- {directory_file}` print the last modification of the name and of the file it resolves
+  to. The tick is later only where its whole seconds read above both counts. The three counts are readings
+  of one clock, the wall clock of `{reconciler_host}`, where that host's kernel stamped each file time at a
+  write: a time that a tool set or a file server stamped is no such reading and shows no order. Record each
+  count with its time in UTC, which `date -u -d @<seconds>` prints for a count of `stat`. The version
+  comparison binds the document to the file. Without it the two other
   checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
   modification time and that tick read the file it replaced, and on the document of a run that has admitted no
   directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
@@ -352,8 +356,8 @@
   The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
   `Succession` or `Directory`, the tick refused the file: follow the rule of
   [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
-  is older than the file's last modification, its `observed_at_us` at or below the count of microseconds that
-  the target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the
+  is older than the file's last modification, its whole seconds at or below one of the two counts that the
+  target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and

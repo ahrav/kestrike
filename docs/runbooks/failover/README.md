@@ -443,15 +443,21 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
-  and the `version` raised by one. Hold the two times as counts of microseconds
-  since the Unix epoch, which read the same in every time zone: `observed_at_us`
-  is such a count, and `stat -c %.6Y -- {directory_file}` prints the file's last
-  modification as seconds since that epoch with six decimals, which without the
-  point is the count of its microseconds. The tick is later only where
-  `observed_at_us` reads above that count. Both are readings of one clock, the
-  wall clock of `{reconciler_host}`. Record each count with its time in UTC,
-  which `jq -r '.observed_at_us / 1000000 | todate'` on the document prints for
-  the tick and `date -u -d @<seconds>` for the seconds that `stat` printed. This
+  and the `version` raised by one. Hold the times as counts of whole seconds
+  since the Unix epoch, which read the same in every time zone.
+  `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
+  document's `tick`, its whole seconds and its time in UTC, a line each. Take
+  those lines from the read of the document that gives the proof's other
+  parts, since a second read can meet a later tick's document.
+  `stat -c '%F %Y' -- {directory_file}` and `stat -L -c %Y -- {directory_file}`
+  print the last modification of the name and of the file it resolves to. The
+  tick is later only where its whole seconds read above both counts. The three
+  counts are readings of one clock, the wall clock of `{reconciler_host}`,
+  where that host's kernel stamped each file time at a write: a time that a
+  tool set or a file server stamped is no such reading and shows no order.
+  Record each count with its time in UTC, which `date -u -d @<seconds>` prints
+  for a count of `stat`. This
   proof does not cover a writer that
   ignores `{directory_lock}`, or the first directory a restarted run admits.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
