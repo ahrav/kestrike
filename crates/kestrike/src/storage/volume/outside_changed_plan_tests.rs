@@ -140,7 +140,7 @@ fn fill<'s>(
     Ok(())
 }
 
-fn opened(plan: Plan, offered: std::ops::RangeInclusive<u8>) -> Read {
+fn opened(plan: Plan, offered: &[u8]) -> Read {
     let _restarted = crate::storage::restart_sessions();
     let a = tenure_a_with(OBJECTS, content);
     let mut read = Read::default();
@@ -175,7 +175,7 @@ fn opened(plan: Plan, offered: std::ops::RangeInclusive<u8>) -> Read {
     read.free = units(&storage);
     let counts = reads(&storage, &mut dev, &mut read.first_failure);
     [read.whole, read.missing, read.failed, read.wrong] = counts;
-    for n in offered {
+    for &n in offered {
         read.offered += 1;
         let attempt =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(&storage, &mut dev, n)));
@@ -329,15 +329,14 @@ fn outside_probe_prints_what_a_pool_reads_under_one_changed_member_of_a_plan() {
     };
     let row: usize = row.parse().expect("a row number");
     let (name, plan) = ROWS.get(row).expect("a row of the table");
-    println!("row {row} | {name} | {:?}", opened(*plan, 41..=50));
+    let offered: Vec<u8> = (41..=50).collect();
+    println!("row {row} | {name} | {:?}", opened(*plan, &offered));
 }
 
 fn row(name: &str) -> Read {
     let found = ROWS.iter().find(|(row, _)| *row == name);
     let (_, plan) = found.unwrap_or_else(|| panic!("no row {name}"));
-    #[allow(clippy::reversed_empty_ranges)]
-    let none = 1..=0;
-    opened(*plan, none)
+    opened(*plan, &[])
 }
 
 const KEYS: u32 = OBJECTS as u32;

@@ -3,10 +3,14 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
-use crate::storage::warm_sim::{PREFIX, storage_changed, storage_of};
+use crate::host::serve::tests::{SuffixEncoder, warm_volume_from};
+use crate::storage::device::BlockWrite;
+use crate::storage::volume_fixture::OneBlock;
+use crate::storage::warm_sim::{PREFIX, sealed_suffix_block, storage_changed, storage_of};
 use crate::storage::{IO_UNIT, StorageConfig, work_bound};
 
 const ROW_VARIABLE: &str = "OUTSIDE_PLAN_ROW";
+const AREA_VARIABLE: &str = "OUTSIDE_PLAN_AREA";
 
 /// `PAYLOAD` and `SLOTS` are the payload units and the object slots of the fixture plan.
 const PAYLOAD: u64 = 65;
@@ -128,7 +132,18 @@ fn relaid(store: &Shared, units: u64) {
 }
 
 fn meets(plan: Plan) -> Met {
-    let (store, media) = warm_volume();
+    meets_on(plan, BlockWrite::Atomic)
+}
+
+fn meets_on(plan: Plan, area: BlockWrite) -> Met {
+    let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+    let (store, media) = match area {
+        BlockWrite::Atomic => warm_volume(),
+        BlockWrite::Sealed => {
+            let sealed = warm_volume_from(1, &[sealed_suffix_block as SuffixEncoder]);
+            (sealed.0, sealed.1)
+        }
+    };
     if let Plan::Relaid(_, units) | Plan::Cold(_, units) = plan {
         relaid(&store, units);
     }
@@ -404,16 +419,25 @@ fn outside_probe_prints_how_one_changed_member_of_a_plan_ends() {
     };
     let row: usize = row.parse().expect("a row number");
     let (name, plan) = ROWS.get(row).expect("a row of the table");
-    println!("row {row} | {name} | {:?}", meets(*plan));
+    let area = match named(AREA_VARIABLE).as_deref() {
+        None | Some("atomic") => BlockWrite::Atomic,
+        Some("sealed") => BlockWrite::Sealed,
+        Some(other) => panic!("{AREA_VARIABLE}: {other}"),
+    };
+    println!("row {row} | {name} | {:?}", meets_on(*plan, area));
 }
 
 const WHOLE: &str = "Live installed 4 residents 4";
 const EMPTY: &str = "Live installed 0 residents 0";
 
 fn row(name: &str) -> Met {
+    row_on(name, BlockWrite::Atomic)
+}
+
+fn row_on(name: &str, area: BlockWrite) -> Met {
     let found = ROWS.iter().find(|(row, _)| *row == name);
     let (_, plan) = found.unwrap_or_else(|| panic!("no row {name}"));
-    meets(*plan)
+    meets_on(*plan, area)
 }
 
 fn whole() -> Ended {
@@ -426,13 +450,19 @@ fn whole() -> Ended {
 
 #[test]
 fn a_plan_below_what_the_pool_holds_drops_the_checkpoint_and_the_first_plan_then_opens_empty() {
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        dropped_on(area);
+    }
+}
+
+fn dropped_on(area: BlockWrite) {
     let rows = [
         ("slots 64 to 32, index shards 16 and 16", LoadRefusal::Slot),
         ("payload 65 to 3 units", LoadRefusal::Bounds),
         ("reserve 1 to 62 units", LoadRefusal::Units),
     ];
     for (name, refusal) in rows {
-        let met = row(name);
+        let met = row_on(name, area);
         let Ended::Short {
             custody,
             outcome,
@@ -461,7 +491,7 @@ fn a_plan_below_what_the_pool_holds_drops_the_checkpoint_and_the_first_plan_then
         "slots 64 to 128",
         "payload 65 to 129 units",
     ] {
-        let met = row(name);
+        let met = row_on(name, area);
         assert_eq!(met.ended, whole(), "{name}");
         assert_eq!(
             (met.named, met.first_plan.as_str()),
@@ -492,7 +522,13 @@ fn an_index_limit_below_the_pool_holds_the_checkpoint_and_the_first_plan_opens_i
 
 #[test]
 fn a_moved_prefix_is_refused_at_the_attach_at_the_load_or_at_the_cold_root_and_the_pool_stands() {
-    let alone = row("prefix 40 to 48 units");
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        moved_on(area);
+    }
+}
+
+fn moved_on(area: BlockWrite) {
+    let alone = row_on("prefix 40 to 48 units", area);
     let Ended::Short {
         exit,
         custody,
@@ -508,7 +544,10 @@ fn a_moved_prefix_is_refused_at_the_attach_at_the_load_or_at_the_cold_root_and_t
     assert_eq!(read, (fault, "driver", None, "Kept"));
     assert_eq!((alone.named, alone.first_plan.as_str()), (true, WHOLE));
 
-    let both = row("prefix 40 to 48 units, in the plan and in the volume record");
+    let both = row_on(
+        "prefix 40 to 48 units, in the plan and in the volume record",
+        area,
+    );
     let Ended::Short {
         custody,
         outcome,
@@ -532,7 +571,7 @@ fn a_moved_prefix_is_refused_at_the_attach_at_the_load_or_at_the_cold_root_and_t
         "a cold bring-up, prefix 40 to 48 units in the plan alone",
     ];
     for name in cold {
-        let met = row(name);
+        let met = row_on(name, area);
         let Ended::Short {
             custody,
             outcome,
@@ -549,7 +588,7 @@ fn a_moved_prefix_is_refused_at_the_attach_at_the_load_or_at_the_cold_root_and_t
             "{name}"
         );
     }
-    let control = row("a cold bring-up under the fixture plan");
+    let control = row_on("a cold bring-up under the fixture plan", area);
     let empty = Ended::Live {
         installed: 0,
         omitted: 0,
