@@ -1303,12 +1303,13 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A volume record whose prefix `M` is below this build's floor of `9 + K*S` units refuses before any attach. The
   restart's step 1 refuses `Check::Volume` on it (`Layout::check_floor` in `failover/records.rs`, which `recorded`
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
-  `failover/restart.rs`): the process parks with `Exit::Retire`, its entry reads `entries.recovery.check` `volume`
-  with `next` `flip`, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md). A takeover
-  that refuses this layout at its step 1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop`
-  in `failover/takeover.rs`). The wait records the `takeover` attempt it started as `refused`, with check `volume`
-  and `next = stop`. Its standby status leaves recovery unavailable. The layout before the
-  root area started its slots at unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
+  `failover/restart.rs`): the process parks with `Exit::Retire` and supplies no owner entry. For this volume and
+  incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
+  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). A takeover that refuses this layout at its step
+  1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop` in `failover/takeover.rs`). The
+  wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. Its standby
+  status leaves recovery unavailable. The layout before the root area started its slots at unit 1, so a record of that
+  layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`).
   `metadata-unsupported` reads `entries.metadata` `unsupported` in phase `recovering` or `withdrawn`, and no alarm
