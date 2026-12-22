@@ -1396,6 +1396,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   The gate halts `resumed-twice` for a handoff's retry too (`Gate::action_halt`), and a handoff belongs to no
   release (`Action::release`): there no release is at fault and no rollback follows. Its case ends at the abandon
   of the retry by step 7 and an approved `Resume` after it.
+  The gate reads `Halted` with `takeover` behind a `Resume` that ended a halt of another reason: a tick under
+  that halt read a listed shard under another owner with no transfer of the gate behind it, the gate noted it
+  and recorded the new owner, and it halts once for every shard that changed, ahead of any admission
+  (`Gate::note`, `Gate::latch`). The gate names no shard for this halt. Read each shard record
+  ([reading a store record](README.md#reading-a-store-record)) against the owners read at the first halt: a
+  standby's takeover during that halt is the common cause, as [RB-blocker](RB-blocker.md) describes for a held
+  restart. A second `Resume` is a new send through this step and no resend of the first: it goes out behind that
+  read, behind this step's deployment check read again and behind `{approver}`'s agreement, and it ends the
+  halt. Three changes stay silent: a further owner change under a standing `takeover` halt, which that halt
+  already states; a change that only ticks refused at the gate's kept-baseline bound read; and a change noted under a
+  halt that an installing `Start` or `Rollback` then cleared, since that install decides over the zone as it
+  stands.
 - **Retry or reconcile:** a lost reply: do not resend; a `Resume` clears any halt latched when it runs. If the
   original `Resume` applied and `gate.state` reads `Halted` again, even with the same reason, it is a new halt:
   return to step 5 for a new diagnosis and approval.

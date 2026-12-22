@@ -1190,11 +1190,300 @@ fn a_refused_handoff_s_target_named_owner_of_a_listed_shard_halts_as_a_takeover(
             assert_eq!(read(&named), TAKEOVER);
             continue;
         }
+        assert_eq!(gate.halt(), Some(Reason::StoreRegression), "{named:?}");
         world.later(1);
         let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-        assert_eq!(resumed.decisions, [Decision::Accepted]);
-        assert_ne!(gate.halt(), Some(Reason::Takeover), "{resumed:?}");
+        assert_eq!(
+            (read(&resumed), resumed.decisions),
+            (TAKEOVER, vec![Decision::Accepted]),
+            "the owner change that fell under the standing halt halts behind the resume that ends it"
+        );
+        world.later(1);
+        let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (again.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "one further resume ends that halt"
+        );
     }
+}
+
+/// The wave's canary stands unreleased when the store alarm latches a halt, and the alarm clears. `changed`
+/// shards, each listed on every tick, then read under host 4 with no transfer of the gate. `Where` names the
+/// gate that reads them: the gate itself, the gate of a reopen in its rebuild wait, or that gate behind its
+/// rebuild. The gate, its world, and the canary.
+#[derive(Debug, Clone, Copy)]
+enum Where {
+    Live,
+    Waiting,
+    Rebuilt,
+}
+
+fn changed_under_a_store_halt(to: Where, changed: &[u32]) -> (Gate, World, Action) {
+    let mut world = solo();
+    for &at in changed.iter().filter(|&&at| at >= 100) {
+        world.put(shard_record(at, 2, Some(3)));
+    }
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![first_rollback()]).admitted[0];
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        replaced.halt(),
+        Some(Reason::StoreRegression),
+        "{alarmed:?}"
+    );
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let reopened = |replaced: &Gate, world: &World| {
+        let mut kept = Gate::succeeding(bounds(), replaced);
+        let log = unreleased_rows(replaced);
+        assert_eq!(kept.rebuild(log, [], [], None, world.now_us), Ok(()));
+        kept
+    };
+    let mut gate = match to {
+        Where::Waiting => Gate::succeeding(bounds(), &replaced),
+        Where::Rebuilt => reopened(&replaced, &world),
+        Where::Live => replaced,
+    };
+    for &at in changed {
+        take(&mut world, at);
+    }
+    let under = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression), "{under:?}");
+    world.later(1);
+    if let Where::Waiting = to {
+        let log = [canary];
+        assert_eq!(gate.rebuild(log, [], [], None, world.now_us), Ok(()));
+    }
+    (gate, world, canary)
+}
+
+/// An owner change that falls under a latched halt of another reason reaches the operator as one `Takeover`
+/// halt behind the `Resume` that ends that halt, and one further `Resume` ends it: for one shard and for twenty
+/// shards of one host, on a gate that is never reopened, on the gate of a reopen in its rebuild wait and on that
+/// gate behind its rebuild. The last row changes the owner of the logged canary's own shard in the rebuild
+/// wait. A gate that records each listed owner under a halt and compares none latches nothing behind the
+/// `Resume`, and one that keeps each changed shard asks a `Resume` for each.
+#[test]
+fn an_owner_change_under_a_latched_halt_halts_once_as_a_takeover_behind_the_resume() {
+    let host_two: Vec<u32> = (100..120).collect();
+    let rows: [(&str, Where, &[u32]); 6] = [
+        ("a gate that is never reopened", Where::Live, &[2]),
+        ("the rebuild wait of a reopen", Where::Waiting, &[2]),
+        ("behind the rebuild of a reopen", Where::Rebuilt, &[2]),
+        ("twenty shards of host 2", Where::Live, &host_two),
+        (
+            "twenty shards of host 2, behind a reopen",
+            Where::Rebuilt,
+            &host_two,
+        ),
+        (
+            "the canary's own shard in the rebuild wait",
+            Where::Waiting,
+            &[1],
+        ),
+    ];
+    for (name, to, changed) in rows {
+        let (mut gate, mut world, canary) = changed_under_a_store_halt(to, changed);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (read(&resumed), resumed.decisions, resumed.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted], 0),
+            "{name}: the resume that ends the store halt reads the owner change"
+        );
+        world.later(1);
+        let ended = vec![Command::Abandon { id: canary.id }, Command::Resume];
+        let again = tick(&mut gate, &mut world, ended);
+        world.later(1);
+        let after = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (again.decisions, gate.halt(), after.state == State::Halted),
+            (vec![Decision::Accepted; 2], None, false),
+            "{name}: one further resume ends the halt, and no later tick latches it again"
+        );
+    }
+}
+
+/// Three owner changes under a latched halt that the gate notes nothing for. A handoff that the phase sent
+/// explains its target's ownership at the next attempt. A standing `Takeover` halt already states that owners
+/// changed, so a second change under it adds no halt behind its `Resume`. A renewed `Rollback` that installs
+/// over the store halt is a new decision over the zone as it stands, and no `Takeover` latches behind it.
+#[test]
+fn an_explained_change_a_change_under_a_takeover_and_an_install_leave_no_takeover_behind() {
+    let mut world = World::new();
+    let mut sending = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = sending.tick(&world.observation(), vec![command]);
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut sending, &mut world, Vec::new());
+    assert_eq!(sending.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    let resumed = tick(&mut sending, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, sending.halt()),
+        (vec![Decision::Accepted], None),
+        "the sent handoff explains the owner change under the halt"
+    );
+
+    let mut world = solo();
+    let mut halted_gate = gate();
+    let first = tick(&mut halted_gate, &mut world, vec![first_rollback()]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut halted_gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.later(1);
+    take(&mut world, 3);
+    tick(&mut halted_gate, &mut world, Vec::new());
+    world.later(1);
+    let resumed = tick(&mut halted_gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, halted_gate.halt()),
+        (vec![Decision::Accepted], None),
+        "one resume ends the takeover halt and the change that fell under it"
+    );
+
+    let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
+    let renewed = Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: u64::MAX - 1,
+        },
+        release: release(1, NEW),
+    };
+    let installed = tick(&mut gate, &mut world, vec![renewed]);
+    world.later(1);
+    let after = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (
+            installed.decisions,
+            gate.halt(),
+            after.state == State::Halted
+        ),
+        (vec![Decision::Accepted], None, false),
+        "the install ends the store halt and what was noted under it"
+    );
+}
+
+/// Three orders of an owner change under a store halt, each with one `Takeover` halt and no second one. Shard 3
+/// changes owner on the tick that takes the `Resume`, beside shard 2's change under the halt: that tick's own
+/// comparison latches `Takeover`, and the note ends with it. The store alarm stands again on the tick that takes
+/// the `Resume`: the store halt latches a second time, and the `Takeover` follows behind the `Resume` that ends
+/// it. Beside the wave, a handoff is abandoned under the halt and its late copy then moves the shard to its
+/// target: the abandoned handoff explains nothing, and the `Resume` reads `Takeover`.
+#[test]
+fn a_noted_owner_change_latches_one_takeover_whatever_else_the_resume_s_tick_reads() {
+    let cleared = |gate: &mut Gate, world: &mut World, ended: Vec<Command>| {
+        world.later(1);
+        let count = ended.len();
+        let again = tick(gate, world, ended);
+        world.later(1);
+        let after = tick(gate, world, Vec::new());
+        assert_eq!(
+            (again.decisions, gate.halt(), after.state == State::Halted),
+            (vec![Decision::Accepted; count], None, false)
+        );
+    };
+
+    let (mut noted, mut world, canary) = changed_under_a_store_halt(Where::Live, &[2]);
+    take(&mut world, 3);
+    let resumed = tick(&mut noted, &mut world, vec![Command::Resume]);
+    assert_eq!((read(&resumed), resumed.admitted.len()), (TAKEOVER, 0));
+    let ended = vec![Command::Abandon { id: canary.id }, Command::Resume];
+    cleared(&mut noted, &mut world, ended);
+
+    let (mut noted, mut world, canary) = changed_under_a_store_halt(Where::Live, &[2]);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut noted, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (alarmed.decisions, noted.halt()),
+        (vec![Decision::Accepted], Some(Reason::StoreRegression)),
+        "the store halt latches again ahead of the noted change"
+    );
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let resumed = tick(&mut noted, &mut world, vec![Command::Resume]);
+    assert_eq!((read(&resumed), resumed.admitted.len()), (TAKEOVER, 0));
+    let ended = vec![Command::Abandon { id: canary.id }, Command::Resume];
+    cleared(&mut noted, &mut world, ended);
+
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut sending = gate_with(2, 2);
+    let canary = tick(&mut sending, &mut world, vec![first_rollback()]).admitted[0];
+    world.later(1);
+    let command = handoff(&world, 2, 7);
+    let decided = sending.tick(&world.observation(), vec![command]);
+    assert_eq!(decided.admitted.len(), 1, "{decided:?}");
+    let moved = decided.admitted[0];
+    assert_eq!((moved.host, moved.shard.0), (host(2), shard(2)));
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut sending, &mut world, Vec::new());
+    assert_eq!(sending.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let abandon = Command::Abandon { id: moved.id };
+    let abandoned = tick(&mut sending, &mut world, vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    let record = world.records.get_mut(&shard(2)).unwrap();
+    record.owner = host(4);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    let resumed = tick(&mut sending, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.decisions),
+        (TAKEOVER, vec![Decision::Accepted])
+    );
+    let ended = vec![Command::Abandon { id: canary.id }, Command::Resume];
+    cleared(&mut sending, &mut world, ended);
+}
+
+/// The canary's progress bound latches the halt on the tick that first reads shard 2 under host 4, so that
+/// tick's latch compares no owner. The gate notes the change on that tick too: behind the canary's `Abandon` and
+/// a `Resume` it reads `Takeover`.
+#[test]
+fn an_owner_change_on_the_tick_that_latches_another_halt_halts_behind_the_resume() {
+    let mut world = solo();
+    let mut gate = gate();
+    let canary = tick(&mut gate, &mut world, vec![first_rollback()]).admitted[0];
+    world.later(10_001);
+    take(&mut world, 2);
+    let late = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&late),
+        (State::Halted, Some(Reason::ProgressUnverified))
+    );
+    world.later(1);
+    let ended = vec![Command::Abandon { id: canary.id }, Command::Resume];
+    let resumed = tick(&mut gate, &mut world, ended);
+    assert_eq!(
+        (read(&resumed), resumed.decisions),
+        (TAKEOVER, vec![Decision::Accepted; 2])
+    );
 }
 
 #[test]
