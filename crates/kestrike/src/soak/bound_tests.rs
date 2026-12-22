@@ -2344,22 +2344,46 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
 
 #[test]
 fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_receipt() {
-    use super::bound::receipted;
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_receipt",
+        Duration::from_secs(120),
+        refused_runs_behind_a_receipt,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    /// A separate `DeviceClaim` holds the volume's device lock during the refused run.
+    Run,
+    /// Another process appends [`LATER_LINE`] after the run calls `open_receipt` and before the callback returns.
+    Appender,
+}
+
+const LATER_LINE: &str = "a line another process appends\n";
+
+/// Each row follows `soak_bound`'s call order: it calls `claimed` only if `receipted` succeeds. The rows run in a child
+/// process because one row spawns `/bin/sh` while its fixture is live.
+fn refused_runs_behind_a_receipt() {
+    use super::bound::{claimed, receipted};
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::{Setup, remove_mount_table};
+    use crate::storage::device::DeviceClaim;
     use std::os::unix::fs::PermissionsExt as _;
     type Change = fn(&Setup, &Path);
     let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
-    let rows: [(&str, Change, &str); 10] = [
+    let rows: [(&str, Change, &str, Beside); 12] = [
         (
             "no mappings file",
             |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
             "mappings: ",
+            Beside::Nothing,
         ),
         (
             "a mappings file that holds no mappings",
             |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
             "mappings: ",
+            Beside::Nothing,
         ),
         (
             "the mappings of an earlier boot, as behind a reboot",
@@ -2369,6 +2393,7 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 mappings.write(&setup.state.join("mappings")).unwrap();
             },
             "mappings: Boot",
+            Beside::Nothing,
         ),
         (
             "the mappings of another instance",
@@ -2378,6 +2403,7 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 mappings.write(&setup.state.join("mappings")).unwrap();
             },
             "mappings: Instance",
+            Beside::Nothing,
         ),
         (
             "mappings that record no volume",
@@ -2388,6 +2414,7 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 mappings.write(&setup.state.join("mappings")).unwrap();
             },
             "the mappings record no volume",
+            Beside::Nothing,
         ),
         (
             "a host that shows no boot ID",
@@ -2395,11 +2422,13 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 fs::remove_file(setup.host().proc.join("sys/kernel/random/boot_id")).unwrap();
             },
             "instance and boot",
+            Beside::Nothing,
         ),
         (
             "a host whose mount table cannot be read",
             |setup, _| remove_mount_table(setup),
             "instance and boot",
+            Beside::Nothing,
         ),
         (
             "a store directory open to its group",
@@ -2408,6 +2437,7 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 fs::set_permissions(store, fs::Permissions::from_mode(0o750)).unwrap();
             },
             "soak store: ",
+            Beside::Nothing,
         ),
         (
             "a shard record that holds no item",
@@ -2415,6 +2445,7 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 fs::write(setup.state.join(STORE_DIR).join("shard-1"), b"").unwrap();
             },
             "soak store: ",
+            Beside::Nothing,
         ),
         (
             "a shard record with a second name",
@@ -2423,14 +2454,27 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
                 fs::hard_link(record, outside.join("second-name")).unwrap();
             },
             "soak store: ",
+            Beside::Nothing,
+        ),
+        (
+            "a second soak of the volume, whose device lock another run holds",
+            |_, _| (),
+            "attach: SpdkAttachError::DeviceLock error=WouldBlock",
+            Beside::Run,
+        ),
+        (
+            "no mappings file, and a receipt that another process appends to",
+            |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
+            "mappings: ",
+            Beside::Appender,
         ),
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
-    for (row, change, refusal) in rows {
+    for (row, change, refusal, beside) in rows {
         let mut setup = Setup::new();
         let host = setup.host().clone();
-        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
         let outside = setup.state.with_extension("receipts");
         fs::create_dir(&outside).unwrap();
         let receipt = outside.join("receipt");
@@ -2441,27 +2485,42 @@ fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_r
         fs::write(&receipt, EARLIER_RECEIPT).unwrap();
         let stored = record(&setup).exists();
         change(&setup, &outside);
+        let other = (beside == Beside::Run).then(|| DeviceClaim::acquire(&host, &nvme).unwrap());
         let opened = Cell::new(false);
         let refused = receipted(&host, &mut setup.lock, |locked| {
-            let receipt = locked.open_receipt(&receipt).map(drop);
-            opened.set(receipt.is_ok());
-            receipt
+            let open = locked.open_receipt(&receipt).map(drop);
+            opened.set(open.is_ok());
+            if beside == Beside::Appender {
+                let appended = std::process::Command::new("/bin/sh")
+                    .args(["-c", r#"printf '%s' "$1" >> "$2""#, "sh", LATER_LINE])
+                    .arg(&receipt)
+                    .status()
+                    .unwrap();
+                assert!(appended.success(), "{row}: the other process: {appended}");
+            }
+            open
         })
+        .and_then(|((), (nvme, _, _, claim))| claimed(&host, &nvme, claim))
         .map(drop);
+        drop(other);
         let kept = fs::read(&receipt).unwrap();
         fs::remove_dir_all(&outside).unwrap();
         let named = refused
             .as_ref()
             .is_err_and(|text| text.starts_with(refusal));
+        let mut left = EARLIER_RECEIPT.to_vec();
+        if beside == Beside::Appender {
+            left.extend_from_slice(LATER_LINE.as_bytes());
+        }
         seen.push((row, passed, stored, opened.get(), named, kept));
-        expected.push((row, Ok(()), true, true, true, EARLIER_RECEIPT.to_vec()));
+        expected.push((row, Ok(()), true, true, true, left));
         assert!(named, "{row}: {refused:?} starts with {refusal:?}");
     }
     assert_eq!(
         seen, expected,
         "(what changed behind a passed run; premise: the earlier run passed; premise: it left its shard record; \
          premise: the refused run opened the receipt; the refusal names the row's cause; the earlier receipt's \
-         bytes behind the refused run)"
+         bytes behind the refused run, with the line another process appended behind its open)"
     );
 }
 
