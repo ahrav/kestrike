@@ -289,10 +289,25 @@ The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
 again on the first one that admits the binding. The end of an unbound
-entry is a separate write: where such an entry of a host outside the
-shard's roles grows stuck, its end binds the host's directory instance
-with no look at the listing (`Reconciler::end_attach_bound`), and the
-detach behind it goes to that instance. Under a row that names the host's
+entry is a separate write under the same check: where such an entry of a
+host outside the shard's roles grows stuck, its end binds the host's
+directory instance (`Reconciler::end_attach_bound`), and the detach behind
+it goes to that instance. That write asks the function that the standby
+attach record asks (`bind_listed`) of the volume record it read, every row
+of the directory and the tick's listing of the volume. Where the listing
+omits an instance that a row gives an unbound live entry and shows an
+instance that the check counts for no entry, the plan holds no `End` step
+for the entry and names its host instead: on every tick outside warm-up the
+outcomes read `Alarm(Binding)` on an `End` of that host, with no store
+write and no detach, and the entry stays live and unbound. An end step
+that meets the same state over a record that moved behind its survey
+returns the same alarm. On a survey with no listing of the volume the end
+step of an unbound entry waits `Unlisted`: `complete.volumes` of
+`status.json` reads false on such a tick, and no alarm row fires on the
+volume listing alone. Every other answer of the check leaves the end as it
+was: an unbound live entry of a host that the directory does not list
+leaves the listing unread for the ends of the record's other entries.
+Under a row that names the host's
 attached instance, the wait ends once the other listed instance detaches.
 A row that names another instance takes a corrected directory: a later
 version keeps each host's instance, so a corrected row is admitted only as

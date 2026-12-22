@@ -9285,6 +9285,11 @@ The model leaves out, and so the replay of its traces does not show:
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
+- the listing of an end: an end of an entry that binds no instance holds a
+  row for its host or none, and sees no listing. The replay hands
+  `Reconciler::end_attach_bound` that one row and an empty listing, under
+  which the listing's check of the end (BIND-LISTED in `reconcile.rs`)
+  refuses nothing, so no trace holds an end that the listing refuses;
 - a second held write: at most one write is held at a time;
 - a write that changes two entries or appends one: each write of the model
   changes one entry;
