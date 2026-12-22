@@ -1911,7 +1911,8 @@ pub(super) fn read_start(
         let open = opened(dir, ordinal, &any_launch)?;
         let (open, _) =
             open.ok_or_else(|| format!("{} left its name", record_name("open", ordinal)))?;
-        if open.session == Some(session) {
+        let accepted = matches!(open.open, Opened::Warm | Opened::Cold);
+        if accepted && open.session == Some(session) {
             named.push(ordinal);
         }
     }
