@@ -535,7 +535,15 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file. When you change
+its restart settings. The word table
+`crates/kestrike-tools/tests/readiness_words/tables/reconciler-unit.json`
+holds the unit's restart, stop and start lines beside the sentences of the two
+runbooks and of `docs/agents/reconciler.md` that quote them, so change its
+rows in the same change. The cases of
+`crates/kestrike-reconciler/src/cli_tests.rs` and
+`crates/kestrike-reconciler/src/state_tests.rs` read the unit as well, and
+`crates/kestrike-tools/tests/readiness_words/tables/RB-census.json` pins one
+line of it. When you change
 `scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
 in the same change and raise its revision: step 2 of that runbook is the
 script's run and states what the script prints and how it exits, and no check

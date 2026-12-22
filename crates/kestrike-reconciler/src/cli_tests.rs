@@ -1,4 +1,8 @@
+use std::path::PathBuf;
+
 use serde_json::Value;
+
+use super::{Command, EXIT_CONFIG, EXIT_STATE, EXIT_WITHDRAWN, parse};
 
 const UNIT: &str = include_str!("../kestrike-reconciler.service");
 const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.json");
@@ -75,4 +79,27 @@ fn the_unit_restarts_a_run_later_than_the_status_absent_window() {
     assert_eq!(CATALOG.matches(window).count(), 1);
     let raised = CATALOG.replace(window, "\"window\": {\"us\": 80000000}");
     assert_eq!(restarts_later_than_the_window(UNIT, &raised), Ok(false));
+}
+
+#[test]
+fn the_unit_starts_a_command_line_that_parses_as_run() {
+    let words: Vec<String> = setting(UNIT, "ExecStart")
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect();
+    let config = PathBuf::from("/etc/kestrike-reconciler/config.json");
+    assert_eq!(parse(&words), Ok(Command::Run { config }), "{words:?}");
+}
+
+#[test]
+fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
+    assert_eq!(setting(UNIT, "Restart"), Ok("always"));
+    let kept: Vec<Result<u8, _>> = setting(UNIT, "RestartPreventExitStatus")
+        .unwrap()
+        .split_whitespace()
+        .map(str::parse::<u8>)
+        .collect();
+    assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
