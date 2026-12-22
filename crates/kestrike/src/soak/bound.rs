@@ -58,12 +58,16 @@ pub struct BoundConfig {
 pub(super) enum OperatorInputError {
     Missing(&'static str),
     Invalid(&'static str),
+    /// A value that reads as the named variable's number and that a rule refuses, with the rule and the numbers
+    /// it compared. The two rules that return it stand in no usage text of the program.
+    Outside(&'static str, String),
 }
 impl std::fmt::Display for OperatorInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "missing {name}"),
             Self::Invalid(name) => write!(f, "invalid {name}"),
+            Self::Outside(name, rule) => write!(f, "invalid {name}: {rule}"),
         }
     }
 }
@@ -107,7 +111,15 @@ pub(super) fn operator_reservations(
         return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
     }
     if limits.report_bytes() as usize > HUGEPAGE.bytes() {
-        return Err(OperatorInputError::Invalid("KESTRIKE_N_REG"));
+        return Err(OperatorInputError::Outside(
+            "KESTRIKE_N_REG",
+            format!(
+                "the Extended Report of {} registrants holds {} bytes, and one arena hugepage holds {}",
+                limits.registrants(),
+                limits.report_bytes(),
+                HUGEPAGE.bytes()
+            ),
+        ));
     }
     Ok(limits)
 }
@@ -135,8 +147,17 @@ fn operator_serving(
         OperatorInputError::Invalid(match error {
             BoundsError::Zero(Parameter::RegistrantMax) => "KESTRIKE_N_REG",
             BoundsError::Zero(Parameter::RetryMax) => "KESTRIKE_N_RETRY",
-            BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
-                "KESTRIKE_SERVING_WINDOW_US"
+            BoundsError::Zero(Parameter::Window) => "KESTRIKE_SERVING_WINDOW_US",
+            BoundsError::WindowTooShort {
+                window,
+                needed_above,
+            } => {
+                return OperatorInputError::Outside(
+                    "KESTRIKE_SERVING_WINDOW_US",
+                    format!(
+                        "{window} is not above {needed_above}, the sum of KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US"
+                    ),
+                );
             }
             BoundsError::Zero(Parameter::ReportDeadline) => "KESTRIKE_T_REPORT",
             BoundsError::Zero(Parameter::ReportPeriod) => "KESTRIKE_REPORT_PERIOD_US",
@@ -1176,12 +1197,9 @@ mod operator_input_tests {
                 Err(OperatorInputError::Missing(missing))
             );
         }
-        // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
-        // belief past the next Report's deadline.
         for (name, value) in [
             ("KESTRIKE_N_RETRY", "0"),
             ("KESTRIKE_SERVING_WINDOW_US", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "110"),
             ("KESTRIKE_REPORT_PERIOD_US", "0"),
             ("KESTRIKE_CLOCK_ERROR_US", "-1"),
         ] {
@@ -1195,6 +1213,19 @@ mod operator_input_tests {
                 "{name}={value}"
             );
         }
+        // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
+        // belief past the next Report's deadline.
+        assert_eq!(
+            operator_serving(|field| if field == "KESTRIKE_SERVING_WINDOW_US" {
+                Ok("110".to_owned())
+            } else {
+                fixture(field)
+            }),
+            Err(OperatorInputError::Outside(
+                "KESTRIKE_SERVING_WINDOW_US",
+                "110 is not above 110, the sum of KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US".to_owned()
+            ))
+        );
     }
 
     #[test]
@@ -1226,7 +1257,6 @@ mod operator_input_tests {
         }
         for (name, value) in [
             ("KESTRIKE_N_REG", "0"),
-            ("KESTRIKE_N_REG", "32768"),
             ("KESTRIKE_N_REG", "65536"),
             ("KESTRIKE_N_RESV", "1"),
             ("KESTRIKE_N_RESV", "3"),
@@ -1249,5 +1279,18 @@ mod operator_input_tests {
                 ))
             );
         }
+        // A report holds 64 bytes a registrant and two rows more: 64 * 32,770 for 32,768 registrants, past the
+        // 2 MiB of the arena's hugepage.
+        assert_eq!(
+            operator_reservations(|field| if field == "KESTRIKE_N_REG" {
+                Ok("32768".to_owned())
+            } else {
+                fixture(field)
+            }),
+            Err(OperatorInputError::Outside(
+                "KESTRIKE_N_REG",
+                "the Extended Report of 32768 registrants holds 2097280 bytes, and one arena hugepage holds 2097152".to_owned()
+            ))
+        );
     }
 }

@@ -993,6 +993,54 @@ fn a_soak_run_s_usage_names_each_variable_whose_absence_alone_refuses_the_run() 
     );
 }
 
+/// A report holds 64 bytes a registrant and two rows more, so 32,766 registrants fill the arena's hugepage of
+/// 2 MiB and 32,767 pass it by 64 bytes. A window is above the sum of the report period, the report deadline and
+/// the clock error, which is 100 + 10 + 0 in `soak_command`'s environment. Each row's last run gives the bound's
+/// other side, so a line whose numbers were not the run's own bound fails.
+#[test]
+fn a_registrant_count_and_a_window_past_their_bound_are_refused_with_the_numbers_compared() {
+    for (name, refused, line, admitted) in [
+        (
+            "KESTRIKE_N_REG",
+            "32767",
+            "kestrike-soak: reservation inputs: invalid KESTRIKE_N_REG: the Extended Report of 32767 registrants holds 2097216 bytes, and one arena hugepage holds 2097152\n",
+            "32766",
+        ),
+        (
+            "KESTRIKE_SERVING_WINDOW_US",
+            "110",
+            "kestrike-soak: serving inputs: invalid KESTRIKE_SERVING_WINDOW_US: 110 is not above 110, the sum of KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT and KESTRIKE_CLOCK_ERROR_US\n",
+            "111",
+        ),
+    ] {
+        let dir = scratch(&format!("bound-{name}"));
+        let mappings = dir.join("mappings");
+        fs::write(&mappings, b"not a mappings record").unwrap();
+        let output = soak_command(&mappings, &dir.join("receipt"), "1")
+            .env(name, refused)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            (Some(2), line.into()),
+            "{name}={refused}"
+        );
+        assert_eq!(entries(&dir), ["mappings"], "{name}={refused}");
+        let output = soak_command(&mappings, &dir.join("receipt"), "1")
+            .env(name, admitted)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("kestrike-soak: mappings: "),
+            "{name}={admitted} passes the inputs: {stderr}"
+        );
+    }
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;
