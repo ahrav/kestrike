@@ -1775,3 +1775,26 @@ fn a_finding_of_a_line_is_charged_to_the_room_with_the_bytes_it_copies() {
     assert!(read(path, line, &mut short).is_err());
     assert_eq!(short, whole - 1);
 }
+
+/// A Rust source is read by the class on a program's name and by the reading of a literal's
+/// text alone, an entry of `scripts/` and a source that opens with a script's line among them.
+/// The whole-word reading of such a file takes a module's name, a joined path and a comment,
+/// which start nothing in a Rust source, and a line that a literal's text makes a starting line
+/// a second time.
+#[test]
+fn a_rust_source_is_read_by_no_whole_word_scan() {
+    let passing = "mod python;\nlet stand_in = bin.join(\"python3\");\n// python3 starts nothing\n";
+    let script = format!("#!/usr/bin/env cargo-script\n{passing}");
+    assert_eq!(findings(b"scripts/run.rs", Some(passing.as_bytes())), []);
+    assert_eq!(findings(b"tools/run.rs", Some(script.as_bytes())), []);
+    assert_eq!(findings(b"scripts/run", Some(passing.as_bytes())).len(), 3);
+    assert_eq!(findings(b"tools/run", Some(script.as_bytes())).len(), 3);
+    let path = "scripts/run.rs";
+    let start = r##"    Command::new("python3");"##;
+    let text = r##"    plant("exec python3");"##;
+    let held = format!("{passing}{start}\n{text}\n");
+    assert_eq!(
+        findings(path.as_bytes(), Some(held.as_bytes())),
+        [launching(path, start), starting(path, text)]
+    );
+}
