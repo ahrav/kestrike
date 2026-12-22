@@ -468,7 +468,15 @@ statements, and what does not:
   link with no target it printed an error and left `dir` as it stood. `LC_ALL=C ls -lab` ran once over nine scratch
   names: it printed `\377` for a byte 0xFF, `\001` for a byte 0x01, `\177` for a byte 0x7F, `\n` for a line feed,
   `\t` for a tab, a backslash and a blank for a blank, and two backslashes for a backslash. The sequence ran 0 times
-  behind a listing of the present form. The repository records 0 runs
+  behind a listing of the present form. Four cases take the listing's two commands from this runbook as they stand
+  and run them with `bash` over scratch directories
+  (`crates/kestrike-tools/tests/readiness_words_waves/kept_listing.rs`). On one aarch64 host (Linux 6.12, bash 5.2,
+  findutils 4.8, coreutils 8.32), as an unprivileged user, they printed `0 1` and the name `mappings.tmp` in a
+  directory that held four more names that open with it, one with a byte 0xFF behind it among them, and `0 0` with
+  that entry removed; `0 3` and three names byte for byte, with a byte 0xFF, a line feed and a blank at their ends,
+  for a pattern that takes the three; `1 0` behind an error line of `find` for a link with no target and for a
+  regular file; and `124 0`, 30 seconds behind the start, with a stand-in `find` that sleeps.
+  The repository records 0 runs
   of an install of upgraded binaries behind the masks' sync and the move. The cases of the kept line hold the
   line that `kestrike-bind`, `kestrike-soak` and
   `kestrike-client` print, and make none
