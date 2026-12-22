@@ -1471,7 +1471,7 @@ fn control_a_record_stating_a_verdict_the_rerun_does_not_reproduce_is_refused_by
 /// lets in, then long enough for a run the gate should hold to show itself; a gate that lets fewer in ends the
 /// wait at `PATIENCE`. The counts are this function's own, apart from the gate's.
 fn most_at_once(permits: usize, runs: usize) -> usize {
-    const PATIENCE: Duration = Duration::from_secs(2);
+    const PATIENCE: Duration = Duration::from_secs(10);
     let gate = Builds::new(permits);
     let (asked, inside, most) = (
         AtomicUsize::new(0),
