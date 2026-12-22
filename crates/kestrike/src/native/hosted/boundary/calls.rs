@@ -116,12 +116,16 @@ pub(super) unsafe fn start_over(
 ///
 /// HELD IN REACH, NO RETURN: a stage's number says nothing of the release behind it, so a release held in the device's reach would read as one that ran to its end. Where the hosted client's own rule, [`held_in_reach`], reads the refusal's release so, this does not return: it holds the calling thread for the life of the process, behind the one notice [`hold`] attempts on the error stream, with nothing written through the start's result. The hosted start has joined its polling thread by then, so the caller's thread is the one left to hold.
 fn refused(error: &StartError) -> i32 {
-    if let StartError::Stage(refusal) = error
-        && held_in_reach(Some(refusal.stage), &refusal.times, &refusal.release)
-    {
-        hold(HELD_IN_REACH);
+    match error {
+        StartError::Stage(refusal)
+            if held_in_reach(Some(refusal.stage), &refusal.times, &refusal.release) =>
+        {
+            hold(HELD_IN_REACH)
+        }
+        StartError::Stage(_) | StartError::Config(_) | StartError::Started => {
+            abi::start_error(error)
+        }
     }
-    abi::start_error(error)
 }
 
 /// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the port's stop stays unproven and the supervisor holds the polling thread.
