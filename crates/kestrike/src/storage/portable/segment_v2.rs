@@ -54,6 +54,8 @@ pub(crate) trait Host {
     /// Reads the marker device's first bytes into `bytes`; the byte count, or `None` when the device is absent or the read fails.
     fn marker(&mut self, bytes: &mut [u8]) -> Option<usize>;
     fn clock(&mut self, clock: ClockId) -> Option<u64>;
+    /// Reports whether this process reads its clocks in the initial time namespace.
+    fn host_time(&mut self) -> bool;
     /// Reports whether every CPU observes the segment writer's odd generation store before every body store and every body store before its even generation store.
     fn writer_stores_ordered(&self) -> bool;
 }
@@ -247,21 +249,28 @@ impl<H: Host> Reader<H> {
 
     pub(crate) fn witness(&mut self) -> Option<BootWitness> {
         let identity = self.identity?;
-        let mut device = [0; MARKER_LEN];
-        if self.host.marker(&mut device) != Some(MARKER_LEN)
-            || u32::from_le_bytes(field(&device, 0)) != MARKER_MAGIC
-        {
+        if !self.host.host_time() {
             return None;
         }
-        let marker = u64::from_le_bytes(field(&device, 16));
+        let marker = self.device_marker()?;
         let before = self.host.clock(ClockId::Monotonic)?;
         let boot = self.host.clock(ClockId::Boottime)?;
         let after = self.host.clock(ClockId::Monotonic)?;
         if after.checked_sub(before)? > self.bracket_limit_ns {
             return None;
         }
+        if self.device_marker()? != marker {
+            return None;
+        }
         let offset = (boot.saturating_sub(after), boot.checked_sub(before)?);
         BootWitness::new(identity, marker, offset)
+    }
+
+    fn device_marker(&mut self) -> Option<u64> {
+        let mut device = [0; MARKER_LEN];
+        let whole = self.host.marker(&mut device) == Some(MARKER_LEN)
+            && u32::from_le_bytes(field(&device, 0)) == MARKER_MAGIC;
+        whole.then(|| u64::from_le_bytes(field(&device, 16)))
     }
 
     #[cfg(test)]
@@ -460,6 +469,10 @@ impl Host for LinuxHost {
             ClockId::Monotonic => libc::CLOCK_MONOTONIC,
             ClockId::Boottime => libc::CLOCK_BOOTTIME,
         })
+    }
+
+    fn host_time(&mut self) -> bool {
+        super::super::os::in_host_time(Path::new("/proc")).unwrap_or(false)
     }
 
     fn writer_stores_ordered(&self) -> bool {
