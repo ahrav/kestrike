@@ -4504,7 +4504,7 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     exposure.observe(shard(1), false, START);
     exposure.observe(shard(2), false, START);
     let unowned = exposure.clone();
-    exposure.own(shard(1), host(OWNER), START);
+    exposure.own(shard(1), Target::of(&scene.shards[0].record), START);
     let planned = |scene: &Scene, exposure: &Exposure| {
         let context = Context {
             bounds: &bounds,

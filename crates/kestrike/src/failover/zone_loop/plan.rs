@@ -1263,7 +1263,7 @@ impl<'a> Zone<'a> {
             return false;
         }
         let open_us = self.exposure.of(record.shard, self.now_us).unwrap_or(0);
-        let owned_us = (self.exposure).owned_us(record.shard, record.owner, self.now_us);
+        let owned_us = (self.exposure).owned_us(record.shard, Target::of(record), self.now_us);
         let opened_us = self.now_us.saturating_sub(open_us).max(owned_us);
         let answered = (view.preceded_us).is_some_and(|read_us| read_us >= opened_us);
         view.advanced_us.is_some_and(|advanced_us| {
@@ -3233,7 +3233,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let read =
                 (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
             for ShardRecords { record, .. } in read {
-                memory.exposure.own(record.shard, record.owner, now_us);
+                memory
+                    .exposure
+                    .own(record.shard, Target::of(record), now_us);
             }
         }
         let mut shards = Vec::with_capacity(plan.shards.len());

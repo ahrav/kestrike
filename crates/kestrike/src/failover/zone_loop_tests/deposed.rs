@@ -129,6 +129,7 @@ fn deposed_behind(hosts: u64, shape: usize) -> (Cell, Host, Vec<VolumeEntry>) {
     let last = shapes(&record)[shape].clone();
     let survey = seal(&mut cell, record.owner, &last);
     assert_eq!(verdict(&survey, record.owner), HostEvidence::Live);
+    assert_eq!(survey.plan().shards[0].state, ShardState::Protected);
     let (deposed, _) = take_over(&mut cell);
     (cell, deposed, last)
 }
@@ -807,4 +808,39 @@ fn a_deposed_owner_is_dated_against_the_first_survey_that_reads_the_new_owner() 
         }
         cell.clean();
     }
+}
+
+#[test]
+fn a_host_whose_tenure_began_and_ended_between_two_surveys_is_dated_against_the_tenure_behind_it() {
+    let mut cell = Cell::new(2, 1);
+    let mut read = None;
+    for _ in 0..40 {
+        if cell.shard(1).standby.is_some() {
+            break;
+        }
+        read = Some(round(&mut cell, &[]));
+    }
+    let read = read.expect("a round that designates");
+    assert_ne!(read.plan().shards[0].state, ShardState::Protected);
+    let (first, _) = take_over(&mut cell);
+    let mut writer = reconciler_client(cell.store());
+    let record = writer.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    writer
+        .designate(&record, Target::of(record.value()), first)
+        .unwrap();
+    let (deposed, _) = take_over(&mut cell);
+    assert_eq!(cell.shard(1).owner, first);
+    assert_ne!(deposed, first);
+    assert_eq!(verdict(&read, deposed), HostEvidence::Live);
+    cell.silent.push(deposed.get());
+    for tick in 1..=3 {
+        let survey = round(&mut cell, &[]);
+        let steps = &survey.plan().steps;
+        assert!(
+            !steps.iter().any(|step| names(step, deposed)),
+            "tick {tick}: {steps:?}"
+        );
+        assert_eq!(cell.shard(1).standby, None, "tick {tick}");
+    }
+    cell.clean();
 }
