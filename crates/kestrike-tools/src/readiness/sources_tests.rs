@@ -1940,8 +1940,8 @@ fn the_lister_stand_in_reads_an_item_s_name_through_its_underscores_and_digits()
             refusal.sentence().to_string(),
             format!(
                 "malformed runbook index: runbook demo is STALE: its action anchor {path} '{cut}' \
-                 does not resolve as production code: {path} declares no '{cut}' outside \
-                 docstrings and test items"
+                 does not resolve as production code: {path} declares no '{cut}' outside test \
+                 items"
             ),
             "{cut}"
         );

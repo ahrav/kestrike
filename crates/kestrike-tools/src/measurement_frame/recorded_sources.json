@@ -130,7 +130,7 @@
         "path": "scoped.rs",
         "symbol": "fn moved"
        },
-       "problem": "scoped.rs declares no 'fn moved' outside docstrings and test items"
+       "problem": "scoped.rs declares no 'fn moved' outside test items"
       }
      ]
     }
@@ -164,7 +164,7 @@
         "path": "item.rs",
         "symbol": "pub fn only_in_tests"
        },
-       "problem": "item.rs declares no 'pub fn only_in_tests' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn only_in_tests' outside test items"
       },
       {
        "source": {
@@ -172,7 +172,7 @@
         "path": "item.rs",
         "symbol": "fn nested"
        },
-       "problem": "item.rs declares no 'fn nested' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn nested' outside test items"
       },
       {
        "source": {
@@ -180,7 +180,7 @@
         "path": "item.rs",
         "symbol": "pub scratch"
        },
-       "problem": "item.rs declares no 'pub scratch' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub scratch' outside test items"
       },
       {
        "source": {
@@ -188,7 +188,7 @@
         "path": "item.rs",
         "symbol": "const TABLE"
        },
-       "problem": "item.rs declares no 'const TABLE' outside docstrings and test items"
+       "problem": "item.rs declares no 'const TABLE' outside test items"
       },
       {
        "source": {
@@ -196,7 +196,7 @@
         "path": "item.rs",
         "symbol": "fn second_conjunct"
        },
-       "problem": "item.rs declares no 'fn second_conjunct' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn second_conjunct' outside test items"
       },
       {
        "source": {
@@ -204,7 +204,7 @@
         "path": "item.rs",
         "symbol": "fn last_conjunct"
        },
-       "problem": "item.rs declares no 'fn last_conjunct' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn last_conjunct' outside test items"
       },
       {
        "source": {
@@ -282,7 +282,7 @@
         "path": "item.rs",
         "symbol": "pub commented"
        },
-       "problem": "item.rs declares no 'pub commented' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub commented' outside test items"
       },
       {
        "source": {
@@ -290,7 +290,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_string"
        },
-       "problem": "item.rs declares no 'pub fn in_string' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_string' outside test items"
       },
       {
        "source": {
@@ -298,7 +298,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_macro"
        },
-       "problem": "item.rs declares no 'pub fn in_macro' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_macro' outside test items"
       },
       {
        "source": {
@@ -306,7 +306,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_test_module"
        },
-       "problem": "item.rs declares no 'pub fn in_test_module' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_test_module' outside test items"
       },
       {
        "source": {
@@ -314,7 +314,7 @@
         "path": "item.rs",
         "symbol": "pub fn a_test"
        },
-       "problem": "item.rs declares no 'pub fn a_test' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn a_test' outside test items"
       },
       {
        "source": {
@@ -322,7 +322,7 @@
         "path": "item.rs",
         "symbol": "pub fn any_test"
        },
-       "problem": "item.rs declares no 'pub fn any_test' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn any_test' outside test items"
       },
       {
        "source": {
@@ -330,7 +330,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_function_body"
        },
-       "problem": "item.rs declares no 'pub fn in_function_body' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_function_body' outside test items"
       },
       {
        "source": {
@@ -338,7 +338,7 @@
         "path": "item.rs",
         "symbol": "Output"
        },
-       "problem": "item.rs declares no 'Output' outside docstrings and test items"
+       "problem": "item.rs declares no 'Output' outside test items"
       },
       {
        "source": {
@@ -346,7 +346,7 @@
         "path": "item.rs",
         "symbol": "Report"
        },
-       "problem": "item.rs declares no 'Report' outside docstrings and test items"
+       "problem": "item.rs declares no 'Report' outside test items"
       },
       {
        "source": {
@@ -3971,7 +3971,7 @@
         "path": "notes.md",
         "symbol": "class Producer"
        },
-       "problem": "source notes.md is neither Rust nor Python, the sources this check reads"
+       "problem": "source notes.md is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -3979,7 +3979,7 @@
         "path": "tool.sh",
         "symbol": "fn producer"
        },
-       "problem": "source tool.sh is neither Rust nor Python, the sources this check reads"
+       "problem": "source tool.sh is no Rust file, and this check reads Rust sources alone"
       }
      ]
     }
@@ -4544,7 +4544,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -4553,7 +4553,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -4654,7 +4654,7 @@
         "path": "tests/notes.md",
         "symbol": "fn producer"
        },
-       "problem": "source tests/notes.md is neither Rust nor Python, the sources this check reads"
+       "problem": "source tests/notes.md is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4704,7 +4704,7 @@
         "path": "src/lib.rs",
         "symbol": "Live"
        },
-       "problem": "src/lib.rs declares no 'Live' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'Live' outside test items"
       },
       {
        "source": {
@@ -4712,7 +4712,7 @@
         "path": "src/lib.rs",
         "symbol": "Held"
        },
-       "problem": "src/lib.rs declares no 'Held' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'Held' outside test items"
       },
       {
        "source": {
@@ -4794,7 +4794,7 @@
         "path": "src/lib.rs",
         "symbol": "pub(crate) fn g"
        },
-       "problem": "src/lib.rs declares no 'pub(crate) fn g' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub(crate) fn g' outside test items"
       },
       {
        "source": {
@@ -4818,7 +4818,7 @@
         "path": "src/lib.rs",
         "symbol": "fn b"
        },
-       "problem": "src/lib.rs declares no 'fn b' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'fn b' outside test items"
       },
       {
        "source": {
@@ -4860,7 +4860,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn probe"
        },
-       "problem": "src/lib.rs declares no 'pub fn probe' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn probe' outside test items"
       },
       {
        "source": {
@@ -4931,7 +4931,7 @@
         "content": "pub fn given() {}\n",
         "target": "src/lib.rs"
        },
-       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn real' outside test items"
       },
       {
        "source": {
@@ -4968,7 +4968,7 @@
         "content": "",
         "target": null
        },
-       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn real' outside test items"
       }
      ]
     }
@@ -5062,7 +5062,7 @@
         "path": "alias_notes.rs",
         "symbol": "fn producer"
        },
-       "problem": "source alias_notes.rs is neither Rust nor Python, the sources this check reads"
+       "problem": "source alias_notes.rs is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -5079,7 +5079,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -5213,7 +5213,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn absent"
        },
-       "problem": "src/lib.rs declares no 'pub fn absent' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn absent' outside test items"
       }
      ]
     }
@@ -5314,7 +5314,7 @@
         "path": "crates/\udcc3\udca9/src/store.rs",
         "symbol": "pub fn absent"
        },
-       "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside docstrings and test items"
+       "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside test items"
       },
       {
        "source": {

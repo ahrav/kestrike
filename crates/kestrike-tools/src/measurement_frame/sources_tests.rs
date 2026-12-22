@@ -475,7 +475,7 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     assert_eq!(
         held,
         Some(Text::from(
-            "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+            "src/lib.rs declares no 'pub fn real' outside test items"
         ))
     );
     assert_eq!(starts(&planted.stand_ins.rust_log).len(), 1);

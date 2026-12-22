@@ -1176,7 +1176,7 @@
    ],
    "worksheet_sha256": "b005c7fb3971a62bd7350e65d5397ff94a6dc632cc3c1e467414a24a5e0e31ed",
    "script": {
-    "refused": "malformed sizing worksheet: structural input io_unit: crates/kestrike/src/storage/layout.rs declares no 'pub const IO_BYTES' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input io_unit: crates/kestrike/src/storage/layout.rs declares no 'pub const IO_BYTES' outside test items"
    }
   },
   {

@@ -17,8 +17,9 @@
 //!
 //! The document was recorded from the script of [`BASE`], exported with `tla/`, `verification/` and
 //! `scripts/` of that commit and run under `python3 -B` with `PYTHONDONTWRITEBYTECODE=1`; its head
-//! names the interpreter's release. No code of the tree records the document again: a case that must
-//! change takes an expectation worked by hand, and that change states the difference.
+//! names the interpreter's release. No code of the tree records the document again. A new
+//! expectation stands as a stated difference of its case or in a case of its own, and never in a
+//! case's recorded output fields.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

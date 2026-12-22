@@ -3033,7 +3033,7 @@
    ],
    "beside": "structural passes",
    "script": {
-    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside test items"
    }
   },
   {
@@ -3051,7 +3051,7 @@
    ],
    "beside": "structural passes",
    "script": {
-    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const GATED' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const GATED' outside test items"
    }
   },
   {
@@ -3069,7 +3069,7 @@
    ],
    "beside": "structural passes",
    "script": {
-    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'PAGE' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'PAGE' outside test items"
    }
   },
   {
@@ -3529,7 +3529,7 @@
     ]
    ],
    "script": {
-    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside test items"
    }
   },
   {
@@ -6833,7 +6833,7 @@
    ],
    "link": "b.rs",
    "script": {
-    "refused": "malformed sizing worksheet: structural input page: crate/src/now.rs declares no 'pub const SHIFT' outside docstrings and test items"
+    "refused": "malformed sizing worksheet: structural input page: crate/src/now.rs declares no 'pub const SHIFT' outside test items"
    }
   },
   {

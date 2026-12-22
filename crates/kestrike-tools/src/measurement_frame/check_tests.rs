@@ -1022,7 +1022,7 @@ fn the_committed_records_pass_on_the_trees_declarations_alone() {
         sentence,
         format!(
             "malformed measurement records: held_capacity hardware source: {REPORT} declares no \
-             'pub struct UnplantedProbe' outside docstrings and test items"
+             'pub struct UnplantedProbe' outside test items"
         )
     );
 }

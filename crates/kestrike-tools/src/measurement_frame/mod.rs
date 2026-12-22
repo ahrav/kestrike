@@ -72,10 +72,15 @@
 //! is undecided, also where it has one value in every build without `test`, as
 //! `any(test, all(unix, not(unix)))`. The symbol must be one of the listed declarations, and a
 //! producer's must be one the lister tags `production`
-//! and stand in a production file; `check` refuses a Rust file that does not parse. `check` reads
-//! Rust sources alone and starts no interpreter: it refuses a source whose path ends in `.py` with
-//! `source <path> is a Python file, and this check reads Rust sources alone`, whatever the file
-//! holds, and a source of any other suffix as neither Rust nor Python.
+//! and stand in a production file. `check` gives the lister the file's text with each byte
+//! sequence that is no UTF-8 replaced by U+FFFD, and refuses a Rust file whose text, so decoded,
+//! does not parse. `check` reads Rust sources alone and starts no interpreter. It judges a source
+//! in one order: a symbol that has no declaration's or variant's form is refused first; then a
+//! cited path that ends in `.py`, with `source <path> is a Python file, and this check reads Rust
+//! sources alone`, whatever the file holds and whether or not it exists; then a path that does not
+//! resolve inside the repository; then a path that resolves to a name ending in `.py`, with the
+//! same sentence; and then a path that resolves to any other name than one ending in `.rs`, with
+//! `source <path> is no Rust file, and this check reads Rust sources alone`.
 //!
 //! A producer's Rust file must also be a module of a build without `test`: a chain of ungated
 //! `mod name;` lines leads from a crate root down to the file. `check` recognizes these crate

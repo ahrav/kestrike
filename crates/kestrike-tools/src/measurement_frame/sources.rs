@@ -1,7 +1,14 @@
 //! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust
 //! file inside the checkout, and whether a ticket or a hand-off source matches the format
-//! required for its source kind. It refuses an anchor whose path names a Python file with one fixed
-//! sentence: the tree holds no Python source, and the check starts no interpreter to read one.
+//! required for its source kind. [`classed`] judges an anchor in one order and returns at the first
+//! test that fails: the path and the symbol are filled texts, the symbol has a declaration's or a
+//! variant's form, the cited path's text does not end in `.py`, the path resolves inside the
+//! repository where the caller gives no target, the resolved path's last name does not end in `.py`
+//! and ends in `.rs`, the file stands below the root, a producer's path names no test code, the
+//! file reads, the lister lists it, a producer's file is placed and is no test code by the lines
+//! that declare its module, and the file declares the symbol. A path that ends in `.py`, as cited
+//! or as resolved, gets one fixed sentence at its turn: the tree holds no Python source, and the
+//! check starts no interpreter to read one.
 
 use std::path::PathBuf;
 
@@ -19,16 +26,18 @@ use crate::paths;
 use crate::text::{Text, text};
 
 /// This item names `crate::ownership::execute_access`, so the function counts as used in every
-/// build of the crate and the lints pass over the file that defines it. Nothing calls it through
-/// the item, which leaves with the function.
+/// Linux build of the crate, the builds that define it, and the lints pass over the file that
+/// defines it. Nothing calls it through the item, which leaves with the function.
 #[cfg(target_os = "linux")]
 const _: fn(&std::path::Path) -> std::io::Result<()> = crate::ownership::execute_access;
 
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
-/// The check judges a link by its target: by the target's path and by the target's place in its
-/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// The check judges a link's cited path by its text first: a link whose cited text ends in `.py`
+/// is refused whatever it leads to. Past that test it judges a link by its target: by the
+/// target's last name, by the target's path and by the target's place in its own tree. A Rust
+/// producer link is `Unplaced` when the walk finds no placement for its target, and
 /// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
 /// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +185,7 @@ pub fn classed(
         return Ok(Anchor::Refused(text!(
             "source ",
             path,
-            " is neither Rust nor Python, the sources this check reads"
+            " is no Rust file, and this check reads Rust sources alone"
         )));
     }
     let root = Text::from_os(sources.root().as_os_str());
@@ -259,7 +268,7 @@ pub fn classed(
             path,
             " declares no ",
             symbol.repr(),
-            " outside docstrings and test items"
+            " outside test items"
         )))
     }
 }
