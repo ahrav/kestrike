@@ -792,7 +792,7 @@ fn each_reply_of_a_batch_restarts_the_limit() {
         cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep 0.3; done;;
         *) exec git "$@";;
     esac"#;
-    let (limit, began) = (Duration::from_millis(1500), Instant::now());
+    let (limit, began) = (Duration::from_secs(2), Instant::now());
     let start = scripted(&repo, paced, &started);
     let held = read_within(&start, Tree::Staged, limit).expect("the paced batch is read");
     assert!(began.elapsed() > limit, "{:?}", began.elapsed());
