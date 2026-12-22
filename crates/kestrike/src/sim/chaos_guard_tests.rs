@@ -882,7 +882,10 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
     }
     named.extend(binaries);
     for path in named {
+        // A target path that leaves `src` through `..` names no root: the walk reads a file
+        // outside `src` only where a followed attribute names it.
         let file = path.trim_start_matches("./").strip_prefix("src/");
+        let file = file.filter(|file| !outside(file));
         match file.and_then(|file| sources.get_key_value(file)) {
             Some((&file, _)) => out.push(file),
             None => found.push(format!(
@@ -2317,6 +2320,16 @@ fn each_attempt_fixture_fails_its_own_rule() {
             &tool
         ),
         ["Cargo.toml: target path ./tools/tool.rs, which the walk does not read"]
+    );
+    // A target path that leaves `src` through `..` keeps its finding, also where the map
+    // holds the file it names, as it does for a file that a followed attribute could name.
+    let away = added(small(), "../benches/tool.rs", PROBE);
+    assert_eq!(
+        built(
+            "[[bin]]\nname = \"tool\"\npath = \"src/../benches/tool.rs\"\n",
+            &away
+        ),
+        ["Cargo.toml: target path src/../benches/tool.rs, which the walk does not read"]
     );
     // The redirected library root leaves the gate file unreached, so the
     // fixture's tables are empty.
