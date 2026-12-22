@@ -154,7 +154,10 @@ const OPENING: &str = "lab build patches=";
 /// line: one that ends at its opening, as a program that states no pair writes it, a byte
 /// between the opening and the pair, and each pair that leaves the form by one byte or one
 /// member. Each defect of a digest is stated once in the install's place and once in the
-/// commit's, so a form that held one place alone to a digest fails on a row of the other.
+/// commit's, so a form that held one place alone to a digest fails on a row of the other, and
+/// once more in the commit's place behind `null` in the install's, beside the rows of a pair
+/// that opens with `null`: a form that held the commit, or the line's end, behind a digest
+/// alone fails on those.
 #[test]
 fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_its_bytes() {
     let wanted = Wanted::Pair(OPENING.as_bytes());
@@ -194,15 +197,19 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
     ];
     for (row, digest) in &defects {
         let places = [
-            ("the install's", pair(digest, &given)),
-            ("the commit's", pair(&stated, digest)),
+            ("the install's place", pair(digest, &given)),
+            ("the commit's place", pair(&stated, digest)),
+            (
+                "the commit's place behind `null` in the install's",
+                pair("null", digest),
+            ),
         ];
         for (place, line) in places {
             let line = format!("{line}\n{whole}\n");
             assert_eq!(
                 found("", wanted, &[&line]),
                 Found::Other,
-                "{row} in {place} place"
+                "{row} in {place}"
             );
         }
     }
@@ -221,6 +228,18 @@ fn a_pair_of_digests_behind_the_opening_is_held_to_its_form_and_the_opening_to_i
             whole.replacen("patches={", "patches=x{", 1),
         ),
         ("no digest for the commit", pair(&stated, "null")),
+        (
+            "no digest for the commit behind `null` for the install",
+            pair("null", "null"),
+        ),
+        (
+            "the install's member alone, `null`",
+            format!(r#"{OPENING}{{"install":null}}"#),
+        ),
+        (
+            "a byte behind the pair of `null` and a digest",
+            format!("{} ", pair("null", &given)),
+        ),
         (
             "a space behind the install's colon",
             whole.replacen("\"install\":", "\"install\": ", 1),
