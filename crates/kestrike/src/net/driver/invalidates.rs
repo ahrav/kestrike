@@ -5,7 +5,7 @@
 //! - BOUNDED: the buckets and one link for each table entry are allocated at construction, [`Invalidates::bytes`] of them, which the driver's build charges. No later call allocates. The bucket count never changes and a filed entry never moves to another bucket, so nothing grows and nothing is hashed again.
 //! - UNSEEDED: an entry's bucket is a fixed function of its key and interval, so equal histories file alike in every run.
 //! - ONE PLACE AN ENTRY: an entry is filed at most once, in the chain of the bucket its link names, and a chain holds exactly the filed entries of its bucket, each once. [`Invalidates::unfile`] of an entry that is not filed changes nothing.
-//! - ENTRIES, NO KEYS: the index holds entry numbers. [`Invalidates::filed`] yields every filed entry of one bucket, those of other keys that share the bucket among them, and its caller compares the key and the interval of the record each entry names. Several entries of one key and interval, each sent to an endpoint of its own, stand in one chain, and a lookup yields them all.
+//! - ENTRIES, NO KEYS: the index holds entry numbers. [`Invalidates::filed`] yields every filed entry of one bucket, those of other keys that share the bucket among them, and its caller compares the key and the interval of the record each entry names. Several entries of one key and interval can stand in one chain, and a lookup yields them all. The index bounds their number by nothing: that each stands at an endpoint of its own rests on the driver's deferral test and its read of `Router::moved_from`.
 
 /// No entry: the end of a chain, and the bucket of an entry that is not filed. No table entry bears this number, since a table of `u32` entries ends below it, and no bucket does, since [`buckets`] gives at most `1 << 31`.
 const NONE: u32 = u32::MAX;
@@ -19,7 +19,7 @@ struct Link {
     next: u32,
 }
 
-/// The buckets of an index over `entries` table entries: the next power of two at or above the count, so a full index holds at most one entry a bucket on average, and at most `1 << 31`, so every bucket number stands below [`NONE`].
+/// The buckets of an index over `entries` table entries: the next power of two at or above the count and at most `1 << 31`, so every bucket number stands below [`NONE`]. A full index holds at most one entry a bucket on average up to `1 << 31` entries, and under two above.
 fn buckets(entries: u32) -> usize {
     (entries as usize).next_power_of_two().min(1 << 31)
 }
@@ -78,7 +78,7 @@ impl Invalidates {
         self.filed += 1;
     }
 
-    /// Takes `entry` out of its bucket's chain. An entry that is not filed is left as it is, at the cost of one read of its link, and an index with nothing filed reads no link: the driver's step pass calls this for each operation that holds no sent pending invalidate.
+    /// Takes `entry` out of its bucket's chain, which it walks from the chain's head to the entry, so the first filed of a chain costs the chain's length and a pass that ends a chain of `n` entries first filed first reads about `n * (n - 1) / 2` links. An entry that is not filed is left as it is, at the cost of one read of its link, and an index with nothing filed reads no link: the driver's step pass calls this for each operation that holds no sent pending invalidate.
     pub(super) fn unfile(&mut self, entry: u32) {
         if self.filed == 0 {
             return;
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(index.len(), 2);
     }
 
-    /// The bytes of an index, worked by hand: four for each bucket, of which there are the next power of two at or above the entries, and eight for each entry's link.
+    /// The bytes of an index, worked by hand: four for each bucket, of which there are the next power of two at or above the entries, no row reaching the cap of `1 << 31`, and eight for each entry's link.
     #[test]
     fn an_index_takes_four_bytes_a_bucket_and_eight_an_entry() {
         for (entries, bytes) in [
