@@ -379,7 +379,8 @@ the same tick seals as its member `part`, under those field names and
 labels: a field the contract names `zones.<path>` stands at `part.<path>`,
 so `zones.stale_serving` reads `jq .part.stale_serving`, `zones.budgets.lsn`
 reads `jq .part.budgets.lsn` and `zones.events.refused.tag` reads
-`jq .part.events.refused.tag`. Each count table holds one member per label,
+`jq .part.events.refused.tag`. A label that holds a hyphen takes the
+bracket form, as `jq '.part.blockers["store-unavailable"]'` does. Each count table holds one member per label,
 a gauge reads `used` and `limit` or `null` while it is unavailable, and
 `part.rows` names at most 32 shards outside the served class or served with
 no standby past their target, each with its `class`, `standby` and
@@ -389,7 +390,21 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. `part` carries no
 tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
-`part` does not mean its condition ended.
+`part` does not mean its condition ended. Three rules bound what a member
+shows. A document that prints no `part`, on a zone that runs an earlier
+executable or whose unit stopped before its first publish of format 5 as
+well as in the upgrade gap, leaves the member unread: where no document of
+format 5 arrives inside the step's timeout, record the member as unread,
+and never as zero or unchanged. A member that reads zero, lower or `null`
+beside `complete.store` false in the same document is no end of a condition
+whose alarm row guards on `zones.flags.store`: such a record is held, so
+read a document whose `complete.store` reads true, and go on with the
+step's other reads meanwhile. A count under `part.events` rises from zero
+in each run of the service, so compare it only across two documents of one
+run, by the unit's `InvocationID` as
+[RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+reads it; a count that fell is a new run's count and shows nothing of the
+events between.
 
 ### Reading a host report
 

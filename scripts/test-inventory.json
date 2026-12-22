@@ -6636,9 +6636,11 @@
       "required": {
         "kestrike_reconciler": {
           "modules": [
+            "cli::tests",
             "config::tests",
             "file::tests",
             "fixture_tests",
+            "part::tests",
             "state::tests",
             "status::tests",
             "verdict::tests"

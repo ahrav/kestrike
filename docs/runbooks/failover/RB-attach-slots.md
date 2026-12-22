@@ -294,8 +294,10 @@ the ended entries count toward `MAX_EVENTS` (16).
 - **Action:** read the attachment state of the instance in `describe-volumes`; read `zones.attaches.ended_unpaired`
   and the reclaim events (`zones.events.reclaims.detach-requested`, `detach-unknown`) in `status.json`, at
   `part.attaches.ended_unpaired` and under `part.events.reclaims`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)). Two documents a
-  `detach_settle_us` apart show the cadence by the rise of the two event counts.
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). The counts are the zone's: a rise
+  shows that a detach outcome was counted somewhere in the zone, and neither that this volume and instance
+  received a request nor when. This attachment's cadence stays unverified, and the EC2 listing is the step's
+  deciding read.
 - **Expected invariant:** the loop requests the detach at most once per `detach_settle_us`. On this tree:
   `TBD - BLOCKS EXECUTION`. The loop's detach and gone mark run from its actuation, which takes `StandbyGate`
   (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`), so no process requests the detach and EC2 keeps

@@ -729,9 +729,12 @@
 
 `status-absent` reads a zone's status absent after 60 s without a new accepted status on the evaluator's receive
 clock. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. The unit's
-restart delay (`RestartSec=75`) stands above the window, so each run that published a status and ended raises
-the row once, a single restart among them: between the ended run's last accepted status and the next run's first
-lie the time from that publish to the exit, the 75 s, the start, the first tick and the collection delay. The
+restart delay (`RestartSec=75`) stands above the window, so each run that published a status, ended and was
+restarted by the unit raises the row once, a single restart among them, where the evaluator received the two
+statuses more than 60 s apart: between the ended run's last accepted status and the next run's first
+lie the time from that publish to the exit, the 75 s, the start, the first tick and the new status's collection
+delay, less the old status's collection delay. A last status that reached the evaluator more than 15 s later
+than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
 row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
 the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the
 host is suspended, and the window on the evaluator's receive clock. After a wall-clock
