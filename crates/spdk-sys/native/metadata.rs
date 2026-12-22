@@ -466,11 +466,15 @@ pub const ENA_ARCHIVE: &str = "rte_net_ena";
 pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 
 /// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
-/// a record that defines [`ENA_STATISTICS_MARK`]: the name alone in the first field, with a type
-/// other than `U`, which is a member's reference to a symbol it does not define.
+/// a record that defines [`ENA_STATISTICS_MARK`]: the name alone in the first field, with the
+/// type of a symbol a member defines. `U` is a member's reference to a symbol it does not
+/// define, and `w` and `v` are its weak references to one, which no member need define.
 pub fn ena_statistics_marked(symbols: &str) -> bool {
     symbols.lines().any(|record| {
         let mut fields = record.split_whitespace();
-        fields.next() == Some(ENA_STATISTICS_MARK) && fields.next().is_some_and(|kind| kind != "U")
+        fields.next() == Some(ENA_STATISTICS_MARK)
+            && fields
+                .next()
+                .is_some_and(|kind| !["U", "w", "v"].contains(&kind))
     })
 }

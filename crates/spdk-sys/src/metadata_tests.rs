@@ -643,9 +643,10 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
 /// `librte_net_ena.a`: the three records of an install of an earlier patch set, whose reads are
 /// local symbols under the names the patched reads keep, and the record of the mark as an install
 /// built from this tree's patches lists it. A listing with the earlier records alone is
-/// unmarked, and so is one in which a member only refers to the mark and one that defines a
-/// longer name that opens with the mark's. A reading that took any mention of the name, or every
-/// archive, as marked fails here.
+/// unmarked, and so is one in which a member only refers to the mark, by a plain reference or
+/// by a weak one, as `nm` lists each for an object that names the symbol and defines none, and
+/// one that defines a longer name that opens with the mark's. A reading that took any mention
+/// of the name, a weak reference among them, or every archive, as marked fails here.
 #[test]
 fn an_ena_archive_is_marked_only_where_a_record_defines_the_statistics_mark() {
     let member = |name: &str, records: &str| {
@@ -660,6 +661,12 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_statistics_mark() {
         "net_ena_ena_rss.c.o",
         "ena_xstats_return_failed_command U         \n",
     );
+    let weakly = |kind: &str| {
+        member(
+            "net_ena_ena_rss.c.o",
+            &std::format!("ena_xstats_return_failed_command {kind}         \n"),
+        )
+    };
     let longer = member(
         "net_ena_ena_ethdev.c.o",
         &std::format!("{reads}ena_xstats_return_failed_command_of_old R 8e8 2\n"),
@@ -673,6 +680,8 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_statistics_mark() {
         String::new(),
         earlier.clone(),
         std::format!("{earlier}{referred}"),
+        std::format!("{earlier}{}", weakly("w")),
+        std::format!("{earlier}{}", weakly("v")),
         longer,
     ] {
         assert!(!ena_statistics_marked(&unmarked), "{unmarked}");
