@@ -128,12 +128,19 @@ struct Lab {
     deposed: Option<VolumeEntry>,
     /// The switches of `plan::cures` this run sets: `FOLLOWS` and `IDLE_FAILS`.
     cure: (bool, bool),
+    leaves_out: bool,
     /// The state and blocker of each row of the last survey.
     rows: Vec<(u32, String)>,
     dead: Vec<u64>,
     figures: Figures,
     cursor: usize,
     slots: Vec<u32>,
+    /// The recovery units each host has.
+    units: u64,
+    /// Each host's `busy` value supplies the round's recovery usage; `truth` caps it at `units`.
+    busy: BTreeMap<u64, u64>,
+    /// The owner's entry reads `Phase::Recovering` for these shards on this round.
+    recovering: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +156,11 @@ enum Turn {
 
 impl Lab {
     fn new(hosts: u64, shards: u32, wrong: u64) -> Self {
-        let bounds = config_of(shards as usize).validate().unwrap();
+        Self::with_config(hosts, shards, wrong, config_of(shards as usize))
+    }
+
+    fn with_config(hosts: u64, shards: u32, wrong: u64, config: ZoneConfig) -> Self {
+        let bounds = config.validate().unwrap();
         cures::reset();
         let cell = Cell::with(hosts, shards, true, bounds);
         let origin = (1..=shards).map(|number| tenure(&cell, number)).collect();
@@ -169,11 +180,15 @@ impl Lab {
             moved: Vec::new(),
             deposed: None,
             cure: (false, false),
+            leaves_out: false,
             rows: Vec::new(),
             dead: Vec::new(),
             figures: Figures::default(),
             cursor: 0,
             slots: Vec::new(),
+            units: UNITS,
+            busy: BTreeMap::new(),
+            recovering: Vec::new(),
         }
     }
 
@@ -187,8 +202,9 @@ impl Lab {
         world.faults.full.push(instance(self.wrong));
     }
 
-    /// The gauges host `number` samples: its attachments as the zone double lists them, or the limit for a full
-    /// instance, and no recovery unit in use.
+    /// Host `number` samples the attachment count from the zone double, or the attachment limit for a full
+    /// instance. Its recovery gauge uses `units` as the limit and caps the host's `busy` value at that limit. A
+    /// missing `busy` entry counts as zero.
     fn truth(&self, number: u64) -> Headroom {
         let id = instance(number);
         let rows = self.cell.fixture.world.volumes.iter();
@@ -200,7 +216,11 @@ impl Lab {
         } else {
             listed
         };
-        gauges(attached, 0)
+        let busy = self.busy.get(&number).copied().unwrap_or(0);
+        Headroom {
+            recovery: Gauge::known(busy.min(self.units), self.units),
+            ..gauges(attached, 0)
+        }
     }
 
     fn round(&mut self) -> (Survey, Vec<Outcome>) {
@@ -223,6 +243,7 @@ impl Lab {
         }
         cures::FOLLOWS.set(self.cure.0);
         cures::IDLE_FAILS.set(self.cure.1);
+        cures::LEAVES_OUT.set(self.leaves_out);
         let directory = Ok(self.cell.fixture.directory());
         let now_us = self.cell.now_us;
         let survey = (self.cell.zone).survey(directory, &mut self.cell.fixture.world, now_us);
@@ -413,7 +434,10 @@ impl Lab {
                 entry.role = Some(RecordedRole::Unrecorded);
                 entry.phase = Some(Phase::Held);
             } else if (self.product || self.agents.is_some()) && record.owner == own {
-                entry.phase = Some(Phase::Serving);
+                entry.phase = Some(match self.recovering.contains(&number) {
+                    true => Phase::Recovering,
+                    false => Phase::Serving,
+                });
             } else if (self.product || self.agents.is_some()) && volume.live(own).is_some() {
                 entry.tenure = None;
                 entry.role = Some(match volume.enrolled(own) {
@@ -902,3 +926,5 @@ fn two_prototype_rules_for_a_slot_that_takes_no_step() {
         }
     }
 }
+
+mod at_scale;
