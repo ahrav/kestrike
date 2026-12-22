@@ -250,6 +250,9 @@ fn quoted(path: &Path) -> Option<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
     let text = path.to_str()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
     Some(match plain(text) {
         true => text.to_owned(),
         false => format!("'{}'", text.replace('\'', r"'\''")),
@@ -2214,6 +2217,43 @@ mod tests {
                 .contains(r"--release --state-dir '/run/k b' --other-state-dir '/run/it'\''s';"),
             "{lines:#?}"
         );
+    }
+
+    #[test]
+    fn a_directory_with_a_control_character_prints_no_release_command() {
+        let reuse = "kestrike-bind --release and the same --state-dir and --other-state-dir \
+                     arguments this command gave";
+        let paths = [
+            ("/run/a\tb", "/run/b"),
+            ("/run/kb", "/run/b\rc"),
+            ("/run/k\u{7f}b", "/run/b"),
+            ("/run/kb", "/run/b\u{85}c"),
+        ];
+        for (state, other) in paths {
+            let arguments = request(&[
+                "--wc-manifest",
+                MANIFEST,
+                "--volume",
+                VOLUME,
+                "--state-dir",
+                state,
+                "--other-state-dir",
+                other,
+            ]);
+            let lines = bind_lines(&already_bound(&arguments), &arguments, None);
+            assert_eq!(lines.len(), 3, "{state:?} {other:?}: {lines:#?}");
+            assert!(lines[2].contains(reuse), "{state:?} {other:?}: {lines:#?}");
+            assert!(
+                !lines[2].contains("--release --state-dir"),
+                "{state:?} {other:?}: {lines:#?}"
+            );
+        }
+        let release = request(&["--release", "--state-dir", "/run/a\nb"]);
+        let version = BindError::Mappings(MappingsError::Version);
+        let lines = bind_lines(&version, &release, None);
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[2].contains(reuse), "{lines:#?}");
+        assert!(!lines[2].contains("--release --state-dir"), "{lines:#?}");
     }
 
     #[test]
