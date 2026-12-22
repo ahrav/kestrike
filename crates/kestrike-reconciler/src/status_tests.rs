@@ -4,9 +4,9 @@ use std::path::Path;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
-use kestrike::failover::standbys::{Closed, Need};
+use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::{Context, JSON, SEALED, document, line, name, publish};
 use crate::fixture::Scratch;
+use crate::part::view;
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -55,6 +56,14 @@ const NAMES: [&str; 7] = [
     "Cold",
     "Fresh",
 ];
+
+fn part() -> ZonePart {
+    ZonePart {
+        tick: 5,
+        stale_serving: 3,
+        ..ZonePart::blank(Zone(1))
+    }
+}
 
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
@@ -142,13 +151,10 @@ fn status() -> ZoneStatus {
     }
 }
 
-/// The document carries each shard's state and blocker under the zone status's own variant names, with the
-/// variant's fields beside the name, each shard's class under its variant name as the context holds it, and the
-/// zone values as the survey reported them, in format 4.
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
-    let rendered = document(&status, &context(StoreAlarm::Clear));
+    let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
     let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
     let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
@@ -173,7 +179,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 4, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 5, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -183,9 +189,11 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "unnamed_volumes": null,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
+            "part": view(&part()),
         })
     );
-    let withdrawn = document(&status, &context(StoreAlarm::Regression));
+    assert_eq!(rendered["part"]["stale_serving"], json!(3));
+    let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
 }
@@ -204,7 +212,7 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
         classes: CLASSES,
         ..context(StoreAlarm::Clear)
     };
-    let rendered = document(&status, &context);
+    let rendered = document(&status, &part(), &context);
     let printed: Vec<&str> = (rendered["shards"].as_array().unwrap().iter())
         .map(|shard| shard["class"].as_str().unwrap())
         .collect();
@@ -269,7 +277,7 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
                 classes: &classes,
                 ..context(StoreAlarm::Clear)
             };
-            let rendered = document(&status, &context);
+            let rendered = document(&status, &part(), &context);
             let rows = rendered["shards"].as_array().unwrap();
             assert_eq!(rows.len(), states.len());
             for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
@@ -309,7 +317,7 @@ fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
         classes: &classes,
         ..context(StoreAlarm::Clear)
     };
-    let rendered = document(&status, &context);
+    let rendered = document(&status, &part(), &context);
     let printed = rendered["shards"].as_array().unwrap();
     assert_eq!(printed.len(), rows);
     let of = |class: &str| -> Vec<&Value> {
@@ -334,13 +342,40 @@ fn a_context_with_another_count_of_classes_than_rows_is_refused() {
             classes: &classes,
             ..context(StoreAlarm::Clear)
         };
-        let refused = std::panic::catch_unwind(|| document(&status, &context)).unwrap_err();
+        let refused =
+            std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
         let message = (refused.downcast_ref::<String>().map(String::as_str))
             .or_else(|| refused.downcast_ref::<&str>().copied())
             .unwrap_or_default();
         assert!(
             message.contains("the context holds one class for each row of the status"),
             "{count} classes for six rows: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_part_of_another_zone_or_tick_than_the_status_is_refused() {
+    let status = status();
+    let other_zone = ZonePart {
+        tick: 5,
+        ..ZonePart::blank(Zone(2))
+    };
+    let other_tick = ZonePart {
+        tick: 6,
+        ..ZonePart::blank(Zone(1))
+    };
+    for part in [other_zone, other_tick] {
+        let context = context(StoreAlarm::Clear);
+        let refused = std::panic::catch_unwind(|| document(&status, &part, &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the part is the zone part of the status's tick"),
+            "zone {} tick {}: {message}",
+            part.zone.0,
+            part.tick
         );
     }
 }
@@ -352,12 +387,12 @@ fn absent_inflight_and_verdicts_are_null_and_zero_counts_are_counts() {
     let mut status = status();
     status.inflight = None;
     status.verdicts = None;
-    let absent = document(&status, &context(StoreAlarm::Clear));
+    let absent = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(absent["inflight"], Value::Null);
     assert_eq!(absent["verdicts"], Value::Null);
     status.inflight = Some(0);
     status.verdicts = Some(VerdictCounts::default());
-    let zero = document(&status, &context(StoreAlarm::Clear));
+    let zero = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(zero["inflight"], json!(0));
     assert_eq!(
         zero["verdicts"],
@@ -385,7 +420,7 @@ fn a_closed_shard_names_its_cause_and_a_shard_without_one_writes_null() {
             classes: &ROWS[..2],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shards = &rendered["shards"];
         assert_eq!(
             (&shards[0]["state"], &shards[0]["closed"]),
@@ -406,7 +441,7 @@ fn the_unnamed_count_is_a_count_and_null_when_the_tick_holds_none() {
         (Some(2), json!(2)),
     ] {
         status.unnamed = unnamed;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["unnamed_volumes"], rendered, "{unnamed:?}");
     }
 }
@@ -434,7 +469,7 @@ fn a_succession_shard_names_its_refusal_as_its_error() {
             classes: &ROWS[..1],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["source"], &shard["error"]),
@@ -463,7 +498,7 @@ fn a_replacing_shard_names_its_phase_and_a_null_volume_before_one_is_created() {
             classes: &ROWS[..1],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["phase"], &shard["volume"]),
@@ -482,7 +517,7 @@ fn overran_is_true_only_past_the_tick_period() {
             ended_us,
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         assert_eq!(rendered["ended_us"], json!(ended_us));
         assert_eq!(rendered["overran"], json!(overran), "ended at {ended_us}");
         assert_eq!(context.duration_us(), ended_us - 90);
@@ -693,7 +728,7 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
         ),
     ] {
         status.gate = gate;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }
 }

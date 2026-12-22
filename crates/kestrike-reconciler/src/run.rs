@@ -247,7 +247,7 @@ where
         };
         let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
-        let document = status::document(status, &context);
+        let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
         match status::publish(state, &document, sealed.as_deref().ok()) {
             Ok(()) => {

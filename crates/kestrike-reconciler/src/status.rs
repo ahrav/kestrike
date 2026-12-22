@@ -22,15 +22,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm};
+use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
 use serde_json::{Map, Value, json};
 
+use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -195,13 +196,20 @@ impl<'a> Context<'a> {
 ///
 /// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
 /// holds one class for each row of its tick's own survey status.
-pub fn document(status: &ZoneStatus, context: &Context) -> Value {
+///
+/// `document` also panics if `part` names another zone than `context` or another tick than `status`.
+pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Value {
     let alarm = context.alarm;
     let complete = status.complete;
     assert_eq!(
         status.shards.len(),
         context.classes.len(),
         "the context holds one class for each row of the status"
+    );
+    assert_eq!(
+        (part.zone.0, part.tick),
+        (context.zone, status.tick),
+        "the part is the zone part of the status's tick"
     );
     let rows = (status.shards.iter().zip(context.classes)).map(|(status, class)| {
         let mut row = shard(status);
@@ -255,6 +263,7 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
             })
         }),
         "shards": rows.collect::<Vec<_>>(),
+        "part": part::view(part),
     })
 }
 

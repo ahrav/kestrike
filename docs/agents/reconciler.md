@@ -378,7 +378,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -421,6 +421,32 @@ The files:
   `crates/kestrike/src/failover/report/status/part.rs`, and the module
   documentation of `crates/kestrike/src/failover/report/status/build.rs`
   states the rule that gives a shard its class (ONE-CLASSIFICATION).
+  The member `part` holds the zone part the same tick seals, under the
+  field names and labels of
+  `crates/kestrike/src/failover/report/status_contract.json`: a field the
+  contract names `zones.<path>` stands at `part.<path>`, each count table
+  holds one member per label, and a label reads in kebab case. The alarm
+  catalog names a status signal by its contract path, so the signal
+  `zones.blockers.census-full` of a row reads
+  `jq '.part.blockers["census-full"]'` and `zones.stale_serving` reads
+  `jq .part.stale_serving`. A gauge reads `used` and `limit`, or `null`
+  while it is unavailable. `part.rows` names at most 32 shards outside
+  the served class or served with no standby past their target, oldest
+  first, each with its `class`, `standby` and `age_us`, and
+  `part.omitted` counts the shards the rows leave out. `part` carries no
+  tag: it is a copy for a person who reads `status.json`, and a verifier
+  accepts `status.sealed` alone. A document carries `part` from format 5
+  on. Three states meet a reader of `part`:
+  - Between a start of a build that writes format 5 and that run's first
+    publish, the document in the state directory is the last one the
+    earlier build wrote, of a lower format and with no `part`. A reader
+    that requires `part` refuses it by its `format` and reads the next
+    tick's document.
+  - A tick whose seal failed removes `status.sealed` and still writes
+    `status.json`, whose `part` is the part that tick built.
+  - A tick that admitted no directory, or that read no zone listing,
+    writes the part that tick built: the flags of the sources it left
+    unread read false, and the gauges it could not form read `null`.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
