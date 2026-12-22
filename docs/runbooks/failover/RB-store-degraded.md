@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -34,8 +34,14 @@
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
-- INVALIDATEs stay held until their coverage page write is acknowledged. At `INVALIDATIONS` (64) held pairs a new
-  INVALIDATE is refused (`net/owner.rs`); `mutation-backlog-full` reads that gauge.
+- INVALIDATEs stay held until their coverage page write is acknowledged. At `INVALIDATIONS` (64) held pairs the
+  owner refuses a new pair `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as
+  declined, with no typed reply; `mutation-backlog-full` reads that gauge. Behind the acknowledged write the owner
+  queues INVALIDATED in the peer's reply ring, whose capacity the owner's configuration sets, and a full ring drops
+  the reply and counts it (`queue_reply` in `net/serve.rs`); the client keeps 64 untaken acknowledgments
+  (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot tell three cases apart: a
+  hold refused at 64 pairs, a held pair waiting for its page write, and a committed pair whose acknowledgment was
+  dropped.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
@@ -144,7 +150,14 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
+  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
+  (`Client::invalidate` in `net/client.rs`): with a new `invalidate` call, which returns a new request field,
+  draining `take_invalidated` between calls, until an `Invalidated` carries the request of a call it made for that
+  interval. The owner joins a resend of a pair it still holds to that pair, and holds a resend of a committed pair
+  as a new pair, under the same limit, which a page write of its own acknowledges. The resend's bound is this
+  step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
+  each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
+  succeeds only on an acknowledged coverage write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
   of one tenure on each owner, the entry's `entries.tenure` equal in both reports: all three stop rising, since
   the reconciler's reads and the provider's reply do not show that the owners' own reads and writes succeed, and
   a write the store denies counts as `refused` alone.
