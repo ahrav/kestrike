@@ -573,7 +573,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
     snapshot read, or a failed or inconsistent clock read or a suspend bracket wider than its limit; a trusted
-    reading wider than the contract's bound reads as too wide for that reading;
+    reading wider than the contract's bound reads as too wide for that reading. The warm stage holds its load
+    while its reader has read no snapshot behind its floor, and where a monotonic sample stands ahead of each of
+    its readings it refuses on that cause only once 2.5 s have passed since its first reading
+    (`SNAPSHOT_HOLD_NS`, RB-activation step 12), so there this candidate is the daemon's silence for that length:
+    the daemon wrote no snapshot whose `as_of` lies at or after the reader's construction in those 2.5 s;
   - a pair the clock withholds: under a trusted reading inside the contract, the warm install refuses the load on an
     entry that the tenure's coverage keeps and whose pair recovery withholds for a cause other than expiry: a
     deadline that reaches the whole-second clamp, or a backward step between the writer's clock and this host's,

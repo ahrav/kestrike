@@ -45,7 +45,7 @@ use super::super::helpers::PARK;
 pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
-pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
+pub(crate) use super::{HOLD_SKIPS_RESTORE, ONE_READING, REFUSE_ABSENT, RETAIN_ABSENT};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;

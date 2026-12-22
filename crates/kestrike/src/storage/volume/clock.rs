@@ -1,15 +1,55 @@
 //! The volume's physical-clock provider on the publication path: one provider reading and then one monotonic sample, taken outside every gate and shared by the publications of the next [`PAIR_NS`] monotonic nanoseconds, whether the reading converts or not, converted into the portable pair `bind` stores, with the absent pairs counted by cause and the provider's trust state and last trusted sample kept as the report the volume copies out.
+//!
+//! The warm stage calls [`Volume::recovery_sample`] for each reading it takes: one monotonic sample, then one provider reading. [`SnapshotHold`] limits how long a stage keeps reading while its provider reports `NoWriterUpdate`.
 
 use super::super::device::Disk;
 use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
-use super::super::portable::{ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
+use super::super::portable::{
+    ClockReport, PhysicalClock, PortableExpiry, Reading, Trust, Untrusted,
+};
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
+use super::report::ClockHold;
 
 /// Monotonic nanoseconds a provider reading and its sample serve publications. A publication's lifetime shortens by the clock contract's rate bound times the pair's age, at the full age one nanosecond for each part per million of the bound.
 const PAIR_NS: u64 = 1_000_000;
+
+/// The longest a warm stage holds its finished load while the provider reads [`Untrusted::NoWriterUpdate`]: 2.5 s of the monotonic clock.
+///
+/// The provider trusts a snapshot only when its `as_of` lies at or after the provider's construction. The bound assumes the daemon writes a snapshot at least every 2 s and stamps `as_of` at most one 10 ms tick of the coarse clock below the write. Under both, a snapshot the provider trusts for its age is written within 2.01 s of the construction, which the bound exceeds.
+pub(super) const SNAPSHOT_HOLD_NS: u64 = 2_500_000_000;
+
+/// The warm stage holds its finished load while the provider reports `NoWriterUpdate` (SNAPSHOT-HOLD in `warm`). The [`SNAPSHOT_HOLD_NS`] interval starts at `since`, the monotonic sample before the stage's first reading. The recovery report carries `account`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SnapshotHold {
+    since: u64,
+    pub(super) account: ClockHold,
+}
+
+impl SnapshotHold {
+    /// The hold starts at the monotonic sample preceding the stage's first reading when that sample is present and the provider reports `NoWriterUpdate`.
+    pub(super) fn begin(sample: &(Option<u64>, Reading)) -> Option<Self> {
+        let since = sample.0.filter(|_| awaits_snapshot(&sample.1))?;
+        Some(Self {
+            since,
+            account: ClockHold::default(),
+        })
+    }
+
+    /// Counts `sample`, a later reading and the monotonic sample before it. The hold continues while the reading is `NoWriterUpdate` and the sample is less than [`SNAPSHOT_HOLD_NS`] past `since`. A missing sample and a sample below `since` end the hold.
+    pub(super) fn goes_on(&mut self, sample: &(Option<u64>, Reading)) -> bool {
+        self.account.reads = self.account.reads.saturating_add(1);
+        let waited = sample.0.and_then(|now| now.checked_sub(self.since));
+        self.account.ns = waited.unwrap_or(self.account.ns);
+        awaits_snapshot(&sample.1) && waited.is_some_and(|waited| waited < SNAPSHOT_HOLD_NS)
+    }
+}
+
+fn awaits_snapshot(reading: &Reading) -> bool {
+    reading.trust == Trust::Untrusted(Untrusted::NoWriterUpdate)
+}
 
 /// The provider and what its readings showed.
 pub(super) struct Clock {

@@ -112,7 +112,19 @@ pub struct WarmReport {
     pub cause: Option<LoadCause>,
     /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
     pub reason: Option<ClockReason>,
+    /// `clock_hold` measures the stage's wait for its provider's next snapshot. Both fields are zero when the stage takes only the first reading.
+    pub clock_hold: ClockHold,
     pub cold_root: bool,
+}
+
+/// `ClockHold` measures a warm stage's wait for the next snapshot when its provider initially reports `NoWriterUpdate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ClockHold {
+    /// `reads` counts the provider readings the stage took after its first.
+    pub reads: u32,
+    /// `ns` measures elapsed monotonic nanoseconds from the sample preceding the stage's first reading to the latest available sample preceding a later reading.
+    pub ns: u64,
 }
 
 impl RecoveryReport {
@@ -170,6 +182,7 @@ struct Record {
     suffix_overlong: u64,
     cause: Option<LoadCause>,
     reason: Option<ClockReason>,
+    clock_hold: ClockHold,
     cold_root: bool,
     warm: WarmRecord,
 }
@@ -294,6 +307,12 @@ impl Recorder {
         }
     }
 
+    pub(super) fn warm_held(&mut self, hold: ClockHold) {
+        if self.warm_loaded {
+            self.report.clock_hold = hold;
+        }
+    }
+
     /// Records an ending `Unloadable`, `Collided` or `MetadataFailed` outcome as the deciding result of a load that
     /// recorded its account.
     pub(super) fn warm_refused(&mut self) {
@@ -313,6 +332,7 @@ impl Recorder {
             suffix_overlong,
             cause,
             reason,
+            clock_hold,
             cold_root,
             warm,
         } = self.report;
@@ -342,6 +362,7 @@ impl Recorder {
                 installed: warm.installed,
                 cause,
                 reason,
+                clock_hold,
                 cold_root,
             },
         }

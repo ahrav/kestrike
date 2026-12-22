@@ -4,7 +4,7 @@
 //! as the predecessor left them until the commit.
 //!
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
-//! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
+//! decoded on the helpers; the finished load's SNAPSHOT-HOLD wait for the stage's clock reading; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
 //! allocator's hold, the slot installs, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
@@ -43,6 +43,15 @@
 //!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
 //!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
 //!   that hold less than one window or one guard.
+//! - SNAPSHOT-HOLD: the stage installs a load only under a clock reading its provider trusts. The stage judges one
+//!   reading (`Recovery::verdict`): its first, or a later one when the load passed every earlier check, a monotonic
+//!   sample precedes the first reading, and the provider reports `Untrusted::NoWriterUpdate`. In that case the stage
+//!   keeps the finished load unstaged, and each later metadata step takes one reading and returns, so the owner's
+//!   tick stays bounded. The stage judges the first later reading whose trust status differs from
+//!   `Untrusted::NoWriterUpdate` or whose monotonic sample is absent, lies below the first reading's, or lies
+//!   [`SNAPSHOT_HOLD_NS`](super::clock::SNAPSHOT_HOLD_NS) or more past it. A later reading keeps EXPIRY-SHORTENS: the
+//!   conversion starts each remaining life at the reading's latest bound and each local deadline at the monotonic
+//!   sample before that reading.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
 //!   unchanged, and keeps the shard record; the volume stays retained for the next attach.
 //! - ALLOCATION-READY: every stage that writes the pool's tables reads the readiness word under the pool gate and
@@ -143,6 +152,7 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
+use super::clock::SnapshotHold;
 use super::helpers::{Charge, Job, Output, Panicked};
 use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
@@ -466,6 +476,7 @@ thread_local! {
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ONE_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
     pub(super) static WITHDRAW_AT_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1144,6 +1155,23 @@ enum Stage {
     Done,
 }
 
+/// A finished load with the inputs of its stage: the tenure's fenced coverage, the predecessor suffixes' certified
+/// ends, and the storage's hasher and index geometry.
+#[derive(Debug)]
+struct Finished {
+    load: SlotLoad,
+    coverage: Coverage,
+    certified: Vec<(u64, u64)>,
+    routing: (KeyHasher, ValidatedIndex),
+}
+
+/// `Held` keeps SNAPSHOT-HOLD active while it owns the finished load.
+#[derive(Debug)]
+pub(super) struct Held {
+    finished: Finished,
+    hold: SnapshotHold,
+}
+
 /// A warm bootstrap's state: the conversion pieces to dispatch and those landed, the held bitmap, each lane's install
 /// merge over the landed pieces, and each destination's publication pairs and cursor.
 #[derive(Debug)]
@@ -1231,13 +1259,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
     /// entries installs the rest and keeps its damage as the loss record, which the recovery report carries.
+    ///
+    /// The stage takes its first clock reading. When that reading begins a hold (SNAPSHOT-HOLD), the load stays
+    /// in `metadata.snapshot_hold` with its inputs, and [`Self::hold_step`] stages it under the reading that ends the
+    /// hold.
     pub(super) fn stage_warm(
         &mut self,
         load: SlotLoad,
         coverage: Coverage,
         certified: Vec<(u64, u64)>,
     ) {
-        let contracts = self.storage.clock.encode();
         debug_assert!(
             self.metadata.fenced.is_some(),
             "the warm path stages after the gate"
@@ -1277,14 +1308,64 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ok(()) => None,
         };
-        let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
-        let groups = groups_of(&routing.1);
         let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
+        let hold = SnapshotHold::begin(&sample).filter(|_| refused.is_none());
+        #[cfg(test)]
+        let hold = hold.filter(|_| !ONE_READING.with(std::cell::Cell::get));
+        let finished = Finished {
+            load,
+            coverage,
+            certified,
+            routing,
+        };
+        match hold {
+            Some(hold) => {
+                self.metadata.snapshot_hold = Some(Box::new(Held { finished, hold }));
+                self.metadata.phase = Phase::Warm;
+            }
+            None => self.stage_under(finished, refused, sample),
+        }
+    }
+
+    /// `hold_step` takes one clock reading for the held load and stores the hold's [`ClockHold`](super::report::ClockHold)
+    /// in the recovery report. When the reading ends the hold (SNAPSHOT-HOLD), the step stages the load under that
+    /// reading.
+    fn hold_step(&mut self) {
+        let sample = self.recovery_sample();
+        let Some(held) = self.metadata.snapshot_hold.as_mut() else {
+            return;
+        };
+        let goes_on = held.hold.goes_on(&sample);
+        self.recovery.warm_held(held.hold.account);
+        if goes_on {
+            return;
+        }
+        if let Some(held) = self.metadata.snapshot_hold.take() {
+            self.stage_under(held.finished, None, sample);
+        }
+    }
+
+    /// `stage_under` applies `Recovery::verdict` to `sample`, the stage's one clock reading and the monotonic sample
+    /// before it, and stages `finished` when the verdict passes and `refused` is `None`. A refusal in `refused` comes
+    /// from a check ahead of the clock and outranks the clock's refusal.
+    fn stage_under(
+        &mut self,
+        finished: Finished,
+        refused: Option<(LoadRefusal, Option<LoadCause>)>,
+        sample: (Option<u64>, Reading),
+    ) {
+        let Finished {
+            load,
+            coverage,
+            certified,
+            routing,
+        } = finished;
+        let contracts = self.storage.clock.encode();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         let refused = refused.or(clock.is_err().then_some(clocked));
@@ -1303,6 +1384,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.end(MetadataOutcome::MetadataFailed);
             return;
         }
+        let slots = self.descriptor.slot_count;
+        let lanes = (self.storage.recovery.helpers as usize).max(1);
+        let payload_units = self.descriptor.geometry.payload_units();
+        let groups = groups_of(&routing.1);
         let split = Split {
             slots,
             lane: lane_len(slots, lanes),
@@ -1350,15 +1435,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.phase = Phase::Warm;
     }
 
-    /// Whether the attach restores retained entries: it carries a warm source, reads its slot or runs its warm
-    /// bootstrap.
+    /// Whether the attach restores retained entries: it carries a warm source, reads its slot, holds its finished
+    /// load under SNAPSHOT-HOLD or runs its warm bootstrap.
     pub(crate) fn warms(&self) -> bool {
         let metadata = &self.metadata;
         #[cfg(test)]
         if metadata.assumed.is_some() {
             return true;
         }
-        metadata.warm_source.is_some() || metadata.reading.is_some() || metadata.warm.is_some()
+        metadata.warm_source.is_some()
+            || metadata.reading.is_some()
+            || metadata.snapshot_hold.is_some()
+            || metadata.warm.is_some()
     }
 
     /// Assumes a warm bootstrap of a finished `load` under the tenure's fenced `coverage`: the gate
@@ -1609,6 +1697,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.metadata.reading.is_some() {
             self.poll_helpers();
             return self.read_step();
+        }
+        if self.metadata.snapshot_hold.is_some() {
+            return self.hold_step();
         }
         let Some(stage) = self.metadata.warm.as_ref().map(|warm| warm.stage) else {
             return;

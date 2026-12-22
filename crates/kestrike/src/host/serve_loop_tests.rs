@@ -80,6 +80,7 @@ pub(crate) struct Rounds<'w> {
     pub(crate) clock_reads: Rc<Cell<u32>>,
     /// Microseconds added to every round's time, so a test can move the clock past the round bound.
     pub(crate) skip: Cell<u64>,
+    storage: &'w Storage<TestPlatform>,
 }
 
 /// The `u64` argument is the round number.
@@ -99,6 +100,17 @@ pub(crate) type RefusedObserver = Box<
 
 thread_local! {
     pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+}
+
+/// A test plants `HostClock` to run each stage on a simulated host clock: `provider` makes the stage's volume clock
+/// and `monotonic` supplies the storage's monotonic sample before each round computes `now`.
+pub(crate) struct HostClock {
+    pub(crate) provider: Box<dyn FnMut() -> Box<dyn crate::storage::PhysicalClock>>,
+    pub(crate) monotonic: Box<dyn FnMut() -> u64>,
+}
+
+thread_local! {
+    pub(crate) static HOST_CLOCK: RefCell<Option<HostClock>> = const { RefCell::new(None) };
 }
 
 /// How the record sink answers a write.
@@ -154,6 +166,12 @@ impl Rounds<'_> {
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
+            }
+        });
+        HOST_CLOCK.with(|host| {
+            if let Some(host) = host.borrow_mut().as_mut() {
+                let sample = (host.monotonic)();
+                crate::storage::owner_fixture::set_clock(self.storage, &[Some(sample)]);
             }
         });
         let now = turn * ROUND_US + self.skip.get();
@@ -478,6 +496,8 @@ fn staged_reading_by<R>(
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
+    let made = HOST_CLOCK.with(|host| host.borrow_mut().as_mut().map(|host| (host.provider)()));
+    let clock = made.unwrap_or(clock);
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();
@@ -508,6 +528,7 @@ fn staged_reading_by<R>(
         dropped: Dropped::default(),
         clock_reads,
         skip: Cell::new(0),
+        storage: &storage,
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);

@@ -403,6 +403,8 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
+    let clock_hold = super::report::ClockHold { reads: 17, ns: 18 };
+    recorder.warm_held(clock_hold);
     let clocked = crate::storage::portable::ClockReason::WriterOrder;
     let seeded = (Some(LoadCause::Clock), Some(clocked), false, Some(clocked));
     for (cause, supplied, cold_root, reason) in [
@@ -441,6 +443,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 installed: 12,
                 cause,
                 reason,
+                clock_hold,
                 cold_root,
             },
             ..RecoveryReport::default()

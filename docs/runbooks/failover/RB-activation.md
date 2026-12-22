@@ -1071,9 +1071,16 @@ file under such a name, as a staging name.
   its source revision: `TBD - BLOCKS EXECUTION`.
 - **Action:** confirm on each host the order of starts, the three reads of the preflight, the owner reader's own
   reading, the one contract and its architecture's bullet below. A warm restart loads saved state only under a
-  trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and, where no earlier
-  refusal stands, refuses the load where the reading is untrusted, no monotonic sample precedes it, or it is wider
-  than the configured clock contract's maximum uncertainty (`Recovery::verdict`). A load that an earlier check
+  trusted reading of the bounded-clock daemon's segment. The warm stage judges one reading and, where no earlier
+  refusal stands, refuses the load where that reading is untrusted, no monotonic sample precedes it, or it is wider
+  than the configured clock contract's maximum uncertainty (`Recovery::verdict`). The reading it judges is its
+  first, but for one hold: where no earlier refusal stands, a monotonic sample precedes the first reading and that
+  reading is untrusted for `NoWriterUpdate`, the reader having read no snapshot whose `as_of` lies at or after its
+  construction, the stage keeps the load it read and takes one further reading at each turn of the bring-up, and
+  it judges the first of them that is not untrusted for `NoWriterUpdate` or whose monotonic sample is missing,
+  lies below the first reading's or lies 2.5 s or more past it (`SNAPSHOT_HOLD_NS`). A daemon that writes no such
+  snapshot for that bound therefore leaves the load refused on a reading of `NoWriterUpdate`, and a first reading
+  of any other untrusted cause refuses the load with no hold. A load that an earlier check
   refuses ends with that refusal, so where the slot's verdict refuses nothing, a load with an unread unit and a
   clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts cold, and no warm
   stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's first step

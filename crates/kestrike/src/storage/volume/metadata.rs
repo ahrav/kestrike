@@ -140,6 +140,8 @@ pub(super) struct Metadata<'a> {
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
     /// A warm bootstrap's read, from its begin until the load finished.
     pub(super) reading: Option<Box<super::warm::Read>>,
+    /// `snapshot_hold` holds the warm stage's finished load under SNAPSHOT-HOLD.
+    pub(super) snapshot_hold: Option<Box<super::warm::Held>>,
     /// At read start, the bootstrap captures the warm source's layout to locate the named slot and suffix blocks.
     pub(super) warm_layout: Option<crate::failover::records::Layout>,
     /// A warm bootstrap's state from its stage on.
@@ -394,6 +396,7 @@ impl<'a> Metadata<'a> {
             format: None,
             warm_source: None,
             reading: None,
+            snapshot_hold: None,
             warm_layout: None,
             warm: None,
             #[cfg(test)]
@@ -526,6 +529,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Phase::Open => self.delta_wake(),
                 Phase::Warm => {
                     metadata.reading.is_some()
+                        || metadata.snapshot_hold.is_some()
                         || (metadata.warm.as_ref()).is_some_and(|warm| warm.pending())
                         || (metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::busy)
                         || self.deadline_due()

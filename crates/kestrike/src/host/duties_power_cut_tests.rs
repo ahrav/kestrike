@@ -2772,3 +2772,6 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         "{earlier:#?}"
     );
 }
+
+#[path = "duties_restart_clock_tests.rs"]
+mod restart_clock_tests;

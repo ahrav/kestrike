@@ -11,6 +11,8 @@ mod clock;
 mod contract;
 #[cfg(test)]
 mod contract_provider_tests;
+#[cfg(test)]
+pub(crate) mod daemon_sim;
 mod expiry;
 #[cfg(test)]
 mod expiry_tests;
