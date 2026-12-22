@@ -68,7 +68,7 @@ fn sha(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Witness: a read misdirected to another object's equal-length extent fails its identity check and delivers no byte, and the intended extent reads as before, so a repeat read completes.
+/// Witness: a read misdirected to another object's equal-length extent fails its identity check and delivers no byte, and the intended extent reads as before, so a repeat read completes. On a volume that read nothing before, the misdirected read counts as one header mismatch, a first extent's key mismatch, with no chunk mismatch, and as one read defect, and the repeat read adds none.
 #[test]
 fn a_misdirected_read_fails_its_identity_check_with_the_intended_media_restored() {
     let storage = wide(2, 8);
@@ -94,10 +94,20 @@ fn a_misdirected_read_fails_its_identity_check_with_the_intended_media_restored(
     );
     assert!(delivered.bytes.is_empty(), "only allowed bytes: none");
     assert_eq!(
+        super::hit_tests::counted(&dev),
+        ((1, 1, 0), 1),
+        "the misdirected read counts once"
+    );
+    assert_eq!(
         extent(&storage, &dev.control, locator(&storage, slot)),
         before
     );
     assert_eq!(dev.read(&lease), payload);
+    assert_eq!(
+        super::hit_tests::counted(&dev),
+        ((1, 1, 0), 1),
+        "the repeat read adds none"
+    );
     assert_eq!(
         refs(&storage, slot),
         2,

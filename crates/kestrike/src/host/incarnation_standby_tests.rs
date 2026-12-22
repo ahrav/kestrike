@@ -28,7 +28,7 @@ fn c_record() -> LocalRecord {
 }
 
 /// The witness of a nomination of the stored shard record's `(g, owner, E)`, valid until 1,000.
-fn witness_of(records: &Shared) -> Revalidated {
+pub(super) fn witness_of(records: &Shared) -> Revalidated {
     Revalidated {
         shard: shard(),
         target: Target::of(&shard_now(records)),
@@ -790,7 +790,7 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_calle
 
 /// A drive of C through the driver whose first view period delivers `witness` to the link's inbox, read at
 /// 999 on the witness clock, one microsecond ahead of its expiry.
-fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
+pub(super) fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
     Drive {
         holder: c_holder(),
         park: deliver,

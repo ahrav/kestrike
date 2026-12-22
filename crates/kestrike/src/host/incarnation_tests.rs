@@ -80,6 +80,9 @@ use crate::storage::{
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
 
+#[path = "incarnation_early_end_tests.rs"]
+mod early_end;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -5081,7 +5084,7 @@ fn started_under<R: HoldSource + HoldRecords>(
     }
 }
 
-/// An end that carries no held status reads the turn clock at its start alone: the reading that dates a held
+/// An end that hands no final status over reads the turn clock at its start alone: the reading that dates a final
 /// status is taken for an end that hands one over, and for no other. A fresh acquisition whose connect refuses
 /// ends with a request to retire and one reading. A restart whose connect refuses ends held ahead of its bump,
 /// with no status to hand over, and takes one reading too: a clock that fails at a second one has nothing to
@@ -6036,7 +6039,13 @@ fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
 
 /// The agent of host `own`, as [`agent_of`] builds it for the host that a world's shard record names owner.
 fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
-    let peers = [c_host(), host(21), host(22)];
+    agent_on(own, c_host())
+}
+
+/// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
+/// placement its turns sync over.
+fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
+    let peers = [peer, host(21), host(22)];
     let agent = Agent::new(
         &HostGate::qualified(),
         (own, boot_of(own), 1_000),
@@ -6045,7 +6054,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
         reporting(own, STATUS_US),
     )
     .unwrap();
-    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    let placement = [own, peer, host(21), host(22)].map(|host| (host, Partition(1)));
     (agent, placement)
 }
 
