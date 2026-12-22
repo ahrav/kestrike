@@ -4599,10 +4599,13 @@
             "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_with_an_unavailable_reread_keeps_the_basis",
             "storage::cache::coverage::crash_tests::fence_size_rejection_on_a_stale_basis_saturates_the_current_page",
             "storage::cache::coverage::crash_tests::fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry",
+            "storage::cache::coverage::index_tests::a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stored_pages",
             "storage::cache::coverage::index_tests::a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page",
+            "storage::cache::coverage::index_tests::an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor",
             "storage::cache::coverage::index_tests::an_index_off_by_one_chunk_is_caught_by_the_key_check",
             "storage::cache::coverage::index_tests::an_index_one_write_stale_is_refused_by_the_value_it_names",
             "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_fails_the_property",
+            "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry",
             "storage::cache::coverage::index_tests::page_writes_and_acknowledgments_with_the_index_equal_those_without_it",
             "storage::cache::coverage::tests::a_page_write_merges_its_entries_in_order",
             "storage::cache::coverage::tests::stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing",
@@ -6454,9 +6457,21 @@
     },
     "kestrike-c": {
       "targets": [
+        "header",
         "load"
       ],
       "required": {
+        "header": {
+          "modules": [
+            "interface"
+          ],
+          "tests": [
+            "interface::the_header_alone_compiles_as_c11_and_as_cpp17_with_warnings_as_errors",
+            "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
+            "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
+            "interface::control_each_check_fails_on_its_planted_defect"
+          ]
+        },
         "load": {
           "modules": [
             "library"
