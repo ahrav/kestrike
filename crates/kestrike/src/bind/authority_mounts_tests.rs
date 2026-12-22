@@ -1,8 +1,13 @@
 //! The tests run `authority_directory` and `OwnerLock::check_authority_directory` on real mounts.
+//!
+//! Each case forks a copy that enters a new user namespace and a new mount namespace. The copy has
+//! `CAP_SYS_ADMIN` in its new user namespace, which lets it mount in the associated mount namespace. The copy
+//! mounts a `tmpfs` at `/run` and at `/var/run` of a scratch root and enters that root by `chroot`.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::fd::AsFd;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -10,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use super::authority::{FreshRecords, authority_directory, refusal_name};
 use super::authority_tests::{Placement, states};
+use super::binder::STAND_IN_TYPE;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_CHROOT, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
 };
 use super::fixture::{Fixture, host_at, not_run, run_body};
+use super::local_fs::{self, Magic};
 use super::{Host, OwnerLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::tests::{self, Card, Log};
@@ -41,9 +48,15 @@ const VERDICT_CHANGED: i32 = 37;
 const RECORD_CHANGED: i32 = 38;
 const MARKER_CHANGED: i32 = 39;
 const READ_CHANGED: i32 = 40;
+const NOT_TYPED: i32 = 41;
+const LOCK_TAKEN: i32 = 42;
 /// A row whose reading differs exits with `ROW + 4 * index + 2 * path + lock`. `path` and `lock` are 1 for a
 /// check that admitted the row's directory.
-const ROW: i32 = 64;
+/// `ROW` exceeds Rust's default panic exit code (101).
+const ROW: i32 = 110;
+
+/// The kernel defines `RAMFS_MAGIC` with this value in `include/uapi/linux/magic.h`.
+const RAMFS: Magic = 0x8584_58f6;
 
 fn layout(name: &str) -> PathBuf {
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -54,6 +67,7 @@ fn layout(name: &str) -> PathBuf {
         ("var/run", 0o755),
         ("mnt/disk", 0o755),
         ("disk/state", 0o700),
+        ("plain/state", 0o700),
         ("srv/kestrike/state", 0o700),
         ("fixture", 0o700),
     ];
@@ -67,8 +81,30 @@ fn layout(name: &str) -> PathBuf {
 
 fn in_memory(root: &Path) -> bool {
     let held = fs::File::open(root).unwrap();
-    let kind = super::local_fs::type_of(held.as_fd()).unwrap();
+    let kind = local_fs::type_of(held.as_fd()).unwrap();
     kind == libc::TMPFS_MAGIC
+}
+
+fn typed(path: &Path, kind: Magic) -> Result<(), i32> {
+    let held = fs::File::open(path).map_err(|_| NO_LAYOUT)?;
+    match local_fs::type_of(held.as_fd()) {
+        Ok(found) if found == kind => Ok(()),
+        _ => Err(NOT_TYPED),
+    }
+}
+
+fn in_memory_at(kind: &CStr, at: &str) -> Result<(), i32> {
+    let at = Path::new(at);
+    fs::create_dir_all(at).map_err(|_| NO_LAYOUT)?;
+    mount_code(Path::new("none"), at, kind, 0)?;
+    // Mode 0755 removes group and other write access from the default `tmpfs` root mode (1777).
+    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).map_err(|_| NO_LAYOUT)?;
+    private(&at.join("state"))
+}
+
+fn private(path: &Path) -> Result<(), i32> {
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700).create(path).map_err(|_| NO_LAYOUT)
 }
 
 fn entered(root: &Path, root_mount: bool) -> Result<(), i32> {
@@ -114,50 +150,100 @@ fn verdict(checked: Result<u32, AdmissionError>) -> Result<bool, i32> {
     }
 }
 
-/// Each row: the state directory's path, whether both checks admit it, and its layout. `/disk` is bound at
-/// `/run/media/disk` and at `/mnt/disk`, and `/srv/kestrike` at `/var/run/kestrike`.
-const ROWS: [(&str, bool, &str); 6] = [
+/// Each row gives the state directory path, the expected verdict for both checks, an optional expected
+/// `fstatfs` type, and a layout description.
+const ROWS: [(&str, bool, Option<Magic>, &str); 9] = [
     (
         "/mnt/disk/state",
         true,
+        None,
         "a disk directory shown below `/run` and again at `/mnt/disk`, by its path under `/mnt`",
     ),
     (
         "/srv/kestrike",
         true,
+        None,
         "a disk directory bound below `/var/run`, by its path under `/srv`",
     ),
     (
         "/srv/kestrike/state",
         true,
+        None,
         "a directory under a disk directory bound below `/var/run`, by its path under `/srv`",
+    ),
+    (
+        "/plain/state",
+        true,
+        None,
+        "a directory of the disk that holds the root of a plain `chroot` whose `/run` is a mount",
+    ),
+    (
+        "/mem/tmpfs/disk/state",
+        true,
+        None,
+        "a directory under a disk directory bound below a `tmpfs` mounted outside both roots",
     ),
     (
         "/run/media/disk/state",
         false,
+        None,
         "a disk directory shown below `/run`, by its path under `/run`",
     ),
     (
         "/var/run/kestrike",
         false,
+        None,
         "a disk directory bound below `/var/run`, by its path under `/var/run`",
     ),
     (
         "/var/run/kestrike/state",
         false,
+        None,
         "a directory under a disk directory bound below `/var/run`, by its path under `/var/run`",
     ),
+    (
+        "/mem/ramfs/state",
+        false,
+        Some(RAMFS),
+        "a directory of a `ramfs` mounted outside both roots",
+    ),
 ];
+
+fn disk_typed(_: BorrowedFd<'_>) -> io::Result<Magic> {
+    Ok(libc::XFS_SUPER_MAGIC)
+}
+
+/// `OwnerLock::acquire` refuses a directory whose file system type `local_fs::local` rejects. For such a
+/// `kind`, `locked` requires that refusal and then acquires the lock while the type read answers XFS.
+/// Subsequent type checks use the kernel-reported file system type.
+fn locked(path: &Path, kind: Option<Magic>) -> Result<OwnerLock, i32> {
+    if kind.is_none_or(local_fs::local) {
+        return OwnerLock::acquire(path).map_err(|_| NO_LOCK);
+    }
+    if OwnerLock::acquire(path).is_ok() {
+        return Err(LOCK_TAKEN);
+    }
+    STAND_IN_TYPE.set(Some(disk_typed));
+    let lock = OwnerLock::acquire(path);
+    STAND_IN_TYPE.set(None);
+    lock.map_err(|_| NO_LOCK)
+}
 
 fn rows_read(root: &Path) -> Result<(), i32> {
     entered(root, false)?;
     bound("/disk", "/run/media/disk")?;
     bound("/disk", "/mnt/disk")?;
     bound("/srv/kestrike", "/var/run/kestrike")?;
-    for (index, (path, admitted, _)) in ROWS.iter().enumerate() {
+    in_memory_at(c"tmpfs", "/mem/tmpfs")?;
+    in_memory_at(c"ramfs", "/mem/ramfs")?;
+    bound("/plain", "/mem/tmpfs/disk")?;
+    for (index, (path, admitted, kind, _)) in ROWS.iter().enumerate() {
         let path = Path::new(path);
+        if let Some(kind) = kind {
+            typed(path, *kind)?;
+        }
         let by_path = verdict(authority_directory(path))?;
-        let lock = OwnerLock::acquire(path).map_err(|_| NO_LOCK)?;
+        let lock = locked(path, *kind)?;
         let by_lock = verdict(lock.check_authority_directory())?;
         if (by_path, by_lock) != (*admitted, *admitted) {
             let index = i32::try_from(index).map_err(|_| NO_LAYOUT)?;
@@ -311,8 +397,14 @@ fn judged(copy: &str, code: i32) -> bool {
         (READ_CHANGED, _) => {
             "the lock's read of the local record differs from the verdict's".to_owned()
         }
+        (NOT_TYPED, _) => {
+            "premise: `fstatfs` reports the type a row names for its directory".to_owned()
+        }
+        (LOCK_TAKEN, _) => {
+            "the owner lock is acquired on a file system type the local rule rejects".to_owned()
+        }
         (_, Some((index, admitted))) if index < ROWS.len() => {
-            let (path, expected, layout) = ROWS[index];
+            let (path, expected, _, layout) = ROWS[index];
             format!(
                 "{layout}: (the path's check, the lock's check) admit `{path}` as ({}, {}), where both \
                  read {expected}",
@@ -329,25 +421,25 @@ const REFUSED: &str = "this host refuses a user namespace, a mount namespace or 
 const IN_MEMORY: &str = "the scratch directory stands on a tmpfs";
 
 #[test]
-fn both_checks_admit_a_disk_directory_by_a_path_outside_run_and_refuse_it_by_a_path_under_run() {
+fn both_checks_refuse_a_ramfs_state_directory_and_admit_a_disk_directory_by_a_path_outside_run() {
     run_body(
-        "bind::authority_mounts_tests::both_checks_admit_a_disk_directory_by_a_path_outside_run_and_refuse_it_by_a_path_under_run",
+        "bind::authority_mounts_tests::both_checks_refuse_a_ramfs_state_directory_and_admit_a_disk_directory_by_a_path_outside_run",
         DEADLINE,
-        || {
-            let until = Instant::now() + (DEADLINE - STOP);
-            let root = layout("mounted-rows");
-            let memory = in_memory(&root);
-            let outcome = (!memory).then(|| in_a_copy_by(until, || code(rows_read(&root))));
-            fs::remove_dir_all(&root).unwrap();
-            match outcome {
-                None => not_run(IN_MEMORY),
-                Some(outcome) if judged("the copy that reads the rows", outcome) => {
-                    not_run(REFUSED)
-                }
-                Some(_) => {}
-            }
-        },
+        || mounted("mounted-rows", "the copy that reads the rows", rows_read),
     );
+}
+
+fn mounted(name: &str, copy: &str, run: fn(&Path) -> Result<(), i32>) {
+    let until = Instant::now() + (DEADLINE - STOP);
+    let root = layout(name);
+    let memory = in_memory(&root);
+    let outcome = (!memory).then(|| in_a_copy_by(until, || code(run(&root))));
+    fs::remove_dir_all(&root).unwrap();
+    match outcome {
+        None => not_run(IN_MEMORY),
+        Some(outcome) if judged(copy, outcome) => not_run(REFUSED),
+        Some(_) => {}
+    }
 }
 
 #[test]
