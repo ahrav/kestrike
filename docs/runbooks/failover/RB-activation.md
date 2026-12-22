@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -214,22 +214,22 @@ the deployment runs on AArch64.
 | Step 11's executables | Step 11 | 994 | the read that binds a deployed build's digest to its source revision |
 | Step 11's executables | Step 11 | 935 | the reads of the status schema an executable seals ahead of its start and of the evaluator's readers |
 | Step 11's descriptor reads | Step 11 | 1056 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1136 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1273 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 12's digest revisions | Step 12 | 1137 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1274 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
-| Step 12's clock contract | Step 12 | 1266 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1267 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1288 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1301 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1315 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1231 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1267 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1268 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1289 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1302 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1316 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1232 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1327 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1332 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1346 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1367 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1377 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1328 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1333 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1347 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1368 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1378 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -863,10 +863,10 @@ the deployment runs on AArch64.
   start). The reconciler service's running build and each reconciler executable the service's deployment can start: the digest of each and the executable with that digest, whose read the Action marks `TBD - BLOCKS EXECUTION`. For each zone, the
   reconciler service's running build and the format set it declares; that read: `TBD - BLOCKS EXECUTION`.
 - **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
-  over all 20 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
+  over each family that `Family::ALL` names in `failover/rollout/formats.rs` and any family either set names beyond
   them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
   its write range; and confirm that the list holds an entry for the target and for each digest a zone host may
-  still report. Record all the listed set-to-artifact comparison results with the release id, target digest
+  still report. A set listed for a build before `Family::CheckpointUnit` holds that family at reads and writes of checkpoint form 0, the form such a build reads and writes. That build's artifact declares its families before `Family::CheckpointUnit`: compare its declaration as holding that family at reads and writes of form 0, and name each artifact compared so in the format comparison record. Record all the listed set-to-artifact comparison results with the release id, target digest
   and whole format list in the **format comparison record**, before checking compatibility between builds.
   This record establishes which listed sets match their artifacts. A failed compatibility check still blocks
   activation. The step keeps one other record, the **deployment evidence**, and names its two records by
@@ -933,10 +933,10 @@ the deployment runs on AArch64.
   executable. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
   unit show no reader. The reads of the status schema an executable seals ahead of its start and of the evaluator's
   readers: `TBD - BLOCKS EXECUTION`.
-  An artifact built while the status was a family declares a row for it beyond the 20, the family `Status` of
+  An artifact built while the status was a family declares a row for it, the family `Status` of
   that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
-  the comparison of a listed set with its artifact, record its read range and its write range in the format
-  comparison record beside the result, and compare the artifact's 20 other rows. Every other family that only
+  the comparison of a listed set with its artifact and record its read range and its write range in the format
+  comparison record beside the result. Step 11 takes two rows out of the exact comparison: the status row, which it leaves out, and `Family::CheckpointUnit` of an artifact built before that family, which it compares under the form-0 rule above. Compare every family but those two exactly, each row the artifact declares with the listed set's row of the same family. A family other than those two that only
   one of the two holds fails the comparison.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
@@ -1076,7 +1076,8 @@ the deployment runs on AArch64.
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
   family, a family that only one of the two holds among them, the status row that the Action leaves out
-  excepted; or a build with a digest a zone host may still
+  and, for an artifact the Action compares at form 0, `Family::CheckpointUnit` at reads and writes of form 0 excepted;
+  or a build with a digest a zone host may still
   report, the build a host's deployment starts on that host to seal its first report among them,
   fails `rollout::compatible` with the release's target in either direction; or the reconciler service's
   build or its declared set cannot be read, or that build fails `rollout::compatible` in either direction with the release's target, with the build of a digest a zone host may still report, with the build of a process a launch record binds or a supervisor would start or with a build the record lists for a host in mixed builds; or a retained shard record is stored in a format outside the shard record read range a zone's reconciler build declares, or a shard record or its format cannot be read: the gate stays closed. On an open gate, a per-release entry fails where it meets one of these or needs a read that is `TBD - BLOCKS EXECUTION`, apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed, and RB-wave or RB-rollback withholds the send, the `Resume` or the move of a host
