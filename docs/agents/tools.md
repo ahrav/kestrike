@@ -386,23 +386,25 @@ A case that starts a child puts a stand-in in the place of each program the tool
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
-host's PATH, or because the case names the stand-in to the tool by its whole path; one case of
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs` links `/usr/bin/cat` as a stand-in
-that is no script. The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
+host's PATH, or because the case names the stand-in to the tool by its whole path.
+The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-Where a tool sends Python text of its own to python3
-(`crates/kestrike-tools/src/measurement_frame/declarations.rs`, and no other without
-a ruling), no case runs that text under an interpreter. Each command that a case of its test file,
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, starts in the place of `python3` is
-a POSIX `sh` stand-in or the link to `/usr/bin/cat` named above, and one case holds the text to the
-digest that its recorded replies name. Of the cases that the test files that follow run by default, none
-needs the host's Python; the three ignored cases named next fail where the host's `PATH` holds no executable
-`python3`; and a case that starts the interpreter is added to no other file without a ruling.
+No tool of the crate sends Python text to an interpreter, and none starts one. The tool
+`measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
+anchor whose path ends in `.py` with
+`source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
+One case of `crates/kestrike-tools/src/measurement_frame/sources_tests.rs` puts a stand-in named
+`python3` ahead of the `PATH` it gives the tool and holds by the stand-in's log that the tool does not
+start it. Of the cases of the test files that follow, none
+needs the host's Python, the three ignored cases named next among them; and a case that starts the
+interpreter is added to no file.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
-over the checkout's own registry files, and hold that the episode starts the host's `python3` for no step.
+over the checkout's own registry files. They put a stand-in named `python3`, which logs its start and
+ends with status 1, ahead of the episode's `PATH`, and hold by its log that the episode starts an
+interpreter for no step.
 The tool `suite-with-selection` judges its run with the selector library in its own process, and the
 cases of `crates/kestrike-tools/tests/suite_with_selection/` read the declared inventory from the tools
 binary's `select-tests inventory`; they start no interpreter. The cases' stand-in
@@ -463,9 +465,11 @@ evidence they build.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool, whose legs start the built binary as the tool
-`reproduce-test`, with a test executable and a `cargo` that are Python stand-ins under the `python3` of
-the host's `PATH`; `crates/kestrike-tools/tests/red_green/children.rs` links /usr/bin/python3 into the
-one directory of a case's `PATH` in one case, and in two more names as the legs' program a shell wrapper
+`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins, each of which
+starts the test executable in a role (`crates/kestrike-tools/tests/red_green/standins.rs`); they start no
+interpreter. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
+one directory that holds a Git wrapper alone, so that both legs run their stand-ins with no other
+program on it, and in two more cases names as the legs' program a shell wrapper
 that records its signal mask or writes a marker and then runs the built binary. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
@@ -477,8 +481,8 @@ a role that ends the process's first thread while a second thread waits; it star
 `crates/kestrike-tools/tests/readiness.rs`,
 `the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error`, starts the tool `readiness`
 on the checkout itself as `bash scripts/tool.sh readiness check`: the launcher builds into the checkout's
-`target`, and the tool's `check` starts Cargo for the source lister, the `python3` of the host's `PATH`
-for a Python source's declarations, and Git. It is the one case that runs the whole check over the
+`target`, and the tool's `check` starts Cargo for the source lister and Git, and no Python
+interpreter. It is the one case that runs the whole check over the
 committed catalog and record, and `docs/DECISIONS.md` holds its ruling. The cases of
 `crates/kestrike-tools/tests/plants_due.rs` start `bash scripts/rust-lane.sh plants-due` in a Git
 checkout of their own: the rule under test is the tool `plants-due`, which the lane script's
@@ -561,7 +565,9 @@ The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner select
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
-null `module`, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
+null `module`, and gives each case the member `stepped`, whose fields
+[the Quint guide](../../quint/README.md) states, and `cases --case NAME`, with one pair for each case,
+prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
@@ -2019,7 +2025,27 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
   byte that is no space or tab being other than `#`, and holds `python` as a whole word, alone or
   followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
-  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
+  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none;
+- for each line of a regular file whose name ends in `.rs` that names a Python interpreter as a
+  program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
+  any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
+  the last part of a path, or a constant or static of the same file whose value is such a literal,
+  named alone or by a path; `<Command>::new` and a generic list behind `new` or in
+  the constant's path are read as the plain form. The second is the value of a constant or
+  static: a string literal that spells an absolute path whose last part is the name. The third is a
+  string literal that spells a script's text, its first line opening with `#!` and a word, in which
+  the word behind an `exec`, which ends at white space and at a shell operator, is such an absolute path. The name is `python`, alone or followed by
+  digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
+  `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
+  do not. A comment and a char literal hold no form. No row of the port list passes such a line.
+
+The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
+literals and the string literals of the text: the build script compiles the rule with the standard
+library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
+text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
+its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
+that holds the word `Command`, in each case with or without a backslash at a line's end between the
+two; every other source is held whole and read no further.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -2028,8 +2054,40 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - an interpreter under another name or behind another program, as `pypy3` or `uv run`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
-- a start of Python in a file outside the classes above, as a Rust source that starts `python3` through
-  `Command::new`;
+- a start of Python in a Rust source in a form the rule does not read: a name the source spells in
+  pieces or builds at run time, a constant of another file that no constant of this file shares
+  its name with, a program that a function looks up on
+  the `PATH`, a start behind another program or through a function other than `Command::new`, an
+  `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
+  `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
+  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
+  a start through an alias of `Command`. Two texts are refused though they may start nothing: an
+  `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
+  place. A start by a constant is refused where a constant of any scope of the source under that
+  name holds the interpreter's name, unless a path of module words places the constant and the
+  module it reaches tells the name another program's: only a placed path lets a start pass, and
+  a name that matches by its spelling alone can only add a finding. The path opens with `self`,
+  with `super` words or with a module's name, goes on by modules' names and holds no generic
+  list. A word names a module where the module it is looked up in holds one `mod` block of that
+  name at its own depth, a plain item whose block does not open with `#`; no `use` there brings
+  the word or every name; the word holds no byte above 127; and the source spells the word
+  nowhere but behind `mod` or beside `::`, two colons and no third behind it. An item is plain
+  where the source's start or a `;`, a `{` or a `}` stands ahead of it, behind a `pub` where one
+  stands, so an attribute or a `pub(..)` ahead of it leaves it out. A `use` brings the last word
+  of each of its paths, every name by a `*`, by braces that no word stands ahead of and by a
+  `self` behind `::`, and by a `self` in braces the word ahead of them; a `mod` with no block
+  counts as bringing its name. The module reached tells the name where no `use` there brings it
+  and each constant of the name there is a plain `const` at the module's own depth whose type
+  holds no `!` and whose value is one string literal with no backslash that is not the
+  interpreter's. A source that holds `r#mod` or `macro_rules` places nothing, and the reader
+  reads no macro: a start inside a macro's call, and a module, a constant or an import that a
+  macro's call or an attribute writes, are read as the pieces the source holds. So a bare name,
+  `Self`, `crate` and a type's word are refused where any constant of the source under that
+  name holds the interpreter's name; a source that meets that renames one of the two. The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
+  path ends in `.py` with
+  `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
+  to read one;
+- a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
   [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
@@ -2044,7 +2102,9 @@ and its bytes that no other line of the file has taken. A starting line with no 
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
 change that ports a line removes its row in the same commit. The last row left with the port of the
 hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
-row and a tree passes with no starting line.
+row and a tree passes with no starting line. The list holds lines of the files the rule reads line
+by line: a line of a Rust source that names an interpreter as a program to start is a fault with or
+without a row.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
@@ -2122,11 +2182,18 @@ their bytes, a path at stage 0 has one record, and the stages of an unmerged pat
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
-list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+list, for a file the rule selects by its path, a Rust source among them, and for a script. Of any other file it keeps the
 first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
 at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
-each with its path and its line, and a tree whose findings take more has no verdict.
+each with its path and its line, and a tree whose findings take more has no verdict. The pieces
+that the rule cuts one Rust source into are held to 134,217,728 bytes. The bytes counted are the
+room the reader asks for the pieces ahead of each growth, not the bytes the pieces fill, so a
+source whose pieces would fit in less can pass the limit; a source whose request passes it, and
+one for whose pieces the memory is refused, has no verdict in one line that names it. A fault
+shows its line within 4,096 bytes, counted as the fault writes them. The bound counts neither the
+path and the sentence ahead of the line nor the count behind a cut, which gives the bytes of the
+line itself that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
 `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
@@ -2166,14 +2233,17 @@ index is outside every entry until `git add` stages it.
 
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
-names an interpreter, a workflow line that starts one and a new starting line in
-`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
+names an interpreter, a workflow line that starts one, a new starting line in
+`scripts/rust-lane.sh` and a Rust source that starts one, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
 row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
-its limit and to no fetch.
+its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
+that stood in the tools crate before the class, each as it was written, to the two forms of a name
+looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
+start nothing, and hold its reader to sources worked by hand.
 
 ## The readiness word tables
 
@@ -2459,8 +2529,9 @@ The tool `fis-controller` and its cases name Python in these places:
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
   controller.
-- The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a wrapper of
-  the host's interpreter ahead of the controller's `PATH` and hold that no step starts it. Two also
+- The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a stand-in
+  named `python3`, which logs its start and ends with status 1, ahead of the controller's `PATH` and
+  hold that no step starts it. Two also
   grade an episode through `readiness::fis_episode` and `readiness::fis_grade` with the same
   `registry_rows`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`

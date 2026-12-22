@@ -74,7 +74,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
-    ServingClock, SpdkAttachError,
+    ServingClock, SpdkAttachError, WarmSource,
 };
 
 #[path = "incarnation_standby_tests.rs"]
@@ -2114,6 +2114,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             panic!("the restart acquired no tenure");
         };
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let started = start_up(&gate, *tenure, attached, ended, &mut budget, None);
         let Ok(mut owner) = started else {
             panic!("the bring-up's setup refused");
@@ -2144,7 +2145,15 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let unbrought = ended_short(owner, exit, handover, at);
         let handing = (&link.status, NonZeroU32::MIN);
         let bounded = (&mut ticks, u64::MAX);
-        let settled = settle(&gate, unbrought, &mut client, &mut status, handing, bounded);
+        let settled = settle(
+            &gate,
+            unbrought,
+            &mut client,
+            given,
+            &mut status,
+            handing,
+            bounded,
+        );
         (settled, turned)
     });
     assert!(turned > 1, "the rise took {turned} turns, one a call");
@@ -2416,6 +2425,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
     let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
     let settled = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
             &gate,
             *tenure,
@@ -2443,6 +2453,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             &gate,
             unbrought,
             &mut client,
+            given,
             &mut status,
             handing,
             (now, u64::MAX),
@@ -2463,6 +2474,111 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
         LoadCause::Saved,
     ));
     assert_eq!(settled.cause, cause);
+}
+
+/// [`settle`] hands the fallback the checkpoint its caller gave it and none of its own. A stepped caller reads the
+/// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
+/// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
+/// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
+/// before any store request, the record keeps its checkpoint, the recovery status records no cold fallback, and
+/// the held final status, which the bring-up retained under its verdict of drop, reaches the cell.
+#[test]
+fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
+    use crate::failover::records::NamedCheckpoint;
+    use crate::failover::retire::Stale;
+    // What the caller hands `settle`, as an edit of the checkpoint its tenure's warm source named.
+    type Handed = fn(NamedCheckpoint) -> Option<NamedCheckpoint>;
+    let rows: [(&str, Handed); 3] = [
+        ("the warm source's checkpoint", Some),
+        ("another slot", |named| {
+            let slot = named.slot + 1;
+            Some(NamedCheckpoint { slot, ..named })
+        }),
+        ("no value", |_| None),
+    ];
+    for (row, handed) in rows {
+        let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+        let (disk, control) = world.driver();
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let marks = (&mut status, 0);
+        let recovered = (Role::Restart, &world.store, disk, &arena, &steps);
+        let (role, store, disk, arena, steps) = recovered;
+        let recovery = recovered_on(role, store, disk, arena, steps, Box::new(ZeroClock), marks);
+        let Recovery::Tenure(tenure) = recovery else {
+            panic!("the restart acquired no tenure");
+        };
+        let given = tenure.warm().map(WarmSource::named);
+        let named = given.expect("the restart's record names a checkpoint");
+        let handed = handed(named);
+        let (volume, wire) = (storage(1), Wire::new());
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let mut ticks = turns(&control);
+        let handover = crate::host::serve::tests::unread(&link);
+        let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let asked = || world.store.0.borrow().asked();
+        let (settled, record, at) = inline(|| {
+            let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+            let brought = bring_up(
+                &gate,
+                *tenure,
+                attached,
+                ended,
+                &mut budget,
+                None,
+                &mut ticks,
+                handover,
+            );
+            let Err(unbrought) = brought else {
+                panic!("the damaged suffix loaded");
+            };
+            let record = shard_now(&world.store);
+            let at = asked();
+            let handing = (&link.status, NonZeroU32::MIN);
+            let bounded = (&mut ticks, u64::MAX);
+            let settled = settle(
+                &gate,
+                unbrought,
+                &mut client,
+                handed,
+                &mut status,
+                handing,
+                bounded,
+            );
+            (settled, record, at)
+        });
+        assert!(
+            matches!(settled.exit, Exit::Held { .. }),
+            "{:?}",
+            settled.exit
+        );
+        assert!(settled.unpublished.is_none(), "{row}");
+        let (asked, after) = (asked(), shard_now(&world.store));
+        let handed_over = link.status.take().is_some();
+        // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+        let damaged = crate::failover::report::FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause: LoadCause::Saved,
+        };
+        if handed == given {
+            assert!(
+                matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
+                "{:?}",
+                settled.fallback
+            );
+            assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
+            assert_eq!(status.fallen_back(), Some(damaged), "the clear's record");
+            assert!(!handed_over, "a committed clear hands no status over");
+        } else {
+            let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
+            assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
+            assert_eq!(asked, at, "{row}: the store received no request");
+            assert_eq!(after, record, "{row}: the record as it stood");
+            assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
+            assert!(handed_over, "{row}: the held final status reaches the cell");
+        }
+    }
 }
 
 /// The inputs of the builders `mask` names, in the order capture policy, roll cap, request intake and status
@@ -2735,6 +2851,64 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
         (&ran.events[..], ending.stopped),
         (&["short", "told", "stop"][..], Stopped::Custody(Ok(())))
     );
+}
+
+/// A refused volume attach leaves the tenure's unused authority with the start-up, which drops it inside an
+/// unwind boundary behind the refusal. The storage is closed, so the attach refuses `Closed` ahead of its claim.
+/// Under a serving clock that drops in quiet and under one whose drop unwinds, no unwind leaves `incarnate`, the
+/// clock drops once while its thread is not panicking, the attach's typed error is the cause the refused open
+/// holds, and the caller's stop runs once with the driver. The drop that unwinds is the exit, `Rerun(Unwound)`,
+/// where the quiet drop leaves the attach's fault. Where the attach drops the authority in its own frame, the
+/// unwind of that drop leaves through `incarnate`; where the start-up writes its fault over the cause, the
+/// refused open loses the typed error.
+#[test]
+fn a_refused_volume_attach_keeps_its_typed_cause_and_its_stop_where_the_unused_authority_s_drop_unwinds()
+ {
+    for unwinds in [false, true] {
+        let (world, link) = (World::warm(false), Link::default());
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let drive = Drive {
+            closed: true,
+            clock,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let ran = std::panic::catch_unwind(run).unwrap_or_else(|payload| {
+            panic!(
+                "{unwinds}: an unwind left `incarnate` with {:?} behind the drops {:?}",
+                payload.downcast_ref::<&str>(),
+                watch.borrow()
+            )
+        });
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let exit = match unwinds {
+            true => Exit::Rerun(Rerun::Unwound),
+            false => Exit::Fault("volume attach: Closed".to_owned()),
+        };
+        assert_eq!(ending.exit, exit, "{unwinds}");
+        let cause = Cause::Open(OpenReason::Attach(AttachError::Closed));
+        assert_eq!(
+            ending.open,
+            Opening::Refused(cause),
+            "{unwinds}: the refused open holds the typed cause"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{unwinds}: the authority dropped once, outside an unwind"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver)),
+            "{unwinds}: the stop ran with the driver"
+        );
+        let stops = ran.events.iter().filter(|event| **event == "stop").count();
+        assert_eq!(stops, 1, "{unwinds}: {:?}", ran.events);
+    }
 }
 
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
@@ -6363,6 +6537,20 @@ impl Unclocked {
 /// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
 /// its registry took.
 fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
+    let clock: Box<dyn ServingClock> = match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    };
+    unused(path, clock, Box::new(|| {}))
+}
+
+/// One incarnation on `path` under `clock`, with `connecting` held by its connect, which no path of
+/// [`Unclocked`] calls, and the device commands its registry took.
+fn unused(
+    path: Unclocked,
+    clock: Box<dyn ServingClock>,
+    connecting: Box<dyn FnMut()>,
+) -> (Ran, usize) {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Unclocked::Retired => World::retired(),
@@ -6380,12 +6568,9 @@ fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
         _ => {}
     }
     let (sum, periods) = periods_past_their_sum();
-    let clock: Box<dyn ServingClock> = match sours {
-        true => Box::new(SourClock),
-        false => Box::new(ZeroClock),
-    };
     let drive = Drive {
         clock,
+        connecting,
         ..Drive::plain()
     };
     let drive = match path {
@@ -6497,4 +6682,76 @@ fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_as_a_refused_open_and_
     assert_eq!(sour.events, ["told"]);
     assert_eq!((ending.stopped, sour.custody), (Stopped::Nothing(()), None));
     assert!(ending.client.is_some() && commands == 0);
+}
+
+/// No path of [`Unclocked`] calls its connect: `recover` holds the fencer of a retired role and of a role that
+/// waits, and every other path ends ahead of a fencer, in `begin` or, for refused periods, in the driver. Each
+/// drops the unused serving clock and then the connect, never called, inside an unwind boundary of its own.
+/// So beside a connect whose capture unwinds as it drops, under a clock that drops in quiet and under one whose
+/// drop unwinds, no unwind leaves through `incarnate`: the clock drops first and neither drops while its thread
+/// is panicking, the connect is not called, the incarnation ends `Rerun(Unwound)` as a refused open that keeps
+/// the cause the same path ends with where both drop in quiet, told once, no stop and no park run, the
+/// transport and the store client return, and no device command was issued. A connect left to the implicit
+/// drop of the frame that holds it unwinds through `incarnate` in the place of that end.
+#[test]
+fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    let paths = Unclocked::ALL.into_iter();
+    for (path, clock_unwinds) in paths.flat_map(|path| [(path, false), (path, true)]) {
+        let (quiet, _) = unclocked(path, false);
+        let quiet = quiet.ending.map(|ending| ending.open);
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: clock_unwinds,
+        });
+        let held = WatchedCapture {
+            watch: Rc::clone(&watch),
+            unwinds: true,
+        };
+        let connected = Rc::new(Cell::new(false));
+        let connects = Rc::clone(&connected);
+        let connecting = Box::new(move || {
+            let _held = &held;
+            connects.set(true);
+        });
+        let run = std::panic::AssertUnwindSafe(|| unused(path, clock, connecting));
+        let ran = std::panic::catch_unwind(run);
+        let drops = watch.borrow().clone();
+        let Ok((ran, commands)) = ran else {
+            left.push((path, clock_unwinds, drops));
+            continue;
+        };
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{path:?} {clock_unwinds}");
+        assert!(!connected.get(), "{path:?}: the connect was not called");
+        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?} {clock_unwinds}");
+        let cause = quiet.unwrap_or(Opening::Refused(Cause::Exit(unwound.clone())));
+        // The two ends the driver and `begin` reach first, by their own values: the periods' fault and the
+        // failed role read's rerun.
+        let named = match path {
+            Unclocked::Periods => Some(Exit::Fault(UNWINDOWED.to_owned())),
+            Unclocked::RoleRead => Some(Exit::Rerun(Rerun::Records)),
+            _ => None,
+        };
+        if let Some(named) = named {
+            assert_eq!(cause, Opening::Refused(Cause::Exit(named)), "{path:?}");
+        }
+        assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
 }
