@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -452,7 +452,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   build of the second list declares writes of recovery block version
   `0x8005` and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
-  the target does not decode: the wave ends here the same way. Otherwise
+  the target does not decode: the wave ends here the same way. Where a listed build's declared format set cannot
+  be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
+  on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
+  format 4, shard record format 4 and the sealed root version, which no build of either list could stop: an
+  unknown fact blocks ([the rules every runbook follows](README.md#rules-every-runbook-follows)), and this
+  step's Evidence holds both lists. Otherwise
   read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
   `holds`, `complete`, `client`, `gate`, and the shard rows. In the descriptor checked above, find one distinct
   format set for the target and for each digest a fresh host of the zone reports. The descriptor's format sets
@@ -530,9 +535,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard
   whose record names a standby, where the candidate's other checks pass (`standby_ready` in
   `failover/rollout/gate.rs`), and then halts on the tick after, and does nothing for a shard another host owns.
-  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it
-  refuses it with `no-standby`, and no input of the wave clears that refusal; a gate that is rebuilding holds
-  the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
+  Every check of the candidate of a host that owns a shard of `Instance` or `Attached` reach ends in a refusal,
+  `no-standby` where no earlier check of the candidate refuses (`Gate::check`), and no input of the wave clears
+  that refusal; a gate that is rebuilding holds the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
   the host and the shard row and escalate to `{escalation_owner}` before the start.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
