@@ -47,7 +47,7 @@ fn listed(cell: &Cell, host: Host) -> bool {
     cell.listed(1).iter().any(|id| id == instance.as_str())
 }
 
-/// The fixture models shard 1's standby nomination as a report of a takeover attempt in `Running`.
+/// The fixture models shard 1's standby nomination as a report of a takeover attempt refused `Unfenced`.
 pub(super) fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
     nominating(&cell.shard(1), age_us)
 }
@@ -1814,8 +1814,7 @@ fn only_a_takeover_attempt_refused_unfenced_starts_the_fence() {
     }
 }
 
-/// The owner stays live when the standby's wait reports `NO_ATTEMPT` or a `Stale` refusal.
-/// An `Unfenced` refusal, or a takeover attempt left `Running`, ends the owner's attach.
+/// Only a takeover attempt refused `Unfenced` counts as the standby's nomination.
 #[test]
 fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
     use crate::failover::poll::Holder;
