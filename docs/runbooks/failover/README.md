@@ -533,6 +533,15 @@ the native SPDK install the crate links (the build stops and names it where it
 is missing), record that checkout's commit (`git rev-parse HEAD`) when it
 builds, put the checkout's `target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
+The commit is the build of the decoder that ran only where that name resolves
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. Where it names a function, an alias or
+another file, the decode is of an unknown build: correct the shell or `PATH`,
+and decode again.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
