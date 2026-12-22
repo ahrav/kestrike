@@ -245,6 +245,12 @@ type Outlasted = (
 
 /// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
 /// command exits. `pass` controls the post-`SIGKILL` liveness check.
+///
+/// The first span of [`Outlasted`] runs from the first `SIGTERM` attempt to the last `SIGKILL`
+/// attempt, and the second from that `SIGKILL` attempt to a clock reading taken after
+/// `supervised` returns. A missing attempt takes the clock reading `began` in its place. Beside
+/// [`Outlasted`], `outlasted` returns the time from the first line that ends in `; stopping it`
+/// to the first `SIGTERM` attempt when both events occur, and `None` otherwise.
 fn outlasted(
     command: &[&str],
     drain: bool,
