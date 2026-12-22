@@ -447,7 +447,7 @@ fn events<'l>(
     while let Some(at) = number.filter(&within) {
         let block = states.get(&at);
         let block = block.ok_or_else(|| Refused::Key(format!("the trace holds no state {at}")))?;
-        found.push(LAST.captures(block).map_or("", first));
+        found.push(LAST.captures(block).map_or("", |last| record(first(last))));
         number = Integer::sum([&at, &Integer::from(1u64)]);
     }
     Ok(found)
@@ -460,10 +460,74 @@ const MISMATCH: [&str; 4] = [
     "pendingForeign |-> TRUE",
 ];
 
+struct Strings<'t> {
+    bytes: &'t [u8],
+    at: usize,
+    open: bool,
+    escaped: bool,
+}
+
+impl<'t> Strings<'t> {
+    fn new(text: &'t str) -> Self {
+        Self {
+            bytes: text.as_bytes(),
+            at: 0,
+            open: false,
+            escaped: false,
+        }
+    }
+
+    fn hold(&mut self, offset: usize) -> bool {
+        while self.at < offset.min(self.bytes.len()) {
+            match self.bytes[self.at] {
+                _ if self.escaped => self.escaped = false,
+                b'\\' if self.open => self.escaped = true,
+                b'"' => self.open = !self.open,
+                _ => {}
+            }
+            self.at += 1;
+        }
+        self.open
+    }
+}
+
+fn record(value: &str) -> &str {
+    if !value.starts_with('[') {
+        return value;
+    }
+    let mut strings = Strings::new(value);
+    let mut depth = 0_usize;
+    for (at, byte) in value.bytes().enumerate() {
+        if strings.hold(at) {
+            continue;
+        }
+        match byte {
+            b'[' => depth = depth.saturating_add(1),
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &value[..=at];
+                }
+            }
+            _ => {}
+        }
+    }
+    value
+}
+
 fn peers<'e>(events: &[&'e str], marks: &[&str]) -> BTreeSet<&'e str> {
-    let marked = |event: &&&str| marks.iter().all(|mark| event.contains(mark));
-    let peer = |event: &&'e str| PEER.captures(event).map(first);
-    events.iter().filter(marked).filter_map(peer).collect()
+    let stands = |event: &str, mark: &str| {
+        let mut strings = Strings::new(event);
+        event.match_indices(mark).any(|(at, _)| !strings.hold(at))
+    };
+    let marked = |event: &&&str| marks.iter().all(|mark| stands(event, mark));
+    let peer = |event: &&'e str| {
+        let mut strings = Strings::new(event);
+        let mut named = PEER.captures_iter(event);
+        named.find(|peer| !strings.hold(peer.get_match().start()))
+    };
+    let events = events.iter().filter(marked);
+    events.filter_map(peer).map(first).collect()
 }
 
 fn listed(names: &BTreeSet<&str>) -> String {

@@ -2660,3 +2660,50 @@ fn a_line_of_the_run_s_end_between_two_states_of_a_trace_is_refused() {
         assert_eq!(traced(&stray(false), &states), length(3), "{kept}");
     }
 }
+
+#[test]
+fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let looped = Ok(Some(Value::Array(looped.into())));
+    let refused = |displaced: &str, repeat: &str, mismatch: &str| {
+        Err(Refused::Mismatch(format!(
+            "no peer's lasso shows the displaced pending handshake ({displaced}), a repeated CONFIRM \
+             ({repeat}) and its mismatch under the foreign pending handshake ({mismatch})"
+        )))
+    };
+    let foreign = "pendingForeign |-> TRUE ]\n";
+    let displaced = "pendingDisplaced |-> TRUE ]\n";
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    for held in [foreign, displaced, repeated] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+    }
+    let quoted = "pendingForeign |-> FALSE, note |-> \"pendingForeign |-> TRUE\" ]\n";
+    assert_eq!(
+        lasso(&log.replace(foreign, quoted)),
+        refused("['c1']", "['c1']", "[]")
+    );
+    let quoted = "pendingDisplaced |-> FALSE, note |-> \"pendingDisplaced |-> TRUE\" ]\n";
+    assert_eq!(
+        lasso(&log.replace(displaced, quoted)),
+        refused("[]", "['c1']", "['c1']")
+    );
+    for note in [
+        "note: pendingForeign |-> TRUE\n",
+        "  pendingForeign |-> TRUE\n",
+        "pendingForeign |-> TRUE ]\n",
+    ] {
+        let below = format!("pendingForeign |-> FALSE ]\n{note}");
+        assert_eq!(
+            lasso(&log.replace(foreign, &below)),
+            refused("['c1']", "['c1']", "[]"),
+            "{note}"
+        );
+    }
+    let bracket = "note |-> \"] \\\" [\", pendingForeign |-> TRUE ]\n";
+    assert_eq!(lasso(&log.replace(foreign, bracket)), looped);
+    let named = "note |-> \"peer |-> \"c9\" \", peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    assert_eq!(lasso(&log.replace(repeated, named)), looped);
+}
