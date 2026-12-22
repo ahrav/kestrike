@@ -232,13 +232,14 @@
 //!   its bound is not above the bound kept under its word, and where slot 0 holds no exchange of its
 //!   pinger: at an end that took no request on slot 0, as a copy of an ended run's ask finds the next
 //!   run's responder, and as a run's own ask does where its first request was dropped on the way and its
-//!   open part ended before it took slot 0 again; behind another pinger's request that took the slot,
+//!   open part ended before it took slot 0 again; behind another pinger's request that took the slot and
+//!   holds it behind the receive,
 //!   whichever of the two one receive
 //!   returns first; and under the word of a pinger whose requests slot 0 drops, a fifth pinger's among
 //!   them, whose asks get none because its requests on that slot get no run. Of the asks one receive
 //!   returns, the turn answers one at the most, an ask of the pinger slot 0 serves behind that receive:
-//!   that pinger's highest bound, counted from the last ask of another pinger that the slot served as the
-//!   turn read it. Of two pingers' asks in one receive, at most one is the served pinger's. The
+//!   that pinger's highest bound among its asks that found its exchange on the slot as the turn read
+//!   them, also where the slot went to another pinger and back between them. The
 //!   pinger takes the first answer in that form under its word and the bound it asked at, and holds none for
 //!   a port whose answer says so. The ask's second runs from the clock
 //!   read that follows the ask's first offer and is tested at each turn's clock read, [`LOST_US`] behind it,
@@ -1238,14 +1239,17 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// [`End::tell`] answers it, behind its receive and ahead of its send of the queued runs, and keeps its
     /// bound under its pinger's word. It notes an ask that is a header alone under slot 0 with a bound of
     /// the run's [`BOUNDS`], no object bytes and no place, where slot 0 holds an exchange of the ask's
-    /// pinger as the turn reads the ask. It keeps one noted ask: a noted ask takes the kept one's place
-    /// where it is the same pinger's at a higher bound, or another pinger's, the slot having changed hands
-    /// between the two. Behind the receive it answers the kept ask where slot 0 still holds that pinger's
-    /// exchange and the bound stands above the bound the end keeps under the pinger's word, a word it keeps
+    /// pinger as the turn reads the ask. Behind the receive it answers, of the asks it noted, the highest
+    /// bound of the pinger whose exchange slot 0 then holds, where that bound stands above the bound the
+    /// end keeps under the pinger's word, a word it keeps
     /// none of taking a free entry. The end's table holds an entry for each pinger slot 0 can serve, so a
     /// served word finds its own or a free one; an ask that found none would get no read and no answer.
-    /// Every other ask gets no read and no answer: one of a pinger whose exchange slot 0 does not hold,
-    /// ahead of that pinger's first request on the slot or behind another pinger's, and one at or below
+    /// Every other ask gets no read and no answer: one of a pinger whose exchange slot 0 does not hold as
+    /// the turn reads the ask,
+    /// ahead of that pinger's first request on the slot or behind another pinger's, one of a pinger whose
+    /// exchange the slot holds no longer behind the receive, a lower bound of the answered pinger in the
+    /// same receive, and
+    /// one at or below
     /// the bound kept under its word. A
     /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
@@ -1258,8 +1262,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let mut meta = [Received::default(); BATCH];
         let got = self.link.receive(self.pool, &mut into, &mut meta);
         let got = got.unwrap_or_else(|error| panic!("the transport failed a receive: {error:?}"));
-        let mut asked: Option<Stamped> = None;
-        for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
+        let mut asked: [Option<Stamped>; BATCH] = [None; BATCH];
+        for ((lease, meta), noted) in into.iter_mut().zip(&meta).zip(&mut asked).take(got) {
             let Some(lease) = lease.take() else { continue };
             if meta.truncated || meta.peer != Some(PeerId(0)) {
                 continue;
@@ -1340,24 +1344,21 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                 ASK if lease.bytes().len() == HEADER_LEN => {
                     let formed = (read.slot, read.total, read.place) == (0, 0, 0)
                         && (1..=BOUNDS).contains(&read.sequence);
-                    // The end serves the pinger of slot 0's exchange. The turn keeps that pinger's highest
-                    // bound; an ask of another word than the kept one's replaces it, since the slot changed
-                    // hands between the two.
+                    // The end serves the pinger of slot 0's exchange: the turn notes an ask of that pinger
+                    // as it reads the ask.
                     let serving = &self.slots[0];
-                    let served = serving.sequence > 0 && serving.pinger == read.pinger;
-                    let higher = asked.is_none_or(|ask: Stamped| {
-                        ask.pinger != read.pinger || ask.sequence < read.sequence
-                    });
-                    if formed && served && higher {
-                        asked = Some(read);
+                    if formed && serving.sequence > 0 && serving.pinger == read.pinger {
+                        *noted = Some(read);
                     }
                 }
                 _ => {}
             }
         }
-        // The kept ask is answered where slot 0 holds its pinger's exchange behind the receive as well, and
-        // its bound stands above the bound kept under its word, which is zero in a free entry.
-        if let Some(ask) = asked.filter(|ask| ask.pinger == self.slots[0].pinger) {
+        // Of the noted asks the turn answers the highest bound of the pinger whose exchange slot 0 holds
+        // behind the receive, where it stands above the bound kept under that word, zero in a free entry.
+        let served = self.slots[0].pinger;
+        let noted = asked.iter().flatten().filter(|ask| ask.pinger == served);
+        if let Some(&ask) = noted.max_by_key(|ask| ask.sequence) {
             let known = |(word, bound): &(u64, u32)| *bound > 0 && *word == ask.pinger;
             let entry = self.answered.iter().position(known);
             let entry = entry.or_else(|| self.answered.iter().position(|(_, bound)| *bound == 0));
