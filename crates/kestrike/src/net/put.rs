@@ -2077,6 +2077,36 @@ impl<'m> PutCore<'m> {
         debug_assert_eq!(self.check_holding(requests), Ok(()));
     }
 
+    /// `fail_refused` fails each waiting, ready PUT with a saved flush refusal using `receive_status(refusal)`, preserving the write-command and copy budgets.
+    pub(super) fn fail_refused<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &Volume<'s, 'a, P, D>,
+        now_us: u64,
+    ) {
+        if self.pending == 0 {
+            return;
+        }
+        let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
+        let mut from = 0;
+        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+            from = rank + 1;
+            let slot = self.ranked[rank as usize];
+            let Some((table, put)) = requests.live_put(slot) else {
+                continue;
+            };
+            let Some(Stage::Ready(fill)) = &put.stage else {
+                continue;
+            };
+            let Some(refusal) = fill.flush_refusal(volume) else {
+                continue;
+            };
+            self.observe(put, volume);
+            self.fail(requests, serve, table, receive_status(refusal), now_us);
+        }
+    }
+
     /// Settles a primed upload that now waits only on its peer: nothing held, no segment staged by a refused submit, no writes in flight, and fragments still to come.
     fn idle<C, P: Platform>(
         &mut self,

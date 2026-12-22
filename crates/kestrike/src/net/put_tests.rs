@@ -13740,6 +13740,58 @@ fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stag
     });
 }
 
+#[test]
+fn a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll() {
+    for lost in [false, true] {
+        let storage =
+            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(1000, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            if lost {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(1);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused
+                ),
+                if lost { (0, 1) } else { (1, 0) },
+                "premise: the DATA poll's flush made the run's one submit attempt, lost {lost}"
+            );
+            assert_eq!(scene.owner.lost(), lost, "lost {lost}");
+            let replies: Vec<_> = (scene.replies(1).into_iter())
+                .filter(|reply| reply.request == at)
+                .collect();
+            let kinds: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
+            if lost {
+                assert_eq!(
+                    replies.iter().filter_map(error).collect::<Vec<_>>(),
+                    [Status::OwnerUnavailable],
+                    "the poll that read the loss sent the upload's PUT ERROR"
+                );
+                assert_eq!(kinds, [Kind::PutError], "and no PUT ACK beside it");
+                assert!(!scene.visible(7), "nothing published");
+            } else {
+                assert_eq!(
+                    kinds,
+                    [Kind::PutAck],
+                    "premise: the same poll on a live device sends the upload's PUT ACK"
+                );
+            }
+        });
+    }
+}
+
 /// Flushing a pending run and submitting a PUT segment consume the same per-turn write allowance.
 #[test]
 fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waited_at_its_turn_s_start()
