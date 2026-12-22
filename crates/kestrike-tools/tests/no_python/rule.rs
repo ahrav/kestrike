@@ -1374,11 +1374,15 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
 /// In a macro's text the path of a `use` may hold a repetition: `$(`, its pieces, `)`, a
 /// separator or none, and a mark. The reader passes it and reads on, so a rename behind it or
 /// inside it whose two names the source spells counts as any other: a start by the new name
-/// draws its line where the constant brought under it holds the interpreter's name. The four
-/// imports hold a repetition with no separator, with `::`, with a comma, and one that holds
-/// the rename itself, and each line is written by hand. With the values of the two constants
+/// draws its line where the constant brought under it holds the interpreter's name. The first
+/// four imports hold a repetition with no separator, with `::`, with a comma, and one that
+/// holds the rename itself. In the next three the name that is brought ends the repetition or
+/// stands ahead of one that may stand no time, and `as` stands behind the mark, with `::`,
+/// with no separator and with the mark `?`. The last holds a repetition inside a repetition.
+/// Each line is written by hand. With the values of the two constants
 /// changed about, the new name is brought from the constant of `git` and the start draws no
-/// line. A reader that ends a `use` at the `(` of a repetition passes the four starts, and
+/// line. A reader that ends a `use` at the `(` of a repetition passes the eight starts, one
+/// that asks a word directly ahead of `as` passes the fifth to the seventh, and
 /// one that takes a name behind such a `use` for the interpreter's refuses the controls.
 #[test]
 fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
@@ -1387,6 +1391,10 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
         "use $($module)::+::PROGRAM as TOOL;",
         "use $crate::{$($module),*, PROGRAM as TOOL};",
         "use $($module::{PROGRAM as TOOL}),*;",
+        "use $($module::PROGRAM)::+ as TOOL;",
+        "use $($module::PROGRAM)+ as TOOL;",
+        "use a::PROGRAM$(::$module)? as TOOL;",
+        "use $($module::$($module::)*)*PROGRAM as TOOL;",
     ] {
         let source = |program: &str, other: &str| {
             format!(
@@ -1405,6 +1413,49 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
             [] as [&str; 0],
             "{import}"
         );
+    }
+}
+
+/// What a `use` with a `$(` brings is read from the names the source spells and from a group
+/// that is a repetition. In each of the first four sources the constant `PROGRAM` names the
+/// interpreter and the start by `TOOL` starts nothing that the source shows: a macro's
+/// parameter `$PROGRAM` stands ahead of `as`, inside a repetition and behind one, a group has
+/// no mark, and a group's `)` stands ahead of the brace that closes the tree around the `use`,
+/// with a `*` behind that brace. None draws a line. A reader that takes the word ahead of `as`
+/// whatever stands ahead of it refuses the first two, one that records a rename before it
+/// knows the group for a repetition refuses the third, and one that takes any piece for a
+/// separator refuses the fourth. The last two sources stay refused, as the reader without
+/// repetitions refuses them: a parameter ahead of `as` in a `use` with no repetition, and a
+/// `use` of its own inside a group that is no repetition.
+#[test]
+fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
+    let source = |text: &str| format!("const PROGRAM: &str = \"python3\";\n\n{text}\n");
+    let start = "        Command::new(TOOL);";
+    let ruled = |matcher: &str, import: &str| {
+        format!(
+            "macro_rules! start {{\n    ({matcher}) => {{\n        {import}\n{start}\n    }};\n}}"
+        )
+    };
+    let called = |text: &str| format!("fn run() {{\n        let _ = {text};\n{start}\n}}");
+    for harmless in [
+        ruled(
+            "$($PROGRAM:ident),+",
+            "use crate::bins::{$($PROGRAM as TOOL),+};",
+        ),
+        ruled(
+            "$PROGRAM:ident, $($m:ident),*",
+            "use $($m::)*$PROGRAM as TOOL;",
+        ),
+        called("stringify!(use $(PROGRAM as TOOL))"),
+        called("stringify!({ use $(tag) } * PROGRAM as TOOL)"),
+    ] {
+        assert_eq!(launched(&source(&harmless)), [] as [&str; 0], "{harmless}");
+    }
+    for refused in [
+        ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
+        called("stringify!(use $(use PROGRAM as TOOL))"),
+    ] {
+        assert_eq!(launched(&source(&refused)), [start], "{refused}");
     }
 }
 

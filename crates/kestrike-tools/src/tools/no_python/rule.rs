@@ -556,7 +556,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
-///   a repetition of a macro's text. Names are compared by their bytes, and
+///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
+///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
+///   source spells the name it brings, and a macro's parameter ahead of `as` brings none.
+///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
+///   `=>` among them, and a rename behind it passes. Names are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
@@ -620,6 +624,38 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
+    // The matching of the source's brackets, which `matched` makes at the first reader that
+    // asks where a group ends: a source with no generic list behind a word of a start, no `<`
+    // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
+    let mut groups: Option<Vec<[usize; 2]>> = None;
+    // The index behind the group that the piece at `index` opens, a `<` by the count of `<`
+    // and `>` alone or, as `whole`, a `<` or a bracket with the brackets and the arrow read:
+    // `Some(None)` where the group never closes.
+    let group =
+        |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize, whole: bool| {
+            if groups.is_none() {
+                let byte = |index: usize| match at(index) {
+                    Some(Piece::Mark(byte)) => byte,
+                    _ => 0,
+                };
+                *groups = Some(matched(pieces.len(), byte, room)?);
+            }
+            let behind = groups.as_ref()?[index][usize::from(whole)];
+            Some((behind > 0).then_some(behind))
+        };
+    // The index of the mark `*`, `+` or `?` that ends a repetition of a macro's text whose `)`
+    // stands at `close`: the mark stands directly behind the `)`, behind a separator of one
+    // piece that is no bracket, or behind `::`.
+    let repeats = |close: usize| {
+        let bracket = |byte: u8| matches!(byte, b'(' | b')' | b'[' | b']' | b'{' | b'}');
+        let apart = match at(close + 1) {
+            Some(Piece::Mark(b':')) if mark(close + 2, b':') => 3,
+            Some(Piece::Mark(byte)) if bracket(byte) => 1,
+            _ => 2,
+        };
+        let marks = |index: &usize| matches!(at(*index), Some(Piece::Mark(b'*' | b'+' | b'?')));
+        [close + 1, close + apart].into_iter().find(marks)
+    };
     // Each constant and static of the source with whether its value names the interpreter,
     // each name that a `use` renames with the name it brings under it, and the offset of each
     // piece that a finding stands at.
@@ -633,34 +669,62 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
             // text a `$`, as the one of `$crate`. Behind an `as` stands the name that the word
             // ahead of it is brought under. In a macro's text its path may hold a repetition
-            // as well: `$(`, pieces that are read as the import's own, `)`, a separator of one
-            // piece, of `::` or none, and the mark `*`, `+` or `?`. The reader passes each of
-            // them and reads on: it expands nothing.
+            // as well: `$(`, pieces that are read as the import's own, the `)` that closes the
+            // `(`, a separator or none, and the mark, as `repeats` reads them. The reader
+            // passes a repetition of that form and reads on, and ends the `use` at the `(` of
+            // any other group: it expands nothing.
             Piece::Word(b"use") if index >= read => {
                 read = index + 1;
-                // How many repetitions are open at `read`.
-                let mut open = 0_usize;
+                // How many repetitions are open at `read`, whether the `use` holds one, and
+                // the index of the mark that ended one last.
+                let (mut open, mut repeated, mut ended) = (0_usize, false, 0_usize);
+                // The last word of the import's path that the source spells, a word behind a
+                // `$` being a macro's parameter, and that word as it stood where the
+                // outermost repetition opened.
+                let (mut brought, mut ahead) = (None, None);
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
+                        // In a `use` with a repetition, a parameter ahead of `as` names no
+                        // name that the source brings.
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
-                            kept(&mut renamed, (from, to), &mut room)?;
+                            if !(repeated && mark(read - 2, b'$')) {
+                                kept(&mut renamed, (from, to), &mut room)?;
+                            }
                         }
-                        (
-                            Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
-                            ..,
-                        ) => {}
-                        (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => open += 1,
+                        // Behind the mark of a repetition, `as` renames the last word of the
+                        // path: the last inside the repetition and, since a repetition may
+                        // stand no time, the last ahead of it.
+                        (Piece::Word(b"as"), _, Some(Piece::Word(to))) if read - 1 == ended => {
+                            let other = ahead.filter(|_| ahead != brought);
+                            for from in [brought, other].into_iter().flatten() {
+                                kept(&mut renamed, (from, to), &mut room)?;
+                            }
+                        }
+                        (Piece::Word(word), before, _) => {
+                            if before != Some(Piece::Mark(b'$')) {
+                                brought = Some(word);
+                            }
+                        }
+                        (Piece::Mark(b',' | b'{' | b'}'), ..) => brought = None,
+                        (Piece::Mark(b':' | b'*' | b'$'), ..) => {}
+                        (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => {
+                            let close = group(&mut groups, &mut room, read, true)?;
+                            let close = close.map(|behind| behind - 1);
+                            let valid =
+                                |close: &usize| mark(*close, b')') && repeats(*close).is_some();
+                            if close.filter(valid).is_none() {
+                                break;
+                            }
+                            if open == 0 {
+                                ahead = brought;
+                            }
+                            (open, repeated) = (open + 1, true);
+                        }
                         (Piece::Mark(b')'), ..) if open > 0 => {
-                            let colons = mark(read + 1, b':') && mark(read + 2, b':');
-                            let repeats = |more: &usize| {
-                                matches!(at(read + more), Some(Piece::Mark(b'*' | b'+' | b'?')))
-                            };
-                            let behind = [1, 2 + usize::from(colons)];
-                            let Some(more) = behind.into_iter().find(repeats) else {
+                            let Some(end) = repeats(read) else {
                                 break;
                             };
-                            open -= 1;
-                            read += more;
+                            (open, ended, read) = (open - 1, end, end);
                         }
                         _ => break,
                     }
@@ -713,25 +777,6 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             _ => {}
         }
     }
-    // The matching of the source's brackets, which `matched` makes at the first start that
-    // asks where a group ends: a source with no generic list behind a word of a start and no
-    // `<` at the head of a part of an argument's path asks for none.
-    let mut groups: Option<Vec<[usize; 2]>> = None;
-    // The index behind the group that the `<` at `index` opens, by the count of `<` and `>`
-    // alone or, as `whole`, with the brackets and the arrow read: `Some(None)` where the
-    // group never closes.
-    let group =
-        |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize, whole: bool| {
-            if groups.is_none() {
-                let byte = |index: usize| match at(index) {
-                    Some(Piece::Mark(byte)) => byte,
-                    _ => 0,
-                };
-                *groups = Some(matched(pieces.len(), byte, room)?);
-            }
-            let behind = groups.as_ref()?[index][usize::from(whole)];
-            Some((behind > 0).then_some(behind))
-        };
     // The index behind a generic list `::<..>` that opens at `index`, by the count of `<` and
     // `>` alone or, as `whole`, with the brackets and the arrow read, and `index` where none
     // opens there or the list never closes.
