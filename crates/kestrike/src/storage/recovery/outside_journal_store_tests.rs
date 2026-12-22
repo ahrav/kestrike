@@ -192,6 +192,8 @@ fn background(
 }
 
 pub(crate) fn run(scene: &Scene) -> Counted {
+    let paced = scene.fills_a_second.is_finite() && scene.fills_a_second > 0.0;
+    assert!(paced && scene.period_ns > 0 && scene.step > 0, "{scene:?}");
     let reserved = scene.step.min(scene.region);
     let mut log = opened((scene.limits, scene.region), (0, reserved), 0);
     let mut draws = SplitMix64::new(scene.seed);
@@ -257,20 +259,33 @@ pub(crate) fn run(scene: &Scene) -> Counted {
     read
 }
 
+fn stated(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(text) => Some(text),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(unread) => panic!("{name}: {unread}"),
+    }
+}
+
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
-    let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
-    read.unwrap_or(default)
+    stated(name).map_or(default, |text| {
+        (text.parse()).unwrap_or_else(|_| panic!("{name}: {text}"))
+    })
 }
 
 fn listed(name: &str, default: &str) -> Vec<String> {
-    let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
+    let text = stated(name).unwrap_or_else(|| default.to_owned());
     (text.split(',').filter(|field| !field.is_empty()))
         .map(str::to_owned)
         .collect()
 }
 
 fn number(text: &str) -> f64 {
-    text.parse().expect("a number")
+    (text.parse()).unwrap_or_else(|_| panic!("a number: {text}"))
+}
+
+fn whole(text: &str) -> u64 {
+    (text.parse()).unwrap_or_else(|_| panic!("a whole number: {text}"))
 }
 
 pub(crate) fn bounds(set: &str, cell: u64, wide_region: u64) -> (u64, u64, SuffixLimits, u64) {
@@ -280,17 +295,12 @@ pub(crate) fn bounds(set: &str, cell: u64, wide_region: u64) -> (u64, u64, Suffi
         "lane" => (2, 1, 16, 8, wide_region),
         "cell" => (cell, 0, cell, 64, cell),
         custom => {
-            let fields: Vec<u64> = custom
-                .split(':')
-                .map(|field| number(field) as u64)
-                .collect();
-            (
-                fields[0],
-                fields[1],
-                fields[2],
-                fields[3] as usize,
-                wide_region,
-            )
+            let fields: Vec<u64> = custom.split(':').map(whole).collect();
+            let [step, margin, uncertified, queue] = fields[..] else {
+                panic!("bounds: {custom}");
+            };
+            let queue = usize::try_from(queue).expect("a queue bound");
+            (step, margin, uncertified, queue, wide_region)
         }
     };
     let limits = SuffixLimits {
@@ -364,13 +374,19 @@ pub(crate) fn table() {
     let region: u64 = setting("OUTSIDE_JS_REGION", 1 << 24);
     let write_us: u64 = setting("OUTSIDE_JS_WRITE_US", 20);
     let evicts: bool = setting("OUTSIDE_JS_EVICTS", true);
-    let certify_margin = std::env::var("OUTSIDE_JS_CERTIFY_MARGIN").ok();
-    let certify_margin = certify_margin.map(|text| number(&text) as u64);
+    let certify_margin = stated("OUTSIDE_JS_CERTIFY_MARGIN").map(|text| whole(&text));
     let outage = listed("OUTSIDE_JS_OUTAGE_S", "");
-    let outage = (outage.len() == 2).then(|| {
-        let from = number(&outage[0]) as u64 * SECOND;
-        (from, from + number(&outage[1]) as u64 * SECOND)
-    });
+    let outage = match outage.as_slice() {
+        [] => None,
+        [from, length] => {
+            let from = whole(from).saturating_mul(SECOND);
+            Some((
+                from,
+                from.saturating_add(whole(length).saturating_mul(SECOND)),
+            ))
+        }
+        other => panic!("OUTSIDE_JS_OUTAGE_S: {other:?}"),
+    };
     for set in listed("OUTSIDE_JS_SETS", "gated,cell") {
         for period in listed("OUTSIDE_JS_PERIOD_MS", "50,1000,2500") {
             for rate in listed("OUTSIDE_JS_RATES", "218,1066") {
@@ -378,7 +394,7 @@ pub(crate) fn table() {
                     for latency in listed("OUTSIDE_JS_LATENCY_MS", "0") {
                         for seed in listed("OUTSIDE_JS_SEEDS", "1,2,3") {
                             let (step, margin, mut limits, region) = bounds(&set, cell, region);
-                            limits.flush_ns = number(&flush) as u64;
+                            limits.flush_ns = whole(&flush);
                             let scene = Scene {
                                 fills_a_second: number(&rate),
                                 evicts,
@@ -386,13 +402,13 @@ pub(crate) fn table() {
                                 region,
                                 step,
                                 margin,
-                                period_ns: number(&period) as u64 * MILLI,
-                                latency_ns: number(&latency) as u64 * MILLI,
-                                write_ns: write_us * 1_000,
+                                period_ns: whole(&period).saturating_mul(MILLI),
+                                latency_ns: whole(&latency).saturating_mul(MILLI),
+                                write_ns: write_us.saturating_mul(1_000),
                                 outage,
                                 certify_margin,
-                                run_ns: seconds * SECOND,
-                                seed: number(&seed) as u64,
+                                run_ns: seconds.saturating_mul(SECOND),
+                                seed: whole(&seed),
                             };
                             println!("{}", line(&scene, &set, &run(&scene)));
                         }
@@ -504,7 +520,7 @@ fn outside_probe_the_reserved_end_stands_a_step_past_the_durable_prefix() {
 fn outside_probe_prints_the_replay_bytes_of_a_reserved_range() {
     if std::env::var_os("OUTSIDE_PROBE").is_some() {
         for blocks in listed("OUTSIDE_JS_REPLAY_BLOCKS", "64,65536,262144,4194304") {
-            let blocks = number(&blocks) as u64;
+            let blocks = whole(&blocks);
             let bytes = super::delta_replay::bytes(blocks);
             println!("REPLAY blocks={blocks} bytes={bytes:?}");
         }
