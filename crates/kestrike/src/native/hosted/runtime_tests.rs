@@ -92,17 +92,17 @@ struct Gate {
     readies: AtomicUsize,
     /// What a case asks of the owner's side, which the polling thread's hook carries out once, ahead of the owner's turn, with this lock held.
     order: Mutex<Option<Order>>,
-    /// The reclaims made on the lent transport.
+    /// The recovery halves made on the lent transport: the loan's calls behind a turn.
     reclaims: AtomicU64,
     /// The sends the driver's transport refused while a frame stood set aside.
     refused: AtomicUsize,
     /// What a case armed for one turn's reclaim: a kind, and the act that the reclaim of the turn whose receive hands in the first frame of that kind runs.
     armed: Mutex<Option<(Kind, AtReclaim)>>,
-    /// The transmit cleanups made on the lent transport, each apart from its service.
+    /// The cleanup halves made on the lent transport: the loan's calls at a poll's ask.
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
-    /// The frames set aside that a service of the lent transport settled, each as a recovery of the port's burst settles one.
+    /// The frames set aside that a recovery half of the lent transport settled, each as a recovery of the port's burst settles one.
     settled: AtomicU64,
     /// What a case armed for the uncertain post: the send that makes it runs this once on the polling thread, inside its turn and ahead of that turn's publication.
     posted: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -169,7 +169,7 @@ struct Cutting<'t, D> {
     gate: &'t Gate,
     /// Whether an uncertain post set a frame aside that no reclaim has settled: the transport then refuses each send, as a poisoned burst does.
     poisoned: bool,
-    /// The armed act, from the receive that handed in the armed kind's first frame until the service that runs it.
+    /// The armed act, from the receive that handed in the armed kind's first frame until the recovery half that runs it.
     due: Option<AtReclaim>,
     /// Whether the one header buffer is out with the device, from the send that took it until the next cleanup.
     spent: bool,
@@ -181,15 +181,15 @@ impl<D> Cutting<'_, D> {
         self.poisoned
     }
 
-    /// The first half of the reclaim, as the burst's cleanup: the device returns the header buffer it finished with.
+    /// The cleanup half of the reclaim, in the burst's place: at each call the device returns the header buffer it finished with.
     fn tx_returns(&mut self) {
         self.gate.returns.fetch_add(1, Ordering::SeqCst);
         self.gate.did(Did::Cleanup);
         self.spent = false;
     }
 
-    /// The second half of the reclaim, as the burst's service. Where a recovery is due, an armed act or a frame set aside, and `withheld` does not answer that the loan's caller holds it back, it runs the armed act where the burst runs its recovery and settles the frame.
-    fn service<'a>(&mut self, withheld: &dyn Fn() -> bool)
+    /// The recovery half of the reclaim, as the burst's. Where a recovery is due, an armed act or a frame set aside, and `withheld` does not answer that the loan's caller holds it back, it runs the armed act where the burst runs its recovery and settles the frame. It then makes the link's own reclaim, which the link has in one piece.
+    fn recovery<'a>(&mut self, withheld: &dyn Fn() -> bool)
     where
         D: Datagrams<'a>,
     {
@@ -198,7 +198,7 @@ impl<D> Cutting<'_, D> {
             if let Some(act) = self.due.take() {
                 act(probe::noted());
             }
-            // The service behind the turn settles a frame set aside, as the burst's recovery does.
+            // The recovery half behind the turn settles a frame set aside, as the burst's recovery does.
             let settled = u64::from(self.poisoned);
             self.gate.settled.fetch_add(settled, Ordering::SeqCst);
             self.poisoned = false;
@@ -254,9 +254,9 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.end.rx_ring()
     }
 
-    /// The whole reclaim, as the burst's: the service, which holds no recovery back, then the cleanup. The loan calls the two halves apart and never this.
+    /// The whole reclaim, as the burst's order has it: the recovery half, which holds no recovery back, then the cleanup half. The loan calls the two halves apart and never this.
     fn reclaim(&mut self) {
-        self.service(&|| false);
+        self.recovery(&|| false);
         self.tx_returns();
     }
 
@@ -759,7 +759,7 @@ fn link_start(
                 &charged,
                 shell,
                 OnLoan::new(&mut cutting, Cutting::set_aside)
-                    .halved(Cutting::tx_returns, Cutting::service),
+                    .halved(Cutting::tx_returns, Cutting::recovery),
                 parts(),
                 &mut budget,
                 fixed,
@@ -3206,9 +3206,9 @@ fn a_get_answered_in_a_recovering_turn_that_sends_behind_its_poll_s_ask_reads_it
     get_answered_in_a_recovering_turn(true);
 }
 
-/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more. The transport's reclaim comes in two halves, as the port's burst's, and the case counts each: one service a turn, behind the publication, and one cleanup a turn, which the poll's ask makes.
+/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more. The transport's reclaim comes in two halves, as the port's burst's, and the case counts each: one recovery half a turn, behind the publication, and one cleanup half a turn, which the poll's ask makes.
 ///
-/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanups a turn; and one that reclaims once a turn and receives twice, whose receives stand ahead of its turns.
+/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanup halves a turn; and one that reclaims once a turn and receives twice, whose receives stand ahead of its turns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3247,7 +3247,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
         assert_eq!(
             (made, returned, passed),
             (turns + turn, turns + turn, turns + turn),
-            "the services, the cleanups and the turns behind step {turn}"
+            "the recovery halves, the cleanup halves and the turns behind step {turn}"
         );
         assert_eq!(
             gate.receives.load(Ordering::SeqCst) - received,
@@ -3266,7 +3266,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     assert_eq!(runtime.refused_reports(), 0);
     gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
-    // The runtime's whole life: as many services as turns that returned a time, so none more behind the turn that found admission closed, and as many cleanups, one by each turn's poll and none by the reclaim behind it.
+    // The runtime's whole life: as many recovery halves as turns that returned a time, so none more behind the turn that found admission closed, and as many cleanup halves, one by each turn's poll and none by the call behind it.
     let passes = gate.passes.load(Ordering::SeqCst);
     assert_eq!(
         (
@@ -3274,7 +3274,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
             gate.returns.load(Ordering::SeqCst)
         ),
         (passes, passes),
-        "the services and the cleanups beside the turns that returned a time"
+        "the recovery halves and the cleanup halves beside the turns that returned a time"
     );
 }
 
@@ -3337,9 +3337,9 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the service behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`.
+/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the recovery half behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`.
 ///
-/// The case rejects a loop whose service behind such a turn recovers the port: the test transport's service then settles the frame, where the port's burst would run a restart that the stop waits out.
+/// The case rejects a loop whose call behind such a turn recovers the port: the test transport's recovery half then settles the frame, where the port's burst would run a restart that the stop waits out.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3376,12 +3376,12 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     assert_eq!(
         gate.settled.load(Ordering::SeqCst),
         0,
-        "the frames set aside that a service settled behind a turn whose admission the stop had closed"
+        "the frames set aside that a recovery half settled behind a turn whose admission the stop had closed"
     );
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer. The one step that sends the INVALIDATE is read by its trail: the link took the put's frame, the cleanup ran, and the link took the INVALIDATE, in that order and inside that one turn.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer. The one step that sends the INVALIDATE is read by its trail: the link took the put's frame, the cleanup ran, and the link took the INVALIDATE, in that order and inside that one turn.
 ///
 /// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends. It rejects a purge that leaves in a later turn whose poll used no header, whose trail holds no frame of the put ahead of the cleanup.
 #[cfg_attr(

@@ -2148,9 +2148,9 @@ fn extracting_the_port_settles_the_quarantined_chain_at_a_proven_stop() {
     }
 }
 
-/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes no cleanup on the poisoned burst, and the service behind the turn, handed the word that admission is closed, makes its one service call and begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more.
+/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes the service call and no cleanup on the poisoned burst, and the recovery half behind the turn, handed the word that admission is closed, begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more.
 ///
-/// The case rejects a loan or a service that drops the word and recovers, which counts a stop and a start behind a closed admission.
+/// The case rejects a loan or a recovery half that drops the word and recovers, which counts a stop and a start behind a closed admission.
 #[test]
 fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_stop_of_its_hand_back()
 {
@@ -2170,7 +2170,7 @@ fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_sto
         assert_eq!(
             (port.stops, port.restarts),
             (recovered, recovered),
-            "the stops and the starts behind the service, admission closed: {closed}"
+            "the stops and the starts behind the recovery half, admission closed: {closed}"
         );
         if closed {
             assert_eq!(
@@ -3281,8 +3281,8 @@ fn a_pending_reset_whose_watchdog_cannot_arm_leaves_the_link_lost_with_everythin
 /// Between a reset that the poll's service read and the recovery behind the turn, the transport sends nothing.
 /// The device holds two chains and a reset is pending. The poll's ask, through the port's loan, makes the
 /// service call alone: no cleanup, and no recovery inside the poll. A send behind it, as a turn's offers make,
-/// is refused with `EIO` before it reaches the port. The call behind the turn then recovers the port in place,
-/// and the next send leaves.
+/// is refused with `EIO` before it reaches the port. A second ask of that turn makes no call of the port. The
+/// call behind the turn then recovers the port in place, and the next send leaves.
 ///
 /// The case rejects a cleanup half that keeps no reading of the device's health: its cleanup runs on the
 /// turn that reads the reset, and the send behind it reaches a port that is about to be reset.

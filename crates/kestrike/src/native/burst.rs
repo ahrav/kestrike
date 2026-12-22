@@ -92,9 +92,10 @@
 //!   device first and runs quiesced recovery instead of cleanup when a reset
 //!   is pending or a post was uncertain. A caller may run the reclaim in two
 //!   halves with the recovery put off, as the hosted shell does inside one
-//!   turn: the cleanup half services the device, latches what the service
-//!   reported and makes the cleanup where no recovery is due, and the
-//!   recovery half then runs the recovery unless its caller holds it back.
+//!   turn: the cleanup half, inside the driver's poll, services the device,
+//!   latches what the service reported and makes the cleanup where no
+//!   recovery is due, and the recovery half, behind the turn's publication,
+//!   runs the recovery unless its caller holds it back.
 //!   Between a reset that the cleanup half read and the recovery half's call
 //!   the transport makes no cleanup and refuses sends with `EIO`. Recovery
 //!   first proves the device
@@ -459,6 +460,8 @@ pub struct Burst<'a, P: Port> {
     /// The chain the last uncertain post quarantined, until a proven stop reconciles it; while it is set, the transport is poisoned.
     quarantine: Option<Quarantined>,
     /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half acts on it: one turn's health decision, taken ahead of that turn's cleanup. While it holds a reset, the transport refuses sends.
+    ///
+    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, also where it then holds the recovery back. So no send of a later turn follows a reading that no recovery half took: a loop that leaves between the two halves leaves by an unwind, which sends no more and hands no burst back. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs.
     latched: Option<Health>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
@@ -705,7 +708,7 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report.pause_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
     }
 
-    /// The first half of the reclaim: while the link is up, services the
+    /// The service of the whole reclaim: while the link is up, services the
     /// device once and runs recovery when a reset is pending or a post was
     /// uncertain. Returns whether the port stands serviced with no recovery
     /// run, the state in which the reclaim goes on to its cleanup.
@@ -728,12 +731,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// While the link is up it services the device, once ahead of each call
     /// of the recovery half, and latches what the service reported, so a
     /// turn's health decision stands ahead of that turn's cleanup. It then
-    /// makes the transmit cleanup where the device runs and no frame stands
-    /// set aside. Where the service reported a reset it makes no cleanup, and
-    /// the transport refuses every send, as it does behind a frame set
-    /// aside, until the recovery half has acted. A send ahead of this half in
-    /// the same poll can still reach a port whose pending reset no service
-    /// has read.
+    /// makes the transmit cleanup where the service reported the device
+    /// running and no frame stands set aside at this call, one that a send
+    /// of the same poll set aside among them. Where the service reported a
+    /// reset it makes no cleanup, and the transport refuses every send, as it
+    /// does behind a frame set aside, until the recovery half has acted. A
+    /// send ahead of this half in the same poll can reach a port whose
+    /// pending reset no service has read.
     pub(crate) fn tx_returns(&mut self) {
         if self.link != Link::Up {
             return;
@@ -748,7 +752,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// cleanup half latched and, while the link is up, runs recovery where
     /// that half read a reset or a post was uncertain, unless `withheld`
     /// answers that its caller holds the recovery back, which it is asked
-    /// there alone. It makes no call of the device where no recovery is due.
+    /// there alone. It makes no call of the device where no recovery is due,
+    /// and does nothing where no cleanup half latched a reading.
     /// A recovery held back changes nothing but the latch: the link stays up,
     /// a frame set aside stays so, and the device is untouched.
     pub(crate) fn recover_owed(&mut self, withheld: impl FnOnce() -> bool) {
