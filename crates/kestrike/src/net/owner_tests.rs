@@ -85,6 +85,29 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
+/// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
+pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
+    caps: Caps {
+        slots: 40,
+        window: 4,
+    },
+    serve: ServeConfig {
+        slots: 40,
+        ..OWNER.serve
+    },
+    request_slots: 40,
+    peer_requests: 40,
+    get_reserve: 8,
+    peer_get_reserve: 8,
+    put: PutConfig {
+        puts: 32,
+        peer_puts: 32,
+        run_waiters: 32,
+        ..OWNER.put
+    },
+    ..OWNER
+};
+
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
@@ -3319,7 +3342,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table larger than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3355,14 +3378,15 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     drop(refused);
 
     let storage = storage(8);
-    let buffers = arena(8);
+    // Ten response buffers back the five slots past the PUT cap, so the volume's four read records alone refuse the table.
+    let buffers = arena(10);
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
     let wide = OwnerConfig {
-        request_slots: 5,
-        peer_requests: 5,
+        request_slots: 7,
+        peer_requests: 7,
         ..OWNER
     };
     let refused = Owner::start(
@@ -3382,9 +3406,10 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     assert_eq!(
         refused.error,
         OwnerError::Capacity {
-            slots: 5,
+            slots: 7,
+            puts: 2,
             read_ops: 4,
-            buffers: 8
+            buffers: 10
         }
     );
     assert_eq!(budget.used(), 0);
@@ -3955,12 +3980,13 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         epoch: 1,
         put: &PRINCIPALS[1..],
     };
-    let object = payload(20_000, 18);
+    // One chunk holds the object, so its read ends within the fixture's steps and only the held chunk's buffer keeps the volume from the owner.
+    let object = payload(2_000, 18);
     let storage = storage(8);
     let buffers = arena(8);
     let mut device = Device::new(&storage, &buffers);
     publish(&storage, &mut device, &key(1), 0, &object);
-    let held = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
+    let (_, held) = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
     let Device { volume, .. } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -4109,6 +4135,50 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     drop(started);
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
+}
+
+/// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
+#[test]
+fn a_volume_handed_over_with_a_read_waiting_for_its_grant_is_refused_with_every_response_buffer_free()
+ {
+    let receive = pool();
+    let keys = Keys {
+        principals: &PRINCIPALS,
+        entries: &entries(),
+        epoch: 1,
+        put: &PRINCIPALS[1..],
+    };
+    let storage = storage(8);
+    let buffers = arena(8);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), 0, &payload(20_000, 18));
+    let (op, first) = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
+    drop(first);
+    let Device { volume, .. } = device;
+    assert!(!volume.read_drained(op), "the read waits for its grant");
+    let pool = buffers.report(crate::storage::PoolKind::ReadResponse);
+    assert_eq!(pool.free, 8, "every response buffer is free");
+
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let mut budget = EngineBudget::new(1 << 26);
+    let ends = Mux::new(vec![a, b]);
+    let refused = Owner::start(OWNER, bundle, keys, ends, &receive, &mut budget)
+        .err()
+        .expect("a volume with a live read starts no owner");
+    assert_eq!(refused.error, OwnerError::Borrowed);
+    assert_eq!(budget.used(), 0);
+    assert!(
+        !refused.bundle.volume.read_drained(op),
+        "the returned volume still holds its read"
+    );
 }
 
 /// `OwnerError::Batch` bounds the batch and the transport's posted receive
