@@ -4091,6 +4091,23 @@ fn copied_file(file: &Path, copy: &Path) -> Result<(), String> {
 
 #[cfg(not(spdk_sys_asan))]
 fn copied_tree(source: &Path, copy: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let failed = |path: &Path, error: std::io::Error| std::format!("{}: {error}", path.display());
+    let resolved = |path: &Path| std::fs::canonicalize(path).map_err(|error| failed(path, error));
+    let parent = copy
+        .parent()
+        .ok_or_else(|| std::format!("{} has no parent", copy.display()))?;
+    if resolved(parent)?.starts_with(resolved(source)?) {
+        return Err(std::format!(
+            "{} lies inside {}",
+            copy.display(),
+            source.display()
+        ));
+    }
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(copy)
+        .map_err(|error| failed(copy, error))?;
     let run = |program: &str, words: &[&str], paths: &[&Path]| {
         let output = Command::new(program)
             .args(words)
@@ -4108,6 +4125,33 @@ fn copied_tree(source: &Path, copy: &Path) -> Result<(), String> {
     let copied = run("cp", &["-RLT"], &[source, copy]);
     let owned = run("chmod", &["-R", "u+rwX,go-rwx"], &[copy]);
     copied.and(owned)
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    for directory in std::env::split_paths(pc) {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| std::format!("{}: {error}", directory.display()))?;
+            let file = entry.path();
+            let failed = |error: std::io::Error| std::format!("{}: {error}", file.display());
+            let rewritten = modules.join(entry.file_name());
+            if file.extension() != Some(OsStr::new("pc")) || rewritten.exists() {
+                continue;
+            }
+            let mut text = String::new();
+            regular(&file, false)?
+                .read_to_string(&mut text)
+                .map_err(failed)?;
+            owned(&rewritten)
+                .write_all(text.replace(from, to).as_bytes())
+                .map_err(failed)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -4236,24 +4280,8 @@ impl Warm {
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
         let modules = root.join("pkgconfig");
         private(&modules);
-        for directory in std::env::split_paths(&pc) {
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries {
-                let file = entry.unwrap().path();
-                let rewritten = modules.join(file.file_name().unwrap());
-                if file.extension() != Some(OsStr::new("pc")) || rewritten.exists() {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&file).unwrap();
-                std::io::Write::write_all(
-                    &mut owned(&rewritten),
-                    text.replace(from, to).as_bytes(),
-                )
-                .unwrap();
-            }
-        }
+        copied_metadata(OsStr::new(&pc), &modules, from, to)
+            .unwrap_or_else(|reason| std::panic!("{reason}"));
         Self {
             target: root.join("target"),
             tree,
@@ -4564,17 +4592,82 @@ fn a_target_directory_under_a_name_of_a_build_directory_template_holds_the_build
 }
 
 #[cfg(not(spdk_sys_asan))]
-#[test]
-fn a_case_writes_and_removes_its_copy_of_headers_installed_without_a_write_bit() {
-    struct Removable<'a>(&'a [PathBuf]);
-    impl Drop for Removable<'_> {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            for entry in self.0 {
-                let _ = std::fs::set_permissions(entry, std::fs::Permissions::from_mode(0o700));
-            }
+struct Removable<'a>(&'a [PathBuf]);
+
+#[cfg(not(spdk_sys_asan))]
+impl Drop for Removable<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in self.0 {
+            let _ = std::fs::set_permissions(entry, std::fs::Permissions::from_mode(0o700));
         }
     }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_copy_of_an_install_refuses_a_destination_that_stands_or_lies_in_its_source() {
+    let tree = Tree::new("warm-destination");
+    let root = tree.0.clone();
+    let installed = root.join("installed/include");
+    let inner = installed.join("generic");
+    let header = inner.join("own.h");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(&header, "int own;\n").unwrap();
+    let occupied = root.join("occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("kept.h"), "int kept;\n").unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("dangling")).unwrap();
+    let held = [installed.clone(), inner.clone(), header.clone()];
+    let removable = Removable(&held);
+    for (entry, mode) in held.iter().zip([0o555, 0o555, 0o444]).rev() {
+        set_mode(entry, mode);
+    }
+    let stood = || {
+        (
+            held.each_ref().map(|entry| mode_of(entry)),
+            std::fs::read_to_string(&header).unwrap(),
+            [&installed, &inner, &occupied].map(|directory| entries(directory)),
+            mode_of(&occupied),
+        )
+    };
+    let before = stood();
+    for (case, copy) in [
+        ("the source itself", installed.clone()),
+        ("a directory that stands", occupied.clone()),
+        ("a link to nothing", root.join("dangling")),
+        ("a name inside the source", inner.join("copy")),
+    ] {
+        let refused = copied_tree(&installed, &copy);
+        assert!(refused.is_err(), "{case}: the copy passed");
+        assert_eq!(stood(), before, "{case}: behind the refusal");
+    }
+    drop(removable);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_copy_of_an_install_s_metadata_refuses_a_fifo_within_its_time_limit() {
+    let tree = Tree::new("warm-metadata");
+    let (source, modules) = (tree.0.join("source"), tree.0.join("modules"));
+    private(&source);
+    private(&modules);
+    std::fs::write(source.join("libdpdk.pc"), "prefix=/opt/installed\n").unwrap();
+    let fifo = source.join("unused.pc");
+    let made = Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success(), "mkfifo");
+    let (sent, received) = std::sync::mpsc::channel();
+    let (pc, copies) = (source.clone().into_os_string(), modules.clone());
+    std::thread::spawn(move || sent.send(copied_metadata(&pc, &copies, "/opt/installed", "/copy")));
+    let copied = received.recv_timeout(std::time::Duration::from_secs(30));
+    let refused = copied.expect("the copy of the metadata returns within 30 seconds");
+    let named = std::format!("{} is no regular file", fifo.display());
+    assert_eq!(refused, Err(named));
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_case_writes_and_removes_its_copy_of_headers_installed_without_a_write_bit() {
     let tree = Tree::new("warm-read-only");
     let root = tree.0.clone();
     let prefix = root.join("installed");
