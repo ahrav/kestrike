@@ -1733,3 +1733,25 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         "the incomplete tick below the edge neither fires nor ends the run"
     );
 }
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_failed_volume_listings() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let failed = [3, 6, 7, 10, 11, 12];
+    let mut parts = Vec::new();
+    for step in 0..16 {
+        fixture.world.faults.volumes = failed.contains(&step);
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        assert_eq!(part.flags.volumes, !failed.contains(&step), "step {step}");
+        parts.push(part);
+    }
+    let lost: Vec<u32> = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    assert_eq!(lost, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(fired_on_parts("volume-lost", &parts), 1);
+}

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -106,7 +106,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in
   `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health, and on
   a record whose store read was incomplete the row's guard on `zones.flags.store` leaves the alarm's series as
-  it stood (`failover/report/alarms.json`). The plan reads a retirement request and a receipt's state first,
+  it stood (`failover/report/alarms.json`). The count carries a volume whose last judgement read lost through a
+  tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
+  reads impaired or has no health (LOST-CARRIED in `failover/report/status/build.rs`), so a volume that stays
+  lost keeps one firing across failed listings. A firing of the row stops at a status that counts no lost
+  volume, and the row fires again at the next status that counts one (`again` of the row, one clear report). The plan reads a retirement request and a receipt's state first,
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a
   record of shared reach reads a replacement state, and a record of `Instance` or `Attached` reach reads
   `Initial` at `E = 0` or `Protected`, with a blocker only where the owner's side gives one (`assess` and

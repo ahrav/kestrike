@@ -226,7 +226,12 @@ Two readings wait on a tick that leaves a shard unread:
   first tick that reads the shard, and `volume-lost` fires on that status.
   A lost volume of a shard the tick read is counted while other shards are
   unread, and `volume-lost` fires on that status too: the row's guard on
-  `zones.flags.store` holds only a status that counts no lost volume.
+  `zones.flags.store` holds only a status that counts no lost volume. A
+  volume whose last judgement read lost stays counted through a tick whose
+  volume listing failed, and through the first complete listing behind it
+  where the volume reads impaired or has no health, so `volume-lost` keeps
+  one firing across failed listings (LOST-CARRIED in
+  `crates/kestrike/src/failover/report/status/build.rs`).
 
 The share of ticks that leave a shard unread grows with the zone. Where one
 read in 1,000 fails, a zone of 100 shards reads every shard on three ticks

@@ -2460,3 +2460,100 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
         assert_eq!(enrolled, Standby::Unknown, "{state:?}: an enrolled pair");
     }
 }
+
+#[test]
+fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_whole_one_behind() {
+    use crate::failover::records::VolumeId;
+    type Step = (bool, Option<Option<Health>>, Option<&'static str>, u32);
+    let lost = Some(Some(Health::Lost));
+    let impaired = Some(Some(Health::Impaired));
+    let available = Some(Some(Health::Available));
+    let unjudged = Some(None);
+    let histories: [&[Step]; 7] = [
+        &[
+            (true, lost, None, 1),
+            (false, unjudged, None, 1),
+            (false, unjudged, None, 1),
+            (true, impaired, None, 1),
+            (true, impaired, None, 0),
+        ],
+        &[
+            (true, lost, None, 1),
+            (true, impaired, None, 0),
+            (false, unjudged, None, 0),
+        ],
+        &[
+            (true, lost, None, 1),
+            (false, unjudged, None, 1),
+            (true, available, None, 0),
+            (false, unjudged, None, 0),
+        ],
+        &[
+            (true, lost, None, 1),
+            (false, unjudged, None, 1),
+            (true, unjudged, None, 1),
+            (true, unjudged, None, 0),
+        ],
+        &[
+            (true, lost, None, 1),
+            (false, None, None, 0),
+            (false, unjudged, None, 1),
+            (true, lost, None, 1),
+            (true, unjudged, None, 0),
+        ],
+        &[
+            (true, lost, None, 1),
+            (false, unjudged, Some("vol-0b"), 0),
+            (false, unjudged, None, 0),
+        ],
+        &[(false, unjudged, None, 0), (true, impaired, None, 0)],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &(listed, read, active, expected)) in steps.iter().enumerate() {
+            let fed = read.map(|health| {
+                let mut fed = records(1, v3(), Vec::new());
+                fed.judgement.health = health;
+                if let Some(other) = active {
+                    fed.record.active = VolumeId::new(other).unwrap();
+                }
+                fed
+            });
+            let state = match fed {
+                Some(_) => ShardState::Protected,
+                None => ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+            };
+            let mut status = zone_status(vec![row(1, state, None)]);
+            status.complete.volumes = listed;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let hosts: [(&HostView, bool); 0] = [];
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            builder.shard(&status.shards[0], fed.as_ref(), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.volumes[health_at(Some(Health::Lost))],
+                expected,
+                "history {history} step {step}"
+            );
+            assert_eq!(
+                part.volumes.iter().sum::<u32>(),
+                u32::from(fed.is_some()),
+                "history {history} step {step}: a read shard's volume counts once"
+            );
+        }
+    }
+}

@@ -63,6 +63,7 @@ const ROW_KEYS: [&str; 15] = [
     "clean",
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
+const AGAIN: &str = "again";
 /// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
 /// on a record of a report counter that shows no rise within its reset identity.
 const RUNS: [&str; 5] = ["in", "positive", "full", "ratio", "flat"];
@@ -418,7 +419,8 @@ fn validate_row(
         return refuse(out, id, "not an object".into());
     }
     let keys = keys_of(row);
-    for key in keys.difference(&ROW_KEYS.into_iter().collect()) {
+    let shape: BTreeSet<&str> = ROW_KEYS.into_iter().chain([AGAIN]).collect();
+    for key in keys.difference(&shape) {
         refuse(out, id, format!("key {key} outside the row shape"));
     }
     for key in ROW_KEYS.into_iter().filter(|key| !keys.contains(key)) {
@@ -476,6 +478,7 @@ fn validate_row(
     validate_filters(row, contract, signal, id, out);
     let mut numbers = validate_condition(row, contract, signal, id, out);
     numbers.extend(validate_window(row, op, signal, id, out));
+    numbers.extend(validate_again(row, op, signal, id, out));
     validate_missing(row, op, id, out);
     let basis = row["basis"].as_object();
     let basis_keys = keys_of(&row["basis"]);
@@ -543,6 +546,7 @@ fn structural(row: &Value, name: &str) -> bool {
     let condition = &row["condition"];
     match (name, condition["op"].as_str()) {
         ("window.reports", _) => row["window"]["reports"] == 1,
+        ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
         _ => false,
@@ -718,6 +722,27 @@ fn validate_window(
         _ => {}
     }
     Some(format!("window.{key}"))
+}
+
+fn validate_again(
+    row: &Value,
+    op: Option<&str>,
+    signal: &str,
+    id: &str,
+    out: &mut Vec<Refusal>,
+) -> Option<String> {
+    let again = row.get(AGAIN)?;
+    let counted = keys_of(again) == BTreeSet::from(["reports"])
+        && again["reports"].as_u64().is_some_and(|n| n >= 1);
+    if !counted {
+        refuse(out, id, "again".into());
+        return None;
+    }
+    let run = op.is_some_and(|op| op != "flat" && RUNS.contains(&op));
+    if !run || signal.starts_with(RETENTION) {
+        refuse(out, id, "again counts the clear reports of a run".into());
+    }
+    Some("again.reports".to_owned())
 }
 
 /// Refuses a missing policy other than `breach` or `quiet`, or one its operator does not take: `absent` breaches on
@@ -898,6 +923,8 @@ struct Series {
     run: u64,
     /// The row fired on this run and has not cleared since.
     fired: bool,
+    /// `clear` counts consecutive failing records toward the latch-clear threshold, including the first failure.
+    clear: u64,
     /// The tenures an `above` row fired on.
     tenures: BTreeSet<String>,
     /// A counter's reading within each reset identity: the last one for a `delta` row, the highest for a `flat`
@@ -932,6 +959,7 @@ impl Series {
     fn end_run(&mut self) {
         self.run = 0;
         self.fired = false;
+        self.clear = 0;
         self.flat = None;
         self.based = false;
     }
@@ -1094,6 +1122,8 @@ struct Rule<'r> {
     breach: bool,
     reports: Option<u64>,
     us: Option<u64>,
+    /// The row's [`AGAIN`] count, 1 for a row that omits the key.
+    again: u64,
 }
 
 impl<'r> Rule<'r> {
@@ -1107,6 +1137,7 @@ impl<'r> Rule<'r> {
             breach: row["missing"] == "breach",
             reports: row["window"]["reports"].as_u64(),
             us: row["window"]["us"].as_u64(),
+            again: row[AGAIN]["reports"].as_u64().unwrap_or(1),
         }
     }
 
@@ -1189,12 +1220,19 @@ impl<'r> Rule<'r> {
     /// run first reaches its window of reports.
     fn run(&self, state: &mut Series, holds: bool) -> bool {
         if !holds {
-            state.end_run();
+            state.clear = state.clear.saturating_add(1);
+            match state.clear >= self.again {
+                true => state.end_run(),
+                false => state.run = 0,
+            }
             return false;
         }
+        state.clear = 0;
         state.run += 1;
         let met = self.reports.is_some_and(|n| state.run >= n);
-        state.latch(met)
+        let starts = met && !state.fired;
+        state.fired |= met;
+        starts
     }
 
     /// The reset identity a record names for a `flat` row's counter, `None` where it names none: an entry with no
@@ -2766,6 +2804,51 @@ fn each_planted_row_fails_validation() {
             "contracts {\"extra\", \"report\", \"status\"}",
             &|c| c["contracts"]["extra"] = json!({}),
         ),
+        ("shard-blocked", "again", &|c| {
+            set(c, "shard-blocked", "again", json!({"reports": 0}))
+        }),
+        ("shard-blocked", "again", &|c| {
+            set(c, "shard-blocked", "again", json!({"us": 30}))
+        }),
+        ("shard-blocked", "again", &|c| {
+            set(
+                c,
+                "shard-blocked",
+                "again",
+                json!({"reports": 30, "us": 30}),
+            )
+        }),
+        (
+            "shard-blocked",
+            "basis names {\"window.reports\"} for numbers {\"again.reports\", \"window.reports\"}",
+            &|c| {
+                set(
+                    c,
+                    "shard-blocked",
+                    "basis",
+                    json!({"window.reports": "assumed"}),
+                )
+            },
+        ),
+        (
+            "report-forged",
+            "again counts the clear reports of a run",
+            &|c| set(c, "report-forged", "again", json!({"reports": 2})),
+        ),
+        (
+            "volume-lost",
+            "a page row rests on an assumed number",
+            &|c| {
+                set(c, "volume-lost", "again", json!({"reports": 2}));
+                let basis = json!({"window.reports": "derived", "again.reports": "assumed"});
+                set(c, "volume-lost", "basis", basis);
+            },
+        ),
+        (
+            "volume-lost",
+            "again.reports is derived and is no window of one report, count of one or fraction above zero",
+            &|c| set(c, "volume-lost", "again", json!({"reports": 2})),
+        ),
         ("head", "routes is not a list of names", &|c| {
             c["routes"][0] = 3.into()
         }),
@@ -4080,11 +4163,13 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             0,
             "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
         );
-        let ended = [control.clone(), whole, control.clone()].concat();
+        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
+        let clean = vec![whole; usize::try_from(again).unwrap()].concat();
+        let ended = [control.clone(), clean, control.clone()].concat();
         assert_eq!(
             fired(row, &ended).len(),
             2,
-            "{signal}: a clean tick that read its store ends the run"
+            "{signal}: the row's count of clean ticks that read their store ends the firing"
         );
         let steps = [control.clone(), gap, control.clone()].concat();
         assert_eq!(fired(row, &steps).len(), 1, "{signal}");
@@ -4107,6 +4192,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             .cloned()
             .collect();
         unguarded["guard"] = Value::Array(kept);
+        unguarded.as_object_mut().unwrap().remove(AGAIN);
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
@@ -4326,4 +4412,59 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
     };
     let store = row(&catalog, "store-regression");
     assert!(!fired(&store, &reports(regressed)).is_empty());
+}
+
+#[test]
+fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
+    use crate::failover::loss::Health;
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::status::Blocker;
+    type Set = fn(&mut ZonePart);
+    let lost: Set = |part| part.volumes[health_at(Some(Health::Lost))] = 1;
+    let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
+    let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
+    let rows: [(&str, u64, Set); 3] = [
+        ("volume-lost", 1, lost),
+        ("shard-blocked", 30, blocked),
+        ("store-unread", 30, unread),
+    ];
+    let catalog = catalog();
+    for (id, again, set) in rows {
+        let row = row(&catalog, id);
+        assert_eq!(row["again"]["reports"], again, "{id}");
+        let window = row["window"]["reports"].as_u64().unwrap();
+        let status = |tick: u64, holds: bool, store: bool| {
+            let mut part = part(1, tick);
+            if holds {
+                set(&mut part);
+            }
+            part.flags.store = store;
+            controls::Step::Status(vec![part])
+        };
+        let history = |clear: u64, held: bool| -> Vec<controls::Step> {
+            let first = (1..=window).map(|tick| status(tick, true, true));
+            let gap = (1..=clear).map(|at| status(window + at, false, true));
+            let unread = held.then(|| status(window + clear + 1, false, false));
+            let from = window + clear + 2;
+            let second = (from..from + window).map(|tick| status(tick, true, true));
+            first.chain(gap).chain(unread).chain(second).collect()
+        };
+        assert_eq!(fired(&row, &history(again - 1, false)).len(), 1, "{id}");
+        assert_eq!(fired(&row, &history(again, false)).len(), 2, "{id}");
+        let resumed = if filters(&row["guard"]).is_empty() {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            fired(&row, &history(again - 1, true)).len(),
+            resumed,
+            "{id}: a held record counts no clear report"
+        );
+        if again > 1 {
+            let mut at_once = row.clone();
+            at_once.as_object_mut().unwrap().remove(AGAIN);
+            assert_eq!(fired(&at_once, &history(again - 1, false)).len(), 2, "{id}");
+        }
+    }
 }
