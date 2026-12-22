@@ -10534,6 +10534,105 @@ fn a_standby_attach_binds_each_live_entry_unbound_names() {
     assert_eq!(stored_volume(&store, active), unwritten);
 }
 
+/// `record_standby` binds the owner's live attach entry to the instance `unbound` names for the owner when the
+/// listing includes that instance, when the listing is empty, when an attach entry binds the listing's sole
+/// instance, and when no listing is supplied. If the listing omits the named instance and contains an instance
+/// that no attach entry binds, `record_standby` returns `RowUnlisted` and leaves the store unchanged.
+#[test]
+fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_instance() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let third = SPARE + 5;
+    let third_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let stranger = "i-0fffffffffffffff0".to_owned();
+    let rows = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+    let owner_as = |instance: InstanceId| {
+        [Peer {
+            host: host(OWNER),
+            instance,
+        }]
+    };
+    let attempt = |beside_third: bool, named: InstanceId, listing: Option<&[String]>| {
+        let store = activated();
+        bump(&store);
+        if beside_third {
+            edit_volume(&store, active, |held| {
+                let mut next = held.clone();
+                next.push(EventKind::Attach, host(third), ERA);
+                next.events.last_mut().unwrap().instance = Some(third_instance);
+                next
+            });
+        }
+        let before = (
+            commits(&store, Key::Volume(active)),
+            stored_volume(&store, active),
+        );
+        let recorded = reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                ERA,
+                &wide(),
+                &binding_of(SPARE, &owner_as(named), listing),
+            )
+            .map(drop);
+        let held = stored_volume(&store, active);
+        let owner = held
+            .event(held.live(host(OWNER)).unwrap())
+            .unwrap()
+            .instance;
+        let after = (commits(&store, Key::Volume(active)), held);
+        (recorded, owner, before == after)
+    };
+    let own = owner_peer()[0].instance;
+    let third_listed = rows(&[third_instance.as_str()]);
+    for (beside_third, named, listing, what) in [
+        (false, own, Some(rows(&[OWNER_INSTANCE])), "listed"),
+        (
+            false,
+            own,
+            Some(rows(&[OWNER_INSTANCE, &stranger])),
+            "listed beside a stranger",
+        ),
+        (false, own, Some(rows(&[])), "an empty listing"),
+        (false, wrong, Some(rows(&[])), "wrong, an empty listing"),
+        (
+            true,
+            own,
+            Some(third_listed.clone()),
+            "every listed instance bound",
+        ),
+        (false, wrong, None, "wrong, no listing"),
+    ] {
+        let (recorded, owner, unwritten) = attempt(beside_third, named, listing.as_deref());
+        assert_eq!(recorded, Ok(()), "{what}");
+        assert_eq!((owner, unwritten), (Some(named), false), "{what}");
+    }
+    for (beside_third, named, listing, what) in [
+        (
+            false,
+            wrong,
+            rows(&[OWNER_INSTANCE]),
+            "wrong beside the owner's listed instance",
+        ),
+        (
+            true,
+            wrong,
+            rows(&[third_instance.as_str(), OWNER_INSTANCE]),
+            "wrong beside a bound entry's instance and the owner's",
+        ),
+        (false, own, rows(&[&stranger]), "unlisted beside a stranger"),
+    ] {
+        let (recorded, owner, unwritten) = attempt(beside_third, named, Some(&listing));
+        assert_eq!(recorded, Err(ReconcileError::RowUnlisted), "{what}");
+        assert_eq!((owner, unwritten), (None, true), "{what}");
+    }
+}
+
 /// ATTACH-AFTER-GONE over retained format-2 events: a host whose latest event is a detach, with or without its
 /// earlier attach's pair, or a force-detach, takes no new entry, and the step conflicts with no write.
 #[test]

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-second",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance. Reconciler::record_standby gave each live entry recorded without an instance the instance Binding::unbound names for its host, whatever the volume's listing showed. It now refuses RowUnlisted with no write where a supplied listing omits that instance and shows an instance that no attach or ended entry of the record binds once its live entries hold theirs (BIND-LISTED): that listed instance may be the host's own attachment under a row that names another instance. A listing that shows the named instance, a listing whose every instance an attach or ended entry binds, an empty one among them, and an absent listing admit the write as before. The zone loop's record step returns the refusal as Wait(RowUnlisted), a reason of its own beside OwnerNotReady.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the new clause of the first binding with the cases that witness it: the refusal and each admitted listing at the reconciler, the refused first row beside a control row in the zone loop's world, the same row behind a takeover, where reclaim detaches the listed instance and the successor's listing check reads no foreign attachment, and the terminated owner whose record the refusal leaves open. Its reference states what the check leaves unestablished."
+  }
+}

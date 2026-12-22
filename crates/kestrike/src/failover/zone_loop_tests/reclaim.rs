@@ -29,7 +29,7 @@ use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
 
-fn gone(cell: &Cell, number: u32, host: Host) -> bool {
+pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
     held.latest(host)
         .is_some_and(|(_, event)| event.kind == EventKind::Gone)
@@ -44,7 +44,7 @@ fn host_of(step: &Step) -> Option<Host> {
     }
 }
 
-fn reclaims_of(seen: &[(u64, Outcome)], of: Host) -> Vec<(u64, Reclaim)> {
+pub(super) fn reclaims_of(seen: &[(u64, Outcome)], of: Host) -> Vec<(u64, Reclaim)> {
     let mine = seen
         .iter()
         .filter(|(_, outcome)| host_of(&outcome.step) == Some(of));
@@ -52,11 +52,11 @@ fn reclaims_of(seen: &[(u64, Outcome)], of: Host) -> Vec<(u64, Reclaim)> {
         .collect()
 }
 
-fn kinds(reclaims: &[(u64, Reclaim)]) -> Vec<Reclaim> {
+pub(super) fn kinds(reclaims: &[(u64, Reclaim)]) -> Vec<Reclaim> {
     reclaims.iter().map(|(_, reclaim)| *reclaim).collect()
 }
 
-fn detaches(cell: &Cell) -> Vec<InstanceId> {
+pub(super) fn detaches(cell: &Cell) -> Vec<InstanceId> {
     let events = cell.fixture.world.events();
     let calls = events.iter().filter_map(|event| match *event {
         Event::Detach(_, instance) => Some(instance),

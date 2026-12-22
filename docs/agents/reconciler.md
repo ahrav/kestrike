@@ -267,6 +267,20 @@ text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
 value error names the field and its host or shard number.
 
+A host's `instance` is the instance that holds the host's volume
+attachments. The zone loop's gated actuation, which only test builds and a
+lab build construct a gate for, binds a volume's attach entries to it: the
+standby attach record gives each live attach entry that names no instance,
+the owner's first attach among them, the instance the directory lists for
+the entry's host. Where the volume's attachment listing omits that instance
+and shows an instance that no attach or ended entry of the volume record
+binds, the record step waits `RowUnlisted` with no store write (BIND-LISTED
+in `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be
+the host's own attachment under a row that names another instance. The
+entry then stays unbound. A later version keeps each host's instance, so a
+corrected row is admitted only as the first directory of a restarted
+service.
+
 Replace the file whole: write a new file with mode 0600, owned by the
 service's user, and rename it over the old one, so no reader sees it half
 written.

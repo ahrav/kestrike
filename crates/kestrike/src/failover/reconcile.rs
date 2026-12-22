@@ -75,6 +75,8 @@
 //!   admits only its caller's peers. The owner's caller keeps, from its last volume read, the peers its own instance
 //!   lookup bound and, with its host, each instance an attach or ended entry bound, so that poll admits a standby
 //!   whose entry binds its instance.
+//!   BIND-LISTED: [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
+//!   `standby_successor` before writing.
 //!   A host takes a new entry only after its earlier one is gone (ATTACH-AFTER-GONE): a host that holds an ended entry,
 //!   or whose latest event is a format-2 detach or force-detach, takes none. A full record sheds its lowest-numbered
 //!   gone entry whose bound instance is absent from the same tick's complete listing and that `removable_gone`
@@ -625,6 +627,8 @@ pub struct Settle {
 /// volume. The caller passes `Some` only for a complete listing: the rows of one successful attachment listing
 /// call for this volume made in this tick, as the control plane returned them. A listing that shows the host's
 /// instance refuses the new entry; with `None`, the caller establishes that absence.
+/// For a supplied listing, [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
+/// `standby_successor` before writing.
 #[derive(Debug, Clone, Copy)]
 pub struct Binding<'a> {
     pub instance: InstanceId,
@@ -817,7 +821,8 @@ pub enum ReconcileError {
     /// state or spare; a layout [`Layout::check_floor`] refuses; a creation source other than provisioning, a lineage,
     /// a modification record, a compacted attachment history, a recorded pair or a nonzero fence; a shard record of
     /// another namespace than the one [`Reconciler::create_shard`] creates; a shard record that names the volume
-    /// active or another spare; a standby attach that [`Reconciler::record_standby`] refuses; when [`Reconciler::create_shard`]
+    /// active or another spare; a standby attach whose tenure, serving volume, attach rule or binding
+    /// [`Reconciler::record_standby`] refuses; when [`Reconciler::create_shard`]
     /// finds the shard record absent, a coverage page past `Version::FIRST`, one that fails decoding, or one holding a
     /// nonzero fence, `saturated: true` or entries; a spare's removal requested for the active role; a designation
     /// whose census slot, standby tenure, serving volume or enrolled pair [`Reconciler::designate`] refuses; a
@@ -875,6 +880,10 @@ pub enum ReconcileError {
     /// If [`Provider::read_volume`] fails, [`Reconciler::create_replacement`] returns `Unlisted` and the receipt
     /// retains the recorded volume.
     Unlisted,
+    /// BIND-LISTED: [`Reconciler::record_standby`] refuses, before any write, a binding whose listing omits an
+    /// instance that [`Binding::unbound`] gives a live entry and shows an instance that no attach or ended entry
+    /// of the record binds. The volume record stays as the step read it, the entry unbound.
+    RowUnlisted,
 }
 
 impl From<StoreError> for ReconcileError {
@@ -1221,6 +1230,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
     /// spare that the replacement receipt records as created at the generation after the shard record's
     /// (SPARE-CLOSES-ATTACH).
+    /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
+    /// (BIND-LISTED).
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1253,12 +1264,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Attach::of(held, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
-        let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
+        let next = standby_successor(held, host, era, binding)?;
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.
-        let twice_bound =
-            || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+        let twice_bound = || {
+            let again = standby_successor(held, host, era, binding).ok();
+            again.is_none_or(|next| !bindings_hold(&next))
+        };
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
         if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
@@ -3183,12 +3196,17 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// [`VolumeRecord::removable_gone`] yields in `held.events` order; the successor omits the first such entry whose
 /// instance is absent from the complete `binding.listing`.
 ///
-/// The result is `None` in each of these cases:
+/// The result is [`ReconcileError::Conflict`] in each of these cases:
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
 /// - `binding.unbound` names zero instances, or two different ones, for a live attach without an instance;
 /// - two attach or ended entries of `held` bind one instance, an instance `binding.unbound` gives among them;
 /// - `held.next` is `u32::MAX`;
 /// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove.
+///
+/// BIND-LISTED: the result is [`ReconcileError::RowUnlisted`] where `binding.listing` omits an instance that
+/// `binding.unbound` gives a live attach and shows an instance that no attach or ended entry of `held` binds
+/// once each live attach holds its instance. The check follows the first three `Conflict` cases and precedes
+/// the last two.
 ///
 /// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
 /// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
@@ -3198,39 +3216,48 @@ fn standby_successor(
     host: Host,
     era: u32,
     binding: &Binding<'_>,
-) -> Option<VolumeRecord> {
+) -> Result<VolumeRecord, ReconcileError> {
+    const CONFLICT: ReconcileError = ReconcileError::Conflict;
     let listed = match binding.listing {
         Some(rows) => Some(
             rows.iter()
                 .map(|row| InstanceId::new(row))
-                .collect::<Option<Vec<_>>>()?,
+                .collect::<Option<Vec<_>>>()
+                .ok_or(CONFLICT)?,
         ),
         None => None,
     };
-    if listed
-        .as_ref()
-        .is_some_and(|rows| rows.contains(&binding.instance))
-    {
-        return None;
+    let shows = |instance: &InstanceId| listed.as_ref().is_some_and(|rows| rows.contains(instance));
+    if shows(&binding.instance) {
+        return Err(CONFLICT);
     }
-    let mut bound = held.clone();
+    let mut filled = held.clone();
+    let mut omitted = false;
     for (seq, live) in held.live_attaches() {
-        let entry = bound.events.iter_mut().find(|event| event.seq == seq)?;
+        let entry = filled.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.ok_or(CONFLICT)?;
         if entry.instance.is_none() {
             let mut named = binding
                 .unbound
                 .iter()
                 .filter(|peer| peer.host == live)
                 .map(|peer| peer.instance);
-            let instance = named.next()?;
+            let instance = named.next().ok_or(CONFLICT)?;
             if named.any(|other| other != instance) {
-                return None;
+                return Err(CONFLICT);
             }
+            omitted |= listed.is_some() && !shows(&instance);
             entry.instance = Some(instance);
         }
     }
-    if !bindings_hold(&bound) {
-        return None;
+    if !bindings_hold(&filled) {
+        return Err(CONFLICT);
+    }
+    // BIND-LISTED: a listed instance that no attach or ended entry binds may be the attachment of a host whose
+    // entry took an instance the listing omits.
+    let outside = |rows: &Vec<InstanceId>| rows.iter().any(|row| !bound(&filled, *row));
+    if omitted && listed.as_ref().is_some_and(outside) {
+        return Err(ReconcileError::RowUnlisted);
     }
     let successor = |mut next: VolumeRecord, shed: Option<usize>| {
         if let Some(at) = shed {
@@ -3244,16 +3271,17 @@ fn standby_successor(
         Some(next)
     };
     if held.events.len() < MAX_EVENTS {
-        return successor(bound, None);
+        return successor(filled, None).ok_or(CONFLICT);
     }
-    let listed = listed?;
+    let listed = listed.ok_or(CONFLICT)?;
     held.removable_gone(host)
         .filter(|&at| {
             held.events[at]
                 .instance
                 .is_some_and(|gone| !listed.contains(&gone))
         })
-        .find_map(|at| successor(bound.clone(), Some(at)))
+        .find_map(|at| successor(filled.clone(), Some(at)))
+        .ok_or(CONFLICT)
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
@@ -3282,10 +3310,10 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
 }
 
 /// The error of a write that gives an entry an instance, for the step that made it. The successor rule refuses
-/// such a write where another attach or ended entry of the successor binds the instance, ahead of any request. The
-/// step returns [`ReconcileError::Conflict`] for that, as for each of its own refusals, so `twice_bound` is the step's
-/// own walk for the shared instance: it runs behind the rule's refusal alone, and a refusal it does not explain
-/// stays the store's error, as every other error does.
+/// such a write where another attach or ended entry of the successor binds the instance, ahead of any request.
+/// After a `SuccessorRule::Events` refusal, `twice_bound` checks whether two attach or ended entries of the
+/// step's successor bind one instance. Where they do, the step returns [`ReconcileError::Conflict`]. Every other
+/// refusal stays the store's error.
 pub(crate) fn binding_refusal(
     refused: StoreError,
     twice_bound: impl FnOnce() -> bool,

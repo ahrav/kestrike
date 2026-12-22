@@ -191,6 +191,7 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
+//!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
@@ -277,6 +278,8 @@ pub enum Reason {
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
     /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
     OwnerNotReady,
+    /// `record_standby` propagates `RowUnlisted` from `standby_successor` before writing.
+    RowUnlisted,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),
     /// The survey holds no accepted report of the host, no directory entry of it, or no records of the shard.
@@ -428,6 +431,7 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ) => Verdict::Alarm(Reason::Withdrawn),
         ReconcileError::Population(refusal) => Verdict::Wait(Reason::Population(refusal)),
         ReconcileError::Held => Verdict::Wait(Reason::Held),
+        ReconcileError::RowUnlisted => Verdict::Wait(Reason::RowUnlisted),
         other => Verdict::Alarm(Reason::Step(other)),
     }
 }
