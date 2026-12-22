@@ -445,7 +445,9 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
 /// submitted, refused, done, waited, ahead, quarantined and stale, the bytes validated and the write and metadata
 /// commands, a failed metadata command among them, each stand above zero, so a count that took one of them in or
 /// out would not read eight. Two header mismatches that are both a first extent's key mismatch, another key's
-/// record at the extent or a fingerprint's collision alike, count two.
+/// record at the extent, a read that the device answered from another extent or a fingerprint's collision alike,
+/// count two. The failed read commands and the quarantined commands hold values that no mismatch count holds, so
+/// a count that took either in the place of the chunk mismatches would not read eight.
 #[test]
 fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch_among_them() {
     let reads = VolumeReport {
@@ -455,14 +457,14 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
         short: 1,
         cancelled: 1,
         timed_out: 2,
-        reads_failed: 3,
+        reads_failed: 11,
         complete: 4,
         reads_submitted: 40,
         reads_refused: 1,
         reads_done: 30,
         reads_waited: 2,
         reads_ahead: 6,
-        quarantines: 2,
+        quarantines: 13,
         stale: 1,
         validated_bytes: 4096,
         writes_submitted: 9,
