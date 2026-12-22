@@ -1250,6 +1250,12 @@ fn a_lasso_takes_its_back_edge_from_tlc_s_marker_line_directly_below_the_last_st
         .replace(BACK_EDGE, "")
         .replace(last, &format!("{BACK_EDGE}{last}"));
     assert_eq!(lasso(&ahead), Err(Refused::Mismatch(NO_LASSO.into())));
+    let finished = "Finished in 01s at (2026-01-01 00:00:00)\n";
+    let below = log.replace(BACK_EDGE, &format!("{finished}{BACK_EDGE}"));
+    assert_eq!(lasso(&below), Err(Refused::Mismatch(NO_LASSO.into())));
+    let end = format!("{}{BACK_EDGE}", log.replace(BACK_EDGE, ""));
+    assert!(end.ends_with(&format!("[violation] Found an issue\n{BACK_EDGE}")));
+    assert_eq!(lasso(&end), Err(Refused::Mismatch(NO_LASSO.into())));
 }
 
 #[test]
