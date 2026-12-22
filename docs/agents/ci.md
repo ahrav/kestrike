@@ -3392,9 +3392,14 @@ adding a ledger, a change of the list of ledgers alone, a new entry of a
 listed ledger, an edit of a row's statement or mutant and a change of an
 entry's status are among them. Read it as well when the admission refuses a
 change. The rule stands in `AGENTS.md`, with what a run that names its
-ledgers reads and what a change that adds a ledger owes. The admission is
-`bash scripts/tool.sh verify-receipts admit --base origin/main`, and the
-list is the list of ledgers, `verification/ledgers.txt`.
+ledgers reads and what a change that adds a ledger owes. The two kinds of
+ledger are a verification ledger, which holds rows, and a formal ledger,
+which holds targets and properties, as
+`bash scripts/tool.sh verify-receipts -h` states them. The list is the list
+of ledgers, `verification/ledgers.txt`; where a sentence ties a list to
+`frozen_paths` or to a project file, it is that file's list of frozen paths.
+The admission is
+`bash scripts/tool.sh verify-receipts admit --base origin/main`.
 With no
 `--ledger` it reads each ledger the list names, one path a line, and none
 while the list is empty; `--ledger <path>`, once for each, names the
