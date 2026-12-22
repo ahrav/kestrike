@@ -967,7 +967,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     );
     let planted = planted(row);
     let mut sources = built(&planted.root, &planted.tools);
-    assert_eq!(sources.python(), planted.tools.python.as_os_str());
+    assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
     assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
     let owner = Text::from("runbook demo");
     let mut seen = Seen::default();

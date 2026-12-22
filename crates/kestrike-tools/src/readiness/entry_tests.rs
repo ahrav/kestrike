@@ -523,7 +523,7 @@ fn ran(row: &Row, planted: Option<&Planted>) -> Ran {
             } else {
                 &planted.tools.cargo
             };
-            assert_eq!(sources.python(), planted.tools.python.as_os_str());
+            assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
             assert_eq!(sources.cargo(), cargo.as_os_str());
             let before = length(&planted.tools.log);
             let got = entries_ran(row, &planted.root, &mut sources);
@@ -739,7 +739,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let planted = planted();
     laid(&planted.root, row);
     let mut sources = built(&planted.root, &planted.tools);
-    assert_eq!(sources.python(), planted.tools.python.as_os_str());
+    assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
     assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
     holds(row, &entries_ran(row, &planted.root, &mut sources));
     let logged = starts(&planted.tools.log);
