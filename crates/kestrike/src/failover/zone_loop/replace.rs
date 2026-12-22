@@ -798,7 +798,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Verdict {
         self.fence_restaged(gate, tick, (shard, target), records);
         let detached = self.fence_detached(shard, records);
-        let verdict = match detached || self.fence_overdue(tick, shard, records) {
+        let staged = !self.fence_stands(shard, records) && self.stage_past(tick, shard, records);
+        let verdict = match detached || staged || self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),
         };

@@ -232,3 +232,19 @@ fn a_stage_that_ends_by_its_flip_ahead_of_the_bound_raises_no_fence_alarm() {
     turn(&mut cell);
     assert_eq!(cell.zone.stage_from(shard(1)), None);
 }
+
+#[test]
+fn an_unconfirmed_wait_behind_an_unnamed_created_spare_alarms_fence_at_the_stage_s_bound() {
+    let (mut cell, lost) = lost_zone();
+    created(&mut cell, 1);
+    cell.fixture.world.volume(lost.active, in_use());
+    let bound = stage_bound(&cell);
+    let unconfirmed = Verdict::Wait(Reason::Unconfirmed);
+    let through = (bound, bound + 3 * TICK_US);
+    let alarms = alarms_through(&mut cell, &lost, through, unconfirmed, |cell| {
+        assert_eq!(cell.shard(1).spare, None, "the spare stays unnamed");
+        assert_eq!(cell.zone.fence_from(shard(1)), None, "the loop holds no fence");
+        turn(cell)
+    });
+    assert!(alarms > 2, "{alarms}");
+}
