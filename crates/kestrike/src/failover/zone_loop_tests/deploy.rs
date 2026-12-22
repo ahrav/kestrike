@@ -527,6 +527,48 @@ fn an_unreleased_transfer_withholds_the_shard_s_census_steps_until_its_slot_ends
 }
 
 #[test]
+fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_withholds_the_shard_s_census_steps()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let listed = zone.fixture.world.instances.iter_mut();
+    let lost = listed
+        .into_iter()
+        .find(|listed| listed.instance == instance(TARGET))
+        .unwrap();
+    lost.state = InstanceState::Terminated;
+    zone.silent.push(TARGET);
+    let mut withheld = Vec::new();
+    for _ in 0..70 {
+        withheld.push(census_steps(&zone.step()));
+    }
+    assert_eq!(zone.requests().len(), 0, "no copy leaves for a lost target");
+    assert_eq!(withheld.iter().sum::<usize>(), 0, "{withheld:?}");
+    let halted = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::ProgressUnverified))
+    );
+    assert_eq!(zone.unreleased(), 1);
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    let mut planned = 0;
+    for _ in 0..5 {
+        planned += census_steps(&zone.step());
+    }
+    assert!(
+        planned > 0,
+        "the lost standby's shard plans its census step once the unsent transfer ends"
+    );
+}
+
+#[test]
 fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     let mut zone = Zone::new();
     let closed = zone.step();
