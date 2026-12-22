@@ -17,9 +17,11 @@
 //!
 //! The document was recorded from the script of [`BASE`], exported with `tla/`, `verification/` and
 //! `scripts/` of that commit and run under `python3 -B` with `PYTHONDONTWRITEBYTECODE=1`; its head
-//! names the interpreter's release. No code of the tree records the document again. A new
-//! expectation stands as a stated difference of its case or in a case of its own, and never in a
-//! case's recorded output fields.
+//! names the interpreter's release. No code of the tree records the document again, and no change
+//! writes a new expectation into a case's recorded output fields. A case's stated `difference`
+//! names the output fields that [`replay`] leaves uncompared for that case and holds no value in
+//! their place, so an output that the replay must hold beyond the recorded ones stands in a case
+//! of its own.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

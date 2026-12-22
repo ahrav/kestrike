@@ -677,8 +677,10 @@ fn a_negative_request_count_is_refused_as_itself() {
     idle(&["a negative count"], "floors 0");
 }
 
-/// The row `a base with the log` holds in its member `committed` the log its recorder committed at
-/// the base. The case commits that member's text at the base and replays the row over it. A member
+/// The row `a base with the log` holds in its member `committed` the earlier log that its recorder
+/// gave the script for the base: the recorder made no commit and put a stand-in in the place of
+/// the script's lookup of the base's log, which returned the member. The case commits the member's
+/// text at a base and replays the row over it, so the check reads the member through Git. A member
 /// that kept a digest the inputs' log no longer holds, as one that a change of the frame's bytes
 /// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
 /// row records exit 0. The case of the three bases commits the inputs' log for this row and reads

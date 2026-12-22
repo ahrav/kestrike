@@ -1149,8 +1149,9 @@ const MOVED_PIN: &str = "the_index_is_judged_from_the_bytes_its_pin_covers 2";
 
 /// Each row that holds an index's text and a pin of it holds the SHA-256 of that text as the pin,
 /// but the row [`MOVED_PIN`]. The runbook check reads the index from the row's files and compares
-/// no pin, so each row passes it with a pin of other bytes, as one that a change of the index's
-/// text left behind.
+/// no pin, so a row's replay gives the row's recorded outcome, a refusal or a fault for some rows,
+/// whatever its pin holds: no replay fails for a pin of other bytes, as one that a change of the
+/// index's text left behind.
 #[test]
 fn each_row_s_pin_is_the_digest_of_its_index_but_the_moved_pin_s() {
     let rows = rows();
