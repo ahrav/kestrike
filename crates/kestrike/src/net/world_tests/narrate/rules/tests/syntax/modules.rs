@@ -2,6 +2,12 @@
 //!
 //! A file loaded through an explicit path uses its containing directory
 //! as the base for child module lookup.
+//!
+//! A file's key is its path from the source root. A module's path that
+//! leaves the root keeps each `..` it cannot apply ([`reached`]), so the
+//! key of a file outside the root is zero or more `..` and then names, and
+//! no file has two keys. An `include!` keeps the join that refuses a path
+//! out of the root ([`joined`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -104,6 +110,28 @@ pub(super) fn joined(dir: &Path, path: &str) -> Option<PathBuf> {
     Some(result)
 }
 
+/// The key that a module's `path` names from `dir`, itself a key. A `..`
+/// removes the last component where that is a name and is kept where the
+/// result is empty or ends in `..`, so no `..` cancels another; a `.` adds
+/// nothing. `None` for an absolute path or a prefix.
+fn reached(dir: &Path, path: &str) -> Option<PathBuf> {
+    let mut result = dir.to_path_buf();
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(part) => result.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let named = matches!(result.components().next_back(), Some(Component::Normal(_)));
+                if !(named && result.pop()) {
+                    result.push("..");
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
 /// `child_dir` returns the directory from which the inline module chain
 /// `inline` of `source` loads its out-of-line children.
 fn child_dir(source: &str, inline: &[Part], loaded_by_path: bool) -> Option<PathBuf> {
@@ -114,7 +142,7 @@ fn child_dir(source: &str, inline: &[Part], loaded_by_path: bool) -> Option<Path
         Path::new(source).with_extension("")
     };
     for part in inline {
-        dir = joined(&dir, part.path.as_deref().unwrap_or(&part.name))?;
+        dir = reached(&dir, part.path.as_deref().unwrap_or(&part.name))?;
     }
     Some(dir)
 }
@@ -152,7 +180,7 @@ fn inline_parts(declarations: &[Declaration], label: &str) -> Vec<Part> {
         .collect()
 }
 
-fn candidates(
+pub(super) fn candidates(
     source: &str,
     declaration: &Declaration,
     loaded_by_path: bool,
@@ -165,7 +193,7 @@ fn candidates(
         } else {
             &dir
         };
-        Some(vec![joined(base, path)?])
+        Some(vec![reached(base, path)?])
     } else {
         Some(vec![
             dir.join(format!("{}.rs", part.name)),

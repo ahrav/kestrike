@@ -1,10 +1,290 @@
+//! The corpus of the rule scan: the Rust sources under the crate's `src`,
+//! and each file outside it that a module declaration of the corpus names,
+//! with what that file's own declarations name in turn.
+//!
+//! The reader of the files outside `src` states no resolution of its own.
+//! It takes each file's declarations from `index::parse`, the parse the
+//! corpus uses, and each declaration's candidate keys from
+//! `modules::candidates`, the function the module map uses. It decides by
+//! the key: it follows every active out-of-line declaration whose
+//! candidates stand outside `src`, with a `path` or without one, gated on
+//! `test` or not. It follows no `include!`, reads no file that no
+//! declaration names, and exempts no name, directory or path.
+//!
+//! A key outside `src` is the file's place against `src`: one or more `..`
+//! and then names. The reader reads a file only under that one key. A key
+//! that leaves the workspace, or that names again the directory it has
+//! just left, is not read, so no file stands in the corpus twice and the
+//! module map reports the declaration as it reports any path with no
+//! scanned source.
+//!
+//! Where the reader cannot hold the corpus to what the build compiles, it
+//! ends the read: at a link or an unreadable entry on the way to a file;
+//! at a plain declaration that names no file outside `src`, which the
+//! module map would pass by; at a macro of a followed file that can
+//! declare a module; at an `include!` of a followed file whose key stands
+//! under `src`; and at a declaration of a file under `src` whose keys
+//! outside it differ with how that file is loaded, which the reader does
+//! not know.
+//!
 //! The corpus filter retains `*_tests.rs` harness files when their paths
 //! contain no `/tests/` segment.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
+use super::{index, modules};
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;
+
+/// The bound of one source's length, as the shared walk of
+/// `crate::oracle::guard_tests` holds it.
+const SOURCE_MAX: u64 = 4 << 20;
+
 pub(in super::super) fn read() -> Vec<(String, String)> {
-    read_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .ancestors()
+        .nth(2)
+        .expect("a crate stands two directories below its workspace's root");
+    read_from(workspace, &manifest.join("src"))
+}
+
+/// `read_from` returns the sources of `src` as [`read_within`] reads them,
+/// and each file outside `src` and inside `workspace` that a module
+/// declaration of those sources names, with what its own declarations
+/// name in turn, sorted by key. `src` stands below `workspace`.
+///
+/// A source of `src` is parsed for its declarations where its text holds
+/// the letters `path`: a declaration's key leaves `src` only through a
+/// `path` attribute of its file.
+///
+/// # Panics
+///
+/// As [`read_within`] does, and where the module documentation has the
+/// reader end the read.
+fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
+    let mut files = read_within(src);
+    let inside: Vec<&str> = src
+        .strip_prefix(workspace)
+        .expect("the source root stands below the workspace's root")
+        .iter()
+        .map(|part| part.to_str().expect("a directory's name is text"))
+        .collect();
+    let parsed: Vec<&(String, String)> = files
+        .iter()
+        .filter(|(path, text)| !excluded(path) && text.contains("path"))
+        .collect();
+    let mut pending = named_under(&parsed);
+    // Each key outside `src` that a declaration names, with the file's
+    // text, or `None` for a key that names no file or that is not read;
+    // and each read key with the mode its declarations were followed
+    // under.
+    let mut texts: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut followed = BTreeSet::new();
+    while let Some(declaration) = pending.pop() {
+        let mut read = false;
+        for key in &declaration.keys {
+            let text = texts
+                .entry(key.clone())
+                .or_insert_with(|| regular(workspace, &inside, key));
+            let Some(text) = text else { continue };
+            read = true;
+            if !excluded(key) && followed.insert((key.clone(), declaration.by_path)) {
+                pending.extend(named(key, text, Some(declaration.by_path)));
+            }
+        }
+        // The module map passes by a plain declaration with no file.
+        assert!(
+            read || declaration.by_path,
+            "{}: module {} names no file outside the source root",
+            declaration.site,
+            declaration.name
+        );
+    }
+    files.extend(
+        texts
+            .into_iter()
+            .filter_map(|(key, text)| Some((key, text?))),
+    );
+    files.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    files
+}
+
+/// An active out-of-line declaration whose candidate keys stand outside
+/// the source root.
+struct Named {
+    /// The declaring file and the declaration's place.
+    site: String,
+    name: String,
+    /// Whether the declaration carries a `path`: the lookup mode of the
+    /// file it names, as the module map holds a file's modes.
+    by_path: bool,
+    keys: Vec<String>,
+}
+
+/// [`named`] of each source of `sources`, a file under `src`, in their
+/// order. The sources are parsed on the host's threads: the parse is most
+/// of the read's time, and one source's parse reads nothing of another's.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the corpus reader parses source text outside simulation, and its result keeps the sources' order"
+)]
+fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let share = sources.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = sources
+            .chunks(share)
+            .map(|sources| {
+                let of_each = |(path, text): &&(String, String)| named(path, text, None);
+                scope.spawn(move || sources.iter().flat_map(of_each).collect::<Vec<_>>())
+            })
+            .collect();
+        let joined = |worker: std::thread::ScopedJoinHandle<'_, Vec<Named>>| {
+            worker
+                .join()
+                .unwrap_or_else(|ended| std::panic::resume_unwind(ended))
+        };
+        workers.into_iter().flat_map(joined).collect()
+    })
+}
+
+/// The declarations of `source` that name a key outside the source root.
+/// `by_path` is the mode by which a followed declaration loads `source`,
+/// and `None` for a file under `src`, whose mode the reader does not hold.
+///
+/// # Panics
+///
+/// For a file outside `src`, where a macro of it can declare a module, and
+/// where it holds an `include!` whose key stands under `src`: the include's
+/// join gives such a key from a directory outside `src` only by taking a
+/// `..` off the directory's own key, so the key is not the file that the
+/// build includes. For a file under `src`, where a declaration's keys
+/// outside `src` differ between the two lookup modes.
+fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
+    let parsed = index::parse(source, text);
+    if by_path.is_some() {
+        assert!(
+            parsed.possible_modules.is_empty() && parsed.item_macros.is_empty(),
+            "{source}: a macro of a file outside the source root can declare a module"
+        );
+        let under = parsed
+            .includes
+            .iter()
+            .find(|key| !Path::new(key).starts_with(".."));
+        assert!(
+            under.is_none(),
+            "{source}: an include of a file outside the source root names {} under it",
+            under.map_or("", String::as_str)
+        );
+    }
+    let live = |declaration: &&modules::Declaration| !declaration.is_inline && declaration.active;
+    let leaving = |declaration: &modules::Declaration| {
+        let keys = outside(source, declaration, by_path.unwrap_or(true));
+        let site = format!("{source}:{}", declaration.place);
+        assert!(
+            by_path.is_some() || keys == outside(source, declaration, false),
+            "{site}: a module path out of the source root depends on how its file is loaded"
+        );
+        (!keys.is_empty()).then(|| Named {
+            site,
+            name: declaration.external.name.clone(),
+            by_path: declaration.external.path.is_some(),
+            keys,
+        })
+    };
+    parsed
+        .modules
+        .iter()
+        .filter(live)
+        .filter_map(leaving)
+        .collect()
+}
+
+/// The candidate keys of `declaration` in `source` that stand outside the
+/// source root, as `modules::candidates` gives them under the lookup mode
+/// `loaded_by_path`; none for a path the module map refuses.
+fn outside(source: &str, declaration: &modules::Declaration, loaded_by_path: bool) -> Vec<String> {
+    modules::candidates(source, declaration, loaded_by_path)
+        .unwrap_or_default()
+        .iter()
+        .filter(|key| key.starts_with(".."))
+        .map(|key| key.to_str().expect("a key is text").to_owned())
+        .collect()
+}
+
+/// The text of the file that `key` names, a key outside the source root
+/// whose directories from the workspace's root are `inside`; `None` where
+/// the key names no file, leaves `workspace`, or names again the directory
+/// it has just left, under which the file has another key.
+///
+/// The read holds the checks of the shared walk
+/// (`crate::oracle::guard_tests::sources_within`) for one file: no link, a
+/// regular file that is the same file once opened, at most [`SOURCE_MAX`]
+/// bytes, and text. It holds each directory from the workspace's root to
+/// the file to a directory that is no link, since an open by path follows
+/// one.
+///
+/// # Panics
+///
+/// On a link, on an entry of another type than the read needs, on a file
+/// above the bound or that is no text, and on any error but an absent
+/// entry.
+fn regular(workspace: &Path, inside: &[&str], key: &str) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let names: Vec<&str> = key.split('/').collect();
+    let left = names.iter().take_while(|name| **name == "..").count();
+    let kept = inside.len().checked_sub(left)?;
+    if inside.get(kept) == names.get(left) {
+        return None;
+    }
+    // The entry at `path`, or `None` for an absent one.
+    let entry = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(seen) => {
+            assert!(
+                !seen.is_symlink(),
+                "{key}: a symbolic link at {}",
+                path.display()
+            );
+            Some(seen)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => panic!("{key}: {}: {error}", path.display()),
+    };
+    let mut path = workspace.to_path_buf();
+    let (file, directories) = names[left..].split_last()?;
+    for name in inside[..kept].iter().chain(directories) {
+        path.push(name);
+        assert!(
+            entry(&path)?.is_dir(),
+            "{key}: no directory at {}",
+            path.display()
+        );
+    }
+    path.push(file);
+    let seen = entry(&path)?;
+    assert!(seen.is_file(), "{key}: no regular file");
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap_or_else(|error| panic!("{key}: {error}"));
+    let meta = opened
+        .metadata()
+        .unwrap_or_else(|error| panic!("{key}: {error}"));
+    let same = (seen.dev(), seen.ino()) == (meta.dev(), meta.ino());
+    assert!(meta.is_file() && same, "{key}: replaced behind its type");
+    let mut text = String::new();
+    let read = opened.take(SOURCE_MAX + 1).read_to_string(&mut text);
+    let len = read.unwrap_or_else(|error| panic!("{key}: {error}")) as u64;
+    assert!(len <= SOURCE_MAX, "{key}: {len} bytes, above {SOURCE_MAX}");
+    Some(text)
 }
 
 /// `read_within` returns Rust sources sorted by their paths relative to
