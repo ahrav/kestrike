@@ -2,7 +2,8 @@ use super::block::FormatId;
 use super::root::{
     self, Decision, Labeled, Probed, Root, decide, decide_under, warm_gate, warm_gate_under,
 };
-use super::{MetadataOutcome, Slot, Undecodable};
+use super::{Layout, MetadataOutcome, Slot, Undecodable};
+use crate::storage::record::Crc32c;
 use crate::storage::recovery::session_at;
 
 const OWN: FormatId = FormatId([0x11; 16]);
@@ -25,12 +26,27 @@ fn below(format: FormatId) -> Probed {
     valid(format, session().get() - 1)
 }
 
-fn tied(format: FormatId) -> Probed {
-    let mut probed = below(format);
-    if let Some(Ok((_, root))) = probed.as_mut() {
-        root.incarnation += 1;
-    }
-    probed
+fn tie_root(slot: Slot, earlier_incarnation: bool) -> Probed {
+    let layout = Layout {
+        unit: 4096,
+        metadata_units: 16,
+    };
+    let mut block = [0; 4096];
+    let crc = Crc32c::detect();
+    let mut root = Root::reset(
+        session().get() - 1,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    root.incarnation -= u64::from(earlier_incarnation);
+    root::encode(crc, layout, OWN, &root, slot, &mut block);
+    let decoded = root::decode(crc, layout, &block, slot);
+    assert_eq!(
+        decoded,
+        Ok((OWN, root)),
+        "the tie fixture decodes at {slot:?}"
+    );
+    Some(decoded)
 }
 
 fn above(format: FormatId) -> Probed {
@@ -315,12 +331,12 @@ fn every_row_of_the_warm_label_table_holds() {
 }
 
 fn pairs() -> Vec<(Probed, Probed)> {
-    let slots = || {
+    let slots = |slot| {
         [
-            below(OWN),
+            tie_root(slot, false),
             above(OWN),
             below(OTHER),
-            tied(OWN),
+            tie_root(slot, true),
             invalid(),
             unsupported(),
             foreign(),
@@ -328,9 +344,10 @@ fn pairs() -> Vec<(Probed, Probed)> {
             UNREADABLE,
         ]
     };
-    slots()
+    let b = slots(Slot::B);
+    slots(Slot::A)
         .into_iter()
-        .flat_map(|a| slots().into_iter().map(move |b| (a.clone(), b)))
+        .flat_map(|a| b.iter().cloned().map(move |b| (a.clone(), b)))
         .collect()
 }
 

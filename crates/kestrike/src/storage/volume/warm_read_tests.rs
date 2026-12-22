@@ -5091,38 +5091,6 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
         labeled_attach(medium, label, (named, layout), fault.map(|at| (at, 0)))
     };
     let nominal = vec![(0, 4096), (4096, 4096)];
-    let unread_attach = |medium: &Media, label: Labeled, fault: u64| {
-        relaunched_under(
-            sourced(),
-            (medium, 1, false),
-            label,
-            naming(named, layout, Vec::new()),
-            |storage, volume, control| {
-                use super::super::super::device::DeviceStatus;
-                use super::super::super::device::sim::Fault;
-                let mut faulted = false;
-                for _ in 0..64 {
-                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    let reads = submitted(control, Operation::Read);
-                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
-                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                        faulted = true;
-                        break;
-                    }
-                    control.tick(64);
-                }
-                assert!(faulted, "{label:?}: the read at byte {fault} was faulted");
-                load(volume, control);
-                (
-                    volume.metadata_outcome(),
-                    root_reads(control),
-                    prefix_reads(control),
-                    resident(storage),
-                    writes(control),
-                )
-            },
-        )
-    };
     let at_a = planted(&[0]);
     let at_b = planted(&[IO_UNIT]);
     let both = planted(&[0, IO_UNIT]);
@@ -5154,13 +5122,10 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
             Labeled::Pending(own),
         ] {
             assert_eq!(
-                unread_attach(medium, label, unread),
+                attach(medium, label, Some(unread)),
                 (
                     MetadataOutcome::SlotUnreadable { slot: peer },
-                    nominal.clone(),
-                    Vec::new(),
-                    0,
-                    0
+                    nominal.clone()
                 ),
                 "{label:?}: a damaged {name} beside an unreadable slot"
             );
@@ -5372,7 +5337,7 @@ fn labeled_reads(
     use super::super::super::device::sim::Fault;
     relaunched_under(
         sourced(),
-        (store, 1, true),
+        (store, 1, fault.is_none()),
         label,
         naming(named, layout, Vec::new()),
         |storage, volume, control| {
@@ -5641,8 +5606,6 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         (IO_UNIT as u64, Slot::B, false),
         (IO_UNIT as u64, Slot::B, true),
     ] {
-        use super::super::super::device::DeviceStatus;
-        use super::super::super::device::sim::Fault;
         *store.borrow_mut() = clean.clone();
         if sealed {
             let root = super::super::super::recovery::Root::reset(
@@ -5654,40 +5617,9 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             super::super::sealed_sim_tests::place_sectored(&store, other, &root, Slot::B);
         }
         let before = store.borrow().clone();
-        let ended = relaunched_under(
-            sourced(),
-            (&store, 1, false),
-            label,
-            naming(named, layout, Vec::new()),
-            |storage, volume, control| {
-                let mut faulted = false;
-                for _ in 0..64 {
-                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    if let Some(&(token, _)) = submitted(control, Operation::Read)
-                        .iter()
-                        .find(|(_, start)| *start == at)
-                    {
-                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                        faulted = true;
-                        break;
-                    }
-                    control.tick(1);
-                }
-                assert!(faulted, "the nominal read at byte {at} was faulted");
-                load(volume, control);
-                assert!(
-                    prefix_reads(control).is_empty(),
-                    "no read past the root area"
-                );
-                assert_eq!(root_reads(control), blocks(2), "the nominal reads alone");
-                assert_eq!(resident(storage), 0, "nothing restored");
-                assert_eq!(writes(control), 0, "no write");
-                volume.metadata_outcome()
-            },
-        );
         assert_eq!(
-            ended,
-            MetadataOutcome::SlotUnreadable { slot },
+            labeled_attach(&store, label, (named, layout), Some((at, 0))),
+            (MetadataOutcome::SlotUnreadable { slot }, blocks(2)),
             "an unread nominal slot beside a matching root leaves the other positions unverified"
         );
         assert!(*store.borrow() == before, "the medium is unchanged");
@@ -5935,45 +5867,9 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         bytes[peer].fill(0);
         *store.borrow_mut() = bytes;
         let before = store.borrow().clone();
-        let ended = relaunched_under(
-            sourced(),
-            (&store, 1, false),
-            label,
-            naming(named, layout, Vec::new()),
-            |storage, volume, control| {
-                use super::super::super::device::DeviceStatus;
-                use super::super::super::device::sim::Fault;
-                let mut faulted = false;
-                for _ in 0..64 {
-                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    let reads = submitted(control, Operation::Read);
-                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start == fault) {
-                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                        faulted = true;
-                        break;
-                    }
-                    control.tick(64);
-                }
-                assert!(faulted, "slot {slot:?}: the nominal read was faulted");
-                load(volume, control);
-                (
-                    volume.metadata_outcome(),
-                    root_reads(control),
-                    prefix_reads(control),
-                    resident(storage),
-                    writes(control),
-                )
-            },
-        );
         assert_eq!(
-            ended,
-            (
-                MetadataOutcome::SlotUnreadable { slot },
-                blocks(2),
-                Vec::new(),
-                0,
-                0
-            ),
+            labeled_attach(&store, label, (named, layout), Some((fault, 0))),
+            (MetadataOutcome::SlotUnreadable { slot }, blocks(2)),
             "a failed nominal read at slot {slot:?} beside a zeroed peer"
         );
         assert!(
