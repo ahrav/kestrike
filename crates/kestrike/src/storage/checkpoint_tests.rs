@@ -4737,6 +4737,96 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
     assert!(!slot.installable());
 }
 
+#[test]
+fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_pending_suffix_read()
+{
+    let count = 300;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let mut levels = dense_levels(0, count, &limits);
+    let half = levels[0].len() / 2;
+    let second = levels[0].split_off(half);
+    levels.push(second);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let read = |range: DeviceRange| {
+        let start = range.start() as usize;
+        &bytes[start..start + range.byte_len() as usize]
+    };
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut issued = Vec::new();
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        issued.push(range);
+        probe.complete(range, read(range));
+    }
+    assert!(
+        (2..READ_DEPTH).contains(&issued.len()),
+        "premise: the two suffixes issue two reads or more and fewer than the depth: {issued:?}"
+    );
+    let aliased = issued[0];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let first = ancestry[0];
+    assert_eq!(
+        (aliased.start() - delta) / unit,
+        first.start % region,
+        "premise: the first read starts the first suffix"
+    );
+    // Shifting the first read's LSNs by `region` makes a later suffix read the same device range.
+    let last = *ancestry.last().expect("two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: first.start + region,
+        certified: first.start + region,
+        end: first.start + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let pending: Vec<DeviceRange> = (0..issued.len())
+        .map(|_| reader.next_read().expect("the earlier suffixes' reads"))
+        .collect();
+    assert_eq!(
+        pending, issued,
+        "premise: every read of the earlier suffixes is pending, the read of {aliased:?} issued first"
+    );
+    assert_eq!(
+        reader.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind {} pending reads",
+        pending.len()
+    );
+    // Each other pending read's terminal lands, the last issued first, and the wait stands behind each.
+    for &other in pending[1..].iter().rev() {
+        reader.complete(other, read(other));
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "behind the terminal of {other:?} the read of {aliased:?} waits for its own range's terminal"
+        );
+    }
+    reader.fail_read(aliased);
+    assert_eq!(
+        reader.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the earlier read of it ended"
+    );
+    reader.complete(aliased, read(aliased));
+    while let Some(range) = reader.next_read() {
+        reader.complete(range, read(range));
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (first.start..first.start + blocks).collect::<Vec<_>>(),
+        "the failed terminal lands on the first suffix's LSNs"
+    );
+    assert!(!slot.installable());
+}
+
 /// A suffix block the device could not read is unread, so the load is not installable until a later read loads it;
 /// with every block read the same load is installable.
 #[test]

@@ -41,7 +41,8 @@ use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::super::report::WarmReport;
 use super::tests::{
-    Edit, decoded_from, live, relaunch_in, resident, root_probes, served, settle, units, writes,
+    Edit, decoded_from, live, read_or_miss, relaunch_in, resident, root_probes, served, settle,
+    units, writes,
 };
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -458,6 +459,9 @@ const WIDE_LAYOUT: Layout = Layout {
 /// Each of the `WIDE_BLOCKS` suffix blocks removes a distinct entry from the wide checkpoint.
 const WIDE_BLOCKS: u64 = 18;
 
+/// The key pair every [`wide`] storage hashes its index under, so each run routes the wide keys alike.
+const WIDE_HASH: (u64, u64) = (0x5749_4445_5F4B_3030, 0x5749_4445_5F4B_3031);
+
 fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Storage<TestPlatform> {
     use super::super::super::config::StorageConfig;
     use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
@@ -475,9 +479,33 @@ fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Stor
     let jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
     (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
     limits(&mut config.volume.recovery);
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let (k0, k1) = WIDE_HASH;
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
     storage.platform.ticks(&[Some(1)]);
     storage
+}
+
+#[test]
+fn every_wide_storage_routes_each_wide_key_alike() {
+    let routes = |storage: &Storage<TestPlatform>| {
+        let index = storage.index().expect("premise: an indexed storage");
+        let route = |n| {
+            let mut funds = crate::storage::budget::WorkBudget::new(64);
+            (index.hasher).route(&wide_key(n), &index.geometry, &mut funds)
+        };
+        (1..=WIDE as u16).map(route).collect::<Vec<_>>()
+    };
+    let first = routes(&wide(|_| {}));
+    assert!(
+        first.iter().all(Result::is_ok),
+        "premise: every wide key routes"
+    );
+    assert_eq!(
+        routes(&wide(|_| {})),
+        first,
+        "a second storage hashes under the same key pair"
+    );
 }
 
 fn wide_key(n: u16) -> crate::index::Key {
@@ -529,17 +557,19 @@ struct Table {
 }
 
 /// `held` measures peak outstanding reads at the device; `peak` comes from `recovery_report().warm_reads_peak`.
-/// `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds, with the status and bytes of its read.
+/// `inversions` counts the slot reads the device released at an earlier tick than the read submitted just before
+/// them. `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds, with the bytes its read completed with.
 #[derive(Debug, PartialEq, Eq)]
 struct Deep {
     held: usize,
     peak: u32,
+    inversions: usize,
     installed: u64,
     resident: usize,
     units: (u64, u64),
     reads: Vec<(u64, u32)>,
     writes: usize,
-    served: Vec<(u16, ReadStatus, Vec<u8>)>,
+    served: Vec<(u16, Vec<u8>)>,
 }
 
 /// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
@@ -614,14 +644,17 @@ fn held<'s, D: super::super::super::device::Disk>(
     (share, staggered): (u32, bool),
 ) -> Deep {
     let (mut holds, mut seen, mut held) = (Vec::new(), 0, 0);
+    // The tick at which the device released each slot read, by the read's place in the submission order.
+    let mut released = Vec::new();
     for at in 0..4096u32 {
         if !volume.readiness().initializing() {
             break;
         }
-        holds.retain(|&(token, due)| {
+        holds.retain(|&(token, due, index)| {
             let ended = at >= due;
             if ended {
                 control.release(token);
+                released.push((index, at));
             }
             !ended
         });
@@ -649,12 +682,21 @@ fn held<'s, D: super::super::super::device::Disk>(
             } else {
                 HELD_TICKS
             };
-            holds.push((token, at + lag));
+            holds.push((token, at + lag, index));
         }
         seen = submitted.len();
         held = held.max(control.outstanding());
     }
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    released.sort_unstable();
+    assert_eq!(
+        released.len(),
+        seen,
+        "premise: the device released every slot read it held"
+    );
+    let inversions = (released.windows(2))
+        .filter(|pair| pair[1].1 < pair[0].1)
+        .count();
     let lends = super::super::super::device::ReadShare::Lent;
     assert_eq!(volume.read_share, lends, "premise");
     assert_eq!(
@@ -668,17 +710,14 @@ fn held<'s, D: super::super::super::device::Disk>(
     let (resident, units, writes) = (resident(storage), units(storage), writes(control));
     live(storage, &mut volume);
     let mut reader = storage.register().unwrap();
-    let served = (1..=WIDE as u16).filter_map(|n| match lookup(&mut reader, &wide_key(n), 4) {
-        Ok(lease) => {
-            let read = read_back(&mut volume, control, &lease);
-            Some((n, read.status, read.bytes))
-        }
-        Err(LookupError::Missing) => None,
-        Err(other) => panic!("key {n}: {other:?}"),
+    let served = (1..=WIDE as u16).filter_map(|n| {
+        let read = read_or_miss(&mut reader, &mut volume, control, &wide_key(n));
+        read.map(|bytes| (n, bytes))
     });
     Deep {
         held,
         peak: report.warm_reads_peak,
+        inversions,
         installed: report.warm.installed,
         resident,
         units,
@@ -717,9 +756,9 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
     };
     let one = held_open(wide(|_| {}), tenure, 1, plain);
     assert_eq!(
-        (one.held, one.peak),
-        (1, 1),
-        "one buffer reads one window at a time"
+        (one.held, one.peak, one.inversions),
+        (1, 1, 0),
+        "one buffer reads one window at a time, each read landing before the next is submitted"
     );
     assert_eq!(
         (one.installed, one.resident),
@@ -727,14 +766,10 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
     );
     let keys = |deep: &Deep| deep.served.iter().map(|&(n, ..)| n).collect::<Vec<u16>>();
     assert_eq!(keys(&one), kept, "each key the suffix leaves, and no other");
-    for (n, status, bytes) in &one.served {
+    for (n, bytes) in &one.served {
         let published =
             super::super::super::publication_tests::payload(&wide_key(*n), &[*n as u8; 40]);
-        assert_eq!(
-            (*status, bytes),
-            (ReadStatus::Complete, &published),
-            "key {n}: the bytes the writer published"
-        );
+        assert_eq!(bytes, &published, "key {n}: the bytes the writer published");
     }
     assert_eq!((one.reads.len(), one.writes), (reads, 0));
     let deep = Table { depth: 24, ..plain };
@@ -793,15 +828,155 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         );
         assert_eq!(keys(&deep), kept, "{bound}: the keys the suffix leaves");
         assert_eq!(
+            deep.inversions > 0,
+            table.staggered,
+            "{bound}: a staggered table alone lands a read ahead of one submitted before it: {} inversions",
+            deep.inversions
+        );
+        assert_eq!(
             Deep {
                 held: one.held,
                 peak: one.peak,
+                inversions: one.inversions,
                 ..deep
             },
             one,
             "{bound}: the same entries from the same reads as a one-buffer open"
         );
     }
+}
+
+/// What a warm open of the wide tenure under a pacing recovery I/O share showed.
+#[derive(Debug, PartialEq, Eq)]
+struct Paced {
+    /// The least count of ticks between two slot reads reaching the device, the bucket's first read apart.
+    spacing: Option<u64>,
+    /// The most reads the device held at once, and the recovery report's peak.
+    held: (usize, u32),
+    reads: usize,
+    installed: u64,
+    resident: usize,
+    writes: usize,
+}
+
+/// The wide tenure opened over `maintenance` buffers under a recovery I/O share of two units an interval of
+/// `2 * drain` ticks, on a device that holds each slot read `hold` ticks. The volume polls with a clock that
+/// advances one tick a poll.
+fn paced_open(maintenance: u32, (drain, hold): (u64, u64)) -> Paced {
+    use super::super::super::device::sim::SimConfig;
+    let (store, named, suffix, _) = wide_tenure();
+    let storage = wide(|limits| {
+        limits.io = super::super::super::recovery::HostShare {
+            bytes: 2 * IO_UNIT as u64,
+            interval: 2 * drain,
+            owners: 1,
+        };
+    });
+    assert!(
+        storage.metadata_commands < maintenance,
+        "premise: the buffers carry more reads than the metadata share of the table"
+    );
+    let buffers = super::super::super::volume_fixture::pools_maintained(
+        TestPlatform::heap(4096),
+        (4, BUFFER),
+        (9, BUFFER),
+        (maintenance, 4096),
+        2,
+    );
+    let mut authority = crate::storage::ServingAuthority::fixture();
+    let record = manifest(named, 0, &[suffix], authority.session.generation().get());
+    let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
+    authority.warm = source.map(Box::new);
+    let config = SimConfig {
+        queue_depth: u32::from(DEPTH),
+        ..config_for(7)
+    };
+    let (disk, control) = sim_attached(config, Rc::clone(&store), facts(BUFFER));
+    PARK.with(|park| park.set(true));
+    let mut volume = attached(&storage, &buffers, disk, authority, DEPTH);
+    let (mut holds, mut seen, mut held) = (Vec::new(), 0usize, 0usize);
+    let (mut last, mut spacing) = (None::<u64>, None::<u64>);
+    for now in 1..=20_000u64 {
+        if !volume.readiness().initializing() {
+            break;
+        }
+        holds.retain(|&(token, due)| {
+            let ended = now >= due;
+            if ended {
+                control.release(token);
+            }
+            !ended
+        });
+        control.tick(64);
+        let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+        if let Some((ran, released)) = volume
+            .metadata
+            .helpers
+            .as_mut()
+            .and_then(|helpers| helpers.parked())
+        {
+            released.extend(ran.drain(..));
+        }
+        let submitted = slot_submitted(&control);
+        for &(token, _) in submitted.iter().skip(seen) {
+            control.hold(token);
+            holds.push((token, now + hold));
+            if let Some(last) = last {
+                spacing = Some(spacing.map_or(now - last, |least: u64| least.min(now - last)));
+            }
+            last = Some(now);
+        }
+        seen = submitted.len();
+        held = held.max(control.outstanding());
+    }
+    PARK.with(|park| park.set(false));
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let report = volume.recovery_report();
+    Paced {
+        spacing,
+        held: (held, report.warm_reads_peak),
+        reads: prefix_reads(&control).len(),
+        installed: report.warm.installed,
+        resident: resident(&storage),
+        writes: writes(&control),
+    }
+}
+
+/// WARM-DEPTH beside a pacing recovery I/O share. The share admits one slot read every `DRAIN` ticks, and the device
+/// holds each read three such spans and one tick more, so the reads outstanding reach the three maintenance buffers,
+/// above the table's metadata share, while each read reaches the device no sooner than `DRAIN` ticks after the read
+/// before it. The open reads each unit and block once, writes nothing and installs what the suffix leaves. With the
+/// share ignored the same open submits two reads in one tick.
+#[test]
+fn a_warm_open_under_a_pacing_recovery_io_share_spaces_its_reads_and_holds_its_buffers_count_outstanding()
+ {
+    use super::super::super::recovery::io_share::IGNORE;
+    const DRAIN: u64 = 5;
+    const BUFFERS: u32 = 3;
+    let (_, named, _, _) = wide_tenure();
+    let reads = named.units as usize + WIDE_BLOCKS as usize;
+    let kept = WIDE - WIDE_BLOCKS as usize;
+    let paced = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1));
+    assert_eq!(
+        paced,
+        Paced {
+            spacing: Some(DRAIN),
+            held: (BUFFERS as usize, BUFFERS),
+            reads,
+            installed: kept as u64,
+            resident: kept,
+            writes: 0,
+        },
+        "the share spaces the reads one drain apart, and the buffers bound the reads outstanding"
+    );
+    IGNORE.with(|plant| plant.set(true));
+    let ignored = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1));
+    IGNORE.with(|plant| plant.set(false));
+    assert_eq!(
+        (ignored.spacing, ignored.held, ignored.reads),
+        (Some(0), (BUFFERS as usize, BUFFERS), reads),
+        "control: an ignored share submits two reads in one tick"
+    );
 }
 
 /// A device that fails a slot read, or a stop during the read, leaves the unit unread: the load installs nothing,
@@ -993,6 +1168,11 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
                     slot_starts(control),
                     reads,
                     "read {n}: the failed read is not retried and every later read is issued"
+                );
+                assert_eq!(
+                    volume.recovery_report().warm_reads_peak as usize,
+                    reads.len().min(maintenance as usize),
+                    "read {n}: over {maintenance} buffers the faulted read stands beside every read the buffers hold"
                 );
                 let report = volume.recovery_report().warm;
                 let expected = if fault >= region {
@@ -1345,6 +1525,7 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
 /// withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
 #[test]
 fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing() {
+    use super::super::super::device::sim::Origin;
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     use crate::failover::serving::{Cause, Event};
     let objects = (1..=200u16).map(|n| (wide_key(n), vec![n as u8; 40]));
@@ -1370,12 +1551,19 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
         reason: RefusalReason::QueueFull,
         code: None,
     };
+    let gone = SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    };
+    // The second loss arm leaves the device answering and turns the next submit away `DeviceGone`, so the loss
+    // shows at a late submit of the attempt.
     let ends = [
-        (Cut::Close, State::Closed),
-        (Cut::Gone, State::Withheld),
-        (Cut::Withdraw, State::Loading),
+        (Cut::Close, false, State::Closed),
+        (Cut::Gone, false, State::Withheld),
+        (Cut::Gone, true, State::Withheld),
+        (Cut::Withdraw, false, State::Loading),
     ];
-    for (cut, readiness) in ends {
+    for (cut, late, readiness) in ends {
         for maintenance in [1, 4] {
             let (flight, staged) = if maintenance == 1 { (1, 0) } else { (2, 2) };
             relaunch_sourced_on(
@@ -1399,10 +1587,14 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     );
                     match cut {
                         Cut::Close => _ = volume.close(),
+                        Cut::Gone if late => control.refuse_next(gone),
                         Cut::Gone => control.set_gone(),
                         _ => _ = volume.authority_event(Event::Withdraw(Cause::Planned)),
                     }
                     let submitted = control.accepted(Operation::Read);
+                    let turned_away =
+                        || control.refused(Origin::Script) + control.refused(Origin::Model);
+                    let before = turned_away();
                     load(volume, control);
                     for _ in 0..32 {
                         super::tests::tick(volume, control);
@@ -1417,6 +1609,11 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         submitted,
                         "{cut:?}: no read reaches the device behind the cut"
                     );
+                    assert_eq!(
+                        (turned_away() - before, volume.is_lost()),
+                        (usize::from(late), cut == Cut::Gone),
+                        "{cut:?}, late {late}: the one late submit the device turns away shows the loss, and no submit follows it"
+                    );
                     if cut != Cut::Withdraw {
                         let cells = volume.metadata.commands.iter();
                         assert!(
@@ -1425,7 +1622,12 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         );
                     }
                     assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
-                    assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
+                    let warm = volume.recovery_report().warm;
+                    assert_eq!(
+                        (warm.installed, warm.unread_units, warm.suffix_unread),
+                        (0, 0, 0),
+                        "{cut:?}, late {late}: the cut installs nothing and counts no read of the attempt as failed"
+                    );
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
                     assert_eq!(peak, flight, "{cut:?}");
@@ -2300,10 +2502,39 @@ fn an_attach_carrying_a_warm_source_restores_from_the_attach_to_the_commit() {
 /// within the share.
 #[test]
 fn attach_charges_the_warm_envelope_to_the_engine_budget() {
+    use super::super::super::checkpoint::READ_DEPTH;
+    use super::super::super::device::PoolKind;
     let (store, entries, named, layout, _, _) = checkpointed(3);
-    for maintenance in [1u32, 4, 12] {
+    // Each row's maintenance pool and the buffers of it another holder has taken ahead of the attach.
+    let rows = [
+        (1u32, 0u32),
+        (4, 0),
+        (12, 0),
+        (16, 0),
+        (20, 0),
+        (20, 12),
+        (24, 4),
+    ];
+    assert!(
+        rows.iter()
+            .any(|&(pool, taken)| taken > 0 && pool - taken < READ_DEPTH as u32)
+            && rows
+                .iter()
+                .any(|&(pool, taken)| taken > 0 && pool - taken > READ_DEPTH as u32),
+        "premise: a row with taken buffers leaves fewer free than the depth, and one leaves more"
+    );
+    for (pool, taken) in rows {
         let storage = sourced();
-        let buffers = arena_maintaining(maintenance, 4096);
+        let buffers = arena_maintaining(pool, 4096);
+        let _taken: Vec<_> = (0..taken)
+            .map(|_| buffers.acquire(PoolKind::Maintenance).expect("premise"))
+            .collect();
+        let maintenance = pool - taken;
+        assert_eq!(
+            buffers.report(PoolKind::Maintenance).free,
+            maintenance,
+            "premise: {maintenance} of {pool} buffers are free"
+        );
         let source = |session: &crate::storage::Session| {
             WarmSource::new(
                 &manifest(named, 0, &[], session.generation().get()),
@@ -2341,11 +2572,11 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         .unwrap()
         .envelope;
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
-        let cells = maintenance.min(16) as usize - 1;
+        let cells = (maintenance as usize).min(READ_DEPTH) - 1;
         assert_eq!(
             charge(true) - charge(false),
             envelope + cells * command,
-            "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} buffers"
+            "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
         );
         let attach = |limit: usize| {
             let (disk, control) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
