@@ -352,8 +352,9 @@ fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
 /// `withheld` is the ids that the mapping `blocked` of [`quint_gates`] withholds among
 /// `records`: the id of each Quint record that cites a blocked case, by a test or by a
 /// control's test as [`cited`] reads them. Over the same mapping and records these are the ids
-/// under which [`quint_blocks`] holds a mapping; `withheld` borrows the records and the names
-/// and copies no gate's text.
+/// under which [`quint_blocks`] holds a mapping. `withheld` borrows the records and the
+/// mapping, compares each record's names in the owned set that [`cited`] makes of them,
+/// returns ids of its own and copies no gate's text.
 ///
 /// # Errors
 ///
