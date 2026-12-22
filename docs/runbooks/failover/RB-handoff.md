@@ -48,6 +48,12 @@
   owner whose agent sealed a report since the transfer is counted on that survey where the loop accepts the
   report in it; where the loop first reads the report later, with no answered read of the owner's report
   source since that survey, the planner counts the owner from its next advance behind an answered read.
+  `status.json` shows no host's last advance, so no document shows that comparison. Read the former owner's
+  own report twice instead: note its `writer.boot` and `sequence` once the shard record shows the new owner,
+  and count the former owner once a later report of the same `writer.boot` carries a `sequence` higher by
+  two. That count is an estimate, since the loop reads a host's latest publication alone and can pass over
+  the first of the two; the shard's census entry or the shard record's standby naming the former owner
+  proves that the planner counted it.
   On a tick that still holds an earlier
   report, where no census entry of the shard names the former owner, the planner reserves another host that
   passes its filters, and with no other live, active host the

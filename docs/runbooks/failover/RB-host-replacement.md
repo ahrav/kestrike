@@ -318,10 +318,14 @@ For the shard of each role, the named host:
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
    `host/recover.rs`). Where the host's live attach of the shard's active volume holds an enrolled pair and
-   the shard row holds an `exposure_us`, count it only where its last advance counts: the reconciler took
-   that report in on the later of the survey that opened the exposure, `exposure_us` before the document's
-   tick, and the first survey that read the shard's present owner, or behind that survey after it took the
-   host's report before it in, or read the host's report source with an answer, at or behind that survey.
+   the shard row holds an `exposure_us`, the planner counts it only where its last advance counts, as above.
+   `status.json` shows no host's last advance and no time at which the loop read a report, so no document
+   shows that comparison. Read the host's own report twice instead: note its `writer.boot` and `sequence`
+   once the shard record shows the present owner, and count the host once a later report of the same
+   `writer.boot` carries a `sequence` higher by two. The first of those two reports can be the one the loop
+   reads late, and the second is then an advance behind it. That count is an estimate: the loop reads a
+   host's latest publication alone and can pass over the first of the two. The shard's census entry or the
+   shard record's standby naming the host proves that the planner counted it.
    A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
