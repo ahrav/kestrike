@@ -9,7 +9,9 @@
 //! The attempt guard reads the crate's product source for nonblocking
 //! attempts. The product source holds the files that a build with `test`
 //! off and the `measure` feature off compiles, restricted to the items
-//! that build keeps. An attempt is a mention of `try_lock`,
+//! that build keeps. The walk starts at the library and at every binary
+//! root, including the measure binary's root, regardless of each binary's
+//! `required-features`. An attempt is a mention of `try_lock`,
 //! `compare_exchange`, `compare_exchange_weak` or `try_recv`, whether a
 //! call, a path or name
 //! passed as a value, or a name handed to a macro. Each function that
@@ -1519,10 +1521,7 @@ fn measure_table_of(manifest: &str) -> String {
 }
 
 #[test]
-fn the_measure_table_of_the_scan_is_the_manifest_s_table_up_to_the_next_header() {
-    let scan =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/soak_cli.rs"))
-            .unwrap();
+fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
     let table = measure_table_of(&manifest);
@@ -1530,7 +1529,6 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_up_to_the_next_header()
         table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
         "{table}"
     );
-    assert_eq!(measure_table(&scan), table);
     let adjacent = "[[bin]]\nname = \"kestrike-second\"\npath = \"src/second.rs\"\ntest = false\n";
     for behind in [
         adjacent.to_owned(),
@@ -1600,6 +1598,9 @@ fn the_scans_search_for_the_mark() {
     let start = scan.find(prefix).expect("the scan's needle") + prefix.len();
     let text = &scan[start..start + scan[start..].find('"').unwrap()];
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert_eq!(measure_table(&scan), measure_table_of(&manifest));
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";

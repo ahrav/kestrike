@@ -408,18 +408,26 @@ fn form_findings(files: &Files, optional: &[(&str, &str)]) -> Vec<String> {
                 "OPTIONAL pins {key}, which {manifest} does not declare"
             ));
         }
-        let enables = |entry: &String| {
-            let named = entry.strip_prefix("dep:").unwrap_or(entry);
-            named == *key || named.split_once('/').is_some_and(|(of, _)| of == *key)
+        let direct = format!("dep:{key}");
+        let listing = |enables: &dyn Fn(&String) -> bool| -> Vec<&str> {
+            let listed = features
+                .iter()
+                .filter(|(_, listed)| listed.iter().any(enables));
+            listed.map(|(name, _)| name.as_str()).collect()
         };
-        let enabling: Vec<&str> = features
-            .iter()
-            .filter(|(_, listed)| listed.iter().any(enables))
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if enabling != [*feature] {
+        let naming = listing(&|entry| *entry == direct);
+        if naming != [*feature] {
             findings.push(format!(
-                "{manifest}: the features {enabling:?} enable {key}, which OPTIONAL pins behind the feature {feature} alone"
+                "{manifest}: the features {naming:?} list dep:{key}, which OPTIONAL pins to the feature {feature} alone"
+            ));
+        }
+        let strong = |entry: &String| {
+            entry == key || entry.split_once('/').is_some_and(|(of, _)| of == *key)
+        };
+        let other = listing(&strong);
+        if !other.is_empty() {
+            findings.push(format!(
+                "{manifest}: the features {other:?} enable {key} by an entry other than dep:{key}"
             ));
         }
     }
@@ -602,9 +610,10 @@ fn planted(mut files: Files, plants: &[(&str, &str)]) -> Files {
 /// normal and build dependencies their rows of [`DEPENDENCIES`] pin.
 #[test]
 fn kestrike_declares_only_its_pinned_dependencies() {
-    let findings = dependency_findings(&workspace(), DEPENDENCIES);
+    let files = workspace();
+    let findings = dependency_findings(&files, DEPENDENCIES);
     assert!(findings.is_empty(), "{findings:#?}");
-    let findings = form_findings(&workspace(), OPTIONAL);
+    let findings = form_findings(&files, OPTIONAL);
     assert!(findings.is_empty(), "{findings:#?}");
 }
 
@@ -731,10 +740,13 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
     };
     let enabled = |features: &str, key: &str| {
         format!(
-            "{MANIFEST}: the features {features} enable {key}, which OPTIONAL pins behind the feature measure alone"
+            "{MANIFEST}: the features {features} list dep:{key}, which OPTIONAL pins to the feature measure alone"
         )
     };
-    let rows: [(&str, &str, Vec<String>); 9] = [
+    let other = |features: &str, key: &str| {
+        format!("{MANIFEST}: the features {features} enable {key} by an entry other than dep:{key}")
+    };
+    let rows: [(&str, &str, Vec<String>); 11] = [
         (
             SERDE,
             "serde = { version = \"1.0\", features = [\"derive\"] }\n",
@@ -759,7 +771,22 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
         (
             MEASURE,
             "measure = [\n    \"dep:serde\",\n    \"dep:serde_json\",\n]\nderived = [\"serde/derive\"]\n",
-            vec![enabled("[\"derived\", \"measure\"]", "serde")],
+            vec![other("[\"derived\"]", "serde")],
+        ),
+        (
+            MEASURE,
+            "measure = [\"serde\", \"serde_json\"]\n",
+            vec![
+                enabled("[]", "serde"),
+                other("[\"measure\"]", "serde"),
+                enabled("[]", "serde_json"),
+                other("[\"measure\"]", "serde_json"),
+            ],
+        ),
+        (
+            MEASURE,
+            "measure = [\"dep:serde\", \"dep:serde_json\"]\nweak = [\"serde?/derive\"]\n",
+            Vec::new(),
         ),
         (
             "subtle = \"2.6.1\"\n",
