@@ -14,7 +14,8 @@
 //! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
-//! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
+//! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
+//! `host::stand_by` takes over through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
 //!
@@ -2960,7 +2961,8 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
     /// ([`supervised::Supervised`]).
@@ -3661,7 +3663,7 @@ pub(super) struct Flight {
     pages: Vec<usize>,
     /// The route's high-water and whether the client admitted the response, read at the turn the client first
     /// surfaced a byte: a read cut short is judged as of then.
-    surfaced: Option<(Option<Tenure>, bool)>,
+    surfaced: Option<super::Surfaced>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
 }
@@ -3669,9 +3671,15 @@ pub(super) struct Flight {
 impl Flight {
     /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
     /// admitted the response while its route refused no frame since the send.
-    fn surface(&mut self, unrouted: u32, high_water: Option<Tenure>) {
+    fn surface(
+        &mut self,
+        unrouted: u32,
+        high_water: Option<Tenure>,
+        events: &mut Vec<super::Event>,
+    ) {
         if self.surfaced.is_none() && !self.bytes.is_empty() {
-            self.surfaced = Some((high_water, unrouted == self.unrouted));
+            let accepted = unrouted == self.unrouted;
+            self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
         }
     }
 }
@@ -3793,6 +3801,7 @@ where
         now,
         tenure,
         turn,
+        restores,
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
@@ -3819,7 +3828,15 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(&gate, unbrought, client, recovery, (status, tries), bounded);
+    let settled = settle(
+        &gate,
+        unbrought,
+        client,
+        restores,
+        recovery,
+        (status, tries),
+        bounded,
+    );
     assert_eq!(
         accepted_by(&control),
         accepted,
@@ -5017,7 +5034,8 @@ impl<'c> Fleet<'c> {
             }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
             collect(&mut serving.client, flight.id, &mut flight.bytes);
-            flight.surface(serving.unrouted, self.cells[flight.at].world.high_water());
+            let world = &mut self.cells[flight.at].world;
+            flight.surface(serving.unrouted, world.high_water(), &mut world.events);
             let Some(outcome) = serving.client.outcome(flight.id) else {
                 self.flights.push(flight);
                 continue;
@@ -5031,10 +5049,14 @@ impl<'c> Fleet<'c> {
                 ..
             } = flight;
             let accepted = serving.unrouted == flight.unrouted;
-            let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
+            let whole = flight.bytes == content(n, first(n));
+            let exact = outcome == Fetched::Complete && whole;
+            let admitted_first = flight.surfaced.is_some_and(|first| first.accepted);
+            let cut = matches!(outcome, Fetched::Incomplete(_)) && whole && admitted_first;
             let world = &mut self.cells[at].world;
-            serving.record(world, n, &[first(n)], (outcome, flight.bytes, accepted));
-            if exact && accepted {
+            let got = (outcome, flight.bytes, accepted);
+            serving.record(world, n, &[first(n)], got, flight.surfaced);
+            if exact && accepted || cut {
                 assert_eq!(
                     serving.tenure, flight.tenure,
                     "a GET settles under the tenure it was sent to"
@@ -6879,8 +6901,10 @@ fn duties_ended(serving: &mut Serving<'_>) {
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
-/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
+/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties had named an exit before
+/// the call takes no turn and acknowledges nothing; the acknowledgments of a turn that ran are read ahead of that
+/// turn's exit, so a turn that acknowledges the held key and names an exit reads as acknowledged. `turn` runs
+/// each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
 /// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
 /// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
@@ -6908,14 +6932,17 @@ fn duties_acknowledged_each(
         if pending.is_empty() {
             break;
         }
-        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
+        let ran = serving.duty_exit.is_none();
+        let exited = !ran || turn(serving).is_some();
         note_capture(world, serving);
-        if exited {
+        if !ran {
             break;
         }
         let Some(duties) = serving.duties.as_ref() else {
             break;
         };
+        // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
         let committed = |n: &u8| {
             let key = crate::storage::warm_sim::object_key(*n);
@@ -6927,6 +6954,9 @@ fn duties_acknowledged_each(
             let tenure = Some(serving.tenure);
             world.events.push(super::Event::Invalidate { n, tenure });
             acknowledged.push(n);
+        }
+        if exited {
+            break;
         }
     }
     acknowledged

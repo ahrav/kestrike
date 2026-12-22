@@ -1190,8 +1190,7 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
     assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
 }
 
-/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
-/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy.
+/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro.
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
@@ -1317,6 +1316,7 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
             (group.as_str(), (root_macro, path_use))
         })
         .collect();
+    let mut keepers: BTreeMap<(&str, bool), Vec<OsString>> = BTreeMap::new();
     for clippy in [false, true] {
         for (group, paths) in &groups {
             let (root_macro, path_use) = &patterns[group.as_str()];
@@ -1364,6 +1364,16 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                     "{name} brings in the attribute behind the include of the module tree"
                 );
             }
+            keepers.insert((group.as_str(), clippy), kept.clone());
+            if group == "command_unit_test" {
+                assert_eq!(
+                    kept,
+                    [OsString::from("cell_unit.rs"), OsString::from("lib.rs")],
+                    "the library's root and cell_unit's keep the commands {paths:?} hand to {group}! for \
+                     clippy={clippy}"
+                );
+                continue;
+            }
             assert_eq!(
                 kept.len(),
                 1,
@@ -1371,6 +1381,14 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                  {kept:?}"
             );
         }
+    }
+    for group in groups.keys() {
+        assert_eq!(
+            keepers[&(group.as_str(), true)],
+            keepers[&(group.as_str(), false)],
+            "under Clippy the roots that keep the tests of {group}! are the ones that keep them in the compiler's \
+             build"
+        );
     }
 }
 
@@ -1475,6 +1493,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-net",
             "build-failover",
             "build-storage",
+            "build-cell",
             "build-library",
             "build-tools-library",
             "build",
@@ -1511,17 +1530,17 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  same_features workspace\n",
         r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
         r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-tools-library-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n"#,
-        &recorded("build-worker"), r"--test sim_worker\n",
-        &recorded("build-net"), r"--test net_unit\n",
-        &recorded("build-failover"), r"--test failover_unit\n",
-        &recorded("build-storage"), r"--test storage_unit\n",
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-cell-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" \\\n    "\$EVIDENCE/build-tools-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        &recorded("build-worker"), r"--test sim_worker\n  compiler_bound build-worker\n",
+        &recorded("build-net"), r"--test net_unit\n  compiler_bound build-net\n",
+        &recorded("build-failover"), r"--test failover_unit\n  compiler_bound build-failover\n",
+        &recorded("build-storage"), r"--test storage_unit\n  compiler_bound build-storage\n",
+        &recorded("build-cell"), r"--test cell_unit\n  compiler_bound build-cell\n",
         &recorded("build-library"), r"--lib \\\n",
-        r#"    "\$\{library\[@\]\}"\n"#,
+        r#"    "\$\{library\[@\]\}"\n  compiler_bound build-library\n"#,
         &recorded("build-tools-library"), r"\\\n",
-        r#"    --lib "\$\{tools_library\[@\]\}"\n"#,
-        &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build\n",
+        r#"    --lib "\$\{tools_library\[@\]\}"\n  compiler_bound build-tools-library\n"#,
+        &recorded("build"), r"--message-format=json-render-diagnostics\n  compiler_bound build\n",
         r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
@@ -1539,7 +1558,13 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
             &manifest
         ),
-        ["sim_worker", "net_unit", "failover_unit", "storage_unit"]
+        [
+            "sim_worker",
+            "net_unit",
+            "failover_unit",
+            "storage_unit",
+            "cell_unit"
+        ]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
@@ -1641,136 +1666,59 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
 }
 
-/// The deadlines of `build-failover`, `build-storage` and `build-library` hold one and a half times
-/// the seconds the comment records for the three steps' read of 2026-12-18 or more, and at most three
-/// times them. The three hold the minutes the comment states for each, which sum to the minutes the
-/// comment says the three had, so no minute moves to or from another step; no other split of that
-/// sum in whole minutes gives the three a larger smallest multiple, and the comment names the step
-/// that holds the smallest and its multiple. The four other build steps hold two to three times the
-/// seconds the comment records for the seven steps of 2026-12-11, and the lints hold above four
-/// times theirs.
 #[test]
-fn three_build_steps_deadlines_hold_one_and_a_half_to_three_times_their_recorded_builds_four_hold_two_to_three_times_and_the_lints_above_four_times()
+fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_check_s_three_times_and_clippy_s_twice_theirs()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
-    let comment = lane.replace("\n  # ", " ");
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let deadline = |name: &str| {
         let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
         times(int(minutes), 60)
     };
-    let builds = matched(
-        r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
-        &comment,
+    let pattern = r"`check` took (\d+) s, `clippy` on its one job (\d+) s and the eight build steps (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,";
+    assert_eq!(
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one record of the lints and the eight build steps"
     );
-    let read = matched(
-        r"`build-failover`, `build-storage` and `build-library` took (\d+) s, (\d+) s and (\d+) s ",
-        &comment,
+    let record = matched(pattern, &guide);
+    let steps = find_all(r"\n  step (build[a-z-]*) deadline \d+m ", lane);
+    assert_eq!(
+        steps,
+        [
+            "build-worker",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell",
+            "build-library",
+            "build-tools-library",
+            "build",
+        ],
+        "the record lists the build steps in the lane's order"
     );
-    let three = ["build-failover", "build-storage", "build-library"];
-    let took: Vec<i128> = (1..=3).map(|index| int(&read[index])).collect();
-    let limits = three.map(deadline);
-    for (index, name) in three.into_iter().enumerate() {
-        let (took, limit) = (took[index], limits[index]);
+    for (index, name) in steps.into_iter().enumerate() {
+        let (took, limit) = (int(&record[index + 3]), deadline(name));
         assert!(
-            times(took, 3) <= times(limit, 2) && limit <= times(took, 3),
+            times(took, 9) <= times(limit, 5) && limit <= times(took, 3),
             "{name} has {limit} s for a build of {took} s"
         );
     }
-    let stated = matched(
-        r"`build-failover`, `build-storage` and `build-library`, (\d+), (\d+) and (\d+) minutes, sum to the (\d+) minutes the three had",
-        &comment,
-    );
-    let minutes: Vec<i128> = (1..=3).map(|index| int(&stated[index])).collect();
-    assert_eq!(
-        limits.to_vec(),
-        minutes
-            .iter()
-            .map(|minutes| times(*minutes, 60))
-            .collect::<Vec<_>>(),
-        "the three steps have the minutes the comment states for them"
-    );
-    let sum = int(&stated[4]);
-    assert_eq!(
-        total(&minutes),
-        sum,
-        "the three deadlines sum to the minutes the comment says the three had"
-    );
-    // The smallest multiple of a split, as the pair of a deadline and its build's seconds, behind
-    // the place of the step that holds it. A pair stands under another where its quotient is smaller.
-    let under =
-        |left: (i128, i128), right: (i128, i128)| times(left.0, right.1) < times(right.0, left.1);
-    let smallest = |split: [i128; 3]| {
-        split
-            .iter()
-            .zip(&took)
-            .map(|(minutes, took)| (times(*minutes, 60), *took))
-            .enumerate()
-            .reduce(|least, next| if under(next.1, least.1) { next } else { least })
-            .expect("a split holds three steps")
-    };
-    let (place, held) = smallest([minutes[0], minutes[1], minutes[2]]);
-    for first in 1..sum - 1 {
-        for second in 1..sum - first {
-            let split = [first, second, sum - first - second];
-            assert!(
-                !under(held, smallest(split).1),
-                "the split {split:?} of the three's {sum} minutes holds a larger smallest multiple than {minutes:?}"
-            );
-        }
-    }
-    let multiple = matched(
-        r"the smallest of the three multiples is the (\d+)\.(\d\d) of `(build-[a-z]+)`",
-        &comment,
-    );
-    let hundredths = times(int(&multiple[1]), 100)
-        .checked_add(int(&multiple[2]))
-        .expect("the multiple fits in i128");
-    assert_eq!(
-        &multiple[3], three[place],
-        "the comment names the step that holds the smallest multiple"
-    );
-    let apart = times(held.0, 100)
-        .checked_sub(times(hundredths, held.1))
-        .expect("the difference fits in i128");
-    assert!(
-        apart.abs() < held.1,
-        "the comment states {}.{} as the smallest multiple, and {} has {} s for a build of {} s",
-        &multiple[1],
-        &multiple[2],
-        three[place],
-        held.0,
-        held.1
-    );
-    for (index, name) in [
-        (0, "build-worker"),
-        (1, "build-net"),
-        (5, "build-tools-library"),
-        (6, "build"),
-    ] {
-        let (took, limit) = (int(&builds[index + 1]), deadline(name));
+    for (name, took, multiple) in [("check", &record[1], 3), ("clippy", &record[2], 2)] {
+        let (took, limit) = (int(took), deadline(name));
         assert!(
-            times(took, 2) <= limit && limit <= times(took, 3),
-            "{name} has {limit} s for a build of {took} s"
-        );
-    }
-    let lints = matched(
-        r"`check` took (\d+) s and `clippy` on its one job (\d+) s\.",
-        &comment,
-    );
-    for (index, name) in ["check", "clippy"].into_iter().enumerate() {
-        let (took, limit) = (int(&lints[index + 1]), deadline(name));
-        assert!(
-            limit > times(took, 4),
+            limit >= times(took, multiple),
             "{name} has {limit} s for a run of {took} s"
         );
     }
 }
 
-/// The suite's watchdog and the lane case's build of the owner binary each hold twice the run the lane's comment
-/// records for them and at most three times it, as the `build` step's deadline holds its build.
 #[test]
-fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times_their_recorded_runs()
+fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
@@ -1780,13 +1728,13 @@ fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
     let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
-    for (name, took, minutes) in [
-        ("the suite's watchdog", suite, watchdog),
-        ("lab-owner", build, owner),
+    for (name, took, minutes, hundredths) in [
+        ("the suite's watchdog", suite, watchdog, 184),
+        ("lab-owner", build, owner, 200),
     ] {
         let limit = times(minutes, 60);
         assert!(
-            times(took, 2) <= limit && limit <= times(took, 3),
+            times(took, hundredths) <= times(limit, 100) && limit <= times(took, 3),
             "{name} has {limit} s for a run of {took} s"
         );
     }

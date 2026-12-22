@@ -204,6 +204,58 @@ fn taken(report: &Report) -> Vec<(u32, u64)> {
     taken
 }
 
+/// One turn of a tenure's serving duties that names `Exit::Stopped` where its duties acknowledged a key and named
+/// no exit of their own: a turn that acknowledges and ends its tenure.
+fn acknowledging_turn_ends(serving: &mut super::super::Serving<'_>) -> Option<crate::host::Exit> {
+    let exit = actors::duties(serving);
+    let duties = serving.duties.as_ref();
+    let acknowledged = duties.is_some_and(|duties| !duties.acknowledged().is_empty());
+    if exit.is_some() || !acknowledged {
+        return exit;
+    }
+    serving.duty_exit = Some(crate::host::Exit::Stopped);
+    serving.duty_exit.clone()
+}
+
+/// The control of the acknowledgment loop's reading, which `Fleet::successive_deposed` takes "acknowledged
+/// nothing" from. s0's boot tenure holds the INVALIDATE of object 1, and the turn whose duties adopt that coverage
+/// write's commit names an exit as well. The loop reads that turn's acknowledgments ahead of the break on its
+/// exit: it answers that the INVALIDATE was acknowledged and records its event once. A loop that breaks on the
+/// exit first reads nothing of that turn and answers that nothing was acknowledged.
+#[test]
+fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_acknowledged() {
+    use super::super::{Event, hold};
+    use super::driven::driven;
+    use crate::host::Exit;
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[]),
+        |_| {},
+        |mut fleet| {
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            let world = &mut fleet.fleet.cells[0].world;
+            assert!(duties_opened(serving), "the duties' open");
+            assert_eq!(hold(serving, 1), Ok(true), "the hold removed object 1");
+            let before = world.events.len();
+            let acknowledged = duties_acknowledged(world, serving, 1, acknowledging_turn_ends);
+            assert_eq!(
+                serving.duty_exit,
+                Some(Exit::Stopped),
+                "the acknowledging turn named the exit"
+            );
+            assert!(
+                acknowledged,
+                "the turn that named the exit acknowledged the held INVALIDATE"
+            );
+            let tenure = Some(serving.tenure);
+            let recorded = (world.events[before..].iter())
+                .filter(|event| matches!(event, Event::Invalidate { n: 1, tenure: of } if *of == tenure))
+                .count();
+            assert_eq!(recorded, 1, "the INVALIDATE's event, once");
+        },
+    );
+}
+
 #[test]
 fn an_isolated_old_owners_deposed_tenures_meet_reservation_conflict_and_acknowledge_nothing() {
     isolated_on(1);
@@ -215,8 +267,19 @@ pub(super) fn isolated_on(root: u64) {
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
     assert_eq!(shards, [1, 2, 3]);
-    // s0's deposed tenure held its INVALIDATE first, and its coverage write met the successor's fence; s1's and s2's
+    // s0's deposed tenure held its INVALIDATE first: its duties read the shard record, which names its successor,
+    // and its authority withdrew on the recorded holder, with no request on a coverage page. s1's and s2's
     // offered their FILL first, whose device command met Reservation Conflict.
+    let first = &deposed[0];
+    let shard = Shard::new(first.shard).expect("a shard number");
+    let paged =
+        (first.requests.iter()).any(|(key, _)| matches!(key, Key::Page(of, _) if *of == shard));
+    assert_eq!(
+        (first.withdrawal, paged),
+        (Some(Cause::RecordedHolder), false),
+        "{first:?}"
+    );
+    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -1095,6 +1158,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         alter(&mut report);
         unrun(&report)
     };
+    // The texts the isolated cell's two witnesses fail by, as a record that cites this control states them.
+    let (conflict, offered) = (
+        "witness reservation-conflict missing",
+        "witness deposed-offered missing",
+    );
+    assert_eq!(
+        (hosts::RESERVATION_CONFLICT, hosts::DEPOSED_OFFERED),
+        (conflict, offered)
+    );
     assert_eq!(
         missing(&isolated, &|r| {
             for of in &mut r.degraded.successive.deposed {

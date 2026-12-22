@@ -26,12 +26,7 @@ struct Kept(PathBuf, fs::File);
 
 impl Kept {
     fn new() -> Self {
-        let parent = scratch_root().canonicalize().unwrap();
-        assert!(
-            kestrike_tools::ownership::shared_directories(&parent)
-                .unwrap()
-                .is_empty()
-        );
+        let parent = crate::scratch_support::judged(scratch_root());
         let made = Scratch::within(&parent, "tenure-writer-replay");
         let mut directory = fs::OpenOptions::new();
         let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK;

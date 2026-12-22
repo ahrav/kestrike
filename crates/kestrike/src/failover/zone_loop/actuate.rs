@@ -217,7 +217,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, nameable, reservable,
+    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -345,7 +345,7 @@ pub enum Reason {
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
-/// steps of the shard that follow it in plan order and run later in this tick. The `Alarm` of an `End` the plan
+/// steps of the shard that follow it in plan order and run later in this tick. The verdict of a line the plan
 /// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -536,7 +536,8 @@ pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
 /// one that does not wait for its first attach request, so the two cannot differ on a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unrequestable {
-    /// The record accepts no census reservation (`reconcile::reservable`).
+    /// The record accepts no census reservation of the shard: `reconcile::reservable` refuses it, or it names
+    /// another shard (`reconcile::nameable`), as `Reconciler::reserve` refuses it.
     Unreservable,
     /// The record holds no live entry of the host.
     Unattached,
@@ -563,15 +564,17 @@ impl Unrequestable {
 }
 
 /// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
-/// accepts census reservations, `host` holds a live, unenrolled entry bound to `instance`, the instance the
-/// directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's sequence
-/// number, or the first refusal in the order of [`Unrequestable`].
+/// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
+/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
+/// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's
+/// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
     held: &VolumeRecord,
+    shard: Shard,
     host: Host,
     instance: InstanceId,
 ) -> Result<u32, Unrequestable> {
-    if !reservable(held) {
+    if !reservable(held) || nameable(held, shard).is_err() {
         return Err(Unrequestable::Unreservable);
     }
     let seq = held.live(host).ok_or(Unrequestable::Unattached)?;
@@ -849,25 +852,26 @@ impl Tick<'_> {
 }
 
 impl Plan {
-    /// Each pair identifies an alarm-only step and the reason [`ZoneLoop::actuate`] reports for that occurrence:
-    /// `Plan::refused` with `Binding`, then `Plan::capped` with `EntryCap`, then `Plan::relisted` with `Fence`,
-    /// each list in its own order. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one
-    /// outcome per pair, in iterator order, after the outcomes for `Plan::steps`. Alarm-only pairs affect reporting
-    /// only.
-    pub(crate) fn alarm_only(&self) -> impl Iterator<Item = (Step, Reason)> + '_ {
-        let lists = [
-            (&self.refused, Reason::Binding),
-            (&self.capped, Reason::EntryCap),
-            (&self.relisted, Reason::Fence),
-        ];
-        (lists.into_iter())
-            .flat_map(|(steps, reason)| steps.iter().map(move |&step| (step, reason)))
+    /// For each reporting-only step, [`ZoneLoop::actuate`] maps `Some(reason)` to `Verdict::Alarm(reason)` and `None`
+    /// to the verdict of `ZoneLoop::failed` for [`ReconcileError::Conflict`]. The order is `Plan::refused`,
+    /// `Plan::capped`, then `Plan::relisted`, each list in its own order. An enrollment step in `Plan::refused`
+    /// carries `None`. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one outcome per
+    /// pair, in iterator order, after the outcomes for `Plan::steps`.
+    pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Option<Reason>)> + '_ {
+        let refused = self.refused.iter().map(|&step| match step {
+            Step::End { .. } | Step::Detach { .. } => (step, Some(Reason::Binding)),
+            _ => (step, None),
+        });
+        let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
+        let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
+        refused.chain(capped).chain(relisted)
     }
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
-    /// followed by an `Alarm(Binding)` for each step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
+    /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
+    /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
     /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
     ///
     /// # Errors
@@ -1027,19 +1031,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        let alarms: Vec<Outcome> = (survey.plan().alarm_only())
-            .map(|(step, reason)| Outcome {
+        let mut lines = Vec::new();
+        for (step, reason) in survey.plan().unrun() {
+            let verdict = match reason {
+                Some(reason) => Verdict::Alarm(reason),
+                None => self.failed(ReconcileError::Conflict),
+            };
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
                 step,
-                verdict: Verdict::Alarm(reason),
+                verdict,
                 reply: None,
                 reclaim: None,
                 replaced: None,
-            })
-            .collect();
-        for outcome in &alarms {
-            self.count(outcome.step, outcome.verdict, None, None);
+            });
         }
-        Ok(outcomes.into_iter().flatten().chain(alarms).collect())
+        Ok(outcomes.into_iter().flatten().chain(lines).collect())
     }
 
     /// Feeds a `Reconciler` step's error to the status's events and returns its verdict.
@@ -1296,8 +1303,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let due = steps.iter().filter_map(due).min();
         let alarms = |shard: Shard, host: Host| {
             let read = records(view, shard).zip(view.directory.host(host));
-            let refused = read
-                .and_then(|(held, entry)| requestable(&held.active, host, entry.instance).err());
+            let refused = read.and_then(|(held, entry)| {
+                requestable(&held.active, shard, host, entry.instance).err()
+            });
             refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
         };
         let mut calls: Vec<usize> = (0..steps.len())
@@ -1382,6 +1390,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// after the first survey in the run that observes the displacement; a survey that reads the shard and finds the
     /// entry outside that state ends the run. An entry is also stuck once a
     /// survey listing has shown its instance for `enroll_stuck_us`.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard whose active volume's record names another shard has no
+    /// row here. The entries of that volume are the named shard's to judge: where two shard records name one
+    /// active volume, the row of the shard the record does not name starts no clock on an entry that waits for
+    /// the named shard's first request, and a sighting that shard held ends at the next survey that reads it.
     pub(super) fn stuck(
         &mut self,
         observation: &Observation,
@@ -1403,6 +1416,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     continue;
                 };
                 let volume = &records.active;
+                // HOLD-UNDER-NAMED-SHARD: a volume whose record names another shard is that shard's to judge. The
+                // rows of this shard start and keep no clock on its entries, which share their keys with the
+                // named shard's rows, and the shard's place in `read` lets a sighting it held expire.
+                if foreign(volume, held.shard) {
+                    continue;
+                }
                 let slot = census.and_then(|census| census.slot(held.shard));
                 for (seq, host) in volume.live_attaches() {
                     if volume.enrolled(host).is_some() {
@@ -1425,8 +1444,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     });
                     let requested = || {
                         let listed = view.directory.host(host);
-                        listed
-                            .is_some_and(|entry| requestable(volume, host, entry.instance).is_ok())
+                        listed.is_some_and(|entry| {
+                            requestable(volume, held.shard, host, entry.instance).is_ok()
+                        })
                     };
                     let waits = !withheld && own && requested();
                     // An entry that does not wait gets no request as the survey finds things, so its sighting
@@ -1521,7 +1541,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
     /// returns the in-flight unit of the standby's census slot to the tick's other starts. The entry stays in the
     /// set for as long as the loop keeps its request time, so the slot asks for no unit again and its attach step
-    /// stays planned without one (UNITS in `plan`).
+    /// stays planned without one (UNITS in `plan`). HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard whose active
+    /// volume's record names another shard has no row here, as it has none in [`Self::stuck`]: the entries of
+    /// that volume share their keys with the named shard's.
     pub(super) fn overdue(
         &self,
         observation: &Observation,
@@ -1534,6 +1556,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let read = (view.shards.iter()).filter_map(|held| held.records.as_ref().ok()?.as_ref());
         read.filter_map(|records| {
             let volume = &records.active;
+            if foreign(volume, records.record.shard) {
+                return None;
+            }
             let standby = records.record.standby?;
             let enrolled = volume.enrolled(standby).is_some();
             let entry = (volume.volume, volume.live(standby).filter(|_| !enrolled)?);
@@ -1915,7 +1940,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
         };
-        let seq = match requestable(read.value(), host, instance) {
+        let seq = match requestable(read.value(), shard, host, instance) {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };

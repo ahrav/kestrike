@@ -988,8 +988,8 @@ impl Fleet<'_> {
                 .filter(|s| s.tenure == flight.tenure)
             {
                 super::collect(&mut serving.client, flight.id, &mut flight.bytes);
-                let high_water = self.cells[flight.at].world.high_water();
-                flight.surface(serving.unrouted, high_water);
+                let world = &mut self.cells[flight.at].world;
+                flight.surface(serving.unrouted, world.high_water(), &mut world.events);
             }
             self.interrupt(flight);
         }
@@ -1000,18 +1000,24 @@ impl Fleet<'_> {
     /// high-water and the client's admission of the turn they surfaced. It earns no hit.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
         self.cycles.work.interrupted += 1;
-        let Some((high_water, accepted)) = flight.surfaced else {
+        let Some(surfaced) = flight.surfaced else {
             return;
         };
+        let label = super::super::first(flight.n);
+        let whole = flight.bytes == super::super::content(flight.n, label);
         let world = &mut self.cells[flight.at].world;
         let read = super::super::Event::Read {
             n: flight.n,
             tenure: flight.tenure,
-            high_water,
-            accepted,
-            answer: super::super::Answer::Cut(super::super::first(flight.n), flight.bytes),
+            high_water: surfaced.high_water,
+            accepted: surfaced.accepted,
+            answer: super::super::Answer::Cut(label, flight.bytes),
         };
-        world.events.push(read);
+        surfaced.take(&mut world.events, read);
+        if whole && surfaced.accepted {
+            let hit = super::oracles::Admitted::Hit;
+            self.admit(flight.at, flight.tenure, hit, flight.pages);
+        }
     }
 
     /// The background workload of one drawn span, [`WORK_ROUND`] rounds after the span's first host round once the
