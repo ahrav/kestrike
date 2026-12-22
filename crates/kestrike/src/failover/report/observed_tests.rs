@@ -438,21 +438,50 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     );
 }
 
-/// A read defect is a header or chunk mismatch: with five header mismatches, two of them a first extent's key
-/// mismatch, and three chunk mismatches, six reads count; the first extents' key mismatches alone count none.
+/// A read defect is a header or chunk mismatch, and a first extent's key mismatch, which the owner answers missing,
+/// counts among the header mismatches: with five header mismatches, two of them a first extent's key mismatch, and
+/// three chunk mismatches, eight reads count, beside reads that ended short, cancelled, timed out, failed at the
+/// device or complete, which count none. No other count of the report's commands counts either: the read commands
+/// submitted, refused, done, waited, ahead, quarantined and stale, the bytes validated and the write and metadata
+/// commands, a failed metadata command among them, each stand above zero, so a count that took one of them in or
+/// out would not read eight. Two header mismatches that are both a first extent's key mismatch, another key's
+/// record at the extent, a read that the device answered from another extent or a fingerprint's collision alike,
+/// count two. The failed read commands and the quarantined commands hold values that no mismatch count holds, so
+/// a count that took either in the place of the chunk mismatches would not read eight.
 #[test]
-fn read_defects_count_header_and_chunk_mismatches_beside_the_first_extent_key_ones() {
+fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch_among_them() {
     let reads = VolumeReport {
         header_mismatch: 5,
         lookup_false_positives: 2,
         chunk_mismatch: 3,
+        short: 1,
+        cancelled: 1,
+        timed_out: 2,
+        reads_failed: 11,
+        complete: 4,
+        reads_submitted: 40,
+        reads_refused: 1,
+        reads_done: 30,
+        reads_waited: 2,
+        reads_ahead: 6,
+        quarantines: 13,
+        stale: 1,
+        validated_bytes: 4096,
+        writes_submitted: 9,
+        writes_refused: 1,
+        writes_done: 7,
+        writes_failed: 2,
+        metadata_submitted: 6,
+        metadata_refused: 1,
+        metadata_done: 4,
+        metadata_failed: 2,
         ..VolumeReport::default()
     };
-    assert_eq!(read_defects(&reads), 6);
-    let collisions = VolumeReport {
+    assert_eq!(read_defects(&reads), 8);
+    let first_extents = VolumeReport {
         header_mismatch: 2,
         lookup_false_positives: 2,
         ..VolumeReport::default()
     };
-    assert_eq!(read_defects(&collisions), 0);
+    assert_eq!(read_defects(&first_extents), 2);
 }

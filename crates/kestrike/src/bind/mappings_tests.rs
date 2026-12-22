@@ -1466,9 +1466,8 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
 /// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
 /// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
 /// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
-/// left, which shows that the mask took the bit. Under a mask that takes both of the owner's bits the
-/// staging file opens for a privileged caller alone: the form then publishes mode 0600 as well, and for any
-/// other caller it ends with the open's refusal and publishes nothing. The body runs in a child of its own,
+/// left, which shows that the mask took the bit. Under a mask that removes both owner read and write
+/// permissions, each form publishes a file with mode 0600. The body runs in a child of its own,
 /// since the mask is the whole process's.
 #[test]
 fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
@@ -1510,25 +1509,13 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                     "mask {mask:o}: the mask takes its bits at the staging file's creation"
                 );
                 for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
-                    match created {
-                        Ok(()) => {
-                            assert_eq!(
-                                mode(name),
-                                Some("600".to_owned()),
-                                "mask {mask:o}, {name}: the published file's mode"
-                            );
-                            assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
-                        }
-                        // A staging file with neither of its owner's bits opens for no unprivileged caller.
-                        Err(refused) => {
-                            assert_eq!(
-                                (mask, refused.kind()),
-                                (0o600, std::io::ErrorKind::PermissionDenied),
-                                "{name}: {refused}"
-                            );
-                            assert_eq!(mode(name), None, "{name}: nothing is published");
-                        }
-                    }
+                    created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
+                    assert_eq!(
+                        mode(name),
+                        Some("600".to_owned()),
+                        "mask {mask:o}, {name}: the published file's mode"
+                    );
+                    assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
                 }
                 let left = names(&dir);
                 let staged = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".tmp");
