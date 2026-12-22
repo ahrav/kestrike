@@ -32,6 +32,75 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::Mappings),
+        version::writes(Family::Frame),
+    ];
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["version"],
+        &["version", "--bogus"],
+        &["serve", "--state", "--version"],
+        &["check", "--state", "/nonexistent", "-V"],
+        &["bogus", "--version"],
+        &["stop", "-V", "--", "true"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        version::assert_answer("kestrike-client", &formats, &client(&args), &args);
+    }
+    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = client(&args);
+        assert_eq!(refused.status.code(), Some(2), "{words:?}");
+        assert!(refused.stdout.is_empty(), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("usage: kestrike-client serve|start-fail"),
+            "{words:?}: {stderr}"
+        );
+    }
+    // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
+    let root = scratch("version");
+    let (dir, marker) = (root.join("state"), root.join("ran"));
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    for asked in ["--version", "-V"] {
+        let stopped = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            "echo \"$2\" > \"$1\"".as_ref(),
+            "sh".as_ref(),
+            marker.as_os_str(),
+            asked.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{asked}: {stderr}");
+        assert!(stopped.stdout.is_empty(), "{asked}");
+        assert!(
+            stderr.contains("no whole ready record stood ahead"),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), format!("{asked}\n"));
+        fs::remove_file(&marker).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared
