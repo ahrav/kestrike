@@ -163,6 +163,50 @@ fn a_line_the_sink_refuses_is_counted_failed_and_the_next_line_is_written() {
     assert_eq!(kept.text(), "kept\n");
 }
 
+/// A sink that takes the first `part` bytes of its first write, refuses its second write and takes every
+/// later one whole.
+struct Parted {
+    part: usize,
+    writes: usize,
+    kept: Kept,
+}
+
+impl Write for Parted {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        match self.writes {
+            1 => self.kept.write(&bytes[..self.part]),
+            2 => Err(io::ErrorKind::StorageFull.into()),
+            _ => self.kept.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A line the sink takes a part of and then refuses is counted failed, and no later line is written behind
+/// the part: the line taken behind it reaches the sink in no byte and is counted failed, so the sink holds
+/// the part alone, where a drain thread that wrote on would leave the next line joined to it and count that
+/// line as written. A line the sink refuses in its first byte keeps the next line written, as
+/// `a_line_the_sink_refuses_is_counted_failed_and_the_next_line_is_written` holds.
+#[test]
+fn no_line_is_written_behind_a_line_the_sink_took_a_part_of() {
+    let kept = Kept::default();
+    let sink = Parted {
+        part: 4,
+        writes: 0,
+        kept: kept.clone(),
+    };
+    let mut handoff = Handoff::over(sink, "handoff-case-part", 4, 64).unwrap();
+    handoff.write_all(b"torn line\n").unwrap();
+    handoff.write_all(b"next\n").unwrap();
+    let ended = handoff.finish(DEADLINE);
+    assert_eq!(ended, tally(2, 0, 0, 2));
+    assert_eq!(kept.text(), "torn");
+}
+
 /// A handoff that ends while its sink holds a write returns behind its bound with the taken lines unwritten
 /// and keeps the drain thread's handle; once the sink lets the write go, the thread ends and its handle is
 /// joined.

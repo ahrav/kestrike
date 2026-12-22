@@ -14,8 +14,10 @@
 //!   or puts nothing there and answers an error. No write takes a part of a line.
 //! - NO-WAIT: a write to a [`Handoff`], and a read of its tally, wait for no reader of the descriptor and for
 //!   no write of the drain thread: the queue is bounded, and a line that finds it full is refused.
-//! - ONE-WRITER: the drain thread alone writes to the descriptor, one taken line a `write_all`, in the order
-//!   the lines were taken.
+//! - ONE-WRITER: the drain thread alone writes to the descriptor, one taken line at a time, in the order the
+//!   lines were taken. Behind a line the sink may hold a part of, one it refused behind its first byte or
+//!   one whose flush failed, it writes no later line: each is counted as failed, so a reader of lines finds
+//!   no line joined to a part.
 //! - NO-DETACH: a drain thread's handle is joined once its thread has ended and is never dropped unjoined. A
 //!   handoff that ends while its thread is still inside a write leaves the handle to a list a static holds.
 
@@ -44,8 +46,9 @@ pub struct Tally {
     pub refused: u64,
     /// Taken lines the descriptor took whole.
     pub written: u64,
-    /// Taken lines whose write the descriptor refused. A descriptor that took a part of such a line holds
-    /// that part without its line feed.
+    /// Taken lines that were not written whole: one whose write or flush the sink answered with an error,
+    /// and one taken behind a line the sink may hold a part of, which the drain thread does not write
+    /// (ONE-WRITER). A sink that took a part of a failed line holds that part without its line feed.
     pub failed: u64,
 }
 
@@ -131,11 +134,21 @@ impl Handoff {
                 // Dropped as the loop ends, which disconnects `ended`.
                 let _ending = ending;
                 let mut sink = sink;
+                // ONE-WRITER: set by a line the sink may hold a part of, behind which no line is written.
+                let mut torn = false;
                 for line in queued {
-                    let written = sink.write_all(&line).and_then(|()| sink.flush());
-                    let count = match written {
-                        Ok(()) => &counted.written,
-                        Err(_) => &counted.failed,
+                    let written = !torn
+                        && match put(&mut sink, &line) {
+                            Ok(()) => true,
+                            Err(part) => {
+                                torn = part;
+                                false
+                            }
+                        };
+                    let count = if written {
+                        &counted.written
+                    } else {
+                        &counted.failed
                     };
                     count.fetch_add(1, Ordering::AcqRel);
                 }
@@ -203,6 +216,20 @@ impl Handoff {
             }
         }
     }
+}
+
+/// Writes `line` to `sink` and flushes it. The error says whether the sink may hold a part of the line: it
+/// took a byte of it ahead of the write it refused, or its flush failed behind the line's last byte.
+fn put(sink: &mut impl Write, line: &[u8]) -> Result<(), bool> {
+    let mut rest = line;
+    while !rest.is_empty() {
+        match sink.write(rest) {
+            Ok(took) if took > 0 => rest = &rest[took..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(_) | Err(_) => return Err(rest.len() < line.len()),
+        }
+    }
+    sink.flush().map_err(|_| true)
 }
 
 impl Drop for Handoff {
