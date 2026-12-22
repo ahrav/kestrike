@@ -860,26 +860,28 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
-    let record = fs::read(mappings_path(&fixture.state_dir())).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    aged(&record);
+    let stood = (standing(&record), binder.kernel.writes.borrow().len());
     fixture.file("proc/sys/kernel/random/boot_id", "another-boot\n");
-    let stood = binder.kernel.writes.borrow().len();
     assert!(matches!(
         binder.release(&[]),
         Err(BindError::Mappings(MappingsError::Boot))
     ));
+    assert_eq!(
+        (standing(&record), binder.kernel.writes.borrow().len()),
+        stood,
+        "a release over a record of an earlier boot refuses before any driver write and leaves the \
+         record's entry, time and bytes as they stood"
+    );
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
         Err(BindError::AlreadyBound { .. })
     ));
     assert_eq!(
-        binder.kernel.writes.borrow().len(),
+        (standing(&record), binder.kernel.writes.borrow().len()),
         stood,
-        "over a record of an earlier boot a release and a bind refuse before any driver write"
-    );
-    assert_eq!(
-        fs::read(mappings_path(&fixture.state_dir())).unwrap(),
-        record,
-        "and each leaves the record as it stood"
+        "a bind over that record refuses before any driver write and leaves it as it stood"
     );
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
     // The recorded address now holds another device on another driver.
