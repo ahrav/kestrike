@@ -78,6 +78,8 @@ pub(super) struct Capture {
     pub(super) start_at: u64,
     pub(super) refused: u64,
     pub(super) abandoned: u64,
+    /// `side_list` is `true` once a walk of the tenure finds its pass abandoned at the side-list bound.
+    pub(super) side_list: bool,
     #[cfg(test)]
     pub(super) published: u64,
     /// The last Publish's refusal.
@@ -286,6 +288,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             start_at: 0,
             refused: 0,
             abandoned: 0,
+            side_list: false,
             #[cfg(test)]
             published: 0,
             #[cfg(test)]
@@ -539,7 +542,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 cut,
                 input,
             },
-            Walked::Abandoned(cut) => {
+            Walked::Abandoned(cut, bound) => {
+                self.counts().side_list |= bound;
                 self.release(owner);
                 self.retire(owner, cut);
                 self.abandon(counter)
@@ -996,12 +1000,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 }
 
-/// What one walk turn leaves of the cut's copy: the copy with slots still to visit, the whole cut with the bytes
-/// it holds outside the side list's charge, or the copy to empty for a pass that ends abandoned.
+/// `More` carries the copy with unvisited slots. `Done` carries the whole cut and its byte count outside the side
+/// list's charge. `Abandoned` carries the copy to empty and a flag indicating whether the pass reached its
+/// side-list bound.
 pub(super) enum Walked {
     More(Cut),
     Done(Cut, usize),
-    Abandoned(Cut),
+    Abandoned(Cut, bool),
 }
 
 /// The budget a walk turn of `cut` runs under while the tenure keeps `kept` bytes of unit buffers: the capture
@@ -1034,7 +1039,7 @@ pub(super) fn walk_turn<P: Platform>(
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     if !copied {
-        return Walked::Abandoned(cut);
+        return Walked::Abandoned(cut, false);
     }
     let saved = visited.and_then(|walked| match walked {
         0 => storage.capture_saved(counter).map(Some),
@@ -1047,7 +1052,15 @@ pub(super) fn walk_turn<P: Platform>(
             Walked::Done(cut, input)
         }
         Ok(None) | Err(CaptureError::Unavailable) => Walked::More(cut),
-        Err(_) => Walked::Abandoned(cut),
+        // The walk reads `capture_side_overflowed` to distinguish side-list overflow from other causes of
+        // abandonment. When `capture_side_overflowed` returns `CaptureError::Unavailable`, the walk retains `cut`
+        // for a retry.
+        Err(CaptureError::Abandoned) => match storage.capture_side_overflowed(counter) {
+            Ok(bound) => Walked::Abandoned(cut, bound),
+            Err(CaptureError::Unavailable) => Walked::More(cut),
+            Err(_) => Walked::Abandoned(cut, false),
+        },
+        Err(_) => Walked::Abandoned(cut, false),
     }
 }
 
