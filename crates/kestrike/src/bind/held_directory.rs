@@ -7,7 +7,7 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -37,6 +37,8 @@ thread_local! {
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(super) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -101,9 +103,7 @@ fn component(name: &OsStr) -> io::Result<CString> {
 
 /// `openat` returns `EINTR` when a signal handler installed without `SA_RESTART` runs while the open waits.
 /// `openat` can block waiting for a FIFO peer, a lease break, or a response from a network or user-space file system.
-/// The retry limit prevents repeated signal interruptions from keeping `HeldDirectory::openat` in the retry loop
-/// indefinitely.
-/// Eight retries tolerate a short burst of signals, and a ninth consecutive interruption returns `Interrupted`.
+/// `opened_at` tolerates eight consecutive `EINTR` results and returns `Interrupted` on the ninth.
 pub(crate) const OPEN_RETRIES: u32 = 8;
 
 impl HeldDirectory {
@@ -166,7 +166,6 @@ impl HeldDirectory {
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
     /// answers `false`.
     pub(crate) fn is_local(&self) -> bool {
-        use std::os::fd::AsFd;
         super::binder::file_system_type(self.0.as_fd()).is_ok_and(super::local_fs::local)
     }
 
@@ -194,10 +193,12 @@ impl HeldDirectory {
     /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
-        reopened_regular(
-            &self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?,
-            write,
-        )
+        let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        #[cfg(test)]
+        if let Some(act) = PINNED.take() {
+            act();
+        }
+        reopened_regular(&pinned, write)
     }
 
     /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
@@ -207,10 +208,9 @@ impl HeldDirectory {
     /// `regular_at` propagates errors from pinning `path`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular_at(path: &Path, write: bool) -> io::Result<File> {
-        let pinned = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(path)?;
+        let named = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         reopened_regular(&pinned, write)
     }
 
@@ -231,41 +231,7 @@ impl HeldDirectory {
     }
 
     fn openat(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
-        let mut retries = OPEN_RETRIES;
-        loop {
-            match self.attempt(name, flags, mode) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
-                    retries -= 1;
-                }
-                opened => return opened,
-            }
-        }
-    }
-
-    fn attempt(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
-        #[cfg(test)]
-        if let Some(left) = INTERRUPTED.get().checked_sub(1) {
-            INTERRUPTED.set(left);
-            return Err(io::Error::from_raw_os_error(libc::EINTR));
-        }
-        #[cfg(test)]
-        CALLS.set(CALLS.get() + 1);
-        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
-        // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
-        // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
-        let fd = unsafe {
-            libc::openat(
-                self.0.as_raw_fd(),
-                name.as_ptr(),
-                flags | libc::O_CLOEXEC,
-                mode,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a nonnegative result is a descriptor this process now owns.
-        Ok(unsafe { File::from_raw_fd(fd) })
+        opened_at(Some(self.0.as_fd()), name, flags, mode)
     }
 
     /// `unnamed` opens an unnamed regular file for writing in the held directory. The caller's umask filters the
@@ -541,17 +507,61 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
 /// # Errors
 ///
 /// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
-/// descriptor path from a missing record. It propagates all other open errors unchanged.
+/// descriptor path from a missing record. It returns `Interrupted` when `EINTR` ends the first open attempt and
+/// each of its [`OPEN_RETRIES`] retries. It propagates all other open errors unchanged.
 pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(write)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => io::Error::other(format!(
-                "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
-            )),
-            _ => error,
-        })
+    let access = match write {
+        true => libc::O_RDWR,
+        false => libc::O_RDONLY,
+    };
+    let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
+        .expect("a decimal descriptor path holds no NUL byte");
+    let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
+    opened_at(None, &named, flags, 0).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other(format!(
+            "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
+        )),
+        _ => error,
+    })
+}
+
+fn opened_at(
+    directory: Option<BorrowedFd<'_>>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+) -> io::Result<File> {
+    let mut retries = OPEN_RETRIES;
+    loop {
+        match attempt(directory, name, flags, mode) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
+                retries -= 1;
+            }
+            opened => return opened,
+        }
+    }
+}
+
+fn attempt(
+    directory: Option<BorrowedFd<'_>>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+) -> io::Result<File> {
+    #[cfg(test)]
+    if let Some(left) = INTERRUPTED.get().checked_sub(1) {
+        INTERRUPTED.set(left);
+        return Err(io::Error::from_raw_os_error(libc::EINTR));
+    }
+    #[cfg(test)]
+    CALLS.set(CALLS.get() + 1);
+    let above = directory.map_or(libc::AT_FDCWD, |directory| directory.as_raw_fd());
+    // SAFETY: `name` is NUL-terminated and outlives the `openat` call. `openat` reads its variadic `mode`
+    // argument only when `flags` include `O_CREAT` or `O_TMPFILE`; the caller always supplies `mode`.
+    let fd = unsafe { libc::openat(above, name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a nonnegative result is a descriptor this process now owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }

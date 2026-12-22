@@ -167,7 +167,7 @@ fn the_later_of_two_invalidates_of_one_key_and_interval_waits_for_the_earlier_s_
 fn an_invalidated_in_the_pending_invalidate_s_chain_under_another_key_or_interval_acknowledges_nothing()
  {
     for other in [(key(7), 0, 9), (key(1), 0, 17), (key(1), 8, 9)] {
-        let read = an_invalidated_of_another_acknowledges_nothing(other);
+        let read = an_invalidated_of_another_acknowledges_nothing((0, 9), other);
         assert_eq!(
             read, 1,
             "the premise: {other:?} files in the chain of key 1 under versions 0 to 9"
