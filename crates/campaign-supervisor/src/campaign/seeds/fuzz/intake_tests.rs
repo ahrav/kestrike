@@ -5044,3 +5044,77 @@ fn a_repair_reads_the_list_it_admitted_whatever_list_takes_its_name() {
     assert_eq!(std::fs::read(&aside).unwrap(), b"");
     assert_eq!(std::fs::read(&list).unwrap(), line);
 }
+
+#[test]
+fn two_intakes_at_once_take_turns_at_the_corpus_discard() {
+    use crate::step::Step;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const TURN: Duration = Duration::from_millis(250);
+    session!(case, plan, worker, session);
+    let corpus = plan.root.join("corpus");
+    std::fs::write(corpus.join("first"), "the first input").unwrap();
+    std::fs::write(corpus.join("second"), "the second input").unwrap();
+    let one = [
+        ("first-failure.input", "the first input"),
+        ("first-failure.claim", "first\n"),
+    ];
+    let other = [
+        ("first-failure.input", "the second input"),
+        ("first-failure.claim", "second\n"),
+    ];
+    let (one, other) = (left(&session, "w0", &one), left(&session, "w1", &other));
+    let (go, start) = std::sync::mpsc::channel();
+    let (ended, overlapped) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, early, hold, mut go) = (
+        ended.clone(),
+        overlapped.clone(),
+        plan.root.join(ASIDE),
+        Some(go),
+    );
+    let observe = move |step| {
+        let held = std::fs::read_dir(&hold).is_ok_and(|slots| {
+            slots
+                .flatten()
+                .any(|slot| slot.path().join("first").exists())
+        });
+        if step != Step::Read || !held {
+            return;
+        }
+        let Some(go) = go.take() else {
+            return;
+        };
+        go.send(()).unwrap();
+        let released = Instant::now();
+        while !seen.load(Ordering::SeqCst) && released.elapsed() < TURN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        early.store(seen.load(Ordering::SeqCst), Ordering::SeqCst);
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let (session, other, ended) = (&session, &other, &ended);
+        let second = scope.spawn(move || {
+            start
+                .recv()
+                .expect("the first intake's copy reaches the hold");
+            let filed = filed(session, other);
+            ended.store(true, Ordering::SeqCst);
+            filed
+        });
+        let first = crate::store::fixture::observed(observe, || filed(session, &one));
+        (first, second.join().unwrap())
+    });
+    assert!(
+        !overlapped.load(Ordering::SeqCst),
+        "the second intake ended while the first's copy stood in {ASIDE}"
+    );
+    assert_eq!(first.unwrap().key, "first");
+    assert_eq!(second.unwrap().key, "second");
+    session.settled().unwrap();
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    let counts = (count(&plan.root, "first"), count(&plan.root, "second"));
+    assert_eq!(counts, (Some(1), Some(1)));
+    assert_eq!(findings(&plan.root).len(), 2);
+}
