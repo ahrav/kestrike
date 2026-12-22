@@ -1,0 +1,273 @@
+use std::fs;
+
+use super::check_support::command_support::{OneTree, one_tree_for};
+use super::evaluate_support::number;
+use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
+use crate::hit_gate::Refusal;
+use crate::hit_gate::test_support::top;
+use crate::json::{self, Integer, Object, Value};
+use crate::measurement_frame::records_support::committed;
+use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::{RecordKind, Records};
+use crate::text::Text;
+
+const LSN_LIMIT: f64 = 4_294_967_294.0;
+const YEAR_S: u64 = 365 * 86_400;
+const DELTA_BLOCKS: u64 = 1 << 20;
+const STEP: u64 = 64;
+const MARGIN: u64 = 32;
+const PER_MUTATION: f64 = 0.68;
+
+const NULL_OWNER_INPUTS: [(&str, &str); 6] = [
+    ("delta_blocks", "fleet owners"),
+    ("mutation_rate", "fleet owners"),
+    ("suffix_step", "composition owner"),
+    ("suffix_margin", "composition owner"),
+    ("tenure_changes", "fleet owners"),
+    ("planned_service_life", "fleet owners"),
+];
+
+fn records() -> &'static Records {
+    &committed().0
+}
+
+fn committed_sheet() -> Value {
+    let text = fs::read_to_string(top().join(WORKSHEET)).expect("the committed worksheet reads");
+    json::parse_unique(&text).expect("the committed worksheet is JSON")
+}
+
+fn table<'v>(sheet: &'v mut Value, name: &str) -> &'v mut Object {
+    let Value::Object(sheet) = sheet else {
+        panic!("the worksheet is an object");
+    };
+    match sheet.get_mut(name) {
+        Some(Value::Object(table)) => table,
+        other => panic!("the worksheet's {name} are an object, not {other:?}"),
+    }
+}
+
+fn entry<'v>(sheet: &'v mut Value, of: &str, name: &str) -> &'v mut Object {
+    match table(sheet, of).get_mut(name) {
+        Some(Value::Object(entry)) => entry,
+        other => panic!("{of} hold the object {name}, not {other:?}"),
+    }
+}
+
+fn whole(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
+}
+
+fn filled(mutations_a_second: u64, tenure_changes_a_year: u64) -> Value {
+    let mut sheet = committed_sheet();
+    for (name, value) in [
+        ("delta_blocks", DELTA_BLOCKS),
+        ("mutation_rate", mutations_a_second),
+        ("suffix_step", STEP),
+        ("suffix_margin", MARGIN),
+        ("tenure_changes", tenure_changes_a_year),
+        ("planned_service_life", YEAR_S),
+    ] {
+        entry(&mut sheet, "inputs", name).insert("value", whole(value));
+    }
+    sheet
+}
+
+fn tree(sheet: &Value) -> OneTree {
+    one_tree_for(records().get(RecordKind::Frame).document(), sheet)
+}
+
+/// A missing receipt makes `evaluate` treat every measured and calibrated input as missing, so the
+/// journal row scores from its owner and structural inputs alone.
+fn row(sheet: &Value) -> Object {
+    let tree = tree(sheet);
+    let receipt = tree.root.join("no-such-receipt.json");
+    let document = json::parse(&format!(
+        "{{\"receipt\": {{\"path\": \"{}\", \"sha256\": \"{}\"}}, \"values\": {{}}}}",
+        receipt.to_str().expect("a scratch path is UTF-8"),
+        "0".repeat(64)
+    ))
+    .expect("the inputs document is JSON");
+    let digest = |digit: &str| Text::from(digit.repeat(64));
+    let out = evaluate(
+        sheet,
+        records(),
+        &document,
+        &digest("1"),
+        &digest("2"),
+        &digest("3"),
+        Judges {
+            frame: &digest("4"),
+            worksheet: &digest("5"),
+        },
+        &mut tree.sources(),
+        &mut Constants::new(),
+        &COUNTS,
+    )
+    .unwrap_or_else(|refusal| panic!("the worksheet evaluates: {refusal}"));
+    let scenario = members(members(&out).get("scenarios").expect("scenarios"))
+        .get("standby-takeover")
+        .expect("the takeover scenario");
+    let rows = members(scenario).get("rows").expect("the scenario's rows");
+    members(members(rows).get("journal_life").expect("the journal row")).clone()
+}
+
+fn word(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+fn status(row: &Object) -> &Value {
+    row.get("status").expect("a row holds its status")
+}
+
+fn ratio(row: &Object) -> f64 {
+    number(row.get("value").expect("a scored row holds its value"))
+}
+
+fn life_days(row: &Object) -> f64 {
+    number(row.get("life_days").expect("a scored row holds its life"))
+}
+
+fn expected_days(mutations_a_second: f64, tenure_changes_a_year: f64) -> f64 {
+    let (year, step) = (YEAR_S as f64, STEP as f64);
+    let sealed = year * mutations_a_second * PER_MUTATION;
+    let rolled = sealed * (1.0 + step / (DELTA_BLOCKS - MARGIN) as f64);
+    let consumed = rolled + tenure_changes_a_year * step;
+    year / (consumed / LSN_LIMIT) / 86_400.0
+}
+
+fn close(found: f64, expected: f64) -> bool {
+    (found - expected).abs() <= expected.abs() * 1e-9
+}
+
+fn checked(sheet: &Value) -> Result<Vec<Text>, Refusal> {
+    let tree = tree(sheet);
+    check(
+        sheet,
+        records(),
+        &mut tree.sources(),
+        &mut Constants::new(),
+        &COUNTS,
+    )
+}
+
+#[test]
+fn the_journal_lasts_about_73_days_at_1000_mutations_a_second_and_7_3_at_10000_with_no_tenure_change()
+ {
+    for (rate, about, within) in [(1_000_u64, 73.1, 0.05), (10_000, 7.31, 0.005)] {
+        let row = row(&filled(rate, 0));
+        assert_eq!(status(&row), &word("conditional"), "{rate}");
+        let days = life_days(&row);
+        assert!((days - about).abs() < within, "{rate}: {days} days");
+        assert!(
+            close(days, expected_days(rate as f64, 0.0)),
+            "{rate}: {days}"
+        );
+        assert!(close(ratio(&row), 365.0 / days), "{rate}: {}", ratio(&row));
+        assert_eq!(row.get("fits"), Some(&Value::Bool(false)), "{rate}");
+    }
+}
+
+#[test]
+fn a_scored_journal_row_carries_its_four_assumptions_and_the_measured_consumption() {
+    let sheet = filled(1_000, 0);
+    let row = row(&sheet);
+    let conditions = items(row.get("conditions").expect("a scored row's conditions"));
+    let assumptions = members(members(&sheet).get("assumptions").expect("assumptions"));
+    for name in [
+        "journal-composition",
+        "journal-abandoned-reservation",
+        "journal-handoff-margin",
+        "journal-limit",
+    ] {
+        let text = assumptions.get(name).expect("the worksheet names it");
+        assert!(conditions.contains(text), "{name}");
+    }
+    let measured = word("owner input lsns_per_mutation = 0.68 (composition owner)");
+    assert!(conditions.contains(&measured), "{conditions:?}");
+}
+
+#[test]
+fn a_null_owner_input_reads_a_null_life_and_names_the_input() {
+    for (name, owner) in NULL_OWNER_INPUTS {
+        let mut sheet = filled(1_000, 0);
+        entry(&mut sheet, "inputs", name).insert("value", Value::Null);
+        let row = row(&sheet);
+        assert_eq!(status(&row), &word("unscored"), "{name}");
+        assert_eq!(row.get("life_days"), Some(&Value::Null), "{name}");
+        assert_eq!(row.get("value"), None, "{name}");
+        let missing = word(&format!("owner input {name} is unrecorded ({owner})"));
+        assert_eq!(items(row.get("missing").expect("missing")), [missing]);
+    }
+}
+
+#[test]
+fn each_tenure_change_shortens_the_life_by_the_step_it_abandons() {
+    let changes = 1_000_000_u64;
+    let still = row(&filled(1_000, 0));
+    let churned = row(&filled(1_000, changes));
+    let abandoned = (ratio(&churned) - ratio(&still)) * LSN_LIMIT;
+    assert!(
+        close(abandoned, changes as f64 * STEP as f64),
+        "{abandoned}"
+    );
+    assert!(life_days(&churned) < life_days(&still));
+    assert!(close(
+        life_days(&churned),
+        expected_days(1_000.0, changes as f64)
+    ));
+}
+
+#[test]
+fn a_journal_that_consumes_nothing_reads_an_unbounded_life_and_fits() {
+    let row = row(&filled(0, 0));
+    assert_eq!(status(&row), &word("conditional"));
+    assert_eq!(row.get("life_days"), Some(&word("unbounded")));
+    assert_eq!(row.get("fits"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn a_margin_of_the_whole_delta_region_reads_an_unbounded_row_with_a_null_life() {
+    let mut sheet = filled(1_000, 0);
+    entry(&mut sheet, "inputs", "suffix_margin").insert("value", whole(DELTA_BLOCKS));
+    let row = row(&sheet);
+    assert_eq!(status(&row), &word("unbounded"));
+    assert_eq!(row.get("life_days"), Some(&Value::Null));
+    assert_eq!(row.get("fits"), Some(&Value::Bool(false)));
+}
+
+#[test]
+fn the_committed_worksheet_passes_its_check_and_lists_the_journal_row_s_null_inputs() {
+    let open = checked(&committed_sheet()).expect("the committed worksheet passes");
+    for (name, owner) in NULL_OWNER_INPUTS {
+        let item = Text::from(format!("owner input {name} is unrecorded ({owner})"));
+        assert!(open.contains(&item), "{name}");
+    }
+}
+
+#[test]
+fn a_life_that_is_no_owner_duration_the_ratio_reads_is_refused() {
+    let refused = |row: &str| {
+        format!(
+            "malformed sizing worksheet: row {row} names as its life no owner input in s that \
+             its ratio reads"
+        )
+    };
+    for life in [
+        word("mutation_rate"),
+        word("store_burst_window"),
+        word("lsn_limit"),
+        word("no_such_input"),
+        Value::Null,
+    ] {
+        let mut sheet = committed_sheet();
+        entry(&mut sheet, "rows", "journal_life").insert("life", life.clone());
+        let refusal = checked(&sheet).expect_err("the life is refused");
+        assert_eq!(refusal.sentence().to_string(), refused("journal_life"));
+    }
+    let mut sheet = committed_sheet();
+    let timed = entry(&mut sheet, "rows", "detection");
+    timed.insert("value", word("detection + planned_service_life"));
+    timed.insert("life", word("planned_service_life"));
+    let refusal = checked(&sheet).expect_err("a time row holds no life");
+    assert_eq!(refusal.sentence().to_string(), refused("detection"));
+}

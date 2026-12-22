@@ -2136,6 +2136,14 @@ scenario reads conditional
 with its probability not identified, a row with a missing input reads
 unscored and names it, and the module documentation of
 `crates/kestrike-tools/src/sizing_worksheet/mod.rs` states the rules.
+The row `journal_life` sizes a generation's journal: the blocks its tenures
+consume over the volume's planned service life against `LSN_LIMIT`. A row
+that names a `life`, as that row does, holds `life_days` in the evaluation:
+the value of its `life` input divided by the row's ratio and by 86,400. The
+ratio is the resource's mean consumption over that duration against its
+limit, so `life_days` is the time the resource lasts where that mean rate
+holds. `life_days` reads `unbounded` at a ratio of zero and null for an
+unscored or unbounded row.
 
 `verification/measurement/acceptance.json` is the warm-recovery acceptance
 record. It pins the frame, statistics, policy and sizing worksheet and names

@@ -34,6 +34,8 @@ pub const PROVENANCE: &str = "the receipt's judgments and the inputs file's valu
 /// Each scenario's `estimate` member.
 pub const ESTIMATE: &str = "each measured input enters at the scenario's quantile and the rows combine them, so the time is no quantile of the recovery time, and a count times a per-unit quantile is no quantile or mean of the aggregate it sizes";
 
+const DAY_S: f64 = 86_400.0;
+
 /// The two judges' SHA-256 digests that the caller of [`evaluate`] holds, each as lowercase
 /// hexadecimal.
 #[derive(Clone, Copy, Debug)]
@@ -281,9 +283,16 @@ fn evaluate_row<'w>(
     }
     let level = member(row, "level", "a row")?;
     let resource = member(row, "resource", "a row")?;
+    let life = match row.get("life") {
+        Some(life) => Some(text_of(life, "a row's life")?),
+        None => None,
+    };
     if !missing.is_empty() {
         out.insert("status", string("unscored"));
         out.insert("missing", Value::Array(missing));
+        if life.is_some() {
+            out.insert("life_days", Value::Null);
+        }
         return Ok(Row {
             level,
             resource,
@@ -300,6 +309,9 @@ fn evaluate_row<'w>(
         Derived::Unbounded => {
             out.insert("status", string("unbounded"));
             out.insert("conditions", Value::Array(conditions));
+            if life.is_some() {
+                out.insert("life_days", Value::Null);
+            }
             return Ok(Row {
                 level,
                 resource,
@@ -326,6 +338,10 @@ fn evaluate_row<'w>(
     out.insert("value", Value::Float(value));
     out.insert("elasticity", Value::Object(written));
     out.insert("conditions", Value::Array(conditions));
+    if let Some(life) = life {
+        let over = double(env.get(life).unwrap_or(&Value::Null))?;
+        out.insert("life_days", finite(Some(over / value / DAY_S)));
+    }
     Ok(Row {
         level,
         resource,
