@@ -4050,6 +4050,9 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
 /// transfer only beside the planned cause on its own entry. Under any other cause, under none and under the planned
 /// cause of another entry the action keeps its slot, and no row halts the gate.
 ///
+/// The gate releases the transfer when the second entry for shard 1 records the request as `withdrawn` with the
+/// planned cause and the first entry tracks another operation's exit with no cause.
+///
 /// Behind the rows the case sweeps the cause over the same three ticks and both first reports: no cause and every
 /// label of a withdrawal's cause, each beside each label at or past the withdrawal on the departed owner's one
 /// entry of the shard, with the state that cause leaves. The planned cause alone releases the transfer. Three more
@@ -4070,6 +4073,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
     // exit it tracks.
     let behind = Some((1, 7, Draining));
     let ahead = Some((0, 9, Exited));
+    let paired = Some((1, 7, Withdrawn));
     let cases = [
         ("another operation's exit", 9, Exited, planned, None, 1),
         ("the request received", 7, Received, planned, None, 1),
@@ -4083,6 +4087,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         ("a hold under a recorded holder", 7, Waiting, held, None, 1),
         ("a retirement trigger", 7, Withdrawn, report, None, 1),
         ("no cause", 7, Exited, None, None, 1),
+        ("the pair on an entry behind", 9, Exited, None, paired, 0),
         ("planned on an entry behind", 7, Exited, None, behind, 1),
         ("planned on an entry ahead", 7, Exited, None, ahead, 1),
     ];
@@ -4127,9 +4132,8 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // The fourteen rows, no cause and the eighteen labels beside three exit labels each, and the three plays on a
-    // report that is not fresh.
-    assert_eq!(rows.len(), 14 + 19 * 3 + 3);
+    // 15 named rows; 19 cause cases (18 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
+    assert_eq!(rows.len(), 15 + 19 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
