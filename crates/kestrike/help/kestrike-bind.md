@@ -371,7 +371,14 @@ block size, while a bind of it runs.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
-routes. A route of the ENI in a table other
+routes. A bind refuses an ENI that is a port of a bond, bridge or VRF
+with `master`, and one that another device is stacked on with `upper`.
+An IPv4 address of the ENI refuses the bind with `label` under a label
+other than the ENI's name, as `ens6:1` is, with `scope` at a scope other
+than `global` or inside 127.0.0.0/8, with `peer` where it names a peer,
+and with `deprecated` where it is deprecated; an IPv6 address of the ENI
+other than one link-local address refuses it with `ipv6`. A route of the
+ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
 unless release replays it as the same route. Where the ENI carries a
