@@ -7503,6 +7503,9 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(noted));
     assert_eq!(lookup_error(&part), gone, "the unlink removed the name");
+    let at = fs::symlink_metadata(&path).expect("the symbolic link stands behind the lost unlink");
+    assert!(at.file_type().is_symlink(), "{at:?}");
+    assert_eq!(fs::read_link(&path).expect("the link reads"), part);
     let unlinks: [UnlinkRow; 4] = [
         (
             "lost",
@@ -7654,6 +7657,11 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(crowded));
     assert_eq!(read(&path), FOREIGN, "the foreign receipt entry stays");
+    assert_eq!(
+        read(&part),
+        FOREIGN,
+        "the foreign staging entry stays beside the foreign receipt entry"
+    );
     let badf = "Bad file descriptor (os error 9)";
     let (_, path, part, staged) = room("unwritten");
     drop(staged);
