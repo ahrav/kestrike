@@ -911,8 +911,12 @@ fn a_soak_s_receipt_opens_with_its_first_line_and_one_that_takes_no_byte_ends_th
             .write(true)
             .open(receipt)
             .unwrap();
-        let file =
-            crate::soak::Receipt::over(file, "{\"first\": true}\n".to_owned(), CONFIG.patience);
+        let file = crate::soak::Receipt::over(
+            file,
+            None,
+            "{\"first\": true}\n".to_owned(),
+            CONFIG.patience,
+        );
         let mut soak = Soak::new(&storage, volume, reader, CONFIG, file);
         soak.device = Some(control);
         assert_eq!(std::fs::read(&path).unwrap(), b"an earlier receipt");

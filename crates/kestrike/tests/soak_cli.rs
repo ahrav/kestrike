@@ -1561,6 +1561,19 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
     }
 }
 
+fn within(mut child: std::process::Child, limit: std::time::Duration) -> Output {
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the run was still at work after {limit:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() {
     let dir = scratch("receipt-takes-nothing");
@@ -1574,19 +1587,17 @@ fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() 
         writer.as_raw_fd()
     ));
     for receipt in [full.as_path(), Path::new("/dev/full")] {
-        let started = std::time::Instant::now();
-        let output = soak(&record, receipt, "1");
-        let waited = started.elapsed();
+        let child = soak_command(&record, receipt, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = within(child, kestrike::soak::SMOKE.patience / 2);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
             after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
             "{}: {stderr}",
-            receipt.display()
-        );
-        assert!(
-            waited < kestrike::soak::SMOKE.patience / 2,
-            "{}: the refused run waited {waited:?}",
             receipt.display()
         );
         let lock = fs::File::open(dir.join("bind.lock")).unwrap();
@@ -1602,14 +1613,15 @@ fn a_stalled_standard_error_holds_a_refused_run_for_its_notice_s_second_and_its_
     let record = dir.join("mappings");
     fs::write(&record, b"not a mappings record").unwrap();
     let (_reader, writer) = stalled();
+    let bound = kestrike::soak::SMOKE.patience;
     let started = std::time::Instant::now();
-    let status = soak_command(&record, &dir.join("receipt"), "1")
+    let child = soak_command(&record, &dir.join("receipt"), "1")
         .stderr(writer)
-        .status()
+        .spawn()
         .unwrap();
+    let status = within(child, bound * 2).status;
     let waited = started.elapsed();
     assert_eq!(status.code(), Some(2), "{status}");
-    let bound = kestrike::soak::SMOKE.patience;
     let notice = std::time::Duration::from_secs(1);
     let margin = std::time::Duration::from_secs(15);
     assert!(

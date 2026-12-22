@@ -76,11 +76,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kestrike::failover::records::Reach;
 use kestrike::soak::{
-    BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, SoakConfig, SoakFailure, complain,
-    device_acceptance, environment_refusal, exit_status, limits_as_errors, names_mappings,
-    no_iommu, selected, soak_bound, startup_notice,
+    BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, SoakConfig, complain, device_acceptance,
+    environment_refusal, exit_status, limits_as_errors, names_mappings, no_iommu, selected,
+    soak_bound, soak_status, startup_notice,
 };
 
 const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
@@ -153,15 +152,15 @@ struct Run<'r> {
     taken: InForce,
 }
 
-type Ran = Result<Option<(SoakFailure, Reach)>, String>;
+type Ran = (u8, Option<String>);
 
 fn ran(run: Run<'_>) -> Ran {
     let Run { receipt, taken, .. } = &run;
-    soak_bound(run.mappings, run.config, run.bound, |state| {
-        let file = state.open_receipt(receipt, taken.receipt_line())?;
+    soak_status(soak_bound(run.mappings, run.config, run.bound, |state| {
+        let file = state.open_receipt(receipt, taken)?;
         startup_notice(format_args!("kestrike-soak: {taken}"));
         Ok(file)
-    })
+    }))
 }
 
 fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_>) -> Ran) -> u8 {
@@ -182,28 +181,17 @@ fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_
     let allow_no_iommu = no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
     let (config, bound) = configs(seconds.value, seed.value, allow_no_iommu.value);
     let stated = |name| read(name)?.into_string().ok();
-    match ran(Run {
+    let (status, diagnostic) = ran(Run {
         mappings,
         receipt: Path::new(&receipt),
         config,
         bound,
         taken: InForce::soak(seconds, seed, allow_no_iommu, stated),
-    }) {
-        Ok(None) => 0,
-        Ok(Some((failure, reach))) => {
-            match failure.remedy(reach) {
-                Some(remedy) => complain(format_args!(
-                    "kestrike-soak: {failure:?}\nkestrike-soak: {remedy}"
-                )),
-                None => complain(format_args!("kestrike-soak: {failure:?}")),
-            }
-            1
-        }
-        Err(error) => {
-            complain(format_args!("kestrike-soak: {error}"));
-            2
-        }
+    });
+    if let Some(diagnostic) = diagnostic {
+        complain(diagnostic);
     }
+    status
 }
 
 #[cfg(test)]
@@ -276,7 +264,7 @@ mod tests {
              KESTRIKE_ALLOW_NO_IOMMU=off (default)"
                 .to_owned(),
         );
-        assert_eq!(asked(&[], Ok(None)), (0, Some(defaults)));
+        assert_eq!(asked(&[], (0, None)), (0, Some(defaults)));
         let given = [
             (SECONDS, "7"),
             (SEED, "9"),
@@ -290,21 +278,20 @@ mod tests {
              KESTRIKE_ALLOW_NO_IOMMU=on (given)"
                 .to_owned(),
         );
-        for (outcome, status) in [
-            (Ok(None), 0),
-            (Ok(Some((SoakFailure::Inconclusive, Reach::Shared))), 1),
-            (Ok(Some((SoakFailure::Receipt, Reach::Shared))), 1),
-            (Err("arena: refused".to_owned()), 2),
+        for outcome in [
+            (0, None),
+            (1, Some("kestrike-soak: Receipt".to_owned())),
+            (2, Some("kestrike-soak: arena: refused".to_owned())),
         ] {
-            let case = format!("{outcome:?}");
+            let status = outcome.0;
             assert_eq!(
                 asked(&given, outcome),
                 (status, Some(stated.clone())),
-                "{case}"
+                "an outcome of status {status}"
             );
         }
         for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
-            assert_eq!(asked(&[refused], Ok(None)), (2, None), "{refused:?}");
+            assert_eq!(asked(&[refused], (0, None)), (2, None), "{refused:?}");
         }
     }
 }

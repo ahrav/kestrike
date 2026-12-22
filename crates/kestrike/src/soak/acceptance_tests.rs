@@ -3465,6 +3465,45 @@ fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
 }
 
 #[test]
+fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule() {
+    child(
+        "a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule",
+        || {
+            use std::os::fd::AsRawFd;
+            let base = owner_lock_scratch("unread");
+            let state = state_dir(&base, 0o700);
+            drop(super::bound::owner_lock(&state.join("mappings")).unwrap());
+            let probe = std::fs::File::open("/").unwrap();
+            let free = libc::rlim_t::try_from(probe.as_raw_fd()).unwrap();
+            drop(probe);
+            let seen: Vec<_> = (free..free + 16)
+                .map(|limit| {
+                    under_soft_limit(libc::RLIMIT_NOFILE, limit, || {
+                        super::bound::owner_lock(&state.join("mappings")).map(drop)
+                    })
+                })
+                .collect();
+            std::fs::remove_dir_all(&base).unwrap();
+            let full = std::io::Error::from_raw_os_error(libc::EMFILE);
+            let named = format!("state directory: {}: {full}", state.display());
+            let refusals: Vec<_> = seen
+                .iter()
+                .filter_map(|locked| locked.as_ref().err())
+                .collect();
+            assert!(
+                refusals.iter().all(|refused| !refused.starts_with(RULE)),
+                "{seen:#?}"
+            );
+            assert!(
+                refusals.contains(&&named),
+                "a lookup of the rule's checks met the limit: {seen:#?}"
+            );
+            assert_eq!(seen.last(), Some(&Ok(())), "{seen:#?}");
+        },
+    );
+}
+
+#[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
     use std::os::fd::AsRawFd;
     let base = owner_lock_scratch("proc");

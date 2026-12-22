@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::acceptance_tests::{lingering, until};
-use super::output::{Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
+use super::output::{AHEAD, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
 use crate::storage::device::isolated;
 
 const BOUND: Duration = Duration::from_millis(100);
@@ -493,4 +493,24 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
             assert_eq!(joined, 1, "a join takes the finished thread's handle");
         },
     );
+}
+
+#[test]
+fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    AHEAD.set(Some(Box::new(move |prepared| {
+        if !prepared {
+            let _ = gate.recv_timeout(SETTLED);
+        }
+        Ok(())
+    })));
+    let (reader, writer) = pipe();
+    let saying = Instant::now();
+    let stalled = said(writer.as_fd(), &"kestrike-soak: line", BOUND);
+    let waited = saying.elapsed();
+    drop(writer);
+    drop(release);
+    timed_out(stalled);
+    assert!(waited < SETTLED / 2, "{waited:?}");
+    assert_eq!(drained(reader), b"");
 }

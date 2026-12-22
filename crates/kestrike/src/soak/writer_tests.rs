@@ -99,7 +99,7 @@ impl Write for Writer {
         }
     }
     fn flush(&mut self) -> io::Result<()> {
-        let result = if self.fault == Some(Stage::Flush) {
+        let result = if self.fault == Some(Stage::Flush) && self.stage == Stage::Final {
             self.failed = true;
             Err(io::ErrorKind::BrokenPipe)
         } else {
@@ -234,13 +234,16 @@ fn exercise(stage: &str, first: &str) {
     let stages: Vec<_> = writer.attempts.iter().map(|call| call.stage).collect();
     assert_eq!(stages.first(), Some(&Stage::Checkpoint));
     assert!(stages.contains(&Stage::Final));
+    let last = stages.iter().position(|&stage| stage == Stage::Final);
+    let (cut, close) = stages.split_at(last.unwrap());
+    let flushes = |of: &[Stage]| of.iter().filter(|&&stage| stage == Stage::Flush).count();
     assert_eq!(
-        stages
-            .iter()
-            .filter(|&&stage| stage == Stage::Flush)
-            .count(),
-        usize::from(fault != Some(Stage::Final)),
-        "flush census: failed final skips; successful final flushes once"
+        (flushes(cut), flushes(close)),
+        (
+            usize::from(fault != Some(Stage::Checkpoint)),
+            usize::from(fault != Some(Stage::Final))
+        ),
+        "flush census: a failed line skips its flush; each line written whole is flushed once"
     );
     for stage in [Stage::Checkpoint, Stage::Final] {
         let calls: Vec<_> = writer
@@ -387,5 +390,165 @@ fn every_frozen_writer_stage_and_prior_has_an_attempt_witness() {
         for first in REQUIRED_PRIORS {
             assert!(witnessed.contains(&(stage, first)));
         }
+    }
+}
+
+struct Slow {
+    receipt: std::path::PathBuf,
+    state: std::path::PathBuf,
+}
+
+impl Slow {
+    fn new(name: &str) -> Self {
+        let state = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), name, 0o700);
+        let receipt = state.join("receipt");
+        std::fs::write(&receipt, b"an earlier receipt").unwrap();
+        Self { receipt, state }
+    }
+
+    fn opened(&self, stall: Duration) -> Receipt {
+        output::AHEAD.set(Some(Box::new(move |prepared| {
+            if prepared {
+                std::thread::sleep(stall);
+            }
+            Ok(())
+        })));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.receipt)
+            .unwrap();
+        Receipt::over(file, None, "{\"first\": true}\n".to_owned(), DEADLINE)
+    }
+}
+
+type Slowed<'s, 'a> = Soak<'s, 'a, TestPlatform, crate::storage::owner_fixture::SimDisk, Receipt>;
+
+fn slowed<T>(receipt: Receipt, patience: Duration, drive: impl FnOnce(Slowed<'_, '_>) -> T) -> T {
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let Device { volume, control } = Device::new(&storage, &arena);
+    let config = SoakConfig {
+        seed: 0x5eed,
+        keys: NonZeroU8::new(4).unwrap(),
+        body_cap: 100,
+        capacity: 8,
+        pressure: 2,
+        cut_every: 8,
+        patience,
+    };
+    let mut soak = Soak::new(
+        &storage,
+        volume,
+        storage.register().unwrap(),
+        config,
+        receipt,
+    );
+    soak.device = Some(control);
+    let begun = Instant::now();
+    while !soak.is_published(0) {
+        assert!(
+            begun.elapsed() < DEADLINE,
+            "premise: a first fill publishes"
+        );
+        soak.fill(0).unwrap();
+        soak.poll();
+    }
+    soak.fill(1).unwrap();
+    soak.read(0).unwrap();
+    assert_eq!(
+        (soak.filling.is_some(), soak.reads.len(), soak.failure()),
+        (true, 1, None),
+        "premise: a fill and a read are at work"
+    );
+    drive(soak)
+}
+
+#[test]
+fn a_receipt_that_stalls_past_a_fill_s_patience_ends_the_run_as_receipt_with_the_fill_and_the_read_done()
+ {
+    let slow = Slow::new("soak-receipt-stalled");
+    let receipt = slow.opened(Duration::from_secs(2));
+    let (waited, cut, left, ended) = slowed(receipt, Duration::from_millis(500), |mut soak| {
+        let begun = Instant::now();
+        soak.checkpoint();
+        let waited = begun.elapsed();
+        let left = (soak.is_published(1), soak.reads.len(), soak.stalled);
+        let cut = soak.failure();
+        soak.poll();
+        (waited, cut, left, soak.close().failure)
+    });
+    std::fs::remove_dir_all(&slow.state).unwrap();
+    assert_eq!(
+        (cut, ended),
+        (Some(SoakFailure::Receipt), Some(SoakFailure::Receipt))
+    );
+    assert_eq!(
+        left,
+        (true, 0, 0),
+        "(the fill published, reads at work, reads stalled) when the cut returned"
+    );
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+}
+
+#[test]
+fn a_receipt_that_takes_each_line_late_but_in_time_fails_no_fill_and_no_read() {
+    let slow = Slow::new("soak-receipt-late");
+    let (stall, patience) = (Duration::from_millis(700), Duration::from_secs(1));
+    let (waited, failure, published) = slowed(slow.opened(stall), patience, |mut soak| {
+        let begun = Instant::now();
+        soak.checkpoint();
+        soak.checkpoint();
+        let waited = begun.elapsed();
+        soak.poll();
+        (waited, soak.failure(), soak.is_published(1))
+    });
+    let written = std::fs::read_to_string(&slow.receipt).unwrap();
+    std::fs::remove_dir_all(&slow.state).unwrap();
+    assert!(
+        waited > patience,
+        "premise: both cuts outlast the fill's patience: {waited:?}"
+    );
+    assert_eq!((failure, published), (None, true));
+    assert_eq!(written.lines().count(), 3, "{written}");
+}
+
+#[test]
+fn a_line_of_the_soak_at_its_widest_counters_fits_the_receipt_s_limit() {
+    let widest = |failure| {
+        let storage = heap_storage_on(512 << 10, 64 << 10);
+        let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+        let Device { volume, control } = Device::new(&storage, &arena);
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+        soak.device = Some(control);
+        soak.failure = failure;
+        soak.settled = u32::MAX;
+        soak.window = u64::MAX - 1;
+        for count in [
+            &mut soak.refused,
+            &mut soak.cancelled,
+            &mut soak.stalled,
+            &mut soak.missing,
+        ] {
+            *count = u64::MAX;
+        }
+        String::from_utf8(soak.close().receipt).unwrap()
+    };
+    let error = crate::storage::store::StoreError::AttemptsExhausted;
+    let store = SoakFailure::Records {
+        class: (&error).into(),
+        error,
+    };
+    let of_the_record_basis = ", \"paused_turns\": , \"closed_reads\": , \"closures\": ".len() + 60;
+    let ids = SMOKE.capacity * (20 + ", ".len());
+    for failure in (REQUIRED_PRIORS.map(prior).into_iter()).chain([Some(store)]) {
+        let text = widest(failure);
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        let widths = (lines[0].len() + ids, lines[1].len() + of_the_record_basis);
+        assert!(
+            widths.0 <= receipt::LINE_LIMIT / 2 && widths.1 <= receipt::LINE_LIMIT / 2,
+            "{widths:?}: {text}"
+        );
     }
 }
