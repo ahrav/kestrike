@@ -240,8 +240,11 @@
   and a CLI listing that passes can hold them as well. Neither the journal, `status.json` nor the run's first
   line tells one cause from another, except that the tick's duration can rule the deadline out for the
   reconciler's own listings: `status.json` reads it as `ended_us - observed_us`
-  ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a listing that ended at its deadline ran
-  for the whole of it (10 s) inside its tick, and so a tick shorter than that deadline did not end a listing
+  ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a difference in microseconds of two
+  readings of the loop's clock, which counts from the run's start and gives no time of day, and
+  `jq '(.ended_us - .observed_us) / 1000000'` on the document prints that difference in seconds; a listing
+  that ended at its deadline ran for the whole of it (10 s, 10000000 in the difference) inside its tick, and
+  so a tick shorter than that deadline did not end a listing
   there. A longer tick rules nothing out. Name a denial only where a call's error shows one: it means the
   principal lost an action. A listing that ran past
   `pages` in one of its describe actions, or past its deadline, rests on the setting or the provider's pace: EC2
