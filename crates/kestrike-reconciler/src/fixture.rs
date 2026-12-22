@@ -49,12 +49,16 @@ pub(crate) struct Scratch {
 
 /// Opens the directory at `path`, which `own_dir` made a moment before, and returns it held open, with mode
 /// 0700 set through the handle: a umask that masked the owner's write or search bit at the creation is undone.
+/// The open changes nothing of a directory it refuses. It reads the directory's entries through the handle
+/// ([`through`]) and sets the mode behind that reading, so a directory that holds an entry keeps its mode,
+/// and the directory read is the one opened, whatever `path` names by then.
 ///
 /// # Panics
 ///
 /// Where the open fails, as it does for a directory whose owner's read bit the umask masked; where the entry at
 /// `path` is no directory of the opened one's device and inode numbers, as a link put there between the
-/// creation and the open is; and where the directory holds an entry.
+/// creation and the open is; where the opened directory's entries cannot be read through `/proc`, and the
+/// directory then stays as it is; and where the directory holds an entry.
 pub(crate) fn held(path: &Path) -> File {
     let shown = path.display();
     let held = File::open(path).unwrap_or_else(|error| panic!("open {shown}: {error}"));
@@ -66,12 +70,12 @@ pub(crate) fn held(path: &Path) -> File {
         at_path.is_dir() && (at_path.dev(), at_path.ino()) == (opened.dev(), opened.ino()),
         "{shown} is no directory of the opened one's device and inode numbers"
     );
-    held.set_permissions(fs::Permissions::from_mode(0o700))
-        .unwrap();
     assert!(
-        fs::read_dir(path).unwrap().next().is_none(),
+        fs::read_dir(through(&held)).unwrap().next().is_none(),
         "{shown} holds an entry"
     );
+    held.set_permissions(fs::Permissions::from_mode(0o700))
+        .unwrap();
     held
 }
 

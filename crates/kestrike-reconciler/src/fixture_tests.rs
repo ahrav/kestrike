@@ -276,7 +276,10 @@ fn a_drop_returns_where_no_entry_stands_at_its_path() {
 /// The fixture's open refuses what is not the directory the allocator made: a link to a directory, and a
 /// directory that holds an entry. Either stands at a fixture's path only where a party replaced the directory
 /// between its creation and the open, and an open that takes one hands the fixture a directory its call never
-/// made. The open of an empty directory returns it with mode 0700.
+/// made. The open of an empty directory returns it with mode 0700. A directory the open refuses stays as it
+/// was: the case sets the mode of the directory that holds an entry to 0750 ahead of the refusal, and reads
+/// that mode and the entry behind it. An open that sets the mode ahead of its reading of the entries leaves
+/// mode 0700 on a directory it then refuses.
 #[test]
 fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
     let scratch = Scratch::new("opened");
@@ -288,6 +291,7 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
     DirBuilder::new().mode(0o750).create(&empty).unwrap();
     symlink("empty", &link).unwrap();
     fs::create_dir(&full).unwrap();
+    fs::set_permissions(&full, fs::Permissions::from_mode(0o750)).unwrap();
     File::create_new(full.join(MARKER)).unwrap();
     drop(held(&empty));
     assert_eq!(mode(&empty), 0o700);
@@ -301,6 +305,12 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
             ),
             format!("{} holds an entry", full.display())
         )
+    );
+    assert_eq!(
+        (mode(&full), full.join(MARKER).is_file()),
+        (0o750, true),
+        "left: the mode of {} behind its refusal, and whether its marker stands",
+        full.display()
     );
 }
 
