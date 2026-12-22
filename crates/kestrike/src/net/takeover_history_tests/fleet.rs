@@ -3633,18 +3633,17 @@ pub(super) struct Flight {
     /// The tenure the GET was sent to, and [`Fleet::page_counts`] of its shard at the send.
     tenure: Tenure,
     pages: Vec<usize>,
-    /// The route's high-water and whether the client admitted the response, read at the turn the client first
-    /// surfaced a byte: a read cut short is judged as of then.
+    /// A read cut short uses the route high-water and the admission result of the last row [`Flight::surface`]
+    /// reserved.
     surfaced: Option<super::Surfaced>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
 }
 
 impl Flight {
-    /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
-    /// admitted the response while its route refused no frame since the send.
-    /// That turn appends the flight's `Event::Surfaced` row to `events` through `Surfaced::reserve`.
+    /// `unrouted` counts refused frames across client polls, so frames unrelated to this GET can increase it.
     /// When `high_water > Some(self.tenure)`, the client has surfaced bytes from a deposed tenure.
+    /// Deposed bytes reserve a history entry for `high_water` unless `surfaced` already records that value.
     fn surface(
         &mut self,
         unrouted: u32,
@@ -3657,14 +3656,11 @@ impl Flight {
         self.read = self.bytes.len();
         let deposed = high_water > Some(self.tenure);
         match self.surfaced {
-            None => {
-                let accepted = unrouted == self.unrouted;
+            Some(kept) if !deposed || kept.high_water == high_water => {}
+            _ => {
+                let accepted = deposed || unrouted == self.unrouted;
                 self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
             }
-            Some(kept) if deposed && !(kept.accepted && kept.high_water == high_water) => {
-                self.surfaced = Some(super::Surfaced::reserve(events, high_water, true));
-            }
-            Some(_) => {}
         }
     }
 
@@ -5023,12 +5019,12 @@ impl<'c> Fleet<'c> {
     /// as unserved.
     fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: (Fetched, Decider, bool)) {
         let (outcome, decided_by, started) = ended;
-        let accepted = serving.unrouted == flight.unrouted;
+        let admitted = serving.unrouted == flight.unrouted;
         let whole = flight.bytes == content(flight.n, first(flight.n));
         let exact = outcome == Fetched::Complete && whole;
         let stamped = match outcome {
             Fetched::Incomplete(_) => flight.cut_whole(),
-            _ => exact && accepted,
+            _ => exact,
         };
         let Flight {
             at,
@@ -5038,7 +5034,7 @@ impl<'c> Fleet<'c> {
             ..
         } = flight;
         let world = &mut self.cells[at].world;
-        let got = (outcome, flight.bytes, accepted, decided_by, started);
+        let got = (outcome, flight.bytes, admitted, decided_by, started);
         serving.record(world, n, &[first(n)], got, flight.surfaced);
         if stamped {
             assert_eq!(
@@ -5047,8 +5043,8 @@ impl<'c> Fleet<'c> {
             );
             self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
         }
-        let missing = accepted && outcome == Fetched::Missing;
-        self.settle(at, (purpose, loss), (exact && accepted, missing, whole));
+        let missing = outcome == Fetched::Missing;
+        self.settle(at, (purpose, loss), (exact, missing, whole));
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not

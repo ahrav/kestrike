@@ -178,6 +178,13 @@ fn first(n: u8) -> Label {
     Label(u64::from(n))
 }
 
+fn high_water(routes: &ShardRoutes, shard: crate::net::ownership::Shard) -> Option<Tenure> {
+    routes.route(shard).map(|route| Tenure {
+        g: route.generation().get(),
+        a: u64::from(route.epoch().get()),
+    })
+}
+
 /// The tenure of session `session`.
 fn tenure_of(session: u64) -> Tenure {
     Tenure {
@@ -283,7 +290,7 @@ enum Event {
         cut: CutId,
     },
     /// A client GET a tenure answered, with the route's high-water and whether the client admitted the response:
-    /// false when its shard route refused a response frame during the GET.
+    /// `accepted = false` implies that the client-wide `unrouted` count rose during the GET.
     /// A read that takes a reserved row holds the `high_water` and `accepted` its [`Surfaced`] captured.
     Read {
         n: u8,
@@ -298,14 +305,13 @@ enum Event {
     /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
     /// counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
-    /// [`Surfaced::reserve`] appends this placeholder at a GET's first surfaced byte. [`Surfaced::take`] replaces
-    /// it with the read of a GET that ends `Incomplete`, and it stays in place for every other outcome.
+    /// The placeholder preserves the reserved event's position in the history when [`Surfaced::take`] fills the row.
     /// When `flight.surfaced` is `Some`, `Fleet::interrupt` replaces the placeholder with an `Event::Read`
     /// carrying `Answer::Cut`.
     Surfaced,
 }
 
-/// `Surfaced` captures `high_water` and `accepted` at a GET's first surfaced byte.
+/// `Surfaced` captures `high_water` and `accepted` at the turn that reserved the row at `place`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Surfaced {
     high_water: Option<Tenure>,
@@ -1414,10 +1420,27 @@ impl World {
 
     /// The client's high-water for the shard, as its routes hold it.
     fn high_water(&self) -> Option<Tenure> {
-        self.routes.route(self.shard).map(|route| Tenure {
-            g: route.generation().get(),
-            a: u64::from(route.epoch().get()),
-        })
+        high_water(&self.routes, self.shard)
+    }
+
+    fn outrank(&mut self) -> Tenure {
+        use crate::failover::route::{FrameKind, HighWater, HolderFrame};
+        use crate::net::ownership::ActivatedEpoch;
+        let Some(HighWater::Bound(held)) = self.routes.route(self.shard) else {
+            panic!("premise: the route binds a tenure");
+        };
+        let tenure = crate::net::ownership::Tenure {
+            epoch: ActivatedEpoch::new(held.epoch.get() + 2).expect("a later epoch"),
+            ..held
+        };
+        let kind = FrameKind::Ready;
+        (self.routes).observe(self.shard, HolderFrame { tenure, kind });
+        let later = self.high_water().expect("the raised route");
+        self.events.push(Event::Activate {
+            tenure: later,
+            cut: None,
+        });
+        later
     }
 
     /// Whether a recorded GET of object `n` returned `label`'s bytes.
@@ -2390,8 +2413,7 @@ struct Serving<'w> {
     turn: u64,
     tenure: Tenure,
     /// The response frames the client's shard route refused at receive, summed over the client's polls.
-    /// `unrouted` is client-wide. `finish` snapshots the count on entry, and its `accepted` is false when the
-    /// count rose by the GET's end, also for a refused frame of another GET or session.
+    /// `unrouted` is client-wide, so a refused frame of another GET or session also raises it.
     unrouted: u32,
     /// The commands the deposed tenure's device completes with Reservation Conflict.
     conflicted: Vec<CommandToken>,
@@ -2738,15 +2760,20 @@ impl<'w> Serving<'w> {
             .expect("an admitted GET")
     }
 
-    /// Runs rounds until GET `id` has its outcome; returns it with every byte the client surfaced and whether the
-    /// client's shard route admitted every response frame it received meanwhile.
+    /// `accepted` is true if the client admitted every response frame during `finish`, or if `collect` last appended
+    /// bytes for `id` while the route's `high_water` was above `self.tenure`.
     fn finish(&mut self, id: RequestId) -> Got {
         let (mut bytes, unrouted) = (Vec::new(), self.unrouted);
+        let mut deposed = false;
         for _ in 0..8_000 {
             self.step();
+            let read = bytes.len();
             collect(&mut self.client, id, &mut bytes);
+            if bytes.len() > read {
+                deposed = high_water(self.client.routes(), self.shard) > Some(self.tenure);
+            }
             if let Some((outcome, decided_by, started)) = self.ended(id) {
-                let accepted = self.unrouted == unrouted;
+                let accepted = deposed || self.unrouted == unrouted;
                 return (outcome, bytes, accepted, decided_by, started);
             }
         }
@@ -2788,6 +2815,8 @@ impl<'w> Serving<'w> {
         surfaced: Option<Surfaced>,
     ) -> bool {
         let (outcome, bytes, accepted, decided_by, started) = got;
+        // `Decider::Owner` is a COMPLETE or an ERROR, and `Client::admit_response` admitted that frame.
+        let accepted = accepted || decided_by == Decider::Owner;
         let complete = outcome == Fetched::Complete;
         let incomplete = matches!(outcome, Fetched::Incomplete(_));
         assert!(
@@ -4559,12 +4588,16 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
             "premise: the route binds C's tenure"
         );
         let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+        let rejected = (at_call.0, false);
         let arms = [
-            (cut_short, true, at_cut),
-            (cut_short, false, at_call),
-            (Fetched::Complete, true, at_call),
+            (cut_short, true, true, at_cut),
+            (cut_short, false, true, at_call),
+            (cut_short, false, false, rejected),
+            (Fetched::Complete, true, true, at_call),
+            (Fetched::Complete, true, false, at_call),
+            (Fetched::Complete, false, false, at_call),
         ];
-        for (outcome, reserved, reading) in arms {
+        for (outcome, reserved, unmoved, reading) in arms {
             let (high_water, accepted) = at_cut;
             let surfaced =
                 reserved.then(|| Surfaced::reserve(&mut world.events, high_water, accepted));
@@ -4572,7 +4605,7 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
                 Fetched::Complete => Decider::Owner,
                 _ => Decider::Wait,
             };
-            let got = (outcome, content(1, first(1)), at_call.1, decided_by, true);
+            let got = (outcome, content(1, first(1)), unmoved, decided_by, true);
             c.record(world, 1, &[first(1)], got, surfaced);
             let Some(Event::Read {
                 high_water,
@@ -4586,7 +4619,7 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
             assert_eq!(
                 (*high_water, *accepted),
                 reading,
-                "{outcome:?} under {surfaced:?}"
+                "{outcome:?} under {surfaced:?}, refused count unmoved: {unmoved}"
             );
             assert_eq!(
                 matches!(answer, Answer::Cut(..)),
@@ -4740,6 +4773,41 @@ fn a_get_its_client_ended_behind_a_reply_it_admitted_with_no_byte_joins_the_hist
             (*tenure, *high_water, *accepted),
             (c.tenure, Some(later), true)
         );
+    });
+    assert_eq!(violated(world.judged()), (Obligation::History, below));
+}
+
+#[test]
+fn a_cut_read_of_a_deposed_tenure_reads_accepted_when_its_get_finishes_behind_a_refused_frame() {
+    use super::client::NO_ROUTE_CHECK;
+    let below = "a client accepted a response tagged below its high-water";
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        assert!(world.outrank() > c.tenure, "premise: the route moved");
+        c.step();
+        NO_ROUTE_CHECK.with(|plant| plant.set(true));
+        let id = c.send(object_key(1));
+        for _ in 0..8 {
+            if c.client.started(id) {
+                break;
+            }
+            c.step();
+        }
+        NO_ROUTE_CHECK.with(|plant| plant.set(false));
+        let (refused, outcome) = (c.unrouted, c.client.outcome(id));
+        assert_eq!(outcome, None, "premise: the reply's COMPLETE is due");
+        let got = c.finish(id);
+        assert!(c.unrouted > refused, "premise: the route refused a frame");
+        let cut: Got = (
+            Fetched::Incomplete(Status::OwnerUnavailable),
+            content(1, first(1)),
+            true,
+            Decider::Wait,
+            true,
+        );
+        assert_eq!(got, cut, "the client took the DATA whose bytes it surfaced");
+        c.record(world, 1, &[first(1)], got, None);
     });
     assert_eq!(violated(world.judged()), (Obligation::History, below));
 }

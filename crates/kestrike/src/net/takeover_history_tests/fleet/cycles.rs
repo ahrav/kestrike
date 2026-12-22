@@ -978,9 +978,9 @@ impl Fleet<'_> {
         }
     }
 
-    /// Settles a background GET whose tenure dropped before its outcome: it counts interrupted, and bytes its client
-    /// surfaced join the shard's history as a read cut short, judged against the object's content with the route's
-    /// high-water and the client's admission of the first surfaced byte.
+    /// Settles a background GET whose tenure dropped before its outcome.
+    /// An interrupted flight with `Some(surfaced)` fills its reserved shard history entry with an `Answer::Cut` read.
+    /// The cut read reflects `high_water` and `accepted` from the turn that reserved the history entry.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
         self.cycles.work.interrupted += 1;
         let Some(surfaced) = flight.surfaced else {

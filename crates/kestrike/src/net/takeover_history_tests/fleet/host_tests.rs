@@ -15685,47 +15685,153 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
         }
         let at = 2;
         let serving = live[at].as_ref().expect("the boot tenure");
+        let tenure = serving.tenure;
         let later = Tenure {
-            g: serving.tenure.g,
-            a: serving.tenure.a + 2,
+            g: tenure.g,
+            a: tenure.a + 2,
         };
-        let refused = serving.unrouted + 1;
-        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
-        let world = &mut fleet.cells[at].world;
         let activation = Event::Activate {
             tenure: later,
             cut: None,
         };
-        world.events.push(activation);
-        let place = world.events.len();
-        let steps = [
-            (whole.len() / 2, false, place),
-            (whole.len() - 4, true, place + 1),
-            (whole.len(), true, place + 1),
-        ];
-        for (len, accepted, row) in steps {
-            flight.bytes = whole[..len].to_vec();
-            flight.surface(refused, Some(later), &mut world.events);
-            let kept = flight.surfaced.expect("the flight's reading");
-            assert_eq!(
-                (kept.high_water, kept.accepted, kept.place),
-                (Some(later), accepted, row),
-                "{len} bytes under the later route"
-            );
-            assert_eq!(world.events.len(), row + 1, "{len} bytes");
+        fleet.cells[at].world.events.push(activation);
+        let refused = serving.unrouted + 1;
+        for (route, accepted) in [(tenure, false), (later, true)] {
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+            let world = &mut fleet.cells[at].world;
+            let place = world.events.len();
+            let row = place + usize::from(route == tenure);
+            let steps = [
+                (whole.len() / 2, route, accepted, place),
+                (whole.len() - 4, later, true, row),
+                (whole.len(), later, true, row),
+            ];
+            for (len, route, accepted, row) in steps {
+                flight.bytes = whole[..len].to_vec();
+                flight.surface(refused, Some(route), &mut world.events);
+                let kept = flight.surfaced.expect("the flight's reading");
+                assert_eq!(
+                    (kept.high_water, kept.accepted, kept.place),
+                    (Some(route), accepted, row),
+                    "{len} bytes under {route:?} behind a refused frame"
+                );
+                assert_eq!(world.events.len(), row + 1, "{len} bytes under {route:?}");
+            }
+            fleet.land(serving, flight, cut_short);
         }
-        fleet.land(serving, flight, cut_short);
         let judged = check_clients(&fleet.cells[at].world.history(None));
         assert_eq!(
             judged.unwrap_err().violated(),
             Some((Obligation::History, below)),
-            "a rejected first reading at the later route"
+            "bytes that surfaced under the later route behind a refused frame"
         );
         met = true;
         Ok(())
     });
     ran.expect("a run inside the limits");
     assert!(met, "every flight settled");
+}
+
+/// One client sends two GETs to a tenure below the shard's route. The route check refuses the reply to the first.
+/// [`NO_ROUTE_CHECK`](crate::net::client::NO_ROUTE_CHECK) admits the reply to the second.
+fn deposed_reply_behind_a_refused_frame(cut: bool) -> Judged {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::net::client::NO_ROUTE_CHECK;
+    let (at, other, n) = (1, 5, 6);
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let check_routes = |checked: bool| NO_ROUTE_CHECK.with(|plant| plant.set(!checked));
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        fleet.admissions.clear();
+        let later = fleet.cells[at].world.outrank();
+        fleet.turn(live);
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let (tenure, refused) = (serving.tenure, serving.unrouted);
+        assert!(later > tenure, "premise: the route left the tenure");
+        let pages = fleet.page_counts(at);
+        check_routes(false);
+        for asked in [other, n] {
+            fleet.send(live, at, asked, Purpose::Neighbour);
+            fleet.turn(live);
+        }
+        check_routes(true);
+        fleet.turn(live);
+        check_routes(false);
+        let in_flight = |fleet: &Fleet<'_>| -> Vec<(u8, usize)> {
+            let gets = fleet.flights.iter();
+            gets.map(|get| (get.n, get.bytes.len())).collect()
+        };
+        let serving = live[at].as_mut().expect("the boot tenure");
+        assert!(
+            serving.unrouted > refused && in_flight(fleet) == [(other, 0), (n, 0)],
+            "premise: the client refused the first GET's reply, ended neither GET and surfaced no byte"
+        );
+        serving.client.cancel(fleet.flights[0].id);
+        if cut {
+            let now = serving.turn * ROUND_US;
+            (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+        }
+        fleet.drain(live)?;
+        check_routes(true);
+        let Some(Event::Read {
+            n: read,
+            tenure: of,
+            high_water,
+            accepted,
+            answer: answer @ (Answer::Cut(_, bytes) | Answer::Hit(_, bytes)),
+        }) = fleet.cells[at].world.events.last()
+        else {
+            panic!("the second GET added no read with its reply's bytes");
+        };
+        assert_eq!((matches!(answer, Answer::Cut(..)), bytes), (cut, &whole));
+        assert_eq!(
+            (*read, *of, *high_water, *accepted),
+            (n, tenure, Some(later), true),
+            "the client took the frames of the reply it surfaced"
+        );
+        let gets = fleet.neighbours.iter().rev().take(2);
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(served, [(at, !cut), (at, false)], "the last GET, then the refused one");
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        met = true;
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert!(met, "both GETs settled");
+    report.evidence.retention[at].judged
+}
+
+#[test]
+fn a_cut_read_of_a_deposed_tenure_reads_accepted_behind_a_refused_frame_of_another_get() {
+    let below = "a client accepted a response tagged below its high-water";
+    let judged = deposed_reply_behind_a_refused_frame(true);
+    assert_eq!(judged, Judged::Violated(below));
+}
+
+#[test]
+fn a_complete_read_of_a_deposed_tenure_reads_accepted_behind_a_refused_frame_of_another_get() {
+    let below = "a client accepted a response tagged below its high-water";
+    let judged = deposed_reply_behind_a_refused_frame(false);
+    assert_eq!(judged, Judged::Violated(below));
 }
 
 #[test]
