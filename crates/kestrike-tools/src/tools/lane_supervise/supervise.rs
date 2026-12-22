@@ -738,12 +738,22 @@ fn piped() -> io::Result<(File, OwnedFd)> {
     flagged(read, write)
 }
 
+#[derive(Clone, Copy)]
+enum Query {
+    Status,
+    Descriptor,
+}
+
 /// `flags` reads the flag word of `descriptor` that `query` names, `F_GETFL` or `F_GETFD`.
 ///
 /// # Errors
 ///
 /// `flags` returns the OS error of a failed `fcntl`.
-fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int> {
+fn flags(descriptor: libc::c_int, query: Query) -> io::Result<libc::c_int> {
+    let query = match query {
+        Query::Status => libc::F_GETFL,
+        Query::Descriptor => libc::F_GETFD,
+    };
     let unused_operand: libc::c_long = 0;
     // SAFETY: `fcntl` with `F_GETFL` or `F_GETFD` needs only the descriptor number and the
     // query, passed by value.
@@ -761,8 +771,8 @@ fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int>
 /// end lacks `O_NONBLOCK` or `FD_CLOEXEC`. Both ends close on each error.
 fn flagged(read: File, write: OwnedFd) -> io::Result<(File, OwnedFd)> {
     for end in [read.as_raw_fd(), write.as_raw_fd()] {
-        let nonblocking = flags(end, libc::F_GETFL)? & libc::O_NONBLOCK != 0;
-        let closing = flags(end, libc::F_GETFD)? & libc::FD_CLOEXEC != 0;
+        let nonblocking = flags(end, Query::Status)? & libc::O_NONBLOCK != 0;
+        let closing = flags(end, Query::Descriptor)? & libc::FD_CLOEXEC != 0;
         if !nonblocking || !closing {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -805,12 +815,9 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
         }
         *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let open = flags(0, libc::F_GETFD);
-    let free = open.is_err_and(|error| error.raw_os_error() == Some(libc::EBADF));
     let descriptor = process::pidfd((*id)?).ok()?;
-    if descriptor.as_raw_fd() == 0 && !free {
-        // A returned 0 may refer to an existing descriptor when the earlier `F_GETFD` query
-        // yielded anything other than `EBADF`, so the tool leaves it open.
+    if descriptor.as_raw_fd() == 0 {
+        // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
         let _standing = descriptor.into_raw_fd();
         return None;
     }

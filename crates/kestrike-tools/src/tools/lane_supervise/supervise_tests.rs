@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -265,7 +265,12 @@ fn outlasted(
         if refused && signal == libc::SIGTERM {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        (Kernel::REAL.signal)(to, signal)
+        let sent = (Kernel::REAL.signal)(to, signal);
+        if signal == libc::SIGKILL {
+            let left = ended(to.unsigned_abs());
+            assert!(matches!(left, Held::Ended(_)), "premise: {left:?}");
+        }
+        sent
     };
     let live = |_| {
         if sends.borrow().contains(&libc::SIGKILL) {
@@ -382,7 +387,7 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
     }
 }
 
-fn late(at: &[Instant], bound: Instant) -> usize {
+fn late<T: PartialOrd>(at: &[T], bound: T) -> usize {
     at.iter().filter(|at| **at >= bound).count()
 }
 
@@ -402,8 +407,11 @@ fn held_behind_the_kill(drain: bool) -> HeldLine {
         if signal == libc::SIGTERM {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
+        let sent = (Kernel::REAL.signal)(to, signal);
+        let left = ended(to.unsigned_abs());
+        assert!(matches!(left, Held::Ended(_)), "premise: {left:?}");
         killed.set(Some(Instant::now()));
-        (Kernel::REAL.signal)(to, signal)
+        sent
     };
     let live = |_| {
         passes.borrow_mut().push(Instant::now());
@@ -1061,27 +1069,41 @@ fn reported(mut report: &File) -> Option<u32> {
     whole.then(|| libc::pid_t::from_ne_bytes(id).unsigned_abs())
 }
 
+/// The member arms a 240-second alarm after forking.
+const MEMBER_ENDS: libc::c_uint = 240;
+
 /// `membered` adds a hook in which the child forks a member of its process group. The member
-/// ignores SIGTERM, writes its ID to the returned pipe, closes each descriptor above 2 and
-/// waits for a signal.
+/// ignores SIGTERM. If `dup2` or `close_range` fails, the member writes zero to the pipe and
+/// exits. Otherwise, the member writes its PID through the returned pipe and waits for a signal.
 fn membered(command: &mut Command) -> io::Result<File> {
     use std::os::unix::process::CommandExt;
     let (read, write) = piped()?;
     let (plain, unset): (libc::c_long, libc::c_long) = (libc::SIGCHLD.into(), 0);
-    let (first, last): (libc::c_long, libc::c_long) = (3, libc::c_int::MAX.into());
+    let (first, last): (libc::c_long, libc::c_long) = (1, libc::c_int::MAX.into());
     // SAFETY: the hook runs in the forked child and makes system calls alone: `clone` with the
-    // flags of a fork, and in the member `signal`, `getpid`, `write`, `close_range` and `pause`.
+    // flags of a fork, and in the member `signal`, `alarm`, `dup2`, `close_range`, `getpid`,
+    // `write`, `_exit`, `close` and `pause`.
     unsafe {
         command.pre_exec(move || {
-            match libc::syscall(libc::SYS_clone, plain, unset, unset, unset, unset) {
+            match libc::syscall(libc::SYS_clone, plain, unset, unset, unset, unset, unset) {
                 0 => {}
                 -1 => return Err(io::Error::last_os_error()),
                 _ => return Ok(()),
             }
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
-            let id = libc::getpid().to_ne_bytes();
-            libc::write(write.as_raw_fd(), id.as_ptr().cast(), id.len());
-            libc::syscall(libc::SYS_close_range, first, last, unset);
+            libc::alarm(MEMBER_ENDS);
+            let placed = libc::dup2(write.as_raw_fd(), 0) == 0;
+            let report = if placed { 0 } else { write.as_raw_fd() };
+            let range = libc::SYS_close_range;
+            let released =
+                placed && libc::syscall(range, first, last, unset, unset, unset, unset) == 0;
+            let id = if released { libc::getpid() } else { 0 };
+            let id = id.to_ne_bytes();
+            libc::write(report, id.as_ptr().cast(), id.len());
+            if !released {
+                libc::_exit(1);
+            }
+            libc::close(0);
             loop {
                 libc::pause();
             }
@@ -1104,7 +1126,6 @@ enum Stop {
     AtThePreparationAheadOfTheFork,
 }
 
-#[derive(Clone, Copy)]
 struct Cutting {
     launch: Duration,
     stop: Option<Stop>,
@@ -1388,6 +1409,14 @@ fn lost_start(_: &mut Command) -> io::Result<Child> {
     panic!("the case ends the starter thread ahead of its answer");
 }
 
+static STARTED_BY_THE_LOST_THREAD: AtomicU32 = AtomicU32::new(0);
+
+fn lost_behind_its_fork(command: &mut Command) -> io::Result<Child> {
+    let child = crate::restart::exempt(|| command.spawn())?;
+    STARTED_BY_THE_LOST_THREAD.store(child.id(), Ordering::SeqCst);
+    panic!("the case ends the starter thread behind its fork and ahead of its answer");
+}
+
 const ALONE: &str = "KESTRIKE_LANE_SUPERVISE_ALONE";
 
 /// `alone` returns true in a process that `rerun` started for the case `name` alone. In any
@@ -1432,7 +1461,7 @@ struct Overtaken {
     /// When the start stays held, `before` records the child's state at the last pause of the
     /// wait for the start's return.
     before: Option<Held>,
-    from_the_last_pause_ahead_of_the_cut_to_the_return: Duration,
+    from_the_pause_ahead_of_the_cut_to_the_last_line: Option<Duration>,
     pauses_of_the_cut: Vec<Duration>,
     mark_reads: usize,
     /// The child's state after the run, read while the start is still held.
@@ -1499,6 +1528,7 @@ fn overtaken(placed: Placed) -> Overtaken {
     let (report, child) = (OnceCell::new(), Cell::new(None));
     let (cut, before) = (Cell::new(None::<Instant>), Cell::new(None));
     let (ahead, read) = (Cell::new(Instant::now()), Cell::new(None::<Instant>));
+    let last_line = Cell::new(None::<Instant>);
     let (pauses, member) = (RefCell::new(Vec::new()), OnceCell::new());
     let mark_reads = Cell::new(0);
     let read_mark = |pipe: &File| {
@@ -1545,7 +1575,6 @@ fn overtaken(placed: Placed) -> Overtaken {
             child.set(report.get().and_then(reported));
         }
         let Some(began) = cut.get() else {
-            ahead.set(entered);
             if placed.cause == Cause::Bound {
                 if report.get().is_some() {
                     marked();
@@ -1554,10 +1583,13 @@ fn overtaken(placed: Placed) -> Overtaken {
                 begin();
                 interrupt.record(libc::SIGTERM);
                 if placed.cause == Cause::Pause {
+                    ahead.set(Instant::now());
                     return Err(io::Error::from_raw_os_error(libc::EPERM));
                 }
             }
-            return (Kernel::REAL.pause)(time);
+            let paused = (Kernel::REAL.pause)(time);
+            ahead.set(Instant::now());
+            return paused;
         };
         let follows = read.get().unwrap_or(entered);
         read.set(Some(follows));
@@ -1576,6 +1608,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         (Kernel::REAL.pause)(time)
     };
     let say = |line: String| {
+        last_line.set(Some(Instant::now()));
         let cuts = placed.cause == Cause::Bound && cut.get().is_none();
         if cuts {
             marked();
@@ -1611,7 +1644,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let code = supervised(&request, &kernel, &interrupt);
-    let out = ahead.get().elapsed();
+    let out = last_line.get().map(|last| last.duration_since(ahead.get()));
     assert!(cut.get().is_some(), "the launch was cut");
     let child: u32 = child.get().expect("the child reported");
     let pinned = member.get().expect("the member was pinned at the cut");
@@ -1636,7 +1669,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         sends: sends.into_inner(),
         lines: lines.into_inner(),
         before: before.get(),
-        from_the_last_pause_ahead_of_the_cut_to_the_return: out,
+        from_the_pause_ahead_of_the_cut_to_the_last_line: out,
         pauses_of_the_cut: pauses.into_inner(),
         mark_reads: mark_reads.get(),
         state,
@@ -1653,13 +1686,21 @@ const EXITS: &str = "': > \"$2\"; exit 7'";
 fn kernel_takes_the_group_flag() -> bool {
     let mut child = leader("sleep", &["600"]);
     let descriptor = process::pidfd(child.id()).expect("premise: the probe's descriptor opens");
-    let sent = super::group_killed_through(&descriptor);
+    let number = libc::c_long::from(descriptor.as_raw_fd());
+    let group = libc::PIDFD_SIGNAL_PROCESS_GROUP as libc::c_long;
+    // SAFETY: The null `info` argument tells `pidfd_send_signal` to use kernel-generated signal
+    // information.
+    let sent = unsafe {
+        let words = [number, 0, 0, group, 0, 0];
+        crate::process_support::raw(libc::SYS_pidfd_send_signal, words)
+    };
+    let refused = io::Error::last_os_error();
     child.kill().expect("the probe's child gets its KILL");
     child.wait().expect("the probe's child is reaped");
-    match sent.as_ref().map_err(io::Error::raw_os_error) {
-        Ok(()) => true,
-        Err(Some(libc::EINVAL)) => false,
-        Err(_) => panic!("premise: the kernel takes the flagged call or answers EINVAL: {sent:?}"),
+    match (sent, refused.raw_os_error()) {
+        (0, _) => true,
+        (_, Some(libc::EINVAL)) => false,
+        _ => panic!("premise: the kernel takes the flagged call or answers EINVAL: {refused}"),
     }
 }
 
@@ -1667,9 +1708,11 @@ fn signals(left: &Overtaken) -> Vec<libc::c_int> {
     left.sends.iter().map(|send| send.0).collect()
 }
 
-fn pauses_behind(left: &Overtaken, bound: Duration) -> usize {
-    let late = |at: &&Duration| **at >= bound;
-    left.pauses_of_the_cut.iter().filter(late).count()
+/// An empty `pauses_of_the_cut` makes `before == None` consistent with the child running until
+/// `SIGKILL`.
+fn ran_to_the_kill(left: &Overtaken) -> bool {
+    let unpaused = left.before.is_none() && left.pauses_of_the_cut.is_empty();
+    unpaused || left.before == Some(Held::Running)
 }
 
 const ONE_PAUSE: &str = "a wait that ends at its bound makes one such pause, behind a clock \
@@ -1723,10 +1766,10 @@ fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_gr
     assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
     assert_eq!(left.sends, []);
     let early = "the child ended ahead of the reap's bound";
-    assert_eq!(left.before, Some(Held::Running), "{early}");
-    let out = left.from_the_last_pause_ahead_of_the_cut_to_the_return;
-    assert!(out >= REAP, "{out:?}");
-    let late = pauses_behind(&left, REAP);
+    assert!(ran_to_the_kill(&left), "{early}: {:?}", left.before);
+    let out = left.from_the_pause_ahead_of_the_cut_to_the_last_line;
+    assert!(out >= Some(REAP), "{out:?}");
+    let late = late(&left.pauses_of_the_cut, REAP);
     assert!(
         late <= 1,
         "{late} pauses began {REAP:?} behind the cut; {ONE_PAUSE}"
@@ -1760,7 +1803,7 @@ fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
     };
     assert!(term >= HOLD, "{term:?}");
     assert!(kill >= super::GRACE, "{kill:?}");
-    let late = pauses_behind(&left, super::GRACE);
+    let late = late(&left.pauses_of_the_cut, super::GRACE);
     let grace = super::GRACE;
     assert!(
         late <= 1,
@@ -1835,10 +1878,10 @@ fn a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behi
         (UNREAD, &said.map(str::to_owned).to_vec())
     );
     let early = "the child ended ahead of the reap's bound";
-    assert_eq!(left.before, Some(Held::Running), "{early}");
-    let out = left.from_the_last_pause_ahead_of_the_cut_to_the_return;
-    assert!(out >= REAP, "{out:?}");
-    let late = pauses_behind(&left, REAP);
+    assert!(ran_to_the_kill(&left), "{early}: {:?}", left.before);
+    let out = left.from_the_pause_ahead_of_the_cut_to_the_last_line;
+    assert!(out >= Some(REAP), "{out:?}");
+    let late = late(&left.pauses_of_the_cut, REAP);
     assert!(
         late <= 1,
         "{late} pauses began {REAP:?} behind the cut; {ONE_PAUSE}"
@@ -1921,6 +1964,37 @@ fn a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit() 
         assert_eq!(interrupt.recorded().is_some(), cut);
         assert_eq!(sends.into_inner(), [], "cut: {cut}");
     }
+}
+
+#[test]
+fn a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill() {
+    if !alone("a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill") {
+        return;
+    }
+    let lines = RefCell::new(Vec::new());
+    let kernel = Kernel {
+        start: lost_behind_its_fork,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sleep", "600"]);
+    let request = requested(Duration::from_secs(600), "600", &command);
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let child = STARTED_BY_THE_LOST_THREAD.load(Ordering::SeqCst);
+    assert_ne!(child, 0, "premise: the starter forked the command");
+    let pinned = crate::process_support::Pinned::unreaped(child);
+    let began = Instant::now();
+    while !pinned.ended() && began.elapsed() < DIES {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let state = process::held(child).expect("the command's state reads");
+    let said = "deadline: the thread that starts sleep ended with no answer; sleep may run";
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
+    assert_eq!(state, Held::Ended(-libc::SIGKILL), "the forked command");
+    let id = libc::pid_t::try_from(child).expect("a process id fits pid_t");
+    // SAFETY: a null status pointer makes `waitpid` store nothing, and `id` names the command,
+    // which the lost starter left unreaped.
+    unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
 }
 
 #[test]
@@ -2052,18 +2126,21 @@ fn a_pipe_with_an_end_that_lacks_a_flag_is_refused_and_both_its_ends_are_closed(
             (row, checked) => panic!("(end, cleared flag word) {row:?}: {checked:?}"),
         }
     }
-    let (read, write) = piped().expect("premise: a pipe");
-    let ends = [read.as_raw_fd(), write.as_raw_fd()];
-    let filtered = thread::spawn(move || {
+    let held = descriptors();
+    let filtered = thread::spawn(|| {
         for call in FLAG_CALLS {
             crate::process_support::call_answered(*call, libc::EPERM);
         }
-        flagged(read, write).map(drop)
+        piped().map(drop)
     });
     let unread = filtered.join().expect("the filtered thread returns");
     let unread = unread.expect_err("a pipe whose flags cannot be read");
     assert_eq!(unread.raw_os_error(), Some(libc::EPERM), "{unread}");
-    assert_eq!(ends.map(open), [false; 2], "an end of the unread pipe");
+    assert_eq!(
+        descriptors(),
+        held,
+        "the descriptors behind the unread pipe"
+    );
 }
 
 struct Graced {
@@ -2625,13 +2702,25 @@ fn report_of(id: u32) -> File {
 fn open(descriptor: libc::c_int) -> bool {
     let unused: libc::c_long = 0;
     // SAFETY: `F_GETFD` uses only the descriptor number and ignores the variadic operand.
-    unsafe { libc::fcntl(descriptor, libc::F_GETFD, unused) != -1 }
+    if unsafe { libc::fcntl(descriptor, libc::F_GETFD, unused) } != -1 {
+        return true;
+    }
+    let refused = io::Error::last_os_error();
+    let closed = refused.raw_os_error() == Some(libc::EBADF);
+    assert!(
+        closed,
+        "premise: descriptor {descriptor} is read: {refused}"
+    );
+    false
 }
 
 /// The count includes the descriptor of the listing itself.
 fn descriptors() -> usize {
     let listed = std::fs::read_dir("/proc/self/fd").expect("premise: the descriptors list");
-    listed.count()
+    let listed: io::Result<Vec<_>> = listed.collect();
+    listed
+        .expect("premise: each descriptor's entry reads")
+        .len()
 }
 
 #[test]
@@ -2677,6 +2766,50 @@ fn a_pidfd_open_that_returns_0_and_opens_no_descriptor_is_refused_and_closes_not
         assert!(descriptor.is_none(), "call {call}, {through}: a pin");
         assert!(open(0), "call {call}, {through}: descriptor 0 is closed");
     }
+    child.kill().expect("the child gets its KILL");
+    child.wait().expect("the child is reaped");
+}
+
+#[test]
+fn a_pidfd_open_result_of_0_is_left_open_and_gives_no_pin() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    if !alone("a_pidfd_open_result_of_0_is_left_open_and_gives_no_pin") {
+        return;
+    }
+    let mut child = leader("sleep", &["600"]);
+    let report = report_of(child.id());
+    let spare = report.try_clone().expect("premise: a second descriptor");
+    let closes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&closes);
+    let _answers = crate::process_support::answering(libc::SYS_close, move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        crate::process_support::continued()
+    });
+    // SAFETY: `close` reads its descriptor number alone.
+    let vacate = || unsafe { libc::close(0) };
+    assert_eq!(vacate(), 0, "premise: {}", io::Error::last_os_error());
+    let mut kept = None;
+    let own = "the kernel's own descriptor at 0";
+    assert!(pinned(&report, &mut kept).is_none(), "{own} is pinned");
+    assert!(open(0), "{own} is closed");
+    let pin = pinned(&report, &mut kept).expect("the retry pins the child");
+    assert_ne!(pin.as_raw_fd(), 0, "the retry's descriptor");
+    drop(pin);
+    assert_eq!(vacate(), 0, "premise: {}", io::Error::last_os_error());
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
+    let before = closes.load(Ordering::SeqCst);
+    let pin = pinned(&report, &mut kept);
+    assert!(
+        pin.is_none(),
+        "a filter's 0 beside a closed descriptor 0 is pinned"
+    );
+    drop(spare);
+    let made = closes.load(Ordering::SeqCst) - before;
+    assert_eq!(
+        made, 1,
+        "close calls behind a filter's 0, the case's own among them"
+    );
     child.kill().expect("the child gets its KILL");
     child.wait().expect("the child is reaped");
 }
