@@ -5,101 +5,159 @@ use super::confirm_read_tests::{
 };
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
-use super::delta_tests::{block, packed_at, wide};
+use super::delta_tests::{block, packed_at, packed_sectored_at, wide};
 use super::{CaptureEntry, LoadCause};
 use crate::host::fallback::{Held, Verdict};
-use crate::storage::record::Crc32c;
+use crate::storage::record::{Crc32c, HeaderMismatch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Image {
     Right,
-    Torn,
-    TornElsewhere,
     Another,
     Malformed,
+    Crossed,
+    Lap,
+    Zero,
+    Torn,
+}
+
+const IMAGES: [Image; 7] = [
+    Image::Right,
+    Image::Another,
+    Image::Malformed,
+    Image::Crossed,
+    Image::Lap,
+    Image::Zero,
+    Image::Torn,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Chunk,
+    Content,
+    Key,
+    Allocation,
+    Magic,
+    Unread,
 }
 
 impl Image {
     fn opens(self) -> bool {
         matches!(self, Self::Right | Self::Another)
     }
+
+    fn sealed(self) -> bool {
+        self.opens() || matches!(self, Self::Malformed | Self::Crossed)
+    }
+
+    fn passes(self) -> bool {
+        self.opens() || self == Self::Malformed
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::Malformed => Kind::Content,
+            Self::Crossed => Kind::Key,
+            Self::Lap => Kind::Allocation,
+            Self::Zero => Kind::Magic,
+            _ => Kind::Chunk,
+        }
+    }
+}
+
+fn kind_of(cause: BlockHole) -> Kind {
+    match cause {
+        BlockHole::Chunk => Kind::Chunk,
+        BlockHole::Content => Kind::Content,
+        BlockHole::Unread => Kind::Unread,
+        BlockHole::Header(HeaderMismatch::Key) => Kind::Key,
+        BlockHole::Header(HeaderMismatch::Magic { .. }) => Kind::Magic,
+        BlockHole::Header(HeaderMismatch::Allocation { .. }) => Kind::Allocation,
+        other => panic!("no image of the table fails as {other:?}"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ruled {
     Loads(Image),
-    Classed,
+    Classed(Image),
     Unread,
-    Third,
+    Further,
 }
 
-fn ruled(images: &[Image]) -> Ruled {
-    let latest = images[images.len() - 1];
-    let sealed = |image: &Image| image.opens() || *image == Image::Malformed;
+fn ruled(images: &[Option<Image>]) -> Ruled {
+    let whole: Option<Vec<Image>> = images.iter().copied().collect();
+    let Some(images) = whole else {
+        return Ruled::Unread;
+    };
+    let (latest, earlier) = images.split_last().expect("a read has an issue");
     let pairs = || (0..images.len()).flat_map(|a| (a + 1..images.len()).map(move |b| (a, b)));
     let differ =
-        |(a, b): (usize, usize)| sealed(&images[a]) && sealed(&images[b]) && images[a] != images[b];
-    let earlier = &images[..images.len() - 1];
-    let alike = pairs().any(|(a, b)| images[a] == images[b]);
+        |(a, b): (usize, usize)| images[a].sealed() && images[b].sealed() && images[a] != images[b];
+    let magic = |image: &Image| *image == Image::Zero;
     if pairs().any(differ) {
         Ruled::Unread
     } else if latest.opens() {
-        Ruled::Loads(latest)
-    } else if (sealed(&latest) && earlier.contains(&latest))
-        || (!images.iter().any(sealed) && alike)
+        Ruled::Loads(*latest)
+    } else if earlier
+        .iter()
+        .any(|image| image.sealed() && image != latest)
     {
-        Ruled::Classed
+        Ruled::Further
+    } else if earlier.contains(latest) || (magic(latest) && earlier.iter().any(magic)) {
+        Ruled::Classed(*latest)
     } else {
-        Ruled::Third
+        Ruled::Further
     }
 }
+
+type Issue = Option<Vec<Image>>;
 
 struct Expected {
     issues: usize,
     unread: Vec<u64>,
-    damage: Vec<Hole>,
-    tails: Vec<Hole>,
+    damage: Vec<(u64, Kind)>,
+    tails: Vec<(u64, Kind)>,
+    other: Vec<u64>,
     loaded: Vec<Option<Image>>,
 }
 
-fn expected(order: &[Vec<Image>], certified: u64) -> Expected {
-    let blocks = order[0].len();
-    let seen = |issues: usize, at: usize| -> Vec<Image> {
-        order[..issues].iter().map(|issue| issue[at]).collect()
+fn expected(order: &[Issue], blocks: usize, certified: u64) -> Expected {
+    let seen = |issues: usize, at: usize| -> Vec<Option<Image>> {
+        let images = order[..issues].iter();
+        images
+            .map(|issue| issue.as_ref().map(|issue| issue[at]))
+            .collect()
     };
-    let holed = order[0].iter().any(|image| !image.opens());
-    let third = (0..blocks).any(|at| ruled(&seen(2, at)) == Ruled::Third);
-    let issues = match (holed, third) {
+    let further = |issues: usize| (0..blocks).any(|at| ruled(&seen(issues, at)) == Ruled::Further);
+    let issues = match (further(1), further(2)) {
         (false, _) => 1,
         (true, false) => 2,
         (true, true) => 3,
     };
     let settled: Vec<Ruled> = (0..blocks)
         .map(|at| match ruled(&seen(issues, at)) {
-            Ruled::Third => Ruled::Unread,
+            Ruled::Further => Ruled::Unread,
             settled => settled,
         })
         .collect();
     let loads = |ruled: &Ruled| matches!(ruled, Ruled::Loads(_));
-    let malformed = |at: usize| order[issues - 1][at] == Image::Malformed;
-    let passes =
-        |at: usize| loads(&settled[at]) || (settled[at] == Ruled::Classed && malformed(at));
+    let passes = |ruled: &Ruled| match ruled {
+        Ruled::Loads(_) => true,
+        Ruled::Classed(image) => image.passes(),
+        _ => false,
+    };
     let first = settled.iter().position(|ruled| !loads(ruled));
     let hole = first.map(|at| {
-        let cause = match settled[at] {
-            Ruled::Unread => BlockHole::Unread,
-            _ if malformed(at) => BlockHole::Content,
-            _ => BlockHole::Chunk,
+        let kind = match settled[at] {
+            Ruled::Classed(image) => image.kind(),
+            _ => Kind::Unread,
         };
-        let damaged = (at as u64) < certified || (at..blocks).any(passes);
-        (
-            Hole {
-                lsn: at as u64,
-                cause,
-            },
-            damaged,
-        )
+        let damaged = (at as u64) < certified || settled[at..].iter().any(passes);
+        ((at as u64, kind), damaged)
     });
+    let crossed =
+        |at: &usize| settled[*at] == Ruled::Classed(Image::Crossed) && *at as u64 >= certified;
     let unread = (0..blocks).filter(|&at| settled[at] == Ruled::Unread);
     Expected {
         issues,
@@ -114,6 +172,7 @@ fn expected(order: &[Vec<Image>], certified: u64) -> Expected {
             .map(|hole| hole.0)
             .into_iter()
             .collect(),
+        other: (0..blocks).filter(crossed).map(|at| at as u64).collect(),
         loaded: (settled.iter())
             .map(|ruled| match ruled {
                 Ruled::Loads(image) => Some(*image),
@@ -124,6 +183,7 @@ fn expected(order: &[Vec<Image>], certified: u64) -> Expected {
 }
 
 const ANOTHER: usize = 6;
+const LAP: u64 = 1 << 12;
 
 fn small() -> (Vec<CaptureEntry>, Vec<Unit>) {
     let entries = entries(12);
@@ -141,31 +201,47 @@ fn removal(entries: &[CaptureEntry], lsn: u64, seq: u64, entry: usize) -> Unit {
     packed[0].clone()
 }
 
-fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 5]> {
+fn crossed(entries: &[CaptureEntry], lsn: u64) -> Unit {
+    let record = Record::Remove {
+        identity: identity_of(&entries[lsn as usize]),
+        cause: Cause::Evict,
+    };
+    packed_sectored_at(block(lsn), lsn, std::slice::from_ref(&record))[0].clone()
+}
+
+fn malformed(lsn: u64) -> Unit {
+    let mut unit = Box::new([0; UNIT_LEN]);
+    super::delta::seal_into(Crc32c::detect(), block(lsn), &[], &mut unit);
+    unit
+}
+
+fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 7]> {
     let images = |lsn: u64| {
         let right = removal(entries, lsn, lsn, lsn as usize);
-        let another = removal(entries, lsn, lsn, ANOTHER + lsn as usize);
-        let torn = [chunk_torn(&right), torn_at(&right, UNIT_LEN - 2)];
-        let [torn, elsewhere] = torn;
-        [right, torn, elsewhere, another, malformed(lsn)]
+        let torn = chunk_torn(&right);
+        [
+            right,
+            removal(entries, lsn, lsn, ANOTHER + lsn as usize),
+            malformed(lsn),
+            crossed(entries, lsn),
+            removal(entries, lsn + LAP, lsn, lsn as usize),
+            Box::new([0; UNIT_LEN]),
+            torn,
+        ]
     };
     (0..blocks).map(images).collect()
 }
 
-fn issue_of(bank: &[[Unit; 5]], issue: &[Image]) -> Vec<u8> {
-    let units = issue
-        .iter()
-        .zip(bank)
-        .map(|(image, bank)| &bank[*image as usize]);
+fn issue_of(bank: &[[Unit; 7]], issue: &Issue) -> Vec<u8> {
+    let Some(issue) = issue else {
+        return Vec::new();
+    };
+    let units = issue.iter().zip(bank);
+    let units = units.map(|(image, bank)| &bank[*image as usize]);
     units.flat_map(|unit| unit.iter().copied()).collect()
 }
 
-fn run(
-    units: &[Unit],
-    bank: &[[Unit; 5]],
-    order: &[Vec<Image>],
-    certified: u64,
-) -> (SlotLoad, usize) {
+fn run(units: &[Unit], bank: &[[Unit; 7]], order: &[Issue], certified: u64) -> (SlotLoad, usize) {
     let blocks = bank.len() as u64;
     let mut decode = suffix_decode(units, (certified, blocks));
     decode.blocks(0, blocks, issue_of(bank, &order[0]));
@@ -186,33 +262,17 @@ fn run(
     (decode.finish().expect("no helper failed"), issues)
 }
 
-fn issues_of(images: &[Image], blocks: usize) -> Vec<Vec<Image>> {
-    let mut issues = vec![Vec::new()];
-    for _ in 0..blocks {
-        let longer = issues.iter().flat_map(|issue| {
-            images.iter().map(move |image| {
-                let mut issue = issue.clone();
-                issue.push(*image);
-                issue
-            })
-        });
-        issues = longer.collect();
-    }
-    issues
-}
-
-fn held_to_the_rule(images: &[Image], blocks: usize) -> usize {
+fn held_to_the_rule(firsts: &[Issue], values: &[Issue], blocks: usize) -> usize {
     let (entries, units) = small();
     let bank = bank(&entries, blocks as u64);
-    let issues = issues_of(images, blocks);
     let mut rows = 0;
-    for first in &issues {
-        for second in &issues {
-            for third in &issues {
+    for first in firsts {
+        for second in values {
+            for third in values {
                 let order = [first.clone(), second.clone(), third.clone()];
                 for certified in 0..=blocks as u64 {
                     let row = format!("{order:?}, certified {certified}");
-                    let want = expected(&order, certified);
+                    let want = expected(&order, blocks, certified);
                     let (load, issued) = run(&units, &bank, &order, certified);
                     let report = &load.suffix;
                     assert_eq!(issued, want.issues, "{row}");
@@ -221,11 +281,16 @@ fn held_to_the_rule(images: &[Image], blocks: usize) -> usize {
                         (&want.unread, want.unread.len() as u64),
                         "{row}"
                     );
+                    let named = |holes: &[Hole]| -> Vec<(u64, Kind)> {
+                        let holes = holes.iter();
+                        holes.map(|hole| (hole.lsn, kind_of(hole.cause))).collect()
+                    };
                     assert_eq!(
-                        (&report.damage, &report.tails),
-                        (&want.damage, &want.tails),
+                        (named(&report.damage), named(&report.tails)),
+                        (want.damage.clone(), want.tails.clone()),
                         "{row}"
                     );
+                    assert_eq!(report.other, want.other, "{row}");
                     let gone: Vec<usize> = (want.loaded.iter().enumerate())
                         .filter_map(|(at, image)| match image {
                             Some(Image::Right) => Some(at),
@@ -239,10 +304,12 @@ fn held_to_the_rule(images: &[Image], blocks: usize) -> usize {
                     let loaded = super::checkpoint_tests::loaded(load.load());
                     assert_eq!(loaded, canonical(kept), "{row}");
                     for at in 0..blocks {
-                        let seen =
-                            |image: Image| order[..issued].iter().any(|issue| issue[at] == image);
-                        let classed = (report.damage.iter().chain(&report.tails))
-                            .any(|hole| hole.lsn == at as u64 && hole.cause != BlockHole::Unread);
+                        let seen = |image: Image| {
+                            let issues = order[..issued].iter().flatten();
+                            issues.into_iter().any(|issue| issue[at] == image)
+                        };
+                        let classed = (want.damage.iter().chain(&want.tails))
+                            .any(|hole| hole.0 == at as u64 && hole.1 != Kind::Unread);
                         let opened = seen(Image::Right) || seen(Image::Another);
                         assert!(!(opened && classed), "{row}: block {at} takes a class");
                         let lost = seen(Image::Right) && loaded.contains(&entries[at]);
@@ -261,22 +328,59 @@ fn held_to_the_rule(images: &[Image], blocks: usize) -> usize {
     rows
 }
 
+fn issues_of(images: &[&[Image]]) -> Vec<Issue> {
+    let mut issues = vec![Vec::new()];
+    for images in images {
+        let longer = issues.iter().flat_map(|issue| {
+            images.iter().map(move |image| {
+                let mut issue = issue.clone();
+                issue.push(*image);
+                issue
+            })
+        });
+        issues = longer.collect();
+    }
+    issues.into_iter().map(Some).collect()
+}
+
+fn two_blocks(part: usize) {
+    let mut values = issues_of(&[&IMAGES[..]; 2]);
+    values.push(None);
+    assert_eq!(values.len(), 50);
+    let firsts = &values[part * 10..][..10];
+    assert_eq!(held_to_the_rule(firsts, &values, 2), 10 * 2_500 * 3);
+}
+
 #[test]
-fn every_order_of_three_issues_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give() {
-    let images = [
-        Image::Right,
-        Image::Torn,
-        Image::TornElsewhere,
-        Image::Another,
-        Image::Malformed,
-    ];
-    assert_eq!(held_to_the_rule(&images, 2), 15_625 * 3);
+fn every_order_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give_part_1_of_5() {
+    two_blocks(0);
+}
+
+#[test]
+fn every_order_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give_part_2_of_5() {
+    two_blocks(1);
+}
+
+#[test]
+fn every_order_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give_part_3_of_5() {
+    two_blocks(2);
+}
+
+#[test]
+fn every_order_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give_part_4_of_5() {
+    two_blocks(3);
+}
+
+#[test]
+fn every_order_of_a_read_of_two_blocks_ends_as_the_rule_s_words_give_part_5_of_5() {
+    two_blocks(4);
 }
 
 #[test]
 fn every_order_of_three_issues_of_a_read_of_three_blocks_ends_as_the_rule_s_words_give() {
     let images = [Image::Right, Image::Torn, Image::Another];
-    assert_eq!(held_to_the_rule(&images, 3), 19_683 * 4);
+    let values = issues_of(&[&images[..]; 3]);
+    assert_eq!(held_to_the_rule(&values, &values, 3), 19_683 * 4);
 }
 
 fn read_of(blocks: &[&[u8]]) -> Vec<u8> {
@@ -314,7 +418,8 @@ fn no_hole_at(load: &SlotLoad, lsn: u64, what: &str) {
 fn a_block_that_its_second_read_alone_opened_is_unread_and_its_removal_is_not_lost() {
     let (entries, units) = small();
     let right = removal(&entries, 0, 0, 0);
-    let medium = read_of(&[&right[..], &UNWRITTEN]);
+    let lap = removal(&entries, 1 + LAP, 1, 1);
+    let medium = read_of(&[&right[..], &lap[..]]);
     let misread: Vec<u8> = medium.iter().map(|byte| byte ^ 0x5A).collect();
     for certified in [0, 1] {
         let what = format!("certified {certified}");
@@ -675,12 +780,6 @@ fn a_round_that_withholds_a_block_leaves_no_replay_owed_to_the_round_behind_it()
     );
 }
 
-fn malformed(lsn: u64) -> Unit {
-    let mut unit = Box::new([0; UNIT_LEN]);
-    super::delta::seal_into(Crc32c::detect(), block(lsn), &[], &mut unit);
-    unit
-}
-
 #[test]
 fn a_block_that_one_read_shows_sealed_and_malformed_takes_no_class_from_reads_that_fail_its_checksums()
  {
@@ -742,6 +841,135 @@ fn a_block_that_one_read_shows_sealed_and_malformed_takes_no_class_from_reads_th
             fallback(&alike, alike.suffix.damage_cause()),
             Verdict::Drop,
             "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_block_of_the_other_encoding_that_its_third_read_returns_as_zeroes_is_unread_and_the_load_holds()
+ {
+    let (entries, units) = small();
+    let (sealed, lap) = (crossed(&entries, 0), removal(&entries, 1 + LAP, 1, 1));
+    let first = read_of(&[&sealed[..], &UNWRITTEN]);
+    let second = read_of(&[&sealed[..], &lap[..]]);
+    let third = read_of(&[&UNWRITTEN, &UNWRITTEN]);
+    let load = issued(&units, (0, 2), &[&first, &second, &third]);
+    unread_and_held(&load, &[0], "the third read returns zeroes");
+    no_hole_at(&load, 0, "the third read returns zeroes");
+    assert_eq!(load.suffix.other, Vec::<u64>::new());
+
+    let control = issued(&units, (0, 2), &[&first, &second, &first]);
+    assert_eq!(
+        (&control.suffix.other[..], &control.suffix.unread[..]),
+        (&[0][..], &[][..]),
+        "control: each read returns the block of the other encoding"
+    );
+    assert!(!control.installable(), "control");
+}
+
+#[test]
+fn an_unwritten_block_that_its_third_read_returns_under_the_other_encoding_is_unread_and_the_load_holds()
+ {
+    let (entries, units) = small();
+    let (sealed, lap) = (crossed(&entries, 0), removal(&entries, 1 + LAP, 1, 1));
+    let first = read_of(&[&UNWRITTEN, &UNWRITTEN]);
+    let second = read_of(&[&UNWRITTEN, &lap[..]]);
+    let third = read_of(&[&sealed[..], &UNWRITTEN]);
+    let load = issued(&units, (0, 2), &[&first, &second, &third]);
+    unread_and_held(&load, &[0], "the third read returns a sealed block");
+    no_hole_at(&load, 0, "the third read returns a sealed block");
+    assert_eq!(load.suffix.other, Vec::<u64>::new());
+
+    let control = issued(&units, (0, 2), &[&first, &second, &first]);
+    assert_eq!(control.suffix.unread, Vec::<u64>::new(), "control");
+    installs_with_the_tail_at(&control, 0, "control: each read returns zeroes at block 0");
+}
+
+#[test]
+fn a_block_of_the_other_encoding_that_its_third_read_returns_torn_is_unread_beside_a_block_that_loads()
+ {
+    let (entries, units) = small();
+    let (right, sealed) = (removal(&entries, 0, 0, 0), crossed(&entries, 1));
+    let torn = [chunk_torn(&right), chunk_torn(&removal(&entries, 1, 1, 1))];
+    let first = read_of(&[&right[..], &sealed[..]]);
+    let second = read_of(&[&torn[0][..], &sealed[..]]);
+    let third = read_of(&[&right[..], &torn[1][..]]);
+    for certified in [0, 1] {
+        let what = format!("certified {certified}");
+        let load = issued(&units, (certified, 2), &[&first, &second, &third]);
+        unread_and_held(&load, &[1], &what);
+        no_hole_at(&load, 1, &what);
+        assert_eq!(load.suffix.other, Vec::<u64>::new(), "{what}");
+
+        let control = issued(&units, (certified, 2), &[&first, &second, &first]);
+        assert_eq!(
+            (&control.suffix.other[..], &control.suffix.unread[..]),
+            (&[1][..], &[][..]),
+            "{what}, control: each read returns the block of the other encoding"
+        );
+    }
+}
+
+#[test]
+fn a_block_that_one_issue_of_its_read_left_without_bytes_is_unread_and_its_read_is_not_issued_again()
+ {
+    let (entries, units) = small();
+    let right = removal(&entries, 0, 0, 0);
+    let torn = chunk_torn(&right);
+    let below = issued(&units, (1, 1), &[&torn[..], &[]]);
+    unread_and_held(&below, &[0], "a chunk failure and an issue with no bytes");
+    no_hole_at(&below, 0, "a chunk failure and an issue with no bytes");
+    let control = issued(&units, (1, 1), &[&torn[..], &torn[..]]);
+    assert_eq!(
+        (control.suffix.damage.len(), &control.suffix.unread[..]),
+        (1, &[][..]),
+        "control: two reads that return the chunk failure alike class the block"
+    );
+
+    let behind = chunk_torn(&removal(&entries, 1, 1, 1));
+    let first = read_of(&[&right[..], &behind[..]]);
+    for certified in 0..=2 {
+        let what = format!("certified {certified}");
+        let load = issued(&units, (certified, 2), &[&first, &[]]);
+        unread_and_held(&load, &[0, 1], &what);
+        no_hole_at(&load, 1, &what);
+        let loaded = super::checkpoint_tests::loaded(load.load());
+        assert!(
+            loaded.contains(&entries[0]),
+            "{what}: the block that opened once applies no removal"
+        );
+
+        let none = issued(&units, (certified, 2), &[&[]]);
+        unread_and_held(&none, &[0, 1], &format!("{what}, one issue with no bytes"));
+    }
+}
+
+#[test]
+fn a_failed_record_check_asks_again_for_a_block_behind_it_whose_latest_bytes_one_read_returned() {
+    let (entries, units) = small();
+    let limit = super::checkpoint_tests::limits().slot_count;
+    let past = packed_at(block(0), [(0, &Record::Insert(wide(limit, 0, 1)))]);
+    assert_eq!(past.len(), 1, "one block a record");
+    let (right, another) = (removal(&entries, 1, 1, 1), removal(&entries, 1, 1, ANOTHER));
+    let first = read_of(&[&past[0][..], &chunk_torn(&right)[..]]);
+    let second = read_of(&[&past[0][..], &right[..]]);
+    let third = read_of(&[&past[0][..], &another[..]]);
+    for certified in 0..=2 {
+        let what = format!("certified {certified}");
+        let load = issued(&units, (certified, 2), &[&first, &second, &third]);
+        unread_and_held(&load, &[1], &what);
+        no_hole_at(&load, 1, &what);
+
+        let control = issued(&units, (certified, 2), &[&first, &second, &second]);
+        assert_eq!(
+            (control.suffix.unread.len(), control.suffix.missed),
+            (0, 0),
+            "{what}, control: the third read returns the second read's bytes"
+        );
+        assert_eq!(
+            control.suffix.damage_cause(),
+            Some(LoadCause::Limit),
+            "{what}, control"
         );
     }
 }
