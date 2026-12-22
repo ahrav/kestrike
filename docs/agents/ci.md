@@ -2435,10 +2435,13 @@ revision it graded and reads STALE under another. The inputs name the
 rehearsal record of a runbook whose index entry records a rehearsal, by its
 file. `judge` refuses, naming the entry, a record supplied for an entry that
 records none, a record it cannot read and a record whose bytes' SHA-256 is
-not the digest the entry records, with both digests. The items
-`runbook-coverage` and `operator-procedures` cite the source `runbooks`,
-which grades each as the worst of the index entries its criterion names: the
-entries an alarm catalog row links, and the procedure entries. `--output` names a new
+not the digest the entry records, with both digests. The item
+`runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
+while the alarm catalog is absent, holds no row or holds a row whose runbook
+has no index entry, naming each such row, and otherwise as the worst of the
+index entries the catalog's rows name. `operator-procedures` cites no source
+and reads MISSING: its criterion speaks of every operator action, and no
+inventory of those actions exists to grade it against. `--output` names a new
 path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads
 the path again and refuses an entry that is no regular file; its rename replaces a regular file another
 writer makes there after `judge`'s check, and a rename onto a directory is a fault. The operator
@@ -2448,8 +2451,9 @@ receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
 each open gate with its owner, its lifting condition and its reasons, the
 exception register, `recommended_verdict` and `ready`. On
-the committed record with no evidence every applicable item reads MISSING and
-the verdict NOT READY. The register rejects an exception for a floor item,
+the committed record with no evidence every applicable item reads MISSING,
+but for `runbook-coverage`, which reads UNVERIFIED while an entry the alarm
+catalog's rows name is DRAFT, and the verdict reads NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. An inputs file that a rule of
 the inputs check refuses ends `judge` at exit 2 with two lines on standard

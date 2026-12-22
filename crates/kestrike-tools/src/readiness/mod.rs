@@ -59,9 +59,11 @@
 //!   - `record:<catalog id>`, a catalog record whose lane receipt grants the credit, at the kind
 //!     [`JOB_KINDS`] gives the lane's job;
 //!   - `runbook:<index id>`, of the kind `rehearsal`;
-//!   - `runbooks`, for an item of [`RUNBOOKS_ITEMS`] of the kind `rehearsal`: `judge` grades the
-//!     item as the worst of the index entries its criterion names, the entries an alarm catalog
-//!     row links for `runbook-coverage` and the procedure entries for `operator-procedures`;
+//!   - `runbooks`, for the item [`RUNBOOKS_ITEM`] of the kind `rehearsal`: `judge` grades it over
+//!     the alarm catalog, `MISSING` while the catalog is absent, holds no row or holds a row whose
+//!     runbook has no index entry, and otherwise as the worst of the entries its rows name. The
+//!     item `operator-procedures` cites no source: its criterion speaks of every operator action,
+//!     and the repository holds no inventory of them;
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
 //!   - `hit-gate` or `fis:<profile>`, of the kind `hardware`.
 //!
@@ -749,7 +751,7 @@ pub use inputs::{
     dated_source, graded, misplaced, unusable, worst,
 };
 pub use items::{
-    RUNBOOKS_ITEMS, RUNBOOKS_SOURCE, check_item, check_items, check_launch, item_source,
+    RUNBOOKS_ITEM, RUNBOOKS_SOURCE, check_item, check_items, check_launch, item_source,
 };
 pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{

@@ -1582,29 +1582,26 @@ fn a_cited_gate_reads_the_class_table_ahead_of_the_gates_rule() {
 }
 
 /// Items 24 and 25 of the base record are `runbook-coverage` and `operator-procedures`, of the kind
-/// `rehearsal`, and item 105 is a rehearsal item of another id. A rule that admits the source by
-/// the item's kind alone passes the third row.
+/// `rehearsal`. A rule that admits the source by the item's kind alone, or for both runbook items,
+/// passes the second row.
 #[test]
-fn the_runbooks_source_is_taken_by_the_two_runbook_items_alone() {
+fn the_runbooks_source_is_taken_by_the_runbook_coverage_item_alone() {
     let cited = |item: usize, source: &str| {
         called(&hand(&format!(
             r#"{{"name": "item {item} cites {source}", "function": "check_items",
                 "record": [["set", ["items", {item}, "source"], "{source}"]]}}"#
         )))
     };
-    for item in [24, 25] {
-        assert!(cited(item, "runbooks").is_ok(), "item {item}");
-    }
+    assert!(cited(24, "runbooks").is_ok());
     let sentence = |refused: Result<Value, Refusal>| {
         let refusal = refused.expect_err("the source is refused");
         assert_eq!(refusal.kind(), crate::hit_gate::Kind::Refused);
         refusal.sentence().to_string()
     };
     assert_eq!(
-        sentence(cited(105, "runbooks")),
-        "malformed readiness record: item unknown-write-tabletop cites runbooks: the source grades \
-         a rehearsal item of ['runbook-coverage', 'operator-procedures'] over the index entries its \
-         criterion names"
+        sentence(cited(25, "runbooks")),
+        "malformed readiness record: item operator-procedures cites runbooks: the source grades \
+         the rehearsal item runbook-coverage over the runbooks the alarm catalog's rows name"
     );
     assert_eq!(
         sentence(cited(24, "runbooks:RB-hold-device")),

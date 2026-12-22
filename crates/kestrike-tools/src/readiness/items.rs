@@ -53,13 +53,13 @@ fn fault(what: impl Piece) -> Refusal {
     Refusal::fault(text!(what))
 }
 
-/// The source that grades an item of [`RUNBOOKS_ITEMS`] over the index entries its criterion names.
+/// The source that grades [`RUNBOOKS_ITEM`] over the runbooks the alarm catalog's rows name.
 pub const RUNBOOKS_SOURCE: &str = "runbooks";
 
-/// The items that may cite [`RUNBOOKS_SOURCE`]: the first is graded over the entries an alarm
-/// catalog row links, whose `alarms` read as true, and the second over the entries of the kind
-/// `procedure`.
-pub const RUNBOOKS_ITEMS: [&str; 2] = ["runbook-coverage", "operator-procedures"];
+/// The one item that may cite [`RUNBOOKS_SOURCE`]. Its criterion names the runbook of every alarm
+/// catalog row, a set the catalog states. The item `operator-procedures` speaks of every operator
+/// action, of which the repository holds no inventory, so no source grades it.
+pub const RUNBOOKS_ITEM: &str = "runbook-coverage";
 
 fn string(value: &str) -> Value {
     Value::String(Text::from(value))
@@ -278,8 +278,8 @@ fn profiled(ctx: &Context, profile: &Text) -> Result<bool, Refusal> {
 /// evidence kind in a class delegated to acceptance cites its own cell of the acceptance record or
 /// nothing. For other sources, the prefix before the first `:` selects the rule: `gate`,
 /// `acceptance`, which splits its suffix at the first `/` into class and column, `record`,
-/// `runbook`, `gameday`, and `fis`. The exact sources `hit-gate` and [`RUNBOOKS_SOURCE`], which an
-/// item of [`RUNBOOKS_ITEMS`] of the kind `rehearsal` cites, also select a rule. `item_source`
+/// `runbook`, `gameday`, and `fis`. The exact sources `hit-gate` and [`RUNBOOKS_SOURCE`], which
+/// [`RUNBOOKS_ITEM`] of the kind `rehearsal` cites, also select a rule. `item_source`
 /// refuses every other form.
 pub fn item_source(
     item: &Object,
@@ -564,16 +564,16 @@ fn sourced(
         )
     } else if *source == RUNBOOKS_SOURCE {
         need(
-            among(kind, &["rehearsal"]) && among(id, &RUNBOOKS_ITEMS),
+            among(kind, &["rehearsal"]) && among(id, &[RUNBOOKS_ITEM]),
             || {
                 text!(
                     "item ",
                     name(),
                     " cites ",
                     source,
-                    ": the source grades a rehearsal item of ",
-                    listed(RUNBOOKS_ITEMS),
-                    " over the index entries its criterion names"
+                    ": the source grades the rehearsal item ",
+                    RUNBOOKS_ITEM,
+                    " over the runbooks the alarm catalog's rows name"
                 )
             },
             SUBJECT,

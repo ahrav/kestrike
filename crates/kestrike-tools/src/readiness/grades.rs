@@ -13,8 +13,8 @@ use std::ops::ControlFlow;
 use super::verdict::day_number;
 use super::{
     CELL_GRADES, Committed, Confirm, DELEGATE, GAMEDAY, GAMEDAYS, HIT_GRADES, ORDER, PRESERVATION,
-    REAL_PATH, RUNBOOKS_ITEMS, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, bound,
-    dated_source, fis_grade, gameday_grade, graded, unjudged, unlived, unusable,
+    REAL_PATH, RUNBOOKS_ITEM, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, bound,
+    check_alarms, dated_source, fis_grade, gameday_grade, graded, unjudged, unlived, unusable,
 };
 use crate::acceptance::{LaneEntry, lane_verdict};
 use crate::hit_gate::Refusal;
@@ -348,33 +348,61 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
     }
 }
 
-/// `runbooks_grade` grades the item `id` of [`RUNBOOKS_ITEMS`] as the worst of its entries: the
-/// [`runbook_grade`] with the latest place in [`ORDER`], the first of them in the order of
-/// `entries`, over each entry whose `alarms` read as true for the first item and each entry of the
-/// kind `procedure` for every other. Where the criterion names no entry it returns `MISSING`.
+/// `runbooks_grade` grades the item [`RUNBOOKS_ITEM`] over the alarm catalog `ctx` holds under its
+/// pin, by the first rule that applies:
+///
+/// 1. an absent catalog gives `MISSING`;
+/// 2. catalog rows whose runbook no entry of `entries` names give `MISSING`, with each such row in
+///    the reason, in the catalog's order;
+/// 3. a catalog of no row gives `MISSING`;
+/// 4. otherwise the worst [`runbook_grade`], by [`ORDER`], over the entries the rows name, the
+///    first of them in the order of `entries`.
 ///
 /// # Errors
 ///
-/// `runbooks_grade` returns a fault for an entry that is no object or lacks the member its item
-/// reads, for a named entry whose `id` is no text and for a grade outside [`ORDER`], and passes on
-/// the faults of [`runbook_grade`].
-fn runbooks_grade(id: &Value, entries: &[Value], ev: &Object) -> Result<Object, Refusal> {
-    let what = "a runbook index entry";
-    let mut worst: Option<(usize, Object)> = None;
+/// `runbooks_grade` passes on the errors of [`check_alarms`] and [`runbook_grade`], and returns a
+/// fault for an entry that is no object or holds no text `id`, a row that is no object or holds
+/// no text `runbook`, and a grade outside [`ORDER`].
+fn runbooks_grade(ctx: &Committed, entries: &[Value], ev: &Object) -> Result<Object, Refusal> {
+    let missing = |reason: Text| Ok(graded("MISSING", reason, Value::Null));
+    let Some(rows) = check_alarms(&ctx.context)? else {
+        return missing(text!(
+            "the alarm catalog is absent, so no row names a runbook for item ",
+            RUNBOOKS_ITEM
+        ));
+    };
+    let mut ids = Vec::new();
     for entry in entries {
-        let entry = object(entry, what)?;
-        let named = if is(id, RUNBOOKS_ITEMS[0]) {
-            python::truthy(member(entry, "alarms", what)?)
-        } else {
-            is(member(entry, "kind", what)?, "procedure")
-        };
-        if !named {
-            continue;
+        let what = "a runbook index entry";
+        match member(object(entry, what)?, "id", what)? {
+            Value::String(id) => ids.push(id),
+            _ => return Err(fault("a runbook index entry's id is no text")),
         }
-        let Value::String(name) = member(entry, "id", what)? else {
-            return Err(fault("a runbook index entry's id is no text"));
+    }
+    let (mut named, mut uncovered) = (Vec::new(), Vec::new());
+    for (alarm, row) in rows.iter() {
+        let what = "an alarm catalog row";
+        let Value::String(runbook) = member(object(row, what)?, "runbook", what)? else {
+            return Err(fault("an alarm catalog row's runbook is no text"));
         };
-        let grade = runbook_grade(name, entries, ev)?;
+        if ids.contains(&runbook) {
+            named.push(runbook);
+        } else {
+            uncovered.push(text!(
+                "alarm ",
+                alarm,
+                " names runbook ",
+                runbook,
+                ", which has no index entry"
+            ));
+        }
+    }
+    if !uncovered.is_empty() {
+        return missing(Text::join("; ", &uncovered));
+    }
+    let mut worst: Option<(usize, Object)> = None;
+    for id in ids.into_iter().filter(|id| named.contains(id)) {
+        let grade = runbook_grade(id, entries, ev)?;
         let read = member(&grade, "grade", "the grade")?;
         let place = ORDER.iter().position(|name| is(read, name));
         let place = place.ok_or_else(|| fault("a runbook's grade stands outside ORDER"))?;
@@ -382,17 +410,14 @@ fn runbooks_grade(id: &Value, entries: &[Value], ev: &Object) -> Result<Object, 
             worst = Some((place, grade));
         }
     }
-    Ok(worst.map_or_else(
-        || {
-            let reason = text!(
-                "the runbook index holds no entry that item ",
-                str_of(id),
-                " names"
-            );
-            graded("MISSING", reason, Value::Null)
-        },
-        |(_, grade)| grade,
-    ))
+    match worst {
+        None => missing(text!(
+            "the alarm catalog holds no row, so item ",
+            RUNBOOKS_ITEM,
+            " names no runbook"
+        )),
+        Some((_, grade)) => Ok(grade),
+    }
 }
 
 fn index_entry<'v>(entries: &'v [Value], name: &Text) -> Result<&'v Object, Refusal> {
@@ -689,8 +714,8 @@ fn gameday_item_grade(
 ///    [`lane_verdict`]; for a lane that is not null, the grade [`bound`] gives it under the
 ///    verdict's identity; else the [`CELL_GRADES`] grade with the reasons joined by `; ` or
 ///    `credited`;
-/// 6. `runbook:<id>`: [`runbook_grade`] over `entries`; [`RUNBOOKS_SOURCE`]: the worst
-///    [`runbook_grade`] over the entries the item's criterion names;
+/// 6. `runbook:<id>`: [`runbook_grade`] over `entries`; [`RUNBOOKS_SOURCE`]: the grade of
+///    `runbooks_grade` over the runbooks the alarm catalog's rows name;
 /// 7. `<GAMEDAY>:<package>`: [`gameday_grade`] uses the catalog entry at the package's position in
 ///    [`GAMEDAYS`], marked `run_record_graded` when [`unusable`] returns `None` for the run;
 /// 8. `hit-gate`: [`hit_grade`] under `ctx.document.qualification.pacing.phase` for any hit-gate
@@ -748,7 +773,7 @@ pub fn source_grade(
         return record_grade(&rest, ctx, ev, revision);
     }
     if *source == RUNBOOKS_SOURCE {
-        return runbooks_grade(member(item, "id", "the item")?, entries, ev);
+        return runbooks_grade(ctx, entries, ev);
     }
     if head == "runbook" {
         return runbook_grade(&rest, entries, ev);

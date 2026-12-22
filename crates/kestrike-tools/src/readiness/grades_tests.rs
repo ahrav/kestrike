@@ -826,77 +826,156 @@ fn a_record_step_on_the_item_counts_as_two_arguments() {
     assert_eq!(differing(&moved, &control), ["item", "record"]);
 }
 
-/// `runbooks_graded` grades `item` under the source `runbooks` over `entries`, with the supplied
-/// record and the statuses of the row `a verified runbook` and the status `DRAFT` for `RB-draft`.
-fn runbooks_graded(item: &str, entries: &str) -> Value {
-    let drafted = r#"[["set", ["runbook_status", "RB-draft"], "DRAFT"]]"#;
-    let mut row = with_steps("a verified runbook", "ev", steps(drafted));
-    let text = |text: &str| Value::String(Text::from(text));
-    row.insert("entries", steps(entries));
-    row.insert("function", text("source_grade"));
-    row.insert("item", text(item));
-    row.insert("item_steps", steps(r#"[["set", ["source"], "runbooks"]]"#));
-    row.insert("revision", text(&"c".repeat(40)));
-    run(&row).expect("the source grades the item")
+/// `coverage_graded` grades `runbook-coverage` under the source `runbooks` with [`grade_item`]:
+/// over the alarm catalog of `rows`, each `<alarm>:<runbook>`, or no catalog for `None`; over
+/// the entries `RB-a`, rehearsed on 2026-11-20, and `RB-b`, on 2026-11-10, both `VERIFIED` with
+/// their records supplied, and the `DRAFT` entry `RB-draft`, in the order of `entries`, each with
+/// an `alarms` list of its own that names no row of the catalog; with the item's `max_age_days`
+/// `age` and the inputs' `date` `today`, each a JSON value.
+fn coverage_graded(rows: Option<&str>, entries: &str, age: &str, today: &str) -> Object {
+    let digest = |letter: &str| letter.repeat(64);
+    let supplied = format!(
+        r#"[["set", ["runbook_status"], {{"RB-a": "VERIFIED", "RB-b": "VERIFIED", "RB-draft": "DRAFT"}}],
+            ["set", ["runbooks"], {{"RB-a": {{"record_sha256": "{}"}}, "RB-b": {{"record_sha256": "{}"}}}}]]"#,
+        digest("a"),
+        digest("b")
+    );
+    let mut row = with_steps("a verified runbook", "ev", steps(&supplied));
+    row.insert("item", Value::String(Text::from("runbook-coverage")));
+    let sourced = format!(r#"[["set", ["source"], "runbooks"], ["set", ["max_age_days"], {age}]]"#);
+    row.insert("item_steps", steps(&sourced));
+    let (mut inputs, record, item) = argued(&row);
+    apply(
+        &mut inputs,
+        &steps(&format!(r#"[["set", ["date"], {today}]]"#)),
+    );
+    let entries: Vec<String> = entries
+        .split(' ')
+        .map(|id| match id {
+            "RB-draft" => r#"{"id": "RB-draft", "rehearsal": null, "limitations": [],
+                "alarms": ["t"]}"#
+                .to_owned(),
+            id => format!(
+                r#"{{"id": "{id}", "limitations": [], "alarms": ["t"],
+                    "rehearsal": {{"record_sha256": "{}", "date": "2026-11-{}"}}}}"#,
+                digest(&id[3..]),
+                if id == "RB-a" { 20 } else { 10 }
+            ),
+        })
+        .collect();
+    let entries = steps(&format!("[{}]", entries.join(", ")));
+    let mut ctx = committed(&row);
+    let catalog = rows.map(|rows| {
+        let rows: Vec<String> = rows
+            .split(' ')
+            .filter_map(|row| row.split_once(':'))
+            .map(|(alarm, runbook)| {
+                format!(r#"{{"id": "{alarm}", "severity": "ticket", "runbook": "{runbook}"}}"#)
+            })
+            .collect();
+        format!(r#"{{"rows": [{}]}}"#, rows.join(", ")).into_bytes()
+    });
+    let pinned = ctx
+        .context
+        .files
+        .iter_mut()
+        .find(|(key, _)| *key == "alarms_sha256");
+    pinned.expect("the context holds the catalog's pin").1 = catalog;
+    let inputs = members(&inputs);
+    grade_item(
+        &item,
+        &record,
+        &ctx,
+        &ev_of(&row),
+        inputs,
+        items(&entries),
+        &[],
+    )
+    .expect("the item is graded")
 }
 
-/// Each entry is written as its status (`V` for the verified `RB-hold-device`, `D` for the draft
-/// `RB-draft`), its kind (`p` for a procedure, `g` for a guide) and `A` where an alarm row links
-/// it. The expected grades are worked by hand from the rules of `runbook_grade`. A grader that
-/// takes the first, the last or the best entry fails a row of two procedures, and one that reads
-/// every entry fails a row whose draft entry stands outside the item's criterion.
-#[test]
-fn the_runbooks_source_grades_an_item_as_the_worst_entry_its_criterion_names() {
-    let rehearsal = format!(
-        r#"{{"record_sha256": "{}", "date": "2026-11-20"}}"#,
-        "d".repeat(64)
-    );
-    let entry = |spec: &str| {
-        let verified = spec.starts_with('V');
-        let (id, status) = if verified {
-            ("RB-hold-device", "VERIFIED")
-        } else {
-            ("RB-draft", "DRAFT")
-        };
-        let rehearsal = if verified { &rehearsal } else { "null" };
-        let kind = if spec.contains('p') {
-            "procedure"
-        } else {
-            "investigation"
-        };
-        let alarms = if spec.ends_with('A') {
-            r#"["a"]"#
-        } else {
-            "[]"
-        };
-        format!(
-            r#"{{"id": "{id}", "status": "{status}", "rehearsal": {rehearsal}, "limitations": [],
-                "kind": "{kind}", "alarms": {alarms}}}"#
-        )
-    };
-    let held = format!(r#"["VERIFIED", "runbook RB-hold-device is VERIFIED", {rehearsal}]"#);
-    let open = r#"["UNVERIFIED", "runbook RB-draft is DRAFT", null]"#;
-    let unnamed =
-        r#"["MISSING", "the runbook index holds no entry that item runbook-coverage names", null]"#;
-    for (item, entries, expected) in [
-        ("operator-procedures", "Vp", &*held),
-        ("runbook-coverage", "VgA", &*held),
-        ("operator-procedures", "Dp Vp", open),
-        ("operator-procedures", "Vp Dp", open),
-        ("operator-procedures", "Vp DgA", &*held),
-        ("runbook-coverage", "Dp VgA", &*held),
-        ("runbook-coverage", "Vp", unnamed),
-    ] {
-        let listed: Vec<String> = entries.split(' ').map(entry).collect();
-        let graded = runbooks_graded(item, &format!("[{}]", listed.join(", ")));
-        let graded = members(&graded);
-        let found = ["grade", "reason", "identity"].map(|key| graded.get(key).cloned());
-        let expected = json::parse(expected).expect("JSON");
-        let expected: Vec<_> = items(&expected).iter().cloned().map(Some).collect();
-        assert_eq!(
-            (found.to_vec(), graded.len()),
-            (expected, 3),
-            "{item} over {entries}"
-        );
+/// `coverage_holds` grades each row with [`coverage_graded`] and holds its grade, its reason and
+/// the day [`valid_until`](crate::readiness::valid_until) gives a receipt of that one item.
+fn coverage_holds(rows: &[(Option<&str>, &str, &str, &str, &str, &str, Option<&str>)]) {
+    for (catalog, entries, age, today, grade, reason, until) in rows {
+        let row = format!("{catalog:?} over {entries} at {age} on {today}");
+        let mut graded = coverage_graded(*catalog, entries, age, today);
+        let text = |text: &str| Value::String(Text::from(text));
+        assert_eq!(graded.get("grade"), Some(&text(grade)), "{row}");
+        assert_eq!(graded.get("reason"), Some(&text(reason)), "{row}");
+        graded.insert("source", text("runbooks"));
+        graded.insert("max_age_days", steps(age));
+        let mut receipt = Object::new();
+        receipt.insert("runbook-coverage", Value::Object(graded));
+        let valid = crate::readiness::valid_until(&receipt, &[]).expect("a bound");
+        assert_eq!(valid, until.map(Text::from), "{row}");
     }
+}
+
+const DAY: &str = r#""2026-12-01""#;
+
+/// Each row: the catalog's rows, the entries in index order, the item's age, the judging day, and
+/// the grade, the reason and the receipt's last day, each worked by hand from the rules of
+/// `runbook_grade`. A grader that reads the index alone verifies the rows of an absent catalog
+/// and of the alarm `t3`, whose runbook has no entry, and one that reads every entry gives the
+/// first row the draft entry's grade.
+#[test]
+fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name() {
+    let draft = "runbook RB-draft is DRAFT";
+    coverage_holds(&[
+        (
+            Some("t1:RB-a"),
+            "RB-a RB-draft",
+            "null",
+            DAY,
+            "VERIFIED",
+            "runbook RB-a is VERIFIED",
+            None,
+        ),
+        (
+            Some("t1:RB-a t2:RB-draft"),
+            "RB-a RB-draft",
+            "null",
+            DAY,
+            "UNVERIFIED",
+            draft,
+            None,
+        ),
+        (
+            Some("t2:RB-draft t1:RB-a"),
+            "RB-draft RB-a",
+            "null",
+            DAY,
+            "UNVERIFIED",
+            draft,
+            None,
+        ),
+        (
+            Some("t1:RB-a t3:RB-none"),
+            "RB-a",
+            "null",
+            DAY,
+            "MISSING",
+            "alarm t3 names runbook RB-none, which has no index entry",
+            None,
+        ),
+        (
+            None,
+            "RB-a",
+            "null",
+            DAY,
+            "MISSING",
+            "the alarm catalog is absent, so no row names a runbook for item runbook-coverage",
+            None,
+        ),
+        (
+            Some(""),
+            "RB-a",
+            "null",
+            DAY,
+            "MISSING",
+            "the alarm catalog holds no row, so item runbook-coverage names no runbook",
+            None,
+        ),
+    ]);
 }
