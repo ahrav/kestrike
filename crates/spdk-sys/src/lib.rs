@@ -181,32 +181,41 @@
 //! offsets, plus the listed reservation and status enums' size and alignment,
 //! with the values the C compiler reports for the shim.
 //!
-//! # An install that selects no record
+//! # An install the records refuse
 //!
 //! The build refuses an install whose flags no record names, and one whose
-//! headers digest otherwise than the record its flags select. Two things an
-//! install takes from the host that built it decide both. Its flags name the
-//! core DPDK chose there. On AArch64 a core other than the two the records
-//! name selects no record. So does the `-march=armv8-a+crc` of DPDK's
-//! generic platform, which SPDK's makefile passes on an AArch64 host whose
-//! `uname -p` prints `unknown`; that install's headers also generate another
-//! output. And `rte_build_config.h`, a header the digest covers, states what
-//! DPDK's configuration found on that host, the libraries among them
-//! (`RTE_HAS_LIBNUMA`, `RTE_HAS_OPENSSL`): an install whose copy differs
-//! from its record's in one line is refused by the digest.
+//! headers digest otherwise than the record its flags select. An install
+//! takes both from the host that built it.
 //!
-//! `regenerate.sh` makes the record of the host's install, read through
-//! `SPDK_PKG_CONFIG_PATH`, and a new output where its headers generate other
-//! files. `native/install.sh record PREFIX` then writes the record's lineage
-//! for an install that `install.sh build` made; without it the build accepts
-//! the install and warns that the record holds no lineage. The script takes
-//! the three programs its head comment names and refuses another version of
-//! each by what the program prints as its version: its `bindgen` is the
-//! crate `bindgen-cli`, its `rustfmt` the pinned stable toolchain's, and its
-//! clang one release of the package `clang` of Amazon Linux 2023. On another
-//! distribution the script therefore refuses to run, and no command of this
-//! checkout makes a record there: such a host builds this crate only against
-//! an install whose flags and headers equal a record's.
+//! Its flags name the core DPDK chose there. An install of a core that no
+//! record names, as the one of DPDK's generic platform is, selects none:
+//! `docs/agents/tools.md` states, under "The tool native-install", the hosts
+//! on which SPDK's makefile passes that platform.
+//!
+//! Of the headers the digest covers, `rte_build_config.h` states what DPDK's
+//! configuration found on the build host. At the pinned commit it holds a
+//! line for each of these libraries that the host offers DPDK:
+//! `RTE_HAS_LIBNUMA`, `RTE_HAS_LIBFDT`, `RTE_HAS_LIBARCHIVE`,
+//! `RTE_USE_LIBBSD`, `RTE_HAS_JANSSON`, `RTE_HAS_OPENSSL` and
+//! `RTE_HAS_LIBPCAP`. The install of the `neoverse-v2` record holds
+//! `RTE_HAS_LIBNUMA` and `RTE_HAS_OPENSSL` alone of them. An install whose
+//! copy differs from its record's in a line other than the one that names
+//! its prefix is refused. Where a library is the difference, a build into an
+//! empty prefix with that library out of DPDK's reach has the record's
+//! digest.
+//!
+//! `regenerate.sh` writes the record of the host's install, read through
+//! `SPDK_PKG_CONFIG_PATH`: a new record for flags that no record names, and
+//! otherwise in the place of the record the flags select, whose former
+//! install the build then refuses. It writes a new output where the headers
+//! generate other files. `native/install.sh record PREFIX` then writes the
+//! record's lineage for an install that `install.sh build` made; without it
+//! the build accepts the install and warns that the record holds no
+//! lineage. The script's `require` lines check three programs and refuse
+//! another release of each. Its clang is Amazon Linux 2023's, as
+//! `docs/agents/ci.md` states where it names the script, so with another
+//! clang no command of this checkout makes a record, and a host builds this
+//! crate only against an install whose flags and headers equal a record's.
 
 #![no_std]
 

@@ -64,17 +64,15 @@ under `crates/spdk-sys/src/generated/installs/` holds the install's target and
 compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
-install already under `PREFIX`. The six records are of the cores `neoverse-v1`
-and `neoverse-v2` on AArch64, which DPDK compiles for on Graviton3 and on
-Graviton4 and Graviton5, and on x86-64 of a `-march=native` build and of the
-build that `--target-arch=x86-64-v2` behind `PREFIX` configures, each of the
-two also with `--enable-asan`. For an install of another core, and for one
-whose headers digest otherwise, `crates/spdk-sys/regenerate.sh` makes the
-record and `install.sh record PREFIX` then writes its lineage. The script takes
-three programs at the versions its head comment names, the clang of Amazon
-Linux 2023 among them, so on another distribution no command of this checkout
-makes a record. `crates/spdk-sys/src/lib.rs` states both cases under "An
-install that selects no record".
+install already under `PREFIX`. `crates/spdk-sys/src/lib.rs` states, under "An
+install the records refuse", what a host of another kind than the records'
+does. An install of another core takes a record of its own:
+`crates/spdk-sys/regenerate.sh` writes it, and `install.sh record PREFIX` then
+writes its lineage. An install whose `rte_build_config.h` holds the line of a
+library that the record's host did not offer DPDK is built again without that
+library; the script can also write its record in the place of the tracked one.
+The script refuses every clang but one release of Amazon Linux 2023's, so with
+another clang no command of this checkout makes a record.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
