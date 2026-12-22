@@ -1484,6 +1484,98 @@ fn a_recordless_volume_and_an_unstarted_shard_leave_the_leftover_detach_running(
     assert!(attached(&cell, foreign).contains(&instance(9)));
 }
 
+fn restarted_behind_a_committed_flip() -> (Cell, Lost, InstanceId) {
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
+    cell.restart();
+    (cell, lost, owner)
+}
+
+#[test]
+fn a_volume_whose_record_does_not_decode_leaves_the_leftover_detach_of_a_later_volume_running() {
+    let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
+    let foreign = VolumeId::new("vol-00").unwrap();
+    assert!(foreign < lost.active);
+    cell.fixture.world.volume(foreign, in_use());
+    cell.fixture.world.attach(foreign, instance(9));
+    let mut store = cell.store().clone();
+    let planted = store.write(&Key::Volume(foreign), &Write::Create(vec![0xff; 3]));
+    assert!(matches!(planted, Written::Committed(_)), "{planted:?}");
+    let mut detaches = Vec::new();
+    for _ in 0..SETTLE_US / (10 * S) {
+        if !attached(&cell, lost.active).contains(&owner) {
+            break;
+        }
+        detaches.extend(turn(&mut cell).detaches);
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert_eq!(detaches, [(lost.active, owner)]);
+    assert!(attached(&cell, foreign).contains(&instance(9)));
+}
+
+#[test]
+fn a_restarted_loop_whose_calls_are_spent_retires_the_volume_behind_a_committed_flip() {
+    let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
+    let bounds = cell.bounds.clone();
+    let callless = bounds.clone().spent().with_writes(3);
+    (cell.bounds, cell.zone.bounds) = (callless.clone(), callless);
+    for _ in 0..4 {
+        if record_of(&cell, lost.active).state == VolumeState::Retired {
+            break;
+        }
+        assert_eq!(turn(&mut cell).detaches, []);
+    }
+    assert_eq!(
+        record_of(&cell, lost.active).state,
+        VolumeState::Retired,
+        "a tick with no call left retires the displaced volume"
+    );
+    (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
+    let mut detaches = Vec::new();
+    for _ in 0..SETTLE_US / (10 * S) {
+        if !attached(&cell, lost.active).contains(&owner) {
+            break;
+        }
+        detaches.extend(turn(&mut cell).detaches);
+    }
+    assert_eq!(detaches, [(lost.active, owner)]);
+}
+
+#[test]
+fn a_volume_of_a_shard_the_directory_omits_queues_no_retirement_from_the_leftover_pass() {
+    let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
+    super::list_shard_1(&mut cell, false);
+    for _ in 0..4 {
+        assert_eq!(turn(&mut cell).detaches, []);
+        assert_eq!(
+            record_of(&cell, lost.active).state,
+            VolumeState::Active,
+            "the leftover pass retires a volume of a shard the directory omits"
+        );
+    }
+    super::list_shard_1(&mut cell, true);
+    let mut detaches = Vec::new();
+    for _ in 0..SETTLE_US / (10 * S) {
+        if !attached(&cell, lost.active).contains(&owner) {
+            break;
+        }
+        detaches.extend(turn(&mut cell).detaches);
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert_eq!(detaches, [(lost.active, owner)]);
+}
+
 #[test]
 fn the_leftover_check_reads_every_shard_record_that_can_name_the_retired_volume() {
     let (mut cell, lost) = flip_tick();
