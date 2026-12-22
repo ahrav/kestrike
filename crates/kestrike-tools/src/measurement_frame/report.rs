@@ -78,10 +78,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
-/// Git, the lister's build, the lister and the Python command of `sources`, and [`git_show`] starts
+/// Git, the lister's build and the lister of `sources`, and [`git_show`] starts
 /// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
-/// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
+/// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
 /// (default: 600 seconds; a limit past what `Instant`
 /// holds sets no deadline), and the byte limit of each blob [`git_show`] reads and of each source
