@@ -30,6 +30,7 @@ mod gate;
 mod handed;
 mod handover;
 mod host_move;
+mod key;
 mod landed;
 mod refused;
 mod rules;

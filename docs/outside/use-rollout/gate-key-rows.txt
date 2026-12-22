@@ -1,0 +1,645 @@
+KEY|Idle/NoWave|no wave installed and no action unreleased|no command|-|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Start, the installed release and authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Start, the installed release under a new authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Start, the installed release's next color|Refused(Order)|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Start, a new release id|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Rollback, a new release id toward the old digest|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Rollback, the installed release and authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Resume|Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|Abandon then Resume|Refused(Unknown) then Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Abandon, an id the gate holds no action for|Refused(Unknown)|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/null|Verifying/null|1
+KEY|Idle/NoWave|no wave installed and no action unreleased|HostMove, the spare host|Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|HostMove then HostMoved, the spare host|Accepted then Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Idle/NoWave|no wave installed and no action unreleased|Removed, a shard the view never held|Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Admitting/null|a wave whose next candidate passes every check|no command|-|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Start, the installed release and authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Start, the installed release under a new authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Start, the installed release's next color|Refused(Order)|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Start, a new release id|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Rollback, a new release id toward the old digest|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Rollback, the installed release and authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Resume|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Abandon then Resume|Refused(Unknown) then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Abandon, an id the gate holds no action for|Refused(Unknown)|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/Busy|Verifying/Busy|1
+KEY|Admitting/null|a wave whose next candidate passes every check|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Admitting/null|a wave whose next candidate passes every check|HostMove then HostMoved, the spare host|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Admitting/null|a wave whose next candidate passes every check|Removed, a shard the view never held|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|no command|-|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Start, the installed release and authorization|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Start, the installed release under a new authorization|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Start, the installed release's next color|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Start, a new release id|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Rollback, a new release id toward the old digest|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Rollback, the installed release and authorization|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Resume|Accepted|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Abandon then Resume|Accepted then Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Verifying/null|an unreleased handoff with no wave installed|Abandon, the first unreleased action|Accepted|Idle/NoWave|Idle/NoWave|0
+KEY|Verifying/null|an unreleased handoff with no wave installed|Handoff, shard 3 to its standby|Refused(Busy)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|HostMove, the spare host|Refused(HostCap)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Verifying/null|Verifying/null|1
+KEY|Verifying/null|an unreleased handoff with no wave installed|Removed, a shard the view never held|Accepted|Verifying/null|Verifying/null|1
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|no command|-|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Start, the installed release and authorization|Accepted|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Start, the installed release under a new authorization|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Start, the installed release's next color|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Start, a new release id|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Rollback, a new release id toward the old digest|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Rollback, the installed release and authorization|Accepted|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Resume|Accepted|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Abandon then Rollback, a new release id toward the old digest|Accepted then Refused(Busy)|Held/StandbyInFlight|Held/StandbyInFlight|1
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Abandon then Resume|Accepted then Accepted|Held/StandbyInFlight|Held/StandbyInFlight|1
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Abandon, the first unreleased action|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|1
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Handoff, shard 3 to its standby|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|HostMove, the spare host|Refused(Busy)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|HostMove then HostMoved, the spare host|Refused(Busy) then Refused(Unknown)|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/HandoffCap|a rebuilt log holds more transfers than the handoff cap|Removed, a shard the view never held|Accepted|Verifying/HandoffCap|Verifying/HandoffCap|2
+KEY|Verifying/Canary|the canary is unreleased|no command|-|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Start, the installed release and authorization|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Start, the installed release under a new authorization|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Start, the installed release's next color|Refused(Order)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Start, a new release id|Refused(Busy)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Rollback, a new release id toward the old digest|Refused(Busy)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Rollback, the installed release and authorization|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Resume|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Verifying/Canary|the canary is unreleased|Abandon, the first unreleased action|Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Verifying/Canary|the canary is unreleased|Handoff, shard 3 to its standby|Refused(Busy)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|HostMove, the spare host|Refused(HostCap)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Canary|the canary is unreleased|Removed, a shard the view never held|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|no command|-|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Start, the installed release and authorization|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Start, the installed release under a new authorization|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Start, the installed release's next color|Refused(Order)|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Start, a new release id|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Rollback, a new release id toward the old digest|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Rollback, the installed release and authorization|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Resume|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Abandon then Resume|Refused(Unknown) then Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Abandon, an id the gate holds no action for|Refused(Unknown)|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Handoff, shard 3 to its standby|Refused(HostCap)|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|HostMove, the spare host|Refused(HostCap)|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/Spacing|the host's last admission is younger than the spacing|Removed, a shard the view never held|Accepted|Verifying/Spacing|Verifying/Spacing|0
+KEY|Verifying/HostCap|another host reports an active roll|no command|-|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Start, the installed release and authorization|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Start, the installed release under a new authorization|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Start, the installed release's next color|Refused(Order)|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Start, a new release id|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Rollback, a new release id toward the old digest|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Rollback, the installed release and authorization|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Resume|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Abandon then Resume|Refused(Unknown) then Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Abandon, an id the gate holds no action for|Refused(Unknown)|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Handoff, shard 3 to its standby|Refused(HostCap)|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|HostMove, the spare host|Refused(HostCap)|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/HostCap|another host reports an active roll|Removed, a shard the view never held|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|no command|-|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Start, the installed release and authorization|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Start, the installed release under a new authorization|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Start, the installed release's next color|Refused(Order)|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Start, a new release id|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Rollback, a new release id toward the old digest|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Rollback, the installed release and authorization|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Resume|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Abandon then Resume|Refused(Unknown) then Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Abandon, an id the gate holds no action for|Refused(Unknown)|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Handoff, shard 3 to its standby|Refused(HostCap)|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|HostMove, the spare host|Refused(HostCap)|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Verifying/Busy|Verifying/Busy|0
+KEY|Verifying/Busy|the candidate's own report shows an exit in progress|Removed, a shard the view never held|Accepted|Verifying/Busy|Verifying/Busy|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|no command|-|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Start, the installed release and authorization|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Start, the installed release under a new authorization|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Start, the installed release's next color|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Start, a new release id|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Rollback, a new release id toward the old digest|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Rollback, the installed release and authorization|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Resume|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Abandon then Resume|Refused(Unknown) then Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Handoff, shard 3 to its standby|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|HostMove, the spare host|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|HostMove then HostMoved, the spare host|Refused(Rebuilding) then Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the gate has taken no rebuild|Removed, a shard the view never held|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|no command|-|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Start, the installed release and authorization|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Start, the installed release under a new authorization|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Start, the installed release's next color|Refused(Order)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Start, a new release id|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Rollback, a new release id toward the old digest|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Rollback, the installed release and authorization|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Resume|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Abandon then Resume|Refused(Unknown) then Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Handoff, shard 3 to its standby|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|HostMove, the spare host|Refused(Rebuilding)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|HostMove then HostMoved, the spare host|Refused(Rebuilding) then Refused(Unknown)|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Rebuilding|the loop is in its warm-up|Removed, a shard the view never held|Accepted|Held/Rebuilding|Held/Rebuilding|0
+KEY|Held/Store|the store reads failed|no command|-|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Start, the installed release and authorization|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Start, the installed release under a new authorization|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Start, the installed release's next color|Refused(Store)|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Start, a new release id|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Rollback, a new release id toward the old digest|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Rollback, the installed release and authorization|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Resume|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Abandon then Resume|Refused(Unknown) then Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Handoff, shard 3 to its standby|Refused(Store)|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|HostMove, the spare host|Refused(Store)|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|HostMove then HostMoved, the spare host|Refused(Store) then Refused(Unknown)|Held/Store|Held/Store|0
+KEY|Held/Store|the store reads failed|Removed, a shard the view never held|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|no command|-|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Start, the installed release and authorization|Accepted|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Start, the installed release under a new authorization|Accepted|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Start, the installed release's next color|Refused(Order)|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Start, a new release id|Refused(Busy)|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Rollback, a new release id toward the old digest|Refused(Busy)|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Rollback, the installed release and authorization|Accepted|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Resume|Accepted|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Abandon then Resume|Accepted then Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Abandon, the first unreleased action|Accepted|Held/Store|Held/Store|0
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Handoff, shard 3 to its standby|Refused(Busy)|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|HostMove, the spare host|Accepted|Held/Store|Held/Store|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|HostMove then HostMoved, the spare host|Accepted then Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Held/Store|a move outside the gate stands and the view holds no verified inventory|Removed, a shard the view never held|Accepted|Held/Store|Held/Store|1
+KEY|Held/ControlPlane|a listing failed|no command|-|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Start, the installed release and authorization|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Start, the installed release under a new authorization|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Start, the installed release's next color|Refused(Order)|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Start, a new release id|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Rollback, a new release id toward the old digest|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Rollback, the installed release and authorization|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Resume|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Abandon then Resume|Refused(Unknown) then Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Handoff, shard 3 to its standby|Refused(ControlPlane)|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|HostMove, the spare host|Refused(ControlPlane)|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|HostMove then HostMoved, the spare host|Refused(ControlPlane) then Refused(Unknown)|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/ControlPlane|a listing failed|Removed, a shard the view never held|Accepted|Held/ControlPlane|Held/ControlPlane|0
+KEY|Held/Hosts|the zone host hold stands|no command|-|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Start, the installed release and authorization|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Start, the installed release under a new authorization|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Start, the installed release's next color|Refused(Order)|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Start, a new release id|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Rollback, a new release id toward the old digest|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Rollback, the installed release and authorization|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Resume|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Abandon then Resume|Refused(Unknown) then Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Handoff, shard 3 to its standby|Refused(Hosts)|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|HostMove, the spare host|Refused(Hosts)|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|HostMove then HostMoved, the spare host|Refused(Hosts) then Refused(Unknown)|Held/Hosts|Held/Hosts|0
+KEY|Held/Hosts|the zone host hold stands|Removed, a shard the view never held|Accepted|Held/Hosts|Held/Hosts|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|no command|-|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Start, the installed release and authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Start, the installed release under a new authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Start, the installed release's next color|Refused(Order)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Start, a new release id|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Rollback, a new release id toward the old digest|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Rollback, the installed release and authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Resume|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Abandon then Resume|Refused(Unknown) then Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/Busy|Verifying/Busy|1
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the standby of the candidate's shard is enrolling|Removed, a shard the view never held|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|no command|-|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Start, the installed release and authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Start, the installed release under a new authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Start, the installed release's next color|Refused(Order)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Start, a new release id|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Rollback, a new release id toward the old digest|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Rollback, the installed release and authorization|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Resume|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Abandon then Resume|Refused(Unknown) then Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Handoff, shard 3 to its standby|Refused(Enrolling)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|HostMove, the spare host|Refused(Enrolling)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|HostMove then HostMoved, the spare host|Refused(Enrolling) then Refused(Unknown)|Held/Enrolling|Held/Enrolling|0
+KEY|Held/Enrolling|the loop wrote a designation this tick|Removed, a shard the view never held|Accepted|Held/Enrolling|Held/Enrolling|0
+KEY|Held/NoStandby|the candidate's shard names no standby|no command|-|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Start, the installed release and authorization|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Start, the installed release under a new authorization|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Start, the installed release's next color|Refused(Order)|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Start, a new release id|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Rollback, a new release id toward the old digest|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Rollback, the installed release and authorization|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Resume|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Abandon then Resume|Refused(Unknown) then Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/Busy|Verifying/Busy|1
+KEY|Held/NoStandby|the candidate's shard names no standby|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/NoStandby|the candidate's shard names no standby|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/NoStandby|the candidate's shard names no standby|Removed, a shard the view never held|Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Held/Stale|the standby's report is stale|no command|-|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Start, the installed release and authorization|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Start, the installed release under a new authorization|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Start, the installed release's next color|Refused(Order)|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Start, a new release id|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Rollback, a new release id toward the old digest|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Rollback, the installed release and authorization|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Resume|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Abandon then Resume|Refused(Unknown) then Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Handoff, shard 3 to its standby|Refused(Stale)|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|HostMove, the spare host|Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Stale|Held/Stale|0
+KEY|Held/Stale|the standby's report is stale|Removed, a shard the view never held|Refused(Stale)|Held/Stale|Held/Stale|0
+KEY|Held/Headroom|the standby reports no recovery headroom|no command|-|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Start, the installed release and authorization|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Start, the installed release under a new authorization|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Start, the installed release's next color|Refused(Order)|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Start, a new release id|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Rollback, a new release id toward the old digest|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Rollback, the installed release and authorization|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Resume|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Abandon then Resume|Refused(Unknown) then Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/Busy|Verifying/Busy|1
+KEY|Held/Headroom|the standby reports no recovery headroom|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/Headroom|the standby reports no recovery headroom|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Headroom|the standby reports no recovery headroom|Removed, a shard the view never held|Accepted|Held/Headroom|Held/Headroom|0
+KEY|Held/Placement|the standby shares the candidate's color|no command|-|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Start, the installed release and authorization|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Start, the installed release under a new authorization|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Start, the installed release's next color|Refused(Order)|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Start, a new release id|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Rollback, a new release id toward the old digest|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Rollback, the installed release and authorization|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Resume|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Abandon then Resume|Refused(Unknown) then Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Handoff, shard 3 to its standby|Refused(Placement)|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/Placement|the standby shares the candidate's color|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Placement|Held/Placement|0
+KEY|Held/Placement|the standby shares the candidate's color|Removed, a shard the view never held|Accepted|Held/Placement|Held/Placement|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|no command|-|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Start, the installed release and authorization|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Start, the installed release under a new authorization|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Start, the installed release's next color|Refused(Order)|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Start, a new release id|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Rollback, a new release id toward the old digest|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Rollback, the installed release and authorization|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Resume|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Abandon then Resume|Refused(Unknown) then Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Handoff, shard 3 to its standby|Refused(OwnerNotServing)|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/OwnerNotServing|the candidate's own shard is not serving|Removed, a shard the view never held|Accepted|Held/OwnerNotServing|Held/OwnerNotServing|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|no command|-|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Start, the installed release and authorization|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Start, the installed release under a new authorization|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Start, the installed release's next color|Refused(Order)|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Start, a new release id|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Rollback, a new release id toward the old digest|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Rollback, the installed release and authorization|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Resume|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Abandon then Resume|Refused(Unknown) then Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Verifying/Busy|Verifying/Busy|1
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Roll|Held/Roll|0
+KEY|Held/Roll|an owner the candidate stands by for has a roll due|Removed, a shard the view never held|Accepted|Held/Roll|Held/Roll|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|no command|-|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Start, the installed release and authorization|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Start, the installed release under a new authorization|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Start, the installed release's next color|Refused(Order)|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Start, a new release id|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Rollback, a new release id toward the old digest|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Rollback, the installed release and authorization|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Resume|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Abandon then Resume|Refused(Unknown) then Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Handoff, shard 3 to its standby|Refused(Busy)|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/StandbyInFlight|the standby of the candidate's shard is in flight|Removed, a shard the view never held|Accepted|Held/StandbyInFlight|Held/StandbyInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|no command|-|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Start, the installed release and authorization|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Start, the installed release under a new authorization|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Start, the installed release's next color|Refused(Order)|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Start, a new release id|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Rollback, a new release id toward the old digest|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Rollback, the installed release and authorization|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Resume|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Abandon then Resume|Refused(Unknown) then Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Handoff, shard 3 to its standby|Refused(Busy)|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|HostMove, the spare host|Accepted|Verifying/HostCap|Verifying/HostCap|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/OwnerInFlight|an owner the candidate stands by for is in flight|Removed, a shard the view never held|Accepted|Held/OwnerInFlight|Held/OwnerInFlight|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|no command|-|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Start, the installed release and authorization|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Start, the installed release under a new authorization|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Start, the installed release's next color|Refused(Order)|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Start, a new release id|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Rollback, a new release id toward the old digest|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Rollback, the installed release and authorization|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Resume|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Abandon then Resume|Refused(Unknown) then Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Handoff, shard 3 to its standby|Refused(Inventory)|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|HostMove, the spare host|Refused(Inventory)|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|HostMove then HostMoved, the spare host|Refused(Inventory) then Refused(Unknown)|Held/Inventory|Held/Inventory|0
+KEY|Held/Inventory|the candidate reports a volume of a shard the view omits|Removed, a shard the view never held|Accepted|Held/Inventory|Held/Inventory|0
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|no command|-|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Start, the installed release and authorization|Accepted|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Start, the installed release under a new authorization|Accepted|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Start, the installed release's next color|Refused(Order)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Start, a new release id|Refused(Busy)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Rollback, a new release id toward the old digest|Refused(Busy)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Rollback, the installed release and authorization|Accepted|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Resume|Accepted|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Abandon, the first unreleased action|Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Handoff, shard 3 to its standby|Refused(Busy)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|HostMove, the spare host|Refused(HostCap)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Held/Resumed|Held/Resumed|1
+KEY|Held/Resumed|the canary resumed in place and waits for its retry|Removed, a shard the view never held|Accepted|Held/Resumed|Held/Resumed|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|no command|-|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Start, the installed release and authorization|Accepted|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Start, the installed release under a new authorization|Accepted|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Start, the installed release's next color|Refused(Order)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Start, a new release id|Refused(Busy)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Rollback, a new release id toward the old digest|Refused(Busy)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Rollback, the installed release and authorization|Accepted|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Resume|Accepted|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Abandon, the first unreleased action|Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Handoff, shard 3 to its standby|Refused(Busy)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|HostMove, the spare host|Refused(HostCap)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Held/Moved|Held/Moved|1
+KEY|Held/Moved|the resumed canary's record moved off its tenure|Removed, a shard the view never held|Accepted|Held/Moved|Held/Moved|1
+KEY|Held/Authorization|the wave's authorization expired|no command|-|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Start, the installed release and authorization|Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Start, the installed release under a new authorization|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Authorization|the wave's authorization expired|Start, the installed release's next color|Refused(Order)|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Start, a new release id|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Authorization|the wave's authorization expired|Rollback, a new release id toward the old digest|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Authorization|the wave's authorization expired|Rollback, the installed release and authorization|Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Resume|Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Held/Authorization|the wave's authorization expired|Abandon then Resume|Refused(Unknown) then Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Abandon, an id the gate holds no action for|Refused(Unknown)|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Held/Authorization|Held/Authorization|1
+KEY|Held/Authorization|the wave's authorization expired|HostMove, the spare host|Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|HostMove then HostMoved, the spare host|Accepted then Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Authorization|the wave's authorization expired|Removed, a shard the view never held|Accepted|Held/Authorization|Held/Authorization|0
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|no command|-|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Start, the installed release and authorization|Accepted|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Start, the installed release under a new authorization|Accepted|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Start, the installed release's next color|Refused(Order)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Start, a new release id|Refused(Busy)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Rollback, a new release id toward the old digest|Refused(Busy)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Rollback, the installed release and authorization|Accepted|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Resume|Accepted|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Abandon then Rollback, a new release id toward the old digest|Accepted then Refused(Busy)|Admitting/null|Admitting/null|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Abandon then Resume|Accepted then Accepted|Admitting/null|Admitting/null|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Abandon, the first unreleased action|Accepted|Admitting/null|Admitting/null|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Handoff, shard 3 to its standby|Refused(HostCap)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|HostMove, the spare host|Refused(HostCap)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|HostMove then HostMoved, the spare host|Refused(HostCap) then Refused(Unknown)|Held/Busy|Held/Busy|2
+KEY|Held/Busy|two resumed restarts of one host, restored by a rebuild|Removed, a shard the view never held|Accepted|Held/Busy|Held/Busy|2
+KEY|Halted/RestartRefused|the canary's warm load ended refused|no command|-|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Start, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Start, the installed release under a new authorization|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Start, the installed release's next color|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Start, a new release id|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Rollback, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Resume|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Abandon, the first unreleased action|Accepted|Halted/RestartRefused|Halted/RestartRefused|0
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Handoff, shard 3 to its standby|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|HostMove, the spare host|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|the canary's warm load ended refused|Removed, a shard the view never held|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|no command|-|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Start, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Start, the installed release under a new authorization|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Start, the installed release's next color|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Start, a new release id|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Rollback, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Resume|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Abandon, the first unreleased action|Accepted|Halted/RestartRefused|Halted/RestartRefused|0
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Handoff, shard 3 to its standby|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|HostMove, the spare host|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a recorded-holder hold on the canary's shard|Removed, a shard the view never held|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|no command|-|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Start, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Start, the installed release under a new authorization|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Start, the installed release's next color|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Start, a new release id|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Rollback, the installed release and authorization|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Resume|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Held/NoStandby|Held/NoStandby|0
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Abandon, the first unreleased action|Accepted|Halted/RestartRefused|Halted/RestartRefused|0
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Handoff, shard 3 to its standby|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|HostMove, the spare host|Refused(Halted)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/RestartRefused|a retirement request on the canary's shard|Removed, a shard the view never held|Accepted|Halted/RestartRefused|Halted/RestartRefused|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|no command|-|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Start, the installed release and authorization|Accepted|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Start, the installed release under a new authorization|Refused(Halted)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Start, the installed release's next color|Refused(Halted)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Start, a new release id|Refused(Halted)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Rollback, the installed release and authorization|Accepted|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Resume|Accepted|Verifying/Canary|Verifying/Canary|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Abandon, the first unreleased action|Accepted|Halted/Takeover|Halted/Takeover|0
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Handoff, shard 3 to its standby|Refused(Halted)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|HostMove, the spare host|Refused(Halted)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Takeover|another shard changed owner with no transfer of the gate|Removed, a shard the view never held|Accepted|Halted/Takeover|Halted/Takeover|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|no command|-|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Start, the installed release and authorization|Accepted|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Start, the installed release under a new authorization|Refused(Halted)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Start, the installed release's next color|Refused(Halted)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Start, a new release id|Refused(Halted)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Rollback, the installed release and authorization|Accepted|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Resume|Accepted|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Abandon then Resume|Accepted then Accepted|Halted/Withdrawal|Halted/Withdrawal|0
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Abandon, the first unreleased action|Accepted|Halted/Withdrawal|Halted/Withdrawal|0
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Handoff, shard 3 to its standby|Refused(Halted)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|HostMove, the spare host|Refused(Halted)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/Withdrawal|a host at the target digest reports an unplanned withdrawal|Removed, a shard the view never held|Accepted|Halted/Withdrawal|Halted/Withdrawal|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|no command|-|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Start, the installed release and authorization|Accepted|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Start, the installed release under a new authorization|Refused(Halted)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Start, the installed release's next color|Refused(Halted)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Start, a new release id|Refused(Halted)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Rollback, the installed release and authorization|Accepted|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Resume|Accepted|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Abandon, the first unreleased action|Accepted|Halted/LoadDamage|Halted/LoadDamage|0
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Handoff, shard 3 to its standby|Refused(Halted)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|HostMove, the spare host|Refused(Halted)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/LoadDamage|the canary's renewed tenure reports a damaged load|Removed, a shard the view never held|Accepted|Halted/LoadDamage|Halted/LoadDamage|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|no command|-|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Start, the installed release and authorization|Accepted|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Start, the installed release under a new authorization|Refused(Halted)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Start, the installed release's next color|Refused(Halted)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Start, a new release id|Refused(Halted)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Rollback, a new release id toward the old digest|Refused(Digest)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Rollback, the installed release and authorization|Accepted|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Resume|Accepted|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Abandon then Rollback, a new release id toward the old digest|Accepted then Refused(Digest)|Halted/Digest|Halted/Digest|0
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Abandon then Resume|Accepted then Accepted|Halted/Digest|Halted/Digest|0
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Abandon, the first unreleased action|Accepted|Halted/Digest|Halted/Digest|0
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Handoff, shard 3 to its standby|Refused(Halted)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|HostMove, the spare host|Refused(Halted)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/Digest|Halted/Digest|1
+KEY|Halted/Digest|a host reports a digest the release lists no format set for|Removed, a shard the view never held|Accepted|Halted/Digest|Halted/Digest|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|no command|-|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Start, the installed release and authorization|Accepted|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Start, the installed release under a new authorization|Refused(Halted)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Start, the installed release's next color|Refused(Halted)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Start, a new release id|Refused(Halted)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Rollback, a new release id toward the old digest|Refused(Digest)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Rollback, the installed release and authorization|Accepted|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Resume|Accepted|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Abandon then Rollback, a new release id toward the old digest|Accepted then Refused(Digest)|Halted/Incompatible|Halted/Incompatible|0
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Abandon then Resume|Accepted then Accepted|Halted/Incompatible|Halted/Incompatible|0
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Abandon, the first unreleased action|Accepted|Halted/Incompatible|Halted/Incompatible|0
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Handoff, shard 3 to its standby|Refused(Halted)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|HostMove, the spare host|Refused(Halted)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/Incompatible|a host reports a build that cannot read the target's formats|Removed, a shard the view never held|Accepted|Halted/Incompatible|Halted/Incompatible|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|no command|-|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Start, the installed release and authorization|Accepted|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Start, the installed release under a new authorization|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Start, the installed release's next color|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Start, a new release id|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Rollback, the installed release and authorization|Accepted|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Resume|Accepted|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Abandon then Resume|Accepted then Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Abandon, the first unreleased action|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Handoff, shard 3 to its standby|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|HostMove, the spare host|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm|Removed, a shard the view never held|Accepted|Halted/StoreRegression|Halted/StoreRegression|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|no command|-|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Start, the installed release and authorization|Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Start, the installed release under a new authorization|Refused(Halted)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Start, the installed release's next color|Refused(Halted)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Start, a new release id|Refused(Halted)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Rollback, the installed release and authorization|Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Resume|Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|0
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Abandon then Resume|Accepted then Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|0
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Abandon, the first unreleased action|Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|0
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Handoff, shard 3 to its standby|Refused(Halted)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|HostMove, the spare host|Refused(Halted)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ReplacementHeld|a shard's replacement receipt is held|Removed, a shard the view never held|Accepted|Halted/ReplacementHeld|Halted/ReplacementHeld|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|no command|-|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Start, the installed release and authorization|Accepted|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Start, the installed release under a new authorization|Refused(Halted)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Start, the installed release's next color|Refused(Halted)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Start, a new release id|Refused(Halted)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Rollback, the installed release and authorization|Accepted|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Resume|Accepted|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Abandon, the first unreleased action|Accepted|Halted/ProgressUnverified|Halted/ProgressUnverified|0
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Handoff, shard 3 to its standby|Refused(Halted)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|HostMove, the spare host|Refused(Halted)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ProgressUnverified|the canary stayed unverified past the progress bound|Removed, a shard the view never held|Accepted|Halted/ProgressUnverified|Halted/ProgressUnverified|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|no command|-|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Start, the installed release and authorization|Accepted|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Start, the installed release under a new authorization|Refused(Halted)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Start, the installed release's next color|Refused(Halted)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Start, a new release id|Refused(Halted)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Rollback, a new release id toward the old digest|Refused(Busy)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Rollback, the installed release and authorization|Accepted|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Resume|Accepted|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Abandon then Rollback, a new release id toward the old digest|Accepted then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Abandon then Resume|Accepted then Accepted|Verifying/Canary|Verifying/Canary|0
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Abandon, the first unreleased action|Accepted|Halted/ResumedTwice|Halted/ResumedTwice|0
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Handoff, shard 3 to its standby|Refused(Halted)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|HostMove, the spare host|Refused(Halted)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/ResumedTwice|the canary resumed in place on its retry|Removed, a shard the view never held|Accepted|Halted/ResumedTwice|Halted/ResumedTwice|1
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|no command|-|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Start, the installed release and authorization|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Start, the installed release under a new authorization|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Start, the installed release's next color|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Start, a new release id|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Rollback, a new release id toward the old digest|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Rollback, the installed release and authorization|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Resume|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Abandon then Resume|Refused(Unknown) then Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Abandon, an id the gate holds no action for|Refused(Unknown)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Handoff, shard 3 to its standby|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|HostMove, the spare host|Refused(Halted)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|HostMove then HostMoved, the spare host|Refused(Halted) then Refused(Unknown)|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Halted/StoreRegression|the store client raised a regression alarm, no action unreleased|Removed, a shard the view never held|Accepted|Halted/StoreRegression|Halted/StoreRegression|0
+KEY|Done/null|every host of color A holds full evidence|no command|-|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Start, the installed release and authorization|Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Start, the installed release under a new authorization|Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Start, the installed release's next color|Accepted|Admitting/null|Verifying/HostCap|1
+KEY|Done/null|every host of color A holds full evidence|Start, a new release id|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Done/null|every host of color A holds full evidence|Rollback, a new release id toward the old digest|Accepted|Admitting/null|Verifying/Canary|1
+KEY|Done/null|every host of color A holds full evidence|Rollback, the installed release and authorization|Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Resume|Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Abandon then Rollback, a new release id toward the old digest|Refused(Unknown) then Accepted|Admitting/null|Verifying/Canary|1
+KEY|Done/null|every host of color A holds full evidence|Abandon then Resume|Refused(Unknown) then Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Abandon, an id the gate holds no action for|Refused(Unknown)|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Handoff, shard 3 to its standby|Admitted(host 3, shard 3)|Done/null|Done/null|1
+KEY|Done/null|every host of color A holds full evidence|HostMove, the spare host|Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|HostMove then HostMoved, the spare host|Accepted then Accepted|Done/null|Done/null|0
+KEY|Done/null|every host of color A holds full evidence|Removed, a shard the view never held|Accepted|Done/null|Done/null|0
