@@ -42,6 +42,7 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod invalidates;
+mod occupied;
 mod owners;
 mod session_limits;
 mod sessions;
@@ -1885,8 +1886,11 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
     });
 }
 
-/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
-fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -> u64 {
+/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and the versions `pending`; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
+fn an_invalidated_of_another_acknowledges_nothing(
+    pending: (u64, u64),
+    other: ([u8; 32], u64, u64),
+) -> u64 {
     let _planted = plant(Plant::OldestAcknowledged);
     let mut read = 0;
     scene(0x1A8, |mut scene| {
@@ -1895,7 +1899,8 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let deadline_us = scene.now() + 20_000;
-        let lost = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        let (low, high) = pending;
+        let lost = scene.submit(key(1), Request::Invalidate { low, high }, &[], 20_000);
         let (name, low, high) = other;
         let answered = scene.submit(name, Request::Invalidate { low, high }, &[], 20_000);
         let ended = [lost, answered].map(|id| {
@@ -1915,16 +1920,20 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -
     read
 }
 
-/// An acknowledgment names its invalidate's key and its whole interval beside the request field: an INVALIDATED of another high bound, below and above the invalidate's own, of another low bound and of another key each acknowledge nothing, and each invalidate stays pending to its deadline.
+/// An acknowledgment names its invalidate's key and its whole interval beside the request field. Beside a pending invalidate of key 1 and versions 0 to 15, an INVALIDATED of a lower high bound, 7, of a higher one, 28, of another low bound, 14, and of another key, 2, each acknowledges nothing, and each invalidate stays pending to its deadline. Each of the four files in the pending invalidate's chain of the driver's index, which has eight buckets in these scenes' table of six entries, so the match reads the pending invalidate's record and compares its key and both bounds; the scene's one deferral test holds that premise, by the one record it reads. A match that takes an INVALIDATED of a lower high bound for the invalidate's own acknowledges the first of the four.
 #[test]
 fn an_invalidated_of_another_key_or_interval_acknowledges_nothing() {
     for other in [
-        (key(1), 0, 5),
-        (key(1), 0, 10),
-        (key(1), 1, 9),
-        (key(2), 0, 9),
+        (key(1), 0, 7),
+        (key(1), 0, 28),
+        (key(1), 14, 15),
+        (key(2), 0, 15),
     ] {
-        an_invalidated_of_another_acknowledges_nothing(other);
+        let read = an_invalidated_of_another_acknowledges_nothing((0, 15), other);
+        assert_eq!(
+            read, 1,
+            "the premise: {other:?} files in the chain of key 1 under versions 0 to 15"
+        );
     }
 }
 
@@ -2813,6 +2822,84 @@ fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
                 "a get the owner answered {status:?}"
             );
         }
+        scene.drain();
+    });
+}
+
+/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, the key's index pair and its slot's facts stand behind each get as they stood ahead of the first, and the owner's volume counts two reads that failed their chunk check, so each get read the record. The refill is the caller's put of the object's own bytes under the version it was published at, which a coverage mark left on the key would refuse: it ends `Published`, and the get behind it ends `Complete` with those bytes, which the damaged record cannot give, and the volume counts one complete read and no further failed one.
+#[test]
+fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
+    use super::observe_tests::{bound_slots, flip};
+    let source = payload(1_000, 8);
+    let published = [(key(1), 0, source.as_slice())];
+    scene_with(0x4EA1, slot_zero, &published, |mut scene| {
+        scene.open(1);
+        let resident = bound_slots(scene.storage);
+        // Byte 300 of the record lies in its payload, behind the header.
+        flip(scene.storage, &scene.control, 300);
+        for get in 0..2 {
+            let id = scene.submit(key(1), Request::Get, &[], 40_000);
+            let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
+            assert_eq!(errors, [16], "get {get}: the owner's reply on the wire");
+            assert_eq!(
+                (
+                    terminal.outcome,
+                    terminal.status,
+                    terminal.endpoint,
+                    terminal.object,
+                    terminal.bytes()
+                ),
+                (
+                    Outcome::Failed,
+                    Some(Status::IntegrityError),
+                    Some(0),
+                    None,
+                    &[][..]
+                ),
+                "get {get} of the damaged record"
+            );
+            assert_eq!(
+                bound_slots(scene.storage),
+                resident,
+                "get {get} unbinds and retires nothing"
+            );
+        }
+        let counted = |scene: &Scene<'_, '_>| {
+            let reads = (scene.owner.as_ref())
+                .expect("an owner stands")
+                .volume_report();
+            (reads.chunk_mismatch, reads.header_mismatch, reads.complete)
+        };
+        assert_eq!(
+            counted(&scene),
+            (2, 0, 0),
+            "each get read the record and failed its payload's checksum"
+        );
+        // The version the fixture published the object at.
+        let put = Request::Put {
+            version: CacheVersion(0),
+            metadata_len: 0,
+            body_len: source.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &source, 40_000);
+        assert_eq!(scene.end(id, 400).outcome, Outcome::Published);
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let healed = scene.end(id, 400);
+        assert_eq!(
+            (healed.outcome, healed.status),
+            (Outcome::Complete, None),
+            "the get behind the put"
+        );
+        assert!(
+            healed.bytes() == source.as_slice(),
+            "the get returns the put's bytes"
+        );
+        assert_eq!(
+            counted(&scene),
+            (2, 0, 1),
+            "the refilled record counts no further failed read"
+        );
         scene.drain();
     });
 }
