@@ -46,7 +46,6 @@
 //! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
 //! its documentation states their commands, their inputs and their lines.
 
-// The modules declared below take this macro, so their tests build in the library's target.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -76,8 +75,6 @@ pub(crate) use cell::owner::cpus_of;
 pub use cell::subcommands::main as measure;
 
 #[cfg(test)]
-use std::io::Write;
-#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -105,7 +102,7 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, OwnerLock};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Watchdog,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
     registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
@@ -149,6 +146,72 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    /// Whether standard error did not take a diagnostic of a stop on this thread: behind such a line
+    /// [`diagnose`] writes none, for this stop and for every later one of the thread.
+    static UNTAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The diagnostics of a stop that wait for its first stop call on this thread, in the order [`owe`] took
+    /// them.
+    static OWED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A line given up at its bound leaves the stop's wait some of its patience: the first stop call's line stands
+/// ahead of the wait's first register read.
+#[cfg(test)]
+const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
+
+/// Keeps `line`, a diagnostic of a stop that falls between the pick that rings the doorbell and the first stop
+/// call, for the next [`diagnose`] of this thread, which writes it ahead of its own line. Between that pick
+/// and the first stop call the device holds the commands, and a write there, which its stream can hold for
+/// the bound of a line, would let the device end each of them ahead of the disable: the stop would then find
+/// nothing outstanding. The first stop call's line is written behind the call that starts the disable, so the
+/// kept lines stand on standard error in the order of their calls, behind that start.
+#[cfg(test)]
+fn owe(line: std::fmt::Arguments<'_>) {
+    let line = line.to_string();
+    OWED.with_borrow_mut(|owed| owed.push(line));
+}
+
+/// Writes one diagnostic of a stop to standard error, behind each line [`owe`] kept on this thread, through
+/// the soak's bounded line writer. Standard error
+/// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the stop gives the line
+/// up, whether standard error refused it or took nothing within the bound: between the dispatch of a stop's
+/// commands and its proof an unwind would end the process, and a write with no bound would hold it, with the
+/// commands outstanding. Behind the first line that standard error did not take, the calling thread writes no
+/// further diagnostic through this writer, of this stop or of a later one, so a standard error that takes
+/// nothing costs the thread one bound for the lines of this writer. The stop routine's lines behind its
+/// dispatch, the outstanding-stop witness and the stop print through it, and
+/// so does a case of the fence premise that says, behind its stop, the line its record refused. With
+/// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
+/// order of the calls. In a libtest harness that runs a selection of cases the lines go to libtest's capture
+/// of the calling case, as the cell's lines do, and not to the harness's descriptor 2, which carries libtest's
+/// writes alone; a process started with `--exact` or `--nocapture`, as each hardware case and each case's
+/// own child is, writes them to its standard error.
+#[cfg(test)]
+fn diagnose(line: std::fmt::Arguments<'_>) {
+    for owed in OWED.take() {
+        diagnosed(format_args!("{owed}"));
+    }
+    diagnosed(line);
+}
+
+/// Hands one line of [`diagnose`] to libtest's capture in a harness, and else to standard error within the
+/// bound of a line, unless the thread's latch stands.
+#[cfg(test)]
+fn diagnosed(line: std::fmt::Arguments<'_>) {
+    use std::os::fd::AsFd;
+    if cell::said::kept(format_args!("{line}\n")) {
+        return;
+    }
+    if !UNTAKEN.get() {
+        let within = fence_premise::LINE_BOUND;
+        let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, within);
+        UNTAKEN.set(taken.is_err());
+    }
+}
+
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
 #[cfg(test)]
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;
@@ -1084,7 +1147,11 @@ fn dispatch_writes<'a, D: Disk>(
 /// device holds every accepted command without a staged terminal. Credits
 /// the witness only when that count is nonzero and the pick delivered
 /// nothing; a submit alone proves host custody, since the doorbell rings
-/// only in a poll.
+/// only in a poll. Its line is kept by [`owe`] for the first stop call's
+/// [`diagnose`], which follows the start of the disable: a write between
+/// the pick and the first stop call would give the device the time of the
+/// write to end the commands. A witness that fails writes its line at
+/// once, since no stop of these commands follows it.
 #[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
@@ -1094,10 +1161,12 @@ fn witness<'a, N: Native>(
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    eprintln!(
+    let outstanding = delivered == 0 && accepted > staged;
+    let said: fn(std::fmt::Arguments<'_>) = if outstanding { owe } else { diagnose };
+    said(format_args!(
         "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
-    );
-    if delivered == 0 && accepted > staged {
+    ));
+    if outstanding {
         Ok(accepted - staged)
     } else {
         Err(StopFailure::Drained {
@@ -1115,9 +1184,17 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
-/// Each diagnostic is one write that standard error may refuse, and a
-/// refusal is dropped: an unwind between the disable's start and its proof
-/// would end the process with writes outstanding. The two census checks
+/// Each diagnostic goes through [`diagnose`]: standard error takes it
+/// within two seconds or the stop gives it up, and behind the first line
+/// that standard error did not take the thread writes none. The first stop
+/// call's line follows the call that starts the disable, and ahead of it
+/// stand the lines that [`owe`] kept between the witness's pick and that
+/// call. Two of the
+/// stop's four diagnostic sites stand ahead of its proof: the first stop
+/// call's line, written once, and the registers' line, written in each
+/// turn of the wait that reads a report. That wait runs under the caller's
+/// patience, ten seconds in the restart form's stop and in the standing
+/// stop cases. The two census checks
 /// ahead of the proof still unwind: a census that differs is the driver's
 /// defect and not an output's.
 #[cfg(test)]
@@ -1130,7 +1207,7 @@ fn stop_outstanding<'a, N: Native>(
     let mut reports = Vec::new();
     let leased = table.driver_witness().leased;
     let mut progress = table.quiesce(out);
-    let _ = writeln!(std::io::stderr(), "first stop call: {progress:?}");
+    diagnose(format_args!("first stop call: {progress:?}"));
     let first_outstanding = match progress {
         QuiesceProgress::Draining { outstanding } if outstanding > 0 => outstanding,
         _ => return Err(StopFailure::NotDraining(progress)),
@@ -1138,13 +1215,10 @@ fn stop_outstanding<'a, N: Native>(
     loop {
         let report = table.driver_witness().stop;
         if let Some(report) = report {
-            let _ = writeln!(
-                std::io::stderr(),
+            diagnose(format_args!(
                 "registers: CC {:#010x} CSTS {:#010x} proven {}",
-                report.cc,
-                report.csts,
-                report.proven
-            );
+                report.cc, report.csts, report.proven
+            ));
             reports.push(report);
         }
         match progress {
@@ -1174,10 +1248,9 @@ fn stop_outstanding<'a, N: Native>(
         _ => 0,
     };
     while let QuiesceProgress::Delivering { remaining } = progress {
-        let _ = writeln!(
-            std::io::stderr(),
+        diagnose(format_args!(
             "delivering after the proof: {remaining} remaining"
-        );
+        ));
         progress = table.quiesce(out);
     }
     assert_eq!(progress, QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
@@ -1191,8 +1264,8 @@ fn stop_outstanding<'a, N: Native>(
 
 #[cfg(test)]
 impl Stopped {
-    /// Sorts the terminals in `out` by how they ended. Its one diagnostic is a write that standard error may
-    /// refuse, and a refusal is dropped: an unwind behind the proof would lose the stop's terminals.
+    /// Sorts the terminals in `out` by how they ended. Its one diagnostic goes through [`diagnose`]: an unwind
+    /// behind the proof would lose the stop's terminals.
     fn sorted(
         reports: Vec<StopReport>,
         first_outstanding: u32,
@@ -1222,13 +1295,10 @@ impl Stopped {
                 other => stopped.completed.push(other.token()),
             }
         }
-        let _ = writeln!(
-            std::io::stderr(),
+        diagnose(format_args!(
             "returns after stop: completed {:?}, quiesced reads {:?}, writes of unknown outcome {:?}",
-            stopped.completed,
-            stopped.quiesced_reads,
-            stopped.unknown_writes
-        );
+            stopped.completed, stopped.quiesced_reads, stopped.unknown_writes
+        ));
         stopped
     }
 }
@@ -1302,7 +1372,12 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 
 /// Stops the controller with `reads` reads and `writes` writes outstanding,
 /// recording each command's evidence before the stop and checking that the
-/// proof ends exactly those commands, once each.
+/// proof ends exactly those commands, once each. Each line it prints behind
+/// the dispatch goes through [`diagnose`], the line that opens
+/// `evidence before stop: ` among them, on standard error: a
+/// print that unwound between the dispatch and the proven stop would end
+/// the process with the commands outstanding. The census line behind the
+/// witness is kept by [`owe`] for the first stop call, as the witness's is.
 #[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
@@ -1321,7 +1396,7 @@ fn stop_with(reads: u64, writes: u64) {
         let evidence = table
             .evidence(*token)
             .expect("evidence for a dispatched command");
-        eprintln!("evidence before stop: {token:?} {evidence:?}");
+        diagnose(format_args!("evidence before stop: {token:?} {evidence:?}"));
         let (operation, kind) = if (i as u64) < reads {
             (Operation::Read, PoolKind::ReadResponse)
         } else {
@@ -1334,21 +1409,24 @@ fn stop_with(reads: u64, writes: u64) {
     }
     witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
-    eprintln!("census before stop: {:?}", census(&table, &arena));
+    owe(format_args!(
+        "census before stop: {:?}",
+        census(&table, &arena)
+    ));
     let start_at = Instant::now();
     let stopped = match stop_outstanding(&mut table, &arena, &mut out, || {
         start_at.elapsed() < PATIENCE
     }) {
         Ok(stopped) => stopped,
         Err(failure) => {
-            eprintln!("failed stop, memory retained: {failure:?}");
+            diagnose(format_args!("failed stop, memory retained: {failure:?}"));
             panic!("the stop stayed unproven");
         }
     };
     check_stopped(&stopped, &tokens);
     assert!(tokens.iter().all(|token| table.evidence(*token).is_none()));
     drop(out);
-    eprintln!("final census: {:?}", census(&table, &arena));
+    diagnose(format_args!("final census: {:?}", census(&table, &arena)));
     assert_eq!(census(&table, &arena), (0, 0, 0));
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
@@ -1541,7 +1619,8 @@ fn shut_table<'l, N: Native>(
 /// `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS` name,
 /// to fence the endpoint and contain the device and host. The registration
 /// stays retained with the backing mapped, and the watchdog's drop waits
-/// for the controller's acknowledgement.
+/// for the controller's acknowledgement. The case's order is
+/// [`stall_escalates`], which a case without a volume runs as well.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
 fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
@@ -1563,25 +1642,66 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
         )
         .unwrap(),
     );
-    let (lock, env) = bound();
-    let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (mut registration, disk) = start(&lock, &env, &arena);
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    stall_escalates(
+        &supervisor,
+        |supervisor| Watchdog::reserve(Duration::from_millis(100), supervisor),
+        || (bound(), arena_on(TestPlatform::linux(), 16, 5)),
+        |(lock, env), arena| {
+            let (registration, disk) = start(lock, env, arena);
+            let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+            let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+                .map_err(|(error, _)| error)
+                .unwrap();
+            (registration, table)
+        },
+        Reserved::begin,
+    );
+}
+
+/// The stall case over the volume that `bind` binds and `attach` attaches: the cell's, or the scripted
+/// driver's over a heap arena. `reserve` starts the worker of the case's watchdog first, idle, so a worker
+/// that cannot start fails the case with nothing bound and no command dispatched. The deadline starts where
+/// `begin` runs, at the entry of the stall the case plants ahead of the proof and behind the lines the stop
+/// wrote ahead of it: it times the planted stall alone, whatever time standard error took for those lines,
+/// and no hang ahead of the stall. The stall hands the begun watchdog into a place declared behind the
+/// guard, so an unwind joins it, which runs its containment to its return, ahead of the guard's abort.
+#[cfg(test)]
+fn stall_escalates<B, N, W, R>(
+    supervisor: &Arc<crate::native::ControllerSupervisor<W, R>>,
+    reserve: impl FnOnce(Arc<dyn Supervisor>) -> std::io::Result<Reserved>,
+    bind: impl FnOnce() -> (B, BufferArena<TestPlatform>),
+    attach: impl for<'a> FnOnce(
+        &'a B,
+        &'a BufferArena<TestPlatform>,
+    ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, N>),
+    begin: impl FnOnce(Reserved) -> Watchdog + 'static,
+) where
+    N: Native,
+    W: std::io::Write + Send + 'static,
+    R: std::io::BufRead + Send + 'static,
+{
+    let reserved =
+        reserve(supervisor.clone()).expect("the watchdog's worker starts ahead of the bind");
+    let (bound, arena) = bind();
+    let (mut registration, mut table) = attach(&bound, &arena);
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
+    // Declared after the guard, so an unwind joins a begun watchdog ahead of the guard's abort.
+    let begun = std::rc::Rc::new(std::cell::RefCell::new(None));
     let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
     let mut out = Vec::with_capacity(tokens.len());
     witness(&mut table, &mut out).expect("an outstanding witness");
-    eprintln!("census before stall: {:?}", census(&table, &arena));
-    let watchdog = Watchdog::arm(Duration::from_millis(100), supervisor.clone()).unwrap();
-    let waited = supervisor.clone();
+    owe(format_args!(
+        "census before stall: {:?}",
+        census(&table, &arena)
+    ));
+    let (waited, handed) = (supervisor.clone(), std::rc::Rc::clone(&begun));
     let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stalling = stalled.clone();
     table.driver().stall_before_proof(move || {
         let unrequested_at_entry = !waited.requested();
+        // The worker idled until this statement, so the deadline starts with the stall.
+        *handed.borrow_mut() = Some(begin(reserved));
         let start = Instant::now();
         while !waited.requested() && start.elapsed() < PATIENCE {
             std::thread::sleep(Duration::from_millis(5));
@@ -1597,6 +1717,7 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     })
     .expect("the disable proves the stop after the stall");
     check_stopped(&stopped, &tokens);
+    let watchdog: Watchdog = begun.take().expect("the stall began the watchdog");
     assert!(watchdog.expired());
     // Asserted after the proof, so a stall the request did not land inside fails the case with the device stopped.
     assert!(
@@ -2476,21 +2597,20 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 
 /// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
 /// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
-/// its zone and carries the entry's key incarnation, and the local record the fresh path writes at attempt 0. The
-/// state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records that stood before
-/// the call are kept, and the directory's local record is then held to `entry` ([`held_to_entry`]): a directory
-/// that another attach entry's run filled would give this attach that entry's pair.
+/// the zone `metadata` gives and carries the entry's key incarnation, and the local record the fresh path writes
+/// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
+/// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
+/// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
+/// it behind this call ([`held_to_entry`]).
 #[cfg(test)]
-fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
-    use crate::bind::Metadata;
+fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
     let (instance, _) = host.instance_and_boot().unwrap();
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
-    let az = crate::bind::Imds::connect(60)
-        .unwrap()
+    let az = metadata
         .get("placement/availability-zone")
         .unwrap()
         .trim()
@@ -2542,11 +2662,11 @@ fn recorded(lock: &mut OwnerLock, host: &Host, entry: u32) {
         )
         .expect("the state directory's assignment is of this attach entry");
     }
-    held_to_entry(lock, entry).unwrap_or_else(|why| panic!("{why}"));
 }
 
 /// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
-/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does.
+/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does. A directory that another
+/// attach entry's run filled would give an attach that entry's pair.
 ///
 /// # Errors
 ///
@@ -2584,7 +2704,12 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     use crate::storage::ReservationLimits;
     let (mut lock, env) = bound();
     let host = Host::system();
-    recorded(&mut lock, &host, 0);
+    recorded(
+        &mut lock,
+        &host,
+        &crate::bind::Imds::connect(60).unwrap(),
+        0,
+    );
     let authority = crate::soak::recorded_tenure_authority(&mut lock, &host);
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);

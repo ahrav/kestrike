@@ -12,7 +12,7 @@ use super::super::env::EnvError;
 use super::super::env::init_tests::scripted;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
-    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Valid,
+    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Slot, Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
@@ -79,6 +79,11 @@ pub(super) fn config() -> Config {
         key: PrincipalKey::from_bytes([0x5A; 32]),
         key_epoch: 1,
         clients: vec![client()],
+        // The one slot of the one endpoint, declared under the shard every owner of the fixtures announces.
+        slots: vec![Slot {
+            shard: crate::storage::store_tests::shard().get(),
+            endpoints: vec![0],
+        }],
         entries: 4,
         metadata_cap: 64,
         body_cap: 16_384,
@@ -215,6 +220,45 @@ pub(super) const ROWS: &[Row] = &[
         bound: "two peers for one client",
         field: "dataplane.peers",
         change: |config| config.dataplane.peers.extend_from_within(..),
+    },
+    Row {
+        bound: "a slot list of no slot, which declares no shard",
+        field: "slots",
+        change: |config| config.slots.clear(),
+    },
+    Row {
+        bound: "a declared shard number of zero",
+        field: "slots",
+        change: |config| config.slots[0].shard = 0,
+    },
+    Row {
+        bound: "two slots, the second of endpoint 0 again under a higher number",
+        field: "slots",
+        change: |config| {
+            let shard = config.slots[0].shard + 1;
+            let endpoints = vec![0];
+            config.slots.push(Slot { shard, endpoints });
+        },
+    },
+    Row {
+        bound: "a slot of no endpoint",
+        field: "slots",
+        change: |config| config.slots[0].endpoints.clear(),
+    },
+    Row {
+        bound: "a slot whose endpoint is no client's",
+        field: "slots",
+        change: |config| config.slots[0].endpoints = vec![1],
+    },
+    Row {
+        bound: "a slot that names endpoint 0 twice",
+        field: "slots",
+        change: |config| config.slots[0].endpoints = vec![0, 0],
+    },
+    Row {
+        bound: "a slot of two endpoints",
+        field: "slots",
+        change: |config| config.slots[0].endpoints = vec![0, 1],
     },
     Row {
         bound: "a client under another principal",
@@ -797,6 +841,26 @@ fn a_peer_list_error_names_the_peer_list_and_a_client_list_error_the_clients() {
         assert_eq!(refused, ConfigError::Peers);
         assert_eq!(refused.field(), "dataplane.peers");
     }
+}
+
+/// The declared shard is a number from 1: one slot of endpoint 0 passes under 1 and under the largest number, whatever shard that is, and zero, which is no shard number, is refused as the slots'. The list's other refusals stand in the table of the bounds; a load that holds the number to one value, or that takes zero, fails here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_slot_s_shard_number_passes_from_one_through_the_largest_and_zero_is_refused_as_the_slots() {
+    let declared = |shard: u32| {
+        let mut config = config();
+        config.slots[0].shard = shard;
+        config.validate().map(|valid| valid.config().slots.clone())
+    };
+    for shard in [1, u32::MAX] {
+        let endpoints = vec![0];
+        assert_eq!(declared(shard), Ok(vec![Slot { shard, endpoints }]));
+    }
+    assert_eq!(declared(0), Err(ConfigError::Slots));
+    assert_eq!(ConfigError::Slots.field(), "slots");
 }
 
 /// The engine's check of the fetch ladder is the configuration's: a retry time or a resend count one under the engine's low end is refused with the engine's own error and by its field, the retry time first where both are under, and both values at their low ends pass. The low ends are the engine's constants by name.

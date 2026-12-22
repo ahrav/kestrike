@@ -14,7 +14,8 @@ use super::stamp::{BLOCK, Form, Stamp, UNIT};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, Classification, CommandTable, CommandToken, DeviceStatus, Disk, Refusal, Terminal,
+    BufferArena, Classification, CommandTable, CommandToken, ControllerEvent, DeviceStatus, Disk,
+    Refusal, Terminal,
 };
 
 /// The writes a trial sets up at most, the table's refusals among them. A writer at this budget sets up no
@@ -99,8 +100,12 @@ pub(super) struct Met {
     pub(super) at: u64,
     /// The writes in flight then: accepted, with no terminal seen. The write whose refusal showed the fence counts
     /// where the preempt's abort status ended it, and not where the device refused it with a reservation conflict,
-    /// the answer to a write that reached the device behind the fence. The count is a census at that completion,
-    /// when no later terminal's status is known: [`Endings`] says how each of those writes ended.
+    /// the answer to a write that reached the device behind the fence. At a first refused completion a write
+    /// that an act [`beside_the_fence`] ended in the meeting's own poll counts as well, wherever its terminal
+    /// stood in that poll. At the controller disable the count holds the writes still held behind the stop's
+    /// first poll and none that this poll returned: such a write ended ahead of the disable. The count is a
+    /// census at the meeting, when no later terminal's status is known: [`Endings`] says how each of those
+    /// writes ended.
     pub(super) in_flight: usize,
     /// A write of the trial had ended with success in a round ahead of the one that met it, so the side had said
     /// `READY` ahead of the poll that returned the first refused completion.
@@ -115,8 +120,13 @@ pub(super) struct Met {
 /// refused by the device, one that ended with success may have completed ahead of the fence, and one with no
 /// end shows nothing. In the restart's form the meeting is the controller's disable, which ends the writes in
 /// flight with no status: there the witness is a write with no end, counted under `none`, and no status of
-/// the fence is read for it. The counts say which of these a trial without a witness held, and each write's
-/// row holds its status, so an abort by the fence reads apart from any other abort.
+/// the fence is read for it. In either form a write under `event` or under `other` takes the trial's credit,
+/// whatever witness stands beside it: something beside the fence ended that write, as [`beside_the_fence`]
+/// reads its status, so the fence did not end the meeting's writes alone. The disable's census holds no such
+/// write: one that the stop's first poll returned with such a status ended ahead of the disable, so it stands
+/// in none of these counts, and the writer's `veto` names it, a fact apart from the census that takes the
+/// trial's credit as well. The counts and the veto say which of these a trial that is not counted held, and
+/// each write's row holds its status, so an abort by the fence reads apart from any other abort.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
     /// Ended with the preempt's abort status, generic code 0x1b: the fence aborted the write. The witness of
@@ -124,14 +134,36 @@ pub(super) struct Endings {
     pub(super) aborted: usize,
     /// Ended with a reservation conflict.
     pub(super) conflict: usize,
+    /// Ended by a controller's event, as the status type reads one: an abort request, generic code 0x07, or a
+    /// submission queue's deletion, generic code 0x08. A trial whose meeting counts one is not counted. The
+    /// census holds such a write also where its terminal shared the meeting's poll ahead of the first refused
+    /// completion, as `Writer::meet` states. An event that ended a write set up behind the meeting, or in a
+    /// poll ahead of the meeting's, stands in that write's row alone and is not read. A disable has no poll
+    /// of its own: an event that the stop's first poll returned is in no count, and is the writer's veto.
+    pub(super) event: usize,
     /// No terminal with a status was collected: the table still owns the write, whose completion may not have
     /// been polled yet, or a proven stop ended its custody with no status. The count alone shows neither that
     /// the device held the write nor that a stop was proven. The restart's form reads it as its witness.
     pub(super) none: usize,
-    /// Ended with another status that is no success, an abort under another status among them.
+    /// Ended with any other status: no success, not the preempt's abort, no reservation conflict and no
+    /// controller's event, a status of another status code type than generic among them. A trial whose
+    /// meeting counts one is not counted, as with an event, and the census holds such a write also where its
+    /// terminal shared the meeting's poll ahead of the first refused completion. Its row holds its status. A
+    /// disable's census holds none that the stop's first poll returned, as with an event.
     pub(super) other: usize,
     /// Ended with success.
     pub(super) success: usize,
+}
+
+/// Whether `status` shows that something beside the fence ended its write: it is no success, and it is
+/// neither of the two statuses that depose, the preempt's abort and a reservation conflict. A status of
+/// another status code type than generic is none of those three, so it reads true. A write of a meeting
+/// that ended so takes the trial's credit, as does one that a restart's stop returned so in its first poll,
+/// ahead of the disable, and its row keeps the status as the device gave it. The status
+/// names no cause to the rig, which reads it as an ending that the fence is not shown to have given: the
+/// status type reads the fence from the two statuses that depose and from no other.
+fn beside_the_fence(status: DeviceStatus) -> bool {
+    status.classify(UNIT) != Classification::Success && !status.deposes()
 }
 
 /// The stamped writes of one trial; a unit of the region holds at most one write in flight.
@@ -154,6 +186,19 @@ pub(super) struct Writer {
     /// rounds.
     ready_ahead: bool,
     pub(super) met: Option<Met>,
+    /// The places in `writes` of the writes that an act [`beside_the_fence`] ended in the poll at hand,
+    /// emptied by [`polled`](Self::polled): a meeting at a refused completion takes those of its own poll
+    /// into its count and those of no earlier one, whatever the clock read at each, and a disable takes
+    /// those of the stop's first poll as its `veto`.
+    beside: Vec<usize>,
+    /// The disable's veto: the places in `writes`, and so the sequence numbers, of the writes that the
+    /// stop's first poll returned with a status [`beside_the_fence`] reads true for, where the disable is
+    /// the writer's meeting. Each ended ahead of the disable, so the meeting's count and its [`Endings`]
+    /// hold none of them and each one's row reads `failed` with its status. A trial that holds one is not
+    /// counted, as [`apart`](Self::apart) reads it. The list is empty where the meeting is a refused
+    /// completion, one that met a restart's writer ahead of its disable among them: such a meeting counts
+    /// a write of its own poll that ended so.
+    pub(super) veto: Vec<usize>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
     pub(super) budget: usize,
@@ -177,6 +222,8 @@ impl Writer {
             ready: None,
             ready_ahead: false,
             met: None,
+            beside: Vec::new(),
+            veto: Vec::new(),
             closed: false,
             budget: BUDGET,
         }
@@ -267,6 +314,9 @@ impl Writer {
             return Ok(None);
         };
         self.writes[write].end = Some((now, status));
+        if beside_the_fence(status) {
+            self.beside.push(write);
+        }
         if status.classify(UNIT) == Classification::Success {
             self.ready.get_or_insert(now);
             return Ok(Some(at));
@@ -278,11 +328,25 @@ impl Writer {
         Ok(None)
     }
 
+    /// Marks a new poll of the table: the terminals that [`take`](Self::take) is handed next came from that one
+    /// poll, and a meeting among them counts that one poll's acts [`beside_the_fence`] alone. Two polls can share
+    /// one reading of the clock, so the reading does not tell them apart.
+    pub(super) fn polled(&mut self) {
+        self.beside.clear();
+    }
+
     /// Records the fence at `now`: every write still without a terminal was in flight, and so was `ended`, a write
-    /// the fence itself ended.
+    /// the fence itself ended. So was each write that an act [`beside_the_fence`] ended in the poll at hand, as
+    /// [`polled`](Self::polled) marks it: its terminal stood ahead of the first refused completion in the
+    /// meeting's poll, and the terminals of one poll share one reading of the clock, so their order shows no
+    /// order in time and the act is not shown to stand ahead of the fence. An act of an earlier poll ended its
+    /// write ahead of the meeting and is not counted, also where that poll read the same time. A disable
+    /// hands this no mark: [`stopped`](Self::stopped) takes the marks of the stop's first poll as its veto
+    /// ahead of the call, so the disable's count holds the writes still held and no other.
     fn meet(&mut self, now: u64, ended: Option<usize>) {
         let flying = self.units.iter().flatten().map(|(_, write)| *write);
-        let flying: Vec<usize> = flying.chain(ended).collect();
+        let beside = self.beside.iter().copied();
+        let flying: Vec<usize> = flying.chain(ended).chain(beside).collect();
         for write in &flying {
             self.writes[*write].in_flight = true;
         }
@@ -322,6 +386,7 @@ impl Writer {
     ) -> Result<usize, String> {
         let mut out = Vec::with_capacity(self.units.len());
         table.poll(&mut out);
+        self.polled();
         let (seen, took) = (pace.now(), out.len());
         let (mut served, mut fault) = (Vec::new(), None);
         for terminal in out {
@@ -389,6 +454,7 @@ impl Writer {
                 }
                 Some(status) if code(status) == Some(PREEMPT_ABORTED) => &mut endings.aborted,
                 Some(status) if code(status) == Some(RESERVATION_CONFLICT) => &mut endings.conflict,
+                Some(status) if ControllerEvent::of_status(status).is_some() => &mut endings.event,
                 Some(_) => &mut endings.other,
             };
             *count += 1;
@@ -397,13 +463,23 @@ impl Writer {
     }
 
     /// Whether a trial the fence met is counted apart: no write of it had ended with success in a round ahead of
-    /// the meeting's, or no write in flight at the meeting is a witness. In the other keys' form the witness is a
-    /// write that the fence aborted and nothing else: one that ended with the preempt's abort status, generic
-    /// code 0x1b. A write that ended with success is none, since its end on this clock may lie behind a
-    /// completion that came ahead of the fence; a reservation conflict is none, an abort under another status is
-    /// none, and a write with no end is none. In the restart's form the meeting is the controller's disable,
-    /// which ends the writes in flight with no status, so there the witness is a write without an end, and a
-    /// write that ended with any status is none.
+    /// the meeting's, no write in flight at the meeting is a witness, something beside the fence ended one of
+    /// the writes in flight there, or the restart's stop returned such a write in its first poll, ahead of the
+    /// disable. In the other keys' form the witness is a write that the fence aborted and
+    /// nothing else: one that ended with the preempt's abort status, generic code 0x1b. A write that ended with
+    /// success is none, since its end on this clock may lie behind a completion that came ahead of the fence; a
+    /// reservation conflict is none, an abort under another status is none, and a write with no end is none. In
+    /// the restart's form the meeting is the controller's disable, which ends the writes in flight with no
+    /// status, so there the witness is a write without an end, and a write that ended with any status is none.
+    /// A write in flight that ended with any status other than success, the preempt's abort or a reservation
+    /// conflict takes the trial's credit in either form and beside any witness. The meeting's census counts
+    /// such a write under `event` or under `other`, the two counts that hold every status
+    /// [`beside_the_fence`] reads true for, and a meeting that counts a write under either does not show the
+    /// fence alone. That holds with the write's terminal in the meeting's own poll, ahead of the first
+    /// refused completion or behind it, or in a later poll. At the restart's disable the census holds the
+    /// writes still held behind the stop's first poll, so it counts none under those two: a write that this
+    /// poll returned with such a status is the writer's `veto`, a fact apart from the census, and a trial
+    /// with a veto is not counted, also where the census holds a witness and no other ending.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
@@ -413,7 +489,8 @@ impl Writer {
             Form::Restart => endings.none,
             Form::OtherKeys => endings.aborted,
         };
-        !met.ready || witnesses == 0
+        let beside = endings.event + endings.other > 0 || !self.veto.is_empty();
+        !met.ready || witnesses == 0 || beside
     }
 
     /// The first write set up behind the fence that ended with success: the device served a deposed pair.
@@ -482,7 +559,9 @@ impl Serialize for Rows<'_> {
 /// The writer's part of its trial's record line: the count of its units, the depth it kept in flight at most;
 /// the fence's meeting, whose `behind` is the sequence number of the first write set up behind the first
 /// refused completion, so every row below it was set up ahead of that completion, and whose `endings` count how
-/// the writes in flight at the meeting ended; and every write as one row.
+/// the writes in flight at the meeting ended; every write as one row; and `veto`, the sequence numbers of the
+/// writes that the stop's first poll returned ahead of a disable with a status that takes the trial's credit,
+/// which the meeting's counts do not hold.
 /// The rows are written from the writes as the line is written: a trial's rows are built in no second form, so
 /// what a trial holds in memory is its writes alone. The members stand in the order of their names.
 impl Serialize for Writer {
@@ -499,13 +578,14 @@ impl Serialize for Writer {
             "end",
         ];
         let served = self.served_behind().map(|write| write.sequence);
-        let mut line = serializer.serialize_map(Some(6))?;
+        let mut line = serializer.serialize_map(Some(7))?;
         line.serialize_entry("columns", &columns)?;
         line.serialize_entry("depth", &self.units.len())?;
         line.serialize_entry("fence_met", &self.met.map(met))?;
         line.serialize_entry("ready", &self.ready)?;
         line.serialize_entry("rows", &Rows(&self.writes))?;
         line.serialize_entry("served_behind", &served)?;
+        line.serialize_entry("veto", &self.veto)?;
         line.end()
     }
 }
@@ -513,9 +593,13 @@ impl Serialize for Writer {
 impl Writer {
     /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
     /// disable, then, as in flight at the disable, each write the stop ended. The disable is the meeting of the
-    /// restart's form, and its count is taken from the stop alone. `at` is the time read ahead of the stop's call,
-    /// so the disable was written no sooner, and the terminals the stop's first poll delivered ended no later than
-    /// that poll.
+    /// restart's form, and its count is taken from the stop alone: the writes still held behind the stop's
+    /// first poll, which the stop ended with no status. A write that this poll returned with a status ended
+    /// ahead of the disable and is in no count of the meeting: its row keeps its class and its status. Where
+    /// [`beside_the_fence`] reads that status true, the write is the disable's veto as well, kept in `veto`
+    /// apart from the census: [`apart`](Self::apart) reads a trial with one as not counted. `at` is the
+    /// time read ahead of the stop's call, so the disable was written no sooner, and the terminals the stop's
+    /// first poll delivered ended no later than that poll.
     ///
     /// # Errors
     ///
@@ -523,6 +607,7 @@ impl Writer {
     /// disable: the count in flight is then that completion's and not the disable's, so the trial is none of this
     /// form. Every terminal is taken ahead of that error.
     pub(super) fn stopped(&mut self, terminals: Vec<Terminal<'_>>, at: u64) -> Result<(), String> {
+        self.polled();
         let by_stop = |terminal: &Terminal<'_>| matches!(terminal, Terminal::Quiesced { .. });
         let (stopped, ended): (Vec<_>, Vec<_>) = terminals.into_iter().partition(by_stop);
         for terminal in ended {
@@ -530,6 +615,9 @@ impl Writer {
         }
         let refused = self.met.is_some();
         if !refused {
+            // The first poll's endings beside the fence stand ahead of the disable: its veto, and no part of
+            // its census.
+            self.veto = std::mem::take(&mut self.beside);
             self.meet(at, None);
         }
         for terminal in stopped {

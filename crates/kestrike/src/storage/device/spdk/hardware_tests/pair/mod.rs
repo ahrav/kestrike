@@ -44,7 +44,9 @@
 //! the controller; the controller keeps it across reconnects, so no qualification profile attaches the same
 //! attachment in the same boot. A kill run's process dies with its controller enabled, which in no-IOMMU mode
 //! leaves the controller's DMA unproven, so a kill run registers its arena only under an IOMMU and refuses a
-//! no-IOMMU host before any controller is enabled.
+//! no-IOMMU host before any controller is enabled. Every other run stops its controller before its process ends.
+//! Where the non-holder's stop stays unproven its process waits with the controller and says so on a `held` line;
+//! on a host with no IOMMU that process is not killed, and the host is contained first.
 //!
 //! An input that is missing or wrong refuses ahead of the bound device ([`inputs`]). Each run is a function
 //! generic over the native layer, so the cases beside each module hold every line's form and every refusal over
