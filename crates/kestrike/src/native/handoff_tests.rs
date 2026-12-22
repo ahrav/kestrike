@@ -293,8 +293,9 @@ fn a_handoff_child() {
     });
     let status = std::panic::catch_unwind(|| match scenario.as_str() {
         "pipe" => piped(),
-        "limit" => limited(true),
-        "limit-default" => limited(false),
+        "limit" => limited(true, true),
+        "limit-default" => limited(false, true),
+        "limit-plain" => limited(false, false),
         _ => 64,
     });
     std::process::exit(status.unwrap_or(PANICKED));
@@ -357,12 +358,13 @@ fn disposition(signal: libc::c_int) -> libc::sighandler_t {
     }
 }
 
-/// Sets the soft file size limit to the size standard output's file has, offers one line and ends the handoff.
-/// Both arms start from the default action of the three signals, with `SIGXFSZ` open on the scenario's thread
-/// and on every thread it starts, whatever dispositions and mask the child inherited. With `ignored` the three
+/// Sets the soft file size limit to the size standard output's file has and writes one line at it. Every arm
+/// starts from the default action of the three signals, with `SIGXFSZ` open on the scenario's thread and on
+/// every thread it starts, whatever dispositions and mask the child inherited. With `ignored` the three
 /// signals are then ignored and each disposition is read back; without it the process leaves no core file
-/// behind the signal that ends it.
-fn limited(ignored: bool) -> i32 {
+/// behind a signal that ends it. With `handoff` the line goes through a handoff, which is ended and
+/// reported; without it the scenario's own thread writes the line to the file.
+fn limited(ignored: bool, handoff: bool) -> i32 {
     for signal in SIGNALS {
         // SAFETY: `SIG_DFL` selects the default action, and the call changes the disposition of `signal` alone.
         let set = unsafe { libc::signal(signal, libc::SIG_DFL) };
@@ -400,6 +402,13 @@ fn limited(ignored: bool) -> i32 {
         (read, libc::setrlimit(libc::RLIMIT_FSIZE, &limit))
     };
     assert_eq!((read, set), (0, 0), "the soft file size limit is set");
+    if !handoff {
+        // The control: the scenario's own thread writes at the limit, under the signal's default action.
+        let mut out = out;
+        let wrote = out.write(&line());
+        eprintln!("{PREFIX}plain {wrote:?}");
+        return 0;
+    }
     let mut handoff = Handoff::over(out, "handoff-child", 4, 256).unwrap();
     handoff.write_all(&line()).unwrap();
     report(handoff.finish(DEADLINE), "");
@@ -519,29 +528,36 @@ fn scratch_file(row: &str) -> (std::path::PathBuf, File) {
     (path, file)
 }
 
-/// A process whose standard output is a regular file at its soft file size limit, with the three signals
-/// ignored, gets its line's write refused: the handoff counts the line as failed and the process exits 0.
-/// The control runs the same write under the signal's default action, which ends the process by `SIGXFSZ`.
-#[test]
-fn a_child_whose_standard_output_is_a_file_at_its_size_limit_fails_the_write_and_goes_on() {
-    let (path, file) = scratch_file("ignored");
-    let mut child = spawn("limit", Stdio::from(file));
-    // The child holds the file open, and no assertion below leaves it in the directory.
+/// Runs the child case in `scenario` with a regular file of the run's own, which holds one line, as its
+/// standard output, and returns the child's `ended` report, where `reports` asks for one, and its exit status.
+fn at_the_limit(scenario: &str, reports: bool) -> (Option<String>, ExitStatus) {
+    let (path, file) = scratch_file(scenario);
+    let mut child = spawn(scenario, Stdio::from(file));
+    // The child holds the file open, and no assertion behind this leaves it in the directory.
     std::fs::remove_file(&path).expect("the case's file is removed");
     let mut errors = BufReader::new(child.stderr.take().expect("the child's standard error"));
-    let ended = reported(&mut errors, "ended");
-    let status = reaped(child, errors);
-    assert_eq!(status.code(), Some(0), "{ended}");
-    assert_eq!(
-        ended, "ended taken=1 refused=0 written=0 failed=1",
-        "the write at the limit failed as a write"
-    );
+    let ended = reports.then(|| reported(&mut errors, "ended"));
+    (ended, reaped(child, errors))
+}
 
-    let (path, file) = scratch_file("default");
-    let mut child = spawn("limit-default", Stdio::from(file));
-    std::fs::remove_file(&path).expect("the case's file is removed");
-    let errors = child.stderr.take().expect("the child's standard error");
-    let status = reaped(child, errors);
+/// A process whose standard output is a regular file at its soft file size limit gets its line's write
+/// refused: the handoff counts the line as failed and the process exits 0. It does so with the three signals
+/// ignored for the process, and under their default actions as well, where the drain thread's own block of
+/// them holds and a drain thread without it would end the process. The control writes the same line to the
+/// same file on the scenario's own thread under the default action, which ends the process by `SIGXFSZ`: the
+/// scenario raises the signal, and its default action ends the process.
+#[test]
+fn a_child_whose_standard_output_is_a_file_at_its_size_limit_fails_the_write_and_goes_on() {
+    for scenario in ["limit", "limit-default"] {
+        let (ended, status) = at_the_limit(scenario, true);
+        let ended = ended.expect("the child's report");
+        assert_eq!(status.code(), Some(0), "{scenario}: {ended}");
+        assert_eq!(
+            ended, "ended taken=1 refused=0 written=0 failed=1",
+            "{scenario}: the write at the limit failed as a write"
+        );
+    }
+    let (_, status) = at_the_limit("limit-plain", false);
     assert_eq!(
         status.signal(),
         Some(libc::SIGXFSZ),

@@ -7,6 +7,8 @@
 //! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
 //! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is
 //! the writer in front of such a descriptor, and [`ignore_write_signals`] sets the three signals' dispositions.
+//! A handoff's drain thread also blocks the three signals on itself, and both stand: the block holds where
+//! no caller set the dispositions, and the dispositions serve the caller's other writers.
 //!
 //! Invariants owned by this module:
 //!
@@ -50,8 +52,8 @@ pub struct Tally {
     /// proof of a reader.
     pub written: u64,
     /// Taken lines that were not written whole: one whose write or flush the sink answered with an error,
-    /// and one taken behind a line the sink may hold a part of, which the drain thread does not write
-    /// (ONE-WRITER). A failed line
+    /// one taken behind a line the sink may hold a part of, which the drain thread does not write
+    /// (ONE-WRITER), and every line of a drain thread that could not block the write signals. A failed line
     /// is not proven absent: a sink that took a part of it holds that part without its line feed, and one
     /// whose flush failed may hold it whole.
     pub failed: u64,
@@ -115,6 +117,9 @@ impl Handoff {
     /// beside the one line the drain thread holds while it writes: `lines + 1` unwritten lines and
     /// `(lines + 1) * line_bytes` bytes at most. With `lines` of 0 a line is taken only while the drain thread
     /// waits for one. The handoff starts its drain thread under `name`; the thread owns `sink` and drops it.
+    /// The thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself for its life ahead of its first write,
+    /// so a write of it that one of them would answer fails as a write under any disposition of the process;
+    /// where that block fails, it writes no line and counts each taken line as failed.
     ///
     /// [`Tally::written`] counts the sink's own answers, so a caller passes a descriptor it owns, as a
     /// duplicate in a `File`: the standard library's `stdout()` and `stderr()` answer `Ok` for a write to a
@@ -152,8 +157,9 @@ impl Handoff {
                 // sink drops first: a handoff that reads the disconnect joins a thread that holds no sink.
                 let _ending = ending;
                 let mut sink = sink;
-                // ONE-WRITER: set by a line the sink may hold a part of, behind which no line is written.
-                let mut torn = false;
+                // ONE-WRITER: set by a line the sink may hold a part of, behind which no line is written. A
+                // thread that could not block the write signals writes no line at all.
+                let mut torn = !write_signals_blocked();
                 for line in queued {
                     let written = !torn
                         && match put(&mut sink, &line) {
@@ -252,6 +258,21 @@ fn put(sink: &mut impl Write, line: &[u8]) -> Result<(), bool> {
         }
     }
     sink.flush().map_err(|_| true)
+}
+
+/// Blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on the calling thread and returns whether the mask took them.
+/// Behind the block a write of the thread that one of the three would answer fails with an error, or goes to
+/// the terminal, whatever the process's dispositions are. The block stays for the thread's life: the kernel
+/// leaves the signal of a refused write pending on the thread, and an unblock would deliver it.
+fn write_signals_blocked() -> bool {
+    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `signals` is an initialized set on this thread's stack, `SIGPIPE` and `SIGTTOU` are signals'
+    // numbers, a null old mask is valid, and `pthread_sigmask` changes the mask of the calling thread alone.
+    unsafe {
+        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
+            && libc::sigaddset(&mut signals, libc::SIGTTOU) == 0
+            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
+    }
 }
 
 impl Drop for Handoff {
