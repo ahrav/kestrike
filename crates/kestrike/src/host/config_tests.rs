@@ -1,5 +1,6 @@
 //! The configuration loader's table. A valid file loads into the values the constructors accepted. Each refusal
-//! carries the key or the line the row names and none of the text the row put into the file, and leaves the
+//! carries the key or the line the row names and none of the text the row put into the file, in its own form
+//! and in the line it prints for an operator, and leaves the
 //! file's directory as it stood. The loader under test is a parameter of the table, so the control runs the same
 //! rows over a planted loader.
 
@@ -438,7 +439,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// Loads each row's text through `load` from a private file and requires the row's refusal, a refusal that holds
-/// none of the row's planted text, and a directory that holds the file alone, as written.
+/// none of the row's planted text, in its own form and in its operator's line, and a directory that holds the
+/// file alone, as written.
 fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
     let scratch = Scratch::new("owner-config");
     for row in rows() {
@@ -451,7 +453,7 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.error
         );
-        let shown = format!("{loaded:?}");
+        let shown = format!("{loaded:?}\n{}", row.error);
         assert!(
             row.planted.is_empty() || !shown.contains(row.planted),
             "{}: {shown} holds the file's text {:?}",
@@ -825,6 +827,149 @@ fn limits_that_disagree_with_the_bounds_name_the_two_agreed_keys() {
             panic!("the agreed keys are fields of the table")
         };
         assert!(FIELDS.contains(&key), "{key}");
+    }
+}
+
+/// The line a refusal prints for its operator names the key, the line or the path the loader stopped at and
+/// states the rule that was failed there, in the file's keys. Each row is a made file and the words its line
+/// holds, written here from the format's table and from the checks the three constructors document: 65535,
+/// 4294967295 and 18446744073709551615 are the largest numbers of 16, 32 and 64 bits, and 2500000, 1000000 and
+/// 120000000 the longest view period, the longest listing deadline and the listing hold in microseconds. No
+/// line holds the compiler's form of a refusal, whose members stand in parentheses.
+#[test]
+fn each_refusal_s_line_states_the_rule_its_file_failed_in_the_file_s_keys() {
+    let both = edited(&with("window_us", "300000"), "view_us", Some("180000"));
+    let rows: [(String, &[&str]); 26] = [
+        (and("# shard 3"), &["line 26", "`key=value`", "notes"]),
+        (and(""), &["line 26", "empty line"]),
+        (
+            and("retry_mx=3"),
+            &["line 26", "`retry_max`", "`client.<n>`"],
+        ),
+        (with("format", "2"), &["first line", "`format=1`"]),
+        (without("format"), &["first line", "`format=1`"]),
+        (and("port=4001"), &["`port` has more than one line"]),
+        (
+            and("client.862=13@10.0.0.13:4100"),
+            &["`client.862`", "`client.861`"],
+        ),
+        (
+            without("endpoint"),
+            &["`endpoint` has no line", "`attachment`", "each client"],
+        ),
+        (
+            and("client.3=13@10.0.0.13:4100"),
+            &["`client.2` has no line", "no gap"],
+        ),
+        (
+            with("state", "/run/kestrike"),
+            &["`state`", "absolute path", "`..`", "`/run`", "`/var/run`"],
+        ),
+        (with("keys", "owner-1.keys"), &["`keys`", "absolute path"]),
+        (with("put", "11,12"), &["`put`", "`;`", "4294967295"]),
+        (with("no_iommu", "true"), &["`no_iommu`", "`0` or `1`"]),
+        (
+            with("attachment", "i-0123"),
+            &["`attachment`", "`i-`", "8 or 17"],
+        ),
+        (
+            with("client.0", "11@client-a:4100"),
+            &["`client.0`", "<IPv4 address>", "4294967295", "65535"],
+        ),
+        (
+            with("volume_bytes", "1GiB"),
+            &["`volume_bytes`", "decimal digits", "unit"],
+        ),
+        (
+            with("registrant_max", "65536"),
+            &["`registrant_max`", "at least 1", "at most 65535"],
+        ),
+        (
+            with("preempt_deadline_us", "0"),
+            &["`report_deadline_us`", "`preempt_deadline_us`", "above 0"],
+        ),
+        (with("retry_max", "0"), &["`retry_max` is to be above 0"]),
+        (
+            with("window_us", "191000"),
+            &["`window_us`, 191000,", "above 191000", "`clock_error_us`"],
+        ),
+        (
+            with("clock_error_us", "18446744073709551615"),
+            &["`report_period_us`", "`clock_error_us`", "64 bits"],
+        ),
+        (
+            with("view_us", "2500001"),
+            &["`view_us`", "above 0", "at most 2500000"],
+        ),
+        (
+            with("listing_us", "49999"),
+            &["`listing_us`", "at least `view_us`", "below 120000000"],
+        ),
+        (
+            with("listing_deadline_us", "1000001"),
+            &["`listing_deadline_us`", "above 0", "at most 1000000"],
+        ),
+        (
+            with("store_deadline_us", "0"),
+            &["`store_deadline_us`", "above 0", "below `view_us`"],
+        ),
+        (
+            both,
+            &["`report_deadline_us`", "`view_us`", "below `window_us`"],
+        ),
+    ];
+    let files = [
+        (FileError::Relative, "not absolute"),
+        (FileError::Above("/srv/open".into()), "refused at /srv/open"),
+        (
+            FileError::Above("/srv/open".into()),
+            "is to stand, to belong",
+        ),
+        (FileError::Link, "symbolic link"),
+        (FileError::Open, "cannot be opened"),
+        (FileError::Kind, "no regular file"),
+        (FileError::Owner, "neither root nor this user"),
+        (FileError::Mode, "mode 0600"),
+        (FileError::Size, "more than 65536 bytes"),
+        (FileError::Read, "read failed"),
+    ];
+    let refused = (rows.iter()).map(|(text, phrases)| (parse(text).unwrap_err(), *phrases));
+    let files = files.iter().map(|(refusal, phrase)| {
+        let phrase: &[&str] = std::slice::from_ref(phrase);
+        (ConfigError::File(refusal.clone()), phrase)
+    });
+    for (refusal, phrases) in refused.chain(files) {
+        let line = refusal.to_string();
+        for phrase in phrases {
+            assert!(
+                line.contains(phrase),
+                "{refusal:?}: {line:?} lacks {phrase:?}"
+            );
+        }
+        assert!(!line.contains('('), "{refusal:?}: {line:?}");
+    }
+}
+
+/// The bound a number's line states is the largest value the loader takes for its key, whose width is written
+/// here from the configuration's fields: that value passes the key's type, and the number above it is refused
+/// with the line that states the bound.
+#[test]
+fn the_bound_a_number_s_line_states_is_the_largest_value_its_key_takes() {
+    let bits = |key: &str| match key {
+        "port" => 16,
+        "endpoint" | "registrant_max" | "retry_max" => 32,
+        _ => 64,
+    };
+    for key in NUMBERS {
+        let most = (1u128 << bits(key)) - 1;
+        let mistyped = |value: u128| {
+            let loaded = parse(&with(key, &value.to_string()));
+            (loaded.clone().err()).filter(|refusal| *refusal == ConfigError::Value(Key::Field(key)))
+        };
+        assert_eq!(mistyped(most), None, "{key}");
+        let line = mistyped(most + 1).expect(key).to_string();
+        let stated = format!("`{key}` is not a whole number of at most {most} in");
+        assert!(line.contains(&stated), "{key}: {line}");
     }
 }
 

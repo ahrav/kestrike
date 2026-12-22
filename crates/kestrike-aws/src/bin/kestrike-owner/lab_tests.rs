@@ -1370,6 +1370,13 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         );
         let opening = format!("kestrike-owner: {command}: the configuration is refused: ");
         assert!(err.starts_with(&opening), "{command}: {err}");
+        // The words behind the opening are the loader's sentence for its operator, and not the refusal's
+        // name as the compiler prints it with its member in parentheses.
+        let refusal = &err[opening.len()..];
+        assert!(
+            refusal.starts_with("the file cannot be opened: ") && !refusal.contains('('),
+            "{command}: {err}"
+        );
         let usage = (
             Some(REFUSED),
             String::new(),
