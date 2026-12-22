@@ -1130,6 +1130,62 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
     }
     assert!(manifests.len() > 8, "{}", manifests.len());
     assert_eq!(turned_on(&manifests), Vec::<String>::new());
+    let lock = read(crates.join("../Cargo.lock"));
+    assert_eq!(unread_packages(&lock, &manifests), Vec::<String>::new());
+}
+
+fn unread_packages(lock: &str, manifests: &[(String, String)]) -> Vec<String> {
+    let name = |package: &toml::de::DeTable<'_>| match package.get("name")?.get_ref() {
+        toml::de::DeValue::String(name) => Some(name.to_string()),
+        _ => None,
+    };
+    let read: BTreeSet<String> = manifests
+        .iter()
+        .filter_map(|(path, text)| {
+            let document = toml::de::DeTable::parse(text).expect(path).into_inner();
+            name(table(Some(&document), "package")?)
+        })
+        .collect();
+    let document = toml::de::DeTable::parse(lock)
+        .expect("the lock file")
+        .into_inner();
+    let Some(toml::de::DeValue::Array(packages)) =
+        document.get("package").map(|value| value.get_ref())
+    else {
+        panic!("the lock file holds no package")
+    };
+    let mut unread: Vec<String> = packages
+        .iter()
+        .filter_map(|package| match package.get_ref() {
+            toml::de::DeValue::Table(package) if package.get("source").is_none() => name(package),
+            _ => None,
+        })
+        .filter(|name| !read.contains(name))
+        .collect();
+    unread.sort();
+    unread
+}
+
+#[test]
+fn a_path_package_of_the_lock_file_with_no_manifest_among_those_read_is_named() {
+    let manifest = |name: &str| {
+        let text = format!("[package]\nname = \"{name}\"\n");
+        (format!("crates/{name}/Cargo.toml"), text)
+    };
+    let root = (
+        "Cargo.toml".to_owned(),
+        "[workspace]\nmembers = [\"crates/*\"]\n".to_owned(),
+    );
+    let lock = concat!(
+        "version = 4\n\n",
+        "[[package]]\nname = \"helper\"\nversion = \"0.1.0\"\n\n",
+        "[[package]]\nname = \"kestrike\"\nversion = \"0.1.0\"\ndependencies = [\n \"helper\",\n \"serde\",\n]\n\n",
+        "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    );
+    let read = [root.clone(), manifest("kestrike")];
+    assert_eq!(unread_packages(lock, &read), ["helper"]);
+    let whole = [root, manifest("kestrike"), manifest("helper")];
+    assert_eq!(unread_packages(lock, &whole), Vec::<String>::new());
 }
 
 const OWN: &str = "crates/kestrike/Cargo.toml";
