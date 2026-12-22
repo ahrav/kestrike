@@ -877,8 +877,8 @@ impl<P: Platform> Stages<P> for Native {
 
     fn function(&mut self, mappings: &Mappings) -> std::io::Result<Function> {
         let eni = mappings.eni.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
-        // The directory the port's attach opens for its own handle.
-        Function::open(&Host::system().pci(&eni.eni.bdf))
+        // The judged open the port's attach makes for its own handle, of the same function.
+        Function::open(&Host::system(), &eni.eni.bdf)
     }
 
     fn native_log(&mut self) -> Option<String> {

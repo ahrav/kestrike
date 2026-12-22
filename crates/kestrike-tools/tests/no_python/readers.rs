@@ -14,6 +14,8 @@ use super::entries::{
     added, answered, built, built_into, lines, no_verdict, passed, passing, read, restored, tool,
     workspaced,
 };
+#[cfg(target_pointer_width = "64")]
+use super::rule::dense;
 use crate::pre_push_checks::push::{BINARY, ZERO, finished, fresh, spawn_with_input};
 use crate::process_support::Pinned;
 use crate::restart::executable;
@@ -256,6 +258,35 @@ fn a_whole_file_and_a_first_line_larger_than_the_bound_have_no_verdict() {
     no_verdict(&repo, &["--staged"], "", &whole);
 }
 
+/// The range check asks of a first parent that the range does not hold only what it compares:
+/// the port list, and whether each shell file of the commit is one in the parent. The parent
+/// here holds two files whose first line passes the bound on one file, so the tool has no
+/// verdict on it. The commit deletes the one and puts a short script in the place of the other,
+/// whose path ends in `.sh` and so tells a shell file with no byte of it read; a script at a
+/// path of another ending stands in both. The range passes the commit, as the tool on that
+/// commit alone does. A range check that reads each file of the parent ends with the refusal
+/// of a first line, and one that asks the parent for its list alone reports the script as a
+/// shell file the commit adds.
+#[test]
+fn a_file_of_a_first_parent_that_the_comparison_does_not_read_keeps_no_commit_from_its_verdict() {
+    let repo = passing("no-python-range-line");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let line = filled_to(&repo, b"#!", FILL);
+    repo.stage("100644", &line, b"data/line");
+    repo.stage("100644", &line, b"tools/old.sh");
+    let parent = repo.commit(&[("bin/run", "#!/bin/sh\necho done\n")]);
+    let size = FILL + 2;
+    let first = format!(
+        "data/line: the first line of the file of {size} bytes is larger than the {WHOLE} bytes"
+    );
+    no_verdict(&repo, &["--commit", &parent], "", &first);
+    repo.git(&["rm", "-q", "--cached", "--", "data/line"]);
+    let tip = repo.commit(&[("tools/old.sh", "echo done\n")]);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let range = tool(&repo, &["--commit", &tip, "--since", &parent], "");
+    assert_eq!(read(range), passed(&tip));
+}
+
 const FLOODING_GIT: &str = r#"#!/bin/sh
 PATH=$STAND_PATH
 export PATH
@@ -391,7 +422,13 @@ const QUICK: Duration = Duration::from_millis(300);
 
 const STEADY: Duration = Duration::from_secs(2);
 
+const STALL: u64 = 120;
+
+/// A case that asserts an elapsed time below `PROMPT` fails when `output_within` or `read_within`
+/// waits for a stand-in's `sleep` of [`STALL`] seconds to end.
 const PROMPT: Duration = Duration::from_secs(30);
+
+const _: () = assert!(PROMPT.as_secs() < STALL);
 
 fn scripted<'a>(
     repo: &'a Repo,
@@ -422,13 +459,14 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     let repo = passing("no-python-stalled");
     let started = Cell::new(0);
     let began = Instant::now();
-    let start = scripted(&repo, "exec sleep 120", &started);
+    let stall = format!("exec sleep {STALL}");
+    let start = scripted(&repo, &stall, &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git gave no sign for 0.3 seconds and is stopped";
     assert_eq!(stalled, Err(sentence.to_owned()));
     assert!(gone(started.get()), "the listing's child");
-    let batch = r#"case "$1" in cat-file) exec sleep 120;; *) exec git "$@";; esac"#;
-    let start = scripted(&repo, batch, &started);
+    let batch = format!(r#"case "$1" in cat-file) exec sleep {STALL};; *) exec git "$@";; esac"#);
+    let start = scripted(&repo, &batch, &started);
     let stalled = read_within(&start, Tree::Staged, STEADY);
     let sentence = format!(
         "git cat-file --batch: Git gave no sign for {} seconds and is stopped",
@@ -436,8 +474,8 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     );
     assert_eq!(stalled, Err(sentence));
     assert!(gone(started.get()), "the batch's child");
-    let closed = "exec >&- 2>&-; exec sleep 120";
-    let start = scripted(&repo, closed, &started);
+    let closed = format!("exec >&- 2>&-; exec sleep {STALL}");
+    let start = scripted(&repo, &closed, &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git closed its streams, did not exit within 0.3 seconds \
                     and is stopped";
@@ -459,7 +497,7 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let token = format!("no-python-held-{}", std::process::id());
     let batch = format!(
         r#"case "$1" in
-        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep 120' & wait;;
+        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep {STALL}' & wait;;
         *) exec git "$@";;
     esac"#
     );
@@ -689,6 +727,22 @@ fn the_findings_of_a_tree_are_held_within_their_bound() {
     assert_eq!(read(run), (Some(2), String::new(), sentence));
 }
 
+/// The tool ends on the dense source of the rule's cases with no verdict in one line that
+/// names the source: its pieces fit the limit on one Rust source and its renamed names pass
+/// what the pieces leave. The line is written by hand. A reader that charges its lists to
+/// nothing ends with the fault of the source's one start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-dense");
+    added(&repo, "src/dense.rs", &dense());
+    let sentence = "no-python: src/dense.rs: the pieces of the Rust source and the lists read from them \
+                    take more than the 134217728 bytes the rule holds for one file, or the memory for \
+                    them is refused\n";
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
+}
+
 fn built_at_home(repo: &Repo, directory: &Path, home: &Path) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo
@@ -777,16 +831,33 @@ fn a_push_source_may_hold_spaces_and_a_remote_ref_name_holds_no_control_byte() {
     }
 }
 
+const PACE: Duration = Duration::from_millis(300);
+
 #[test]
 fn each_reply_of_a_batch_restarts_the_limit() {
     let repo = passing("no-python-paced");
+    let more: Vec<(String, String)> = (0..8)
+        .map(|at| (format!("paced/{at}.txt"), format!("{at}\n")))
+        .collect();
+    repo.commit(&more);
     let started = Cell::new(0);
-    let paced = r#"case "$1" in
-        cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep 0.3; done;;
+    let paced = format!(
+        r#"case "$1" in
+        cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep {}; done;;
         *) exec git "$@";;
-    esac"#;
-    let (limit, began) = (Duration::from_millis(1500), Instant::now());
-    let start = scripted(&repo, paced, &started);
+    esac"#,
+        PACE.as_secs_f64()
+    );
+    let limit = Duration::from_secs(2);
+    let staged = repo.git(&["ls-files", "--stage"]);
+    let files = staged.lines().filter(|entry| entry.starts_with("100"));
+    let replies = u32::try_from(files.count()).expect("a count of files fits 32 bits");
+    assert!(
+        PACE * replies > limit + Duration::from_secs(1),
+        "premise: {replies} paced replies outlast one limit by a second or more"
+    );
+    let began = Instant::now();
+    let start = scripted(&repo, &paced, &started);
     let held = read_within(&start, Tree::Staged, limit).expect("the paced batch is read");
     assert!(began.elapsed() > limit, "{:?}", began.elapsed());
     let start = scripted(&repo, r#"exec git "$@""#, &started);

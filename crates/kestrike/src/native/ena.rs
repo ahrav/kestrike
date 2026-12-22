@@ -424,12 +424,24 @@ fn xstat_ids<const N: usize>(id: u16, names: [&CStr; N]) -> Option<[u64; N]> {
 }
 
 /// The values of the port's extended statistics `ids`; driver statistics
-/// read by ID allocate nothing.
+/// read by ID allocate nothing. Each of `ids` is a statistic of the
+/// driver's own: with a basic statistic among them the library allocates
+/// a table of every statistic and, where a driver's statistic stands
+/// beside it, fills the table through the driver's other read, which
+/// counts the allowance counters as read behind a failed fetch.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
+    counted(|values| {
+        // SAFETY: both arrays hold `N` entries.
+        unsafe { sys::rte_eth_xstats_get_by_id(id, ids.as_ptr(), values.as_mut_ptr(), N as u32) }
+    })
+}
+
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` leaves each allowance counter unwritten and out of its count, so a read of them gives `None`.
+pub(crate) fn counted<const N: usize>(
+    read: impl FnOnce(&mut [u64; N]) -> c_int,
+) -> Option<[u64; N]> {
     let mut values = [0; N];
-    // SAFETY: both arrays hold `N` entries.
-    let n =
-        unsafe { sys::rte_eth_xstats_get_by_id(id, ids.as_ptr(), values.as_mut_ptr(), N as u32) };
+    let n = read(&mut values);
     (usize::try_from(n) == Ok(N)).then_some(values)
 }
 
@@ -486,12 +498,28 @@ pub(crate) unsafe extern "C" fn on_reset(
 
 impl<'e> EnaPort<'e> {
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
-    /// function under `host`'s sysfs at the same address, and leases it from
-    /// `registration`. Descriptors name arena memory only once the port starts.
+    /// function at the same address as `Function::open` judges it under
+    /// `host`, and leases it from `registration`. Descriptors name arena
+    /// memory only once the port starts.
+    ///
+    /// The judged open describes the host at one moment, and the port's
+    /// stop proof rests on it. It takes the calling thread's mount table
+    /// for the kernel's own text, assumes that no mount is made between
+    /// that table's read and the two opens, and takes the regular file of
+    /// sysfs at each path for this function's attribute.
     ///
     /// # Errors
     ///
-    /// [`PortError`] naming the first failed check.
+    /// [`PortError`] naming the first failed check. A refused open of the
+    /// function is [`PortError::Pci`] with the refusal's kind. `Other` where
+    /// the bind module's rule does not show the function's `config` or
+    /// `reset` as the kernel's own under the calling thread's mount table,
+    /// as where a mount covers either or the table lists no whole sysfs at
+    /// the host's `sys`, and where that table cannot be read or does not
+    /// pass that module's check of it. `InvalidInput` where `bdf` is no
+    /// canonical PCI address, and where a descriptor that opened is no
+    /// regular file on sysfs. Otherwise the kind of the I/O error of
+    /// opening or reading `config` or opening `reset`.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
@@ -518,7 +546,7 @@ impl<'e> EnaPort<'e> {
         native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
         qualify(&info, driver, mac.addr_bytes, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
-        let pci = Function::open(&host.pci(bdf)).map_err(|e| PortError::Pci(e.kind()))?;
+        let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
         let mut port = Self {
             id,
@@ -703,7 +731,10 @@ impl<'e> EnaPort<'e> {
     }
 
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
-    /// where the driver exposes them; each read uses the admin queue.
+    /// where the driver exposes them; each read uses the admin queue. A
+    /// read whose admin command failed gives `None` where the linked
+    /// native install was built from the patches of
+    /// `crates/spdk-sys/native/patches/`.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
         xstats(self.id, &xstat_ids(self.id, ALLOWANCES)?)
     }
