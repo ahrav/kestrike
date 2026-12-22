@@ -367,7 +367,7 @@ pub struct ExactChild {
     started: Option<Launched>,
     pid: u32,
     /// True once a wait for the child returned its status or failed, a
-    /// signal to the child failed with `ESRCH`, or a cleanup moved the
+    /// signal to the child failed with `ESRCH` and `released` returned `true`, or a cleanup moved the
     /// child to [`UNREAPED`]. The supervisor signals the
     /// child through its process descriptor only while `settled` is false.
     settled: bool,
@@ -649,6 +649,8 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
+    /// `signal` settles the supervisor when the kill fails with `ESRCH` and
+    /// `released` confirms that a wait reaped the child or found it released.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent
