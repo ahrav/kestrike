@@ -6714,6 +6714,54 @@ fn parted_unbound(
 }
 
 #[test]
+fn a_claim_stands_no_longer_where_another_file_takes_the_identity_s_name_alone() {
+    use super::measure::resealed;
+    let _quiet = super::binding::spawn_quiet();
+    for replaced in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.path().join("state");
+        super::owner_tests::private(&path);
+        let inputs = inputs(&path);
+        let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+        let Admitted { device, lock, left } =
+            admit_by(&inputs.base(), owner(&path), fresh, claimed).unwrap();
+        begun(&super::binding::held_state(&lock), &device, left).unwrap();
+        let claim = Claim::of(&lock).unwrap();
+        let named = path.join("cell-identity");
+        let line = std::fs::read(&named).unwrap();
+        let before = entries(&path);
+        if replaced {
+            std::fs::write(path.join("aside"), &line).unwrap();
+            std::fs::rename(path.join("aside"), &named).unwrap();
+        }
+        assert_eq!(entries(&path), before, "premise: the same names");
+        assert_eq!(
+            std::fs::read(&named).unwrap(),
+            line,
+            "premise: the same bytes"
+        );
+        let mut custody = Some(lock);
+        let sealing = resealed(&inputs.state, &claim, &mut custody);
+        let row = format!("replaced {replaced}, under the custody lock");
+        assert_eq!(sealing.is_some(), !replaced, "{row}");
+        assert_eq!(
+            custody.is_some(),
+            replaced,
+            "{row}: the lock stays with the caller"
+        );
+        drop((sealing, custody));
+        let sealing = resealed(&inputs.state, &claim, &mut None);
+        assert_eq!(
+            sealing.is_some(),
+            !replaced,
+            "replaced {replaced}, with no custody lock"
+        );
+        drop(sealing);
+        drop(OwnerLock::acquire(&path).expect("a lock that seals nothing is released"));
+    }
+}
+
+#[test]
 fn a_measure_refused_behind_its_admission_seals_unlocked_where_another_command_sealed_in_between() {
     use super::measure::{resealed, sealing_inputs};
     let _quiet = super::binding::spawn_quiet();

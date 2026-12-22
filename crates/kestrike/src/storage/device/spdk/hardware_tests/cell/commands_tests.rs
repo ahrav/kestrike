@@ -2075,6 +2075,40 @@ fn a_failed_attach_hands_the_device_back_only_where_its_state_path_names_the_loc
 }
 
 #[test]
+fn an_attach_refused_for_the_lock_or_under_a_custody_mark_hands_nothing_back() {
+    use super::measure::Untenured;
+    let _quiet = super::binding::spawn_quiet();
+    let locked = Untenured::refused("lock".to_owned());
+    let marked = Untenured::marked("a driver's stop was unproven in this boot".to_owned());
+    for (untenured, code) in [(locked, "lock"), (marked, "custody")] {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let binder = bound.binder();
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &super::measure::kernel_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
+            stop_asked: &|| false,
+            pause: &|delay, _| std::thread::sleep(delay),
+        };
+        let failed = Err::<(OwnerLock, ()), _>(untenured);
+        assert!(hand.attached(failed, &binding).is_none());
+        let published = super::exercise::opening(&bound.state, 1, &base).unwrap();
+        let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+        assert_eq!(published, Some((Opened::Refused, code.to_owned())));
+        let handed_back = bound.overrides().0 == RESTORED;
+        let kept = (handed_back, bound.record().is_some());
+        assert_eq!(kept, (false, true), "{code}: nothing is handed back");
+    }
+}
+
+#[test]
 fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -3426,13 +3460,6 @@ fn the_owner_s_input_check_on_low_cpus() {
         identity.as_bytes(),
     )
     .unwrap();
-    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
-    state::publish(
-        &scratch.held_at(&state),
-        &record_name("start", 1),
-        start.as_bytes(),
-    )
-    .unwrap();
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let workload = include_str!("fixtures/workload.json");
     let owner = |vars: &HashMap<String, String>| {
@@ -3450,6 +3477,19 @@ fn the_owner_s_input_check_on_low_cpus() {
         );
         (exit, served)
     };
+    let started = |of: &super::inputs::Base| {
+        let start = start_record(of, 1, BOOT, (1_000_000, None, None), true);
+        let held = scratch.held_at(&state);
+        state::publish(&held, &record_name("start", 1), start.as_bytes()).unwrap();
+    };
+    assert_eq!(owner(&vars), (2, 0), "no start record of the ordinal");
+    let cycle = base.cycle + 1;
+    started(&super::inputs::Base {
+        cycle,
+        ..base.clone()
+    });
+    assert_eq!(owner(&vars), (2, 0), "a start record of another cycle");
+    started(&base);
     let mut short = vars.clone();
     short.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "159".to_owned());
     let refused = owner(&short);
@@ -6230,6 +6270,35 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
     assert!(lifecycle(dir).is_ok());
     assert!(dir.join(LIFECYCLE).is_file());
     assert_eq!(super::exercise::last_start(dir).unwrap(), 0);
+}
+
+#[test]
+fn the_start_lock_follows_no_link_and_takes_no_entry_that_is_no_regular_file() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, other) = (Scratch::new(), Scratch::new());
+    let (dir, target) = (scratch.path(), other.path().join(LIFECYCLE));
+    let refusal = || {
+        lifecycle(dir)
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    std::os::unix::fs::symlink(&target, dir.join(LIFECYCLE)).unwrap();
+    assert_eq!(refusal(), Err(Some(libc::ELOOP)), "a link to no file");
+    assert!(!target.exists(), "the link's target is not made");
+    let held = lifecycle(other.path()).unwrap();
+    let linked = "a link to another directory's lock";
+    assert_eq!(refusal(), Err(Some(libc::ELOOP)), "{linked}");
+    drop(held);
+    std::fs::remove_file(dir.join(LIFECYCLE)).unwrap();
+    super::inputs_tests::fifo(&dir.join(LIFECYCLE));
+    let mut reader = std::fs::OpenOptions::new();
+    reader.read(true).custom_flags(libc::O_NONBLOCK);
+    let reader = reader.open(dir.join(LIFECYCLE)).unwrap();
+    let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert_eq!(taken, Err(denied), "a FIFO that a reader holds open");
+    drop(reader);
 }
 
 #[test]
@@ -17795,6 +17864,55 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
         assert!(state.join(record_name("start", 1)).is_file());
         assert!(lifecycle(state).is_ok(), "opens {opens}: the lock is free");
     }
+}
+
+#[test]
+fn a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_no_unit() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::under(state_scratch(), "vfio-pci");
+    let state = bound.state.as_path();
+    std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+    let mut vars = vars(state);
+    vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
+    vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
+    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let manifest = bound.mappings.manifest();
+    let host = bound.binder().host().clone();
+    let boot = host.instance_and_boot().unwrap().1;
+    let marks = std::cell::Cell::new(0);
+    let hook = || {
+        marks.set(marks.get() + 1);
+        if marks.get() == 2 {
+            super::measure::mark(state, &boot).unwrap();
+        }
+    };
+    let seams = Seams {
+        hook: Some(&hook),
+        ..Seams::default()
+    };
+    let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+    let mut units = Spanned {
+        state,
+        opens: true,
+        held: Vec::new(),
+        ran: Vec::new(),
+        stopped: Vec::new(),
+    };
+    let digest = loaded_digest();
+    let inputs = (&exercise, &manifest, digest.as_str());
+    let clocks = ((Some(1), None, None), true);
+    let held = state_held(state, euid()).unwrap();
+    let launched = super::commands::launched;
+    let caller = (euid(), &host);
+    let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    assert!(marks.get() >= 2, "the bind read the mappings record again");
+    assert_eq!(ended, 1, "the custody check: {:?}", units.held);
+    assert!(units.ran.is_empty(), "no unit: {:?}", units.ran);
+    assert!(state.join(record_name("start", 1)).is_file());
+    assert!(lifecycle(state).is_ok(), "the lock is free");
 }
 
 fn locked_refusal_child(root: &Path) {

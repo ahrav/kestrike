@@ -851,6 +851,49 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
     }
 }
 
+#[test]
+fn an_owner_file_of_the_open_s_own_session_opens_cold_as_the_fallback() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let own = crate::storage::recovery::session_at(rig.generation, rig.attempts + 1).get();
+    assert!(own > file.session);
+    let named = NamedCheckpoint {
+        session: own,
+        ..file.captured.named
+    };
+    let captured = Captured {
+        named,
+        ..file.captured
+    };
+    let line = OwnerFile {
+        session: own,
+        captured,
+        ..file.clone()
+    }
+    .line();
+    authorized_owned(&rig, &scratch.anchored(), &line, shape().bytes);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(
+        (
+            record.open,
+            record.reason_code.as_str(),
+            record.owner_file,
+            record.fallback
+        ),
+        (Opened::Cold, "Session", true, true)
+    );
+    assert_eq!(record.session, Some(own));
+    let left = state::read_bounded(scratch.path(), state::OWNER, state::OWNER_LIMIT).unwrap();
+    assert_eq!(left, None);
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// A session the store refuses reads `refused` with the code `store`, with no tenure and no byte written to the medium.
 #[test]
 fn a_refused_session_reads_refused_with_store() {

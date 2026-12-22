@@ -4386,6 +4386,45 @@ fn an_owner_below_the_ledger_s_last_session_of_its_own_generation_is_refused_und
 }
 
 #[test]
+fn an_owner_below_the_ledger_s_last_session_is_judged_with_no_refill_under_return_and_successor() {
+    for (event, code) in [(Event::Return, "check:5"), (Event::Successor, "check:6")] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        dropped_then_admitted(&cycle, &mut rig);
+        let refills = Rc::new(Cell::new(0u32));
+        let seen = Rc::clone(&refills);
+        let path = cycle.dir().join(LEDGER);
+        let (cold, (judged, before)) = cycle.tenure(&mut rig, End::Clean, |call| {
+            let own = cycle.noted().session.unwrap();
+            let (ledger, mut book) = cycle.ledger();
+            let key = (0..KEYS)
+                .find(|&key| filled(&ledger, key).is_some())
+                .unwrap();
+            let version = filled(&ledger, key).unwrap();
+            book.append(Op::Fill, key, version, own + 2).unwrap();
+            drop(book);
+            let before = std::fs::read(&path).unwrap();
+            let mut counted = Planted {
+                inner: call.unwrap(),
+                plant: move |request: &Request, _: &mut Reply| {
+                    if request.op == Op::Fill {
+                        seen.set(seen.get() + 1);
+                    }
+                },
+            };
+            (cycle.judged(event, None, Some(&mut counted)), before)
+        });
+        assert_eq!(cold.open, Opened::Cold, "{code}");
+        let result = judged.expect(code);
+        assert_eq!(result["ok"], false, "{code}: {result}");
+        assert_eq!(result["reason_code"], code, "{result}");
+        assert_eq!(result["refill_s"], Value::Null, "{code}: {result}");
+        assert_eq!(refills.get(), 0, "{code}: no refill is asked");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{code}");
+    }
+}
+
+#[test]
 fn an_owner_s_class_of_no_byte_is_refused_by_local_new() {
     let (scratch, arena) = (Scratch::new(), arena());
     let mut rig = rig(&arena);
