@@ -1231,8 +1231,13 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut budget = charged.budget;
-        let pool = Failure::Driver(DriverError::Client(ClientError::Pool));
-        let pool = Err((Stage::Driver, pool));
+        // The pool's refusal at the driver's stage, with what its bound of the reserve read: the ring as the transport reported it, 16, beside the reserve and the batch of the link's configuration.
+        let short = |refused: &Result<(), (Stage, Failure)>| {
+            let Err((Stage::Driver, Failure::Driver(DriverError::Client(read)))) = refused else {
+                return false;
+            };
+            matches!(read, ClientError::Pool { reserve, ring: 16, batch, .. } if (*reserve, *batch) == sizes)
+        };
 
         end.set_ring(16);
         let over_link = OnLoan::plain(&mut end);
@@ -1246,7 +1251,10 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             unlent,
             |_| {},
         );
-        assert_eq!(refused, pool, "the premise: the ring passes the reserve");
+        assert!(
+            short(&refused),
+            "the premise: the ring passes the reserve: {refused:?}"
+        );
         let mut silent = Silent::beside(&end);
         let refused = serve(
             &charged,
@@ -1258,7 +1266,10 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             unlent,
             |_| {},
         );
-        assert_eq!(refused, pool, "beside a port whose ring passes the reserve");
+        assert!(
+            short(&refused),
+            "beside a port whose ring passes the reserve: {refused:?}"
+        );
 
         end.set_ring(0);
         let mut silent = Silent::beside(&end);

@@ -1821,8 +1821,17 @@ fn the_build_of_a_driver_for_several_owners() {
     };
     let four = [boxed(4); 2];
     assert_eq!(build(&four, &apart, shared(24)), (None, 2));
-    let pool = DriverError::Client(ClientError::Pool);
-    assert_eq!(build(&four, &apart, shared(23)), (Some(pool), 0));
+    // The pool's refusal carries the reserve and the ring the client's bound read: the stand's reserve, one below the ring of 16 plus the batch.
+    let (refused, built) = build(&four, &apart, shared(23));
+    let short = matches!(
+        refused,
+        Some(DriverError::Client(ClientError::Pool {
+            reserve: 23,
+            ring: 16,
+            ..
+        }))
+    );
+    assert!(short && built == 0, "{refused:?}, {built} built");
     let built = build(&[boxed(5), boxed(4)], &apart, shared(24));
     assert_eq!(
         built,

@@ -336,6 +336,15 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     let config = client_config(0);
     let own = [entries()[0]];
     let other = [entries()[1]];
+    // The short pool's refusal with what its three bounds read: 20 buffers less the 8 reserved, the fetch boxes, the reserve, the link's own ring, the batch and the pool's own data room.
+    let short_pool = ClientError::Pool {
+        data_cap: 12,
+        boxes: config.fetch.boxes,
+        reserve: 8,
+        ring: super::datagram::Datagrams::rx_ring(&client_end()),
+        batch: config.batch,
+        data_room: short.report().data_room,
+    };
     let cases: [(ClientConfig, _, &[KeyEntry<'_>], _, _, _); 6] = [
         (
             ClientConfig { batch: 0, ..config },
@@ -359,7 +368,7 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             ClientError::Caps,
             0,
         ),
-        (config, &short, &own, Ok(NONCE), ClientError::Pool, 0),
+        (config, &short, &own, Ok(NONCE), short_pool, 0),
         (
             config,
             &receive,
