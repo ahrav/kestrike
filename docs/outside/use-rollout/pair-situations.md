@@ -32,7 +32,8 @@ Added at 18:08Z, behind the walk and the readers. Row 11 has a third situation. 
 publishes `Held/Rebuilding` on every tick that forms a view, also while it holds a halt: one it inherited from the
 gate it replaced (`Gate::succeeding`), or one it latched in its rebuild wait. The halt shows again as `Halted` on
 the first tick behind the rebuild. So during the wait the `wave-halted` row has nothing to fire on, and the pair
-tells the operator to wait or to call the controller's owner.
+tells the operator to wait or to call the controller's owner. RB-wave's rebuild rule states both the hidden halt
+and a queued `Resume` that clears it (`RB-wave.md:909`, `:926`); step 4, where a `Held` pair is read, does not.
 
 - The reading that decides: the latched halt, `Gate::halt`, a public read that no document prints. It is a fifth
   reading beside the four below.
