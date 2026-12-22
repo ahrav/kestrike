@@ -10,7 +10,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | --- | --- |
 | change code or run the checks | [AGENTS.md](AGENTS.md), which names the guide under [docs/agents/](docs/agents/) for each kind of work |
 | review a change | [REVIEW.md](REVIEW.md) |
-| learn what a write keeps across a crash, a host loss and a handoff, and which storage assumptions that rests on | [docs/durability-guarantees.md](docs/durability-guarantees.md) and [docs/storage-assumptions.md](docs/storage-assumptions.md) |
+| learn what the owner's storage keeps across a crash, a host loss and a planned handoff, and which storage assumptions that rests on | [docs/durability-guarantees.md](docs/durability-guarantees.md) and [docs/storage-assumptions.md](docs/storage-assumptions.md), whose rows speak of the owner's device writes, records, invalidations and checkpoints. What a service's put keeps, in a put's own outcomes, stands in [the hosted client's guide](docs/agents/hosted-client.md#what-published-confirms) |
 | operate a host | [docs/runbooks/failover/README.md](docs/runbooks/failover/README.md) |
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
