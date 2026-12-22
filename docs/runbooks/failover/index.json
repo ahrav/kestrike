@@ -1781,7 +1781,9 @@
     }
    ],
    "alarms": [
-    "retirement-requested"
+    "retirement-requested",
+    "fence-foreign",
+    "fence-overdue"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
