@@ -484,14 +484,14 @@ For the shard of each role, the named host:
    alone. At the hold's first document record the unit's `InvocationID`
    (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`). The hold's deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
-   is shown. Two things show a restart: the unit's `InvocationID` reads another value than the recorded one, or
-   the run age `observed_us - started_us` at the closing documents is shorter than the time since the hold began
-   on the operator's own clock. Hold the two as counts of seconds. The run age is a difference in microseconds
-   of two readings of the loop's clock, which counts from the run's start and gives no time of day, and
-   `jq '(.observed_us - .started_us) / 1000000'` on a document prints it in seconds. The operator's time is
-   the difference of two readings of `date -u +%s`, which prints seconds since the Unix epoch and reads the
-   same in every time zone, one taken when the hold began and one at each closing document; record beside
-   each reading its time in UTC, which `date -u` prints. An `InvocationID` that reads as recorded shows one run from the first document
+   is shown. One thing shows a restart: the unit's `InvocationID` reads another value than the recorded one.
+   The time since the hold began on the operator's own clock shows none and decides nothing, whatever the run
+   age `observed_us - started_us` at the closing documents reads beside it; and where the `InvocationID` was
+   not recorded at the first document, or cannot be read at a closing one, neither one run nor a restart is
+   shown. The run age is a difference in microseconds of two readings of the loop's clock, which counts from
+   the run's start and gives no time of day, and `debt_max_us` counts microseconds as well:
+   `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
+   reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
    on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
    The hold has run once two documents of one run, told as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
