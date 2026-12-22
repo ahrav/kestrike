@@ -12,7 +12,9 @@ use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::ops::{self, Link, PLANT, Plant, Seen};
 use super::owner::{Drain, Tenured, boot_ticks};
-use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
+use super::owner_tests::{
+    Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by, widened,
+};
 use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{CoveragePage, Layout};
@@ -499,8 +501,8 @@ fn a_reopen_whose_classes_need_another_slot_pool_is_refused_ahead_of_the_driver(
         ..shape()
     };
     assert_ne!(
-        super::sizing::object_slots(&small),
-        super::sizing::object_slots(&shape())
+        super::sizing::object_slots(&widened(&small)),
+        super::sizing::object_slots(&widened(&shape()))
     );
     let run = Run {
         shape: small,
@@ -935,7 +937,7 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
         fills: 5,
         invalidations: 3,
     };
-    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+    let layout = super::sizing::sized(&widened(&shape()), pattern, &super::owner::BOUNDS)
         .unwrap()
         .layout;
     let (plant, at_refill, held) = holding_removals_until(&mut rig, &layout, refill);
@@ -1019,8 +1021,10 @@ fn a_warm_tenure_under_other_class_pairs_retires_restored_objects_and_judges_an_
         invalidations: 2,
     };
     let bounds = &super::owner::BOUNDS;
-    let recorded = super::sizing::sized(&whole, filled, bounds).unwrap().layout;
-    let needed = super::sizing::sized(&split, pattern, bounds)
+    let recorded = super::sizing::sized(&widened(&whole), filled, bounds)
+        .unwrap()
+        .layout;
+    let needed = super::sizing::sized(&widened(&split), pattern, bounds)
         .unwrap()
         .layout;
     assert_eq!(super::sizing::carried(&recorded, &needed), Ok(()));
