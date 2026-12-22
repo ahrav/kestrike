@@ -84,7 +84,7 @@ fn insert(slot: usize, start: u64) -> Record {
 }
 
 /// A REPLACE whose new entry names 2115 extents: a record that spans five blocks from an empty block.
-pub(super) fn widest() -> Record {
+pub(crate) fn widest() -> Record {
     Record::Replace {
         old: identity_of(&wide(0, 0, 1)),
         cause: Cause::Evict,

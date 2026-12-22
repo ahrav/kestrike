@@ -1027,7 +1027,8 @@ type Building<'b, 'l, S, L, P> = (
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] for a capture configuration the policy refuses and for a policy the duties refuse.
+/// `dutied` returns [`Exit::Fault`] for suffix bounds that [`SuffixBounds::admitted`] refuses, for a capture
+/// configuration the policy refuses and for a policy the duties refuse.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1053,6 +1054,9 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
+    bounds
+        .admitted()
+        .map_err(|cause| Exit::Fault(format!("suffix {cause:?}")))?;
     if let Some((config, headroom)) = capture {
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), budget)
             .map_err(|error| Exit::Fault(format!("capture {error:?}")))?;

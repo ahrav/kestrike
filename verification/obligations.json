@@ -15827,7 +15827,7 @@
         },
         {
           "test": "host::duties::transfer_tests::control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_transfer",
-          "violation": "seed 1 cycle 0: the roll withdrew at durable end 36 over a record certifying 29"
+          "violation": "seed 1 cycle 0: the roll withdrew at durable end 35 over a record certifying 29"
         },
         {
           "test": "host::duties::transfer_tests::control_a_withdrawal_before_the_certify_fails_the_cycles_cut_check_at_a_requested_restart",

@@ -721,6 +721,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if self.open == Open::Due && owner.readiness() == Readiness::Live {
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
             let bounds = self.bounds.limits.bounded() && self.bounds.step > 0;
+            let bounds = bounds && self.bounds.admitted().is_ok();
             self.open = match own && bounds {
                 true => Open::Viewing,
                 false => Open::Stopped,
@@ -1718,6 +1719,9 @@ mod lapse_tests;
 #[cfg(test)]
 #[path = "duties_loss_grant_tests.rs"]
 mod loss_grant_tests;
+#[cfg(test)]
+#[path = "duties_margin_tests.rs"]
+mod margin_tests;
 #[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;

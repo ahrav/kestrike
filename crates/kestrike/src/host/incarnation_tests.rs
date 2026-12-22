@@ -3656,6 +3656,15 @@ fn undersized() -> Serving {
     }
 }
 
+/// A margin of 4 falls short of the suffix span of 5, triggering the `suffix Margin` fault.
+fn short_margin() -> Serving {
+    let bounds = crate::storage::checkpoint::SuffixBounds {
+        margin: 4,
+        ..crate::host::lane::tests::bounds()
+    };
+    Serving { bounds, ..linked() }
+}
+
 /// A `Live` owner whose duties are not built is a refused open the caller learns of exactly once, ahead of its
 /// stop: a lane that fails to start, duties that refuse their capture policy, a lane whose start unwinds, and
 /// a start whose error unwinds as it drops, with the client left in its place or already taken, which ends as
@@ -3711,6 +3720,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             fault("capture SideList"),
             started,
             "Exit::Fault capture SideList",
+        ),
+        (
+            Start::Starts,
+            short_margin(),
+            fault("suffix Margin { margin: 4, span: 5 }"),
+            started,
+            "Exit::Fault suffix Margin { margin: 4, span: 5 }",
         ),
         (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
         (Start::Loses, linked(), unwound.clone(), unstarted, rerun),

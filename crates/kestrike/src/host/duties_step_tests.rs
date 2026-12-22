@@ -162,12 +162,12 @@ impl<'w> Churn<'w> {
     }
 }
 
-/// The fixture's suffix bounds: once the head lies within 3 blocks of the reserved end, a step records a reserved
-/// end up to 8 blocks past the head, at most the capacity.
+/// When the head lies within 5 blocks of the reserved end, a step records the lesser of the capacity and the
+/// position 8 blocks past the head as the new reserved end.
 pub(super) fn wide() -> SuffixBounds {
     SuffixBounds {
         step: 8,
-        margin: 3,
+        margin: 5,
         ..bounds()
     }
 }
@@ -1802,10 +1802,7 @@ fn a_due_publication_with_no_capture_policy_sets_roll_due() {
             Lane::inline(client, stage.storage),
             records(),
             None,
-            SuffixBounds {
-                margin: 1,
-                ..wide()
-            },
+            wide(),
             super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
         );
         let storage = stage.storage;
