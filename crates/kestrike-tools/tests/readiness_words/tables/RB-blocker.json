@@ -1051,5 +1051,17 @@
    "order": ["let class = self.class(status, records);",
              "count_one(&mut self.part.classes[at(CLASSES, class)]);",
              "return class;"],
-   "ends": "\n        class"}
+   "ends": "\n        class"},
+  {"case": "a_committed_recovering_shard_reads_the_owner_entry_s_refusal_and_the_row_s_age",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"section": "## A shard that stays recovering"}],
+   "in": ["`shard-recovering` (ticket, this slug) fires when a zone's status counts a shard in the class `recovering` (`zones.classes.recovering`) in six statuses in a row (an assumed number). A status that counts none while its store flag reads false leaves the run standing.",
+          "a serving entry that carries a refusal (SERVED-ADMITS-READS in `failover/report/status/build.rs`): that owner reads `entries.serving` `serving` and admits no read.",
+          "the age starts again when the shard leaves the class and returns",
+          "Read the owner's entry for the shard on its host report: `entries.serving`, `entries.phase` and `entries.refusal`.",
+          "`entries.serving` reads `serving` and `entries.refusal` reads `admission`: the owner's serving window is closed."]},
+  {"case": "a_committed_recovering_shard_reads_the_owner_entry_s_refusal_and_the_row_s_age",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [],
+   "in": ["{\"id\": \"shard-recovering\", \"class\": \"paging-rule\", \"source\": \"status\", \"signal\": \"zones.classes.recovering\", \"where\": [], \"condition\": {\"op\": \"positive\"}, \"window\": {\"reports\": 6}, \"guard\": [{\"field\": \"zones.flags.store\", \"in\": [false]}], \"missing\": \"quiet\", \"severity\": \"ticket\", \"route\": \"recovery\", \"runbook\": \"RB-blocker\""]}
 ]}
