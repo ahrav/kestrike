@@ -304,7 +304,11 @@ For the shard of each role, the named host:
    (`Zone::crowded`). Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
-   `host/recover.rs`);
+   `host/recover.rs`). A report that holds no entry for the shard counts the same, and that includes the report
+   of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
+   such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
+   process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
+   seals, an entry for the shard and its active volume whose `entries.role` reads `standby` or `unrecorded`;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts

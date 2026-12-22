@@ -38,7 +38,8 @@
   The planner counts the former owner for that role from its first accepted report whose entry for the volume
   reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
-  seals behind that turn reads `withdrawn` or `closed`. On a tick that still holds an earlier
+  seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
+  ended. The planner counts the former owner on each of the three. On a tick that still holds an earlier
   report, the planner reserves another host that passes its filters, and with no other live, active host the
   shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
   a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,
