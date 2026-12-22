@@ -54,6 +54,13 @@
 //! of each directory of `crates` through a reader of its own, [`benches`],
 //! into a map of its own, [`walk_files`].
 //!
+//! The closed-gates rule takes the files this walk reaches over its own map
+//! and drops the walk's findings. Its map holds the `benches` of its two
+//! packages alone ([`BENCHED`]), so a file the adapter rule's walk reached
+//! under another crate's `benches` would end that rule's walk with what the
+//! file names unread, a source of the lab cfg among such. The adapter rule
+//! therefore records a finding for each file it reaches there.
+//!
 //! A change that adds an adapter whose calls change AWS state, such as an
 //! EC2 client that creates, attaches or detaches volumes, adds the
 //! adapter's type name to [`MUTATING_ADAPTERS`] in the same change; from
@@ -162,6 +169,11 @@ const MUTATING_ADAPTERS: &[&str] = &["VolumeActions"];
 
 /// The crate whose dependencies the dependency rule pins.
 const GUARDED: &str = "kestrike";
+
+/// The packages under whose `benches` the adapter rule's walk may reach a
+/// file: the `PACKAGES` of the closed-gates rule, whose map holds their
+/// `benches` and no other crate's.
+const BENCHED: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"];
 
 /// Workspace files keyed by their `/`-separated path relative to the
 /// workspace root.
@@ -668,9 +680,10 @@ pub(crate) fn binary_sources(
 }
 
 /// Each finding of the adapter rule over `files` with `adapters` as the
-/// listed names: a walk finding from [`binary_sources`], a binary source
-/// that holds a listed name as an identifier, and a listed name that no
-/// workspace source declares after `struct`, `enum`, `trait`, `type` or
+/// listed names: a walk finding from [`binary_sources`], a file the walk
+/// reaches under the `benches` of a crate outside [`BENCHED`], a binary
+/// source that holds a listed name as an identifier, and a listed name that
+/// no workspace source declares after `struct`, `enum`, `trait`, `type` or
 /// `union`.
 fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
     let members = match members(files) {
@@ -679,6 +692,12 @@ fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
     };
     let (reached, mut findings) = binary_sources(files, &members);
     for path in &reached {
+        let benched = |package: &&str| path.starts_with(&format!("{package}/benches/"));
+        if path.split('/').nth(2) == Some("benches") && !BENCHED.iter().any(benched) {
+            findings.push(format!(
+                "{path}: a binary source under a `benches` that the closed-gates rule does not read"
+            ));
+        }
         let tokens = tokens(&files[path]);
         for name in adapters {
             if tokens.contains(name) {
@@ -993,6 +1012,33 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
     assert_eq!(
         adapter_findings(&by_name, &[PLANTED]),
         [format!("{beside} names the mutating adapter {PLANTED}")]
+    );
+
+    // The closed-gates rule's map holds the `benches` of its two packages alone, and that
+    // rule drops the walk's findings. A chain through another crate's `benches` would end
+    // there for it, with the file's own declarations unread, so the adapter rule fails the
+    // tree. A rule that followed such a chain in silence passes this tree.
+    let tool = "#[path = \"../../benches/planted/entry.rs\"]\nmod entry;\nfn main() {}";
+    let entry = "#[path = \"../../../kestrike/src/planted_driver.rs\"]\nmod driver;";
+    let third = "crates/kestrike-tools/benches/planted/entry.rs";
+    let outside = planted(
+        walk_files(),
+        &[
+            ("crates/kestrike-tools/src/bin/planted.rs", tool),
+            (third, entry),
+            (DRIVER, ""),
+        ],
+    );
+    assert_eq!(
+        adapter_findings(&outside, &[]),
+        [format!(
+            "{third}: a binary source under a `benches` that the closed-gates rule does not read"
+        )]
+    );
+    let packages = "const PACKAGES: [&str; 2] = [\"crates/kestrike\", \"crates/kestrike-aws\"];";
+    assert!(
+        include_str!("gates_closed_tests.rs").contains(packages),
+        "BENCHED names the packages whose benches the closed-gates rule reads"
     );
 }
 
