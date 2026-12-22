@@ -361,6 +361,7 @@ fn lines(log: &str) -> impl Iterator<Item = Line<'_>> {
     })
 }
 
+/// `state_end` returns the first line index strictly between `header` and `limit` whose line matches `TRAILER`, or `limit` otherwise.
 fn state_end(lines: &[Line<'_>], header: usize, limit: usize) -> usize {
     let mut below = header + 1..limit;
     let report = below.find(|&at| TRAILER.is_match(lines[at].text));
