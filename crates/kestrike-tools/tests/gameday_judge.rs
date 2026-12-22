@@ -12,6 +12,7 @@ use kestrike_tools::json::{Value, indented_by, line, parse_unique};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
+use crate::limit_support::Limit;
 use crate::paths::tests::Scratch;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -498,8 +499,25 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
 }
 
 fn ceiling() -> u64 {
-    let own = rustix::process::getrlimit(rustix::process::Resource::Fsize).maximum;
-    own.map_or(CEILING, |own| own.min(CEILING))
+    Limit::FileSize.ceiling(CEILING)
+}
+
+/// `limits_behind` gives the soft and the hard file size limit that a `cat` behind the limit step
+/// reads from its own `/proc/self/limits`.
+///
+/// # Panics
+///
+/// `limits_behind` panics if `output()` returns an error, if `cat` exits with a nonzero status or
+/// has no exit code, or if [`Limit::shown`] returns an error.
+fn limits_behind(step: Step, start: Option<(u64, u64)>) -> [Option<u64>; 2] {
+    let reader = behind_the_limit_step(step, start)
+        .args(["cat", "/proc/self/limits"])
+        .output()
+        .expect("the child takes its limit step");
+    let said = String::from_utf8_lossy(&reader.stderr);
+    assert_eq!(reader.status.code(), Some(0), "{said}");
+    let shown = Limit::FileSize.shown(&reader.stdout);
+    shown.unwrap_or_else(|fault| panic!("{fault}"))
 }
 
 /// [`Step::Raised`] raises the soft file size limit to the hard limit.
@@ -508,21 +526,9 @@ fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_lim
     let scratch = Scratch::new("gameday-judge");
     let ceiling = ceiling();
     let no_room_for_a_record = Some((0, ceiling));
-    let shown = behind_the_limit_step(Step::Raised, no_room_for_a_record)
-        .args(["cat", "/proc/self/limits"])
-        .output()
-        .expect("the child raises its soft limit");
-    let text = String::from_utf8_lossy(&shown.stdout);
-    let row = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Max file size"));
-    let read: Vec<&str> = row.unwrap_or_default().split_whitespace().collect();
-    let bytes = ceiling.to_string();
     assert_eq!(
-        read,
-        [bytes.as_str(), bytes.as_str(), "bytes"],
-        "{text}{}",
-        String::from_utf8_lossy(&shown.stderr)
+        limits_behind(Step::Raised, no_room_for_a_record),
+        [Some(ceiling); 2]
     );
     let own = behind_the_limit_step(Step::Raised, no_room_for_a_record)
         .args(["sh", "-c", "echo said >&2; exit 125"])
@@ -547,16 +553,28 @@ fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_lim
     assert!(written.len() > 0, "the record holds no byte");
 }
 
+/// The `Step::Soft(1)` start shows that the kernel takes the pair `(ceiling, ceiling)` and a soft
+/// step. Each refusal tests a different source of an over-limit value: the step's count or the
+/// pair's soft limit, each one byte above the hard limit.
 #[test]
 fn a_limit_step_above_the_hard_file_size_limit_is_refused_and_starts_no_judge() {
     let scratch = Scratch::new("gameday-judge");
     let ceiling = ceiling();
     let record = scratch.0.join("record.json");
     let room_for_a_record = Some((ceiling, ceiling));
-    let refused = limited(&record, Step::Soft(ceiling + 1), room_for_a_record)
-        .expect_err("a soft limit above the hard limit is refused");
-    assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
-    assert!(!record.exists());
+    assert_eq!(
+        limits_behind(Step::Soft(1), room_for_a_record),
+        [Some(1), Some(ceiling)]
+    );
+    for (step, start) in [
+        (Step::Soft(ceiling + 1), room_for_a_record),
+        (Step::Raised, Some((ceiling + 1, ceiling))),
+    ] {
+        let refused = limited(&record, step, start)
+            .expect_err("a soft limit above the hard limit is refused");
+        assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
+        assert!(!record.exists());
+    }
 }
 
 fn changed(path: &Path, change: impl FnOnce(&mut Value)) {
