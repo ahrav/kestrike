@@ -234,6 +234,11 @@ pub fn lent_release(handle: abi::HandleToken, loan: abi::LoanToken) -> i32 {
 /// The record of a completion, read where the tables keep it.
 fn completed(completion: &Completion) -> abi::Completion {
     let bytes = completion.bytes();
+    // The two lengths stand beside the pointer they sum to: a completion that gives no bytes reads both as zero, whatever object its terminal names.
+    let (metadata_len, body_len) = match bytes.is_empty() {
+        true => (0, 0),
+        false => (completion.metadata_len(), completion.body_len()),
+    };
     let (status, endpoint) = (completion.status(), completion.endpoint());
     let (allocation, admitted_us) = (completion.allocation(), completion.admitted_us());
     abi::Completion {
@@ -247,8 +252,8 @@ fn completed(completion: &Completion) -> abi::Completion {
         admitted_us: admitted_us.unwrap_or(0),
         decided_us: completion.decided_us(),
         end_us: completion.end_us(),
-        metadata_len: completion.metadata_len(),
-        body_len: completion.body_len(),
+        metadata_len,
+        body_len,
         endpoint: endpoint.unwrap_or(0),
         status_present: abi::presence(status.is_some()),
         endpoint_present: abi::presence(endpoint.is_some()),

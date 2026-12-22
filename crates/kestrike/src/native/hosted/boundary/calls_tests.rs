@@ -28,12 +28,21 @@ use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
 /// The out-records and words of the calls: integers and raw pointers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type, and read through no pointer of one.
-pub(super) trait Plain: Copy {}
-impl Plain for u64 {}
-impl Plain for StartResult {}
-impl Plain for StopReport {}
-impl Plain for HandleToken {}
-impl Plain for CountersRecord {}
+///
+/// # Safety
+///
+/// Every bit pattern is a value of the type, the bytes of `0xA5` that [`sentinel`] fills it with among them: its members are integers and raw pointers alone, in a record or an array, with no member of fewer values than its bits.
+pub(super) unsafe trait Plain: Copy {}
+// SAFETY: an integer.
+unsafe impl Plain for u64 {}
+// SAFETY: a runtime's token, two integers.
+unsafe impl Plain for StartResult {}
+// SAFETY: four integers.
+unsafe impl Plain for StopReport {}
+// SAFETY: two integers.
+unsafe impl Plain for HandleToken {}
+// SAFETY: integers and arrays of integers.
+unsafe impl Plain for CountersRecord {}
 
 /// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter that a call is to write.
 pub(super) fn sentinel<T: Plain>() -> T {
