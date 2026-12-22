@@ -544,7 +544,8 @@ fn opening_on(
         (current, own),
         (storage, &ends),
         BOUNDS,
-    );
+    )
+    .0;
     let left = whole();
     let unplaced = Suffix {
         session: 0,
@@ -1057,7 +1058,8 @@ fn an_opening_refused_for_its_layout_leaves_an_unused_logs_packer_as_the_guard_r
                 (read, own),
                 (&storage, &[]),
                 bounds,
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             if attached == Some(set) {
                 assert_eq!(opened, Ok(true), "{arm}: the control opens the log");

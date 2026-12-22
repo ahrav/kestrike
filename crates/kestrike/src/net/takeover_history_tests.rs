@@ -2778,7 +2778,8 @@ impl<'w> Serving<'w> {
             (read, own),
             (self.storage, &[]),
             bounds,
-        );
+        )
+        .0;
         match opened {
             Ok((_, opened)) => {
                 assert!(opened, "a recorded suffix opens the tenure's log");
