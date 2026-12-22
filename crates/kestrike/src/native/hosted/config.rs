@@ -7,7 +7,7 @@
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A REFUSAL'S LINE OPENS WITH ITS FIELD AND STATES ITS BOUND: a [`ConfigError`] prints as one line that opens with the path [`ConfigError::field`] gives and a colon, so the field stands in a log that holds the line alone, and then states what the check holds that field to. A bound between two fields names both by their paths: `field` names one, and the edit that corrects the refusal may be the other's. Where a constant of the engine, the request driver or the dataplane states the bound's number the line reads that constant, and it prints the value an error carries: the line copies no number, as the checks copy no comparison. A kind that carries no value states its bound alone, since the service's own configuration holds the value.
-//! - A REFUSED MAPPINGS PATH NAMES ITS STATE BY A KIND: [`ConfigError::Mappings`] holds a [`MappingsRefusal`], the [`MappingsKind`] of the state the path is in beside the sentence that states it. One kind stands for each state that asks an operator for another act, and each place that forms the refusal names the kind of the one state it found: this module for the path's form, the rule of owner's two functions that take a host for the states they tell apart, and the start for every other. The sentence is the kind's text and the refusal's whole printed form: a kind adds no word to a line. The refusal stays one variant of [`ConfigError`]: `field` names `mappings` under every kind, and a caller that numbers the configuration's errors by their fields keeps one number for it. The kinds are open to additions, so a match outside this crate keeps an arm for a kind it does not name.
+//! - A REFUSED MAPPINGS PATH NAMES ITS STATE BY A KIND: [`ConfigError::Mappings`] holds a [`MappingsRefusal`], the [`MappingsKind`] of the state the path is in beside the sentence that states it. One kind stands for each state that asks an operator for another act, and each place that forms the refusal names the kind of the one state it found. The sentence is the kind's text and the refusal's whole printed form: a kind adds no word to a line. The refusal stays one variant of [`ConfigError`]: `field` names `mappings` under every kind, and a caller that numbers the configuration's errors by their fields keeps one number for it. The kinds are open to additions, so a match outside this crate keeps an arm for a kind it does not name.
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
@@ -238,7 +238,7 @@ pub enum ConfigError {
     HugepageDir,
     /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero stays the burst's to refuse.
     DataplaneBatch,
-    /// The mappings path was refused: at the configuration's check of the path's form, or at the start, which holds the directory, the file and the inventory to its rules ahead of every stage. The refusal holds the kind of the state the path is in, which a caller matches, and the sentence that states it.
+    /// The mappings path was refused: at the configuration's check of the path's form, or at the start, which holds the directory, the file and the inventory to its rules ahead of every stage of the bring-up. The refusal holds the kind of the state the path is in, which a caller matches, and the sentence that states it.
     Mappings(MappingsRefusal),
     /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,
@@ -441,9 +441,9 @@ impl std::fmt::Display for MappingsRefusal {
     }
 }
 
-/// The state a refused mappings path is in: one kind for each state that asks an operator for another act. [`Path`](Self::Path) is the configuration's own check of the path's form. The start finds every other state on its polling thread, behind its reservation and ahead of every stage, so a start refused by any kind leaves the process's one start unspent.
+/// The state a refused mappings path is in: one kind for each state that asks an operator for another act. [`Path`](Self::Path) is the configuration's own check of the path's form. The start finds every other state on its polling thread, behind its reservation and ahead of every stage of the bring-up, so a start refused by any kind leaves the process's one start unspent.
 ///
-/// The kinds are open to additions: a state that shares a kind today may gain one of its own, as a cause of a refused directory may. A match outside this crate therefore keeps an arm for a kind it does not name. The start below is refused for a relative path, ahead of any native step:
+/// The kinds are open to additions, so a match outside this crate keeps an arm for a kind it does not name. The start below is refused for a relative path, ahead of any native step:
 ///
 /// ```
 /// # use std::net::Ipv4Addr;
@@ -495,7 +495,7 @@ impl std::fmt::Display for MappingsRefusal {
 ///             refusal.sentence,
 ///             "\"bind/mappings\" is no absolute path of a `mappings` file"
 ///         ),
-///         // A kind this match does not name, one a later version adds among them.
+///         // A kind this match does not name.
 ///         other => panic!("{other:?}: {refusal}"),
 ///     },
 ///     Err(refused) => panic!("{refused}"),
@@ -507,7 +507,7 @@ impl std::fmt::Display for MappingsRefusal {
 pub enum MappingsKind {
     /// The path is relative or names no `mappings` file. No start of the value passes.
     Path,
-    /// The file's directory, or a directory above it, fails the rule of owner: it does not stand, it stands on a file system type that is not local, or another user than root and the starting thread's user owns it or can write it, an owner that reads as the kernel's overflow user ID among them. The sentence names the failing directory and states the rule whole.
+    /// The file's directory, or a directory above it, fails the rule of owner: it does not stand or cannot be opened, it stands on a file system type that is not local, or another user than root and the starting thread's user owns it or can write it, an owner that reads as the kernel's overflow user ID among them. The sentence names the failing directory and states the rule whole.
     Directory,
     /// The path reads an entry of a proc file system, which names another directory or file to another process: the directory, a directory above it, or the file's own entry.
     Proc,

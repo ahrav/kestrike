@@ -19,7 +19,7 @@ use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::EnvError;
-use super::super::hosted_tests::private_scratch;
+use super::super::hosted_tests::{private_scratch, proc_host};
 use super::super::mempool::mbuf_room;
 use super::config::{
     Charged, Config, ConfigError, MappingsKind, MappingsRefusal, PrincipalKey, Slot,
@@ -3419,9 +3419,9 @@ fn mappings_line(kind: MappingsKind, started: Result<Runtime, StartError>) -> St
     }
 }
 
-/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, its text is what a service's log holds of it, and each state names a kind of its own, which a caller matches: the directory's, the kind of a file that cannot be read, and the kind of a file of another format.
+/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of this build's format, empty or of other text, and a path below `/proc`. Each is refused as `Config` naming `mappings`, its text is what a service's log holds of it, and each state names a kind of its own, which a caller matches: the directory's, the kind of a file that cannot be read, the kind of a file of another format, and the kind of a path of a proc file system, which the start hands up from the rule of owner as the rule named it.
 ///
-/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, one that names the path of none of the three, one whose read of the file names one kind for a file that is not there and a file of other text, and one that gives a kind another kind's sentence.
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, one that names the path of none of the four, one whose read of the file names one kind for a file that is not there and a file of other text, one that names the directory's kind for every refusal of the rule of owner, and one that gives a kind another kind's sentence.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3451,6 +3451,8 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
         std::fs::write(&file, text).expect("the case's own file");
         read.push(said(MappingsKind::Format, &file));
     }
+    let below_proc = Path::new("/proc/self/cwd");
+    read.push(said(MappingsKind::Proc, &below_proc.join("mappings")));
     let other_format = format!(
         "mappings: {file:?}: the file holds no line of the format this build reads and writes; {BIND_WRITES}"
     );
@@ -3461,10 +3463,13 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
         format!("mappings: {file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
         other_format.clone(),
         other_format,
+        format!(
+            "mappings: the mappings' directory: {below_proc:?} is an entry of a proc file system, which names another directory to another process"
+        ),
     ];
     assert_eq!(
         read, rows,
-        "a directory that does not stand, a directory with no file, an empty file, a file of other text"
+        "a directory that does not stand, a directory with no file, an empty file, a file of other text, a path below /proc"
     );
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
@@ -3538,36 +3543,18 @@ fn a_path_of_a_proc_file_system_and_an_unread_mount_table_each_name_a_kind_of_th
     let mut private_directory = std::fs::DirBuilder::new();
     private_directory.mode(0o700);
     (private_directory.create(&bound)).expect("the case's own directory");
-    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-    let host = |name: &str, table: Option<String>| {
-        let proc = root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).expect("the case's own directory");
-        if let Some(table) = table {
-            let written = std::fs::write(proc.join("thread-self/mountinfo"), table);
-            written.expect("the case's own mount table");
-        }
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
-    let mounted = |at: &Path| {
-        let at = at.to_str().expect("a scratch path of plain text");
-        assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-        Some(format!(
-            "{own}26 25 0:25 / {at} rw,relatime - proc proc rw\n"
-        ))
-    };
     let trusted = trust().expect("this thread's user and the overflow user ID read");
-    let plain = host("plain", Some(own.to_owned()));
+    let plain = proc_host(&root, "plain", None);
     let admitted = private(&plain, &bound, trusted).map(drop);
     assert_eq!(admitted, Ok(()), "the control: the directory unmarked");
     assert_eq!(outside_proc(&plain, &entry), Ok(()), "the entry unmarked");
-    let (at_directory, at_entry) = (
-        host("directory", mounted(&bound)),
-        host("entry", mounted(&entry)),
-    );
-    let unread = host("unread", None);
+    let at_directory = proc_host(&root, "directory", Some(&bound));
+    let at_entry = proc_host(&root, "entry", Some(&entry));
+    // A procfs root that does not stand gives the host no mount table to read.
+    let unread = Host {
+        proc: root.join("unread"),
+        ..Host::system()
+    };
     let refused = [
         private(&at_directory, &bound, trusted).map(drop),
         outside_proc(&at_entry, &entry),

@@ -1986,6 +1986,24 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
+/// A stand-in host whose procfs root is the directory `name` of `root`, made here, with every other root the running host's. Its mount table names the proc file system at `/proc` and, where `mount` is a path, a second proc mount at that path.
+pub(super) fn proc_host(root: &Path, name: &str, mount: Option<&Path>) -> Host {
+    let proc = root.join(name);
+    std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+    let mount = mount.map(|at| {
+        let at = at.to_str().expect("a scratch path of plain text");
+        assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
+        format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
+    });
+    let table = format!("{own}{}", mount.unwrap_or_default());
+    std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
+    Host {
+        proc,
+        ..Host::system()
+    }
+}
+
 /// The regular files of `dir`, each by its name with its bytes, in the names' order.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let entries = std::fs::read_dir(dir).unwrap();
@@ -2218,22 +2236,7 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
 #[test]
 fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     let client = Client::new("serve", false);
-    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
+    let host = |name: &str, mount: Option<&Path>| proc_host(&client.root, name, mount);
     let admit = |host: &Host| super::hosted::admitted_on(host, &client.start, Duration::ZERO);
     let proc =
         "is an entry of a proc file system, which names another directory to another process";
@@ -2271,22 +2274,7 @@ fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
     let entry = client.bound.join("mappings");
     let inventory = mappings(false);
     inventory.write(&entry).unwrap();
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
+    let host = |name: &str, mount: Option<&Path>| proc_host(&client.root, name, mount);
     let admit = |host: &Host| super::hosted::admitted_on(host, &client.start, Duration::ZERO);
     let stood = files(&client.state);
     let refused = admit(&host("proc-entry", Some(&entry))).map(drop);
