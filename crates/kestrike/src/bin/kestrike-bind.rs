@@ -22,7 +22,35 @@
 //! mappings file also fails the bind or release before any driver write.
 //! The manifest names the approved write-combining kernel and VFIO modules;
 //! `--wc-manifest` names the manifest file itself, which the tool opens with
-//! `O_NOFOLLOW`.
+//! `O_NOFOLLOW`. The file is text of four line shapes, and the usage line
+//! prints them with the place the host states each value at
+//! ([`WcManifest::FORM`]):
+//!
+//! ```text
+//! kernel=<release>
+//! config_sha256=<digest>
+//! patch=<revision>
+//! module=<name>:<file>:<sha256>:<srcversion>
+//! ```
+//!
+//! One `module` line approves one module. The manifest approves `vfio_pci`
+//! and each of `vfio` and `vfio_pci_core` that is loaded, and each module it
+//! approves is loaded when the bind runs: the tool reads module state and
+//! loads no module. `patch` names the revision of the patch the approved
+//! modules were built with: the tool takes any word there, records it in the
+//! mappings file and holds it against nothing. A file the tool cannot take
+//! is refused as `Manifest` with the part at fault: `file`, `mode` or
+//! `owner` for the file itself, `line` for a line with no `=`, `key` for a
+//! key outside the four, and a key's own name where its line is missing,
+//! repeated, empty or malformed. A manifest that reads is held to the host
+//! before any device binds, and the bind refuses with `Wc`: `Kernel` where
+//! the release or the configuration's digest differs or does not read,
+//! `Interface` with the
+//! configuration symbol at fault, or with `iommu` where the IOMMU class does
+//! not read, `Loaded` with the module where the manifest lacks `vfio_pci`, a
+//! loaded VFIO module has no line, or an approved module is not loaded with
+//! its `srcversion`, and `Module` with the module whose file does not hash to
+//! its digest or declares another `srcversion`.
 //! Run as root in the host's PID namespace. The state directory and every
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
@@ -455,7 +483,9 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...\n\
+         kestrike-bind: <file> is the write-combining manifest: {}",
+        WcManifest::FORM
     );
     ExitCode::from(2)
 }
@@ -682,8 +712,9 @@ fn main() -> ExitCode {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     eprintln!(
-                        "kestrike-bind: write-combining manifest {}: {error:?}",
-                        manifest_path.display()
+                        "kestrike-bind: write-combining manifest {}: {error:?}; the manifest is {}",
+                        manifest_path.display(),
+                        WcManifest::FORM
                     );
                     return ExitCode::FAILURE;
                 }

@@ -110,6 +110,57 @@ fn malformed_manifests_name_the_field() {
     }
 }
 
+/// The stated form names the lines the parser reads. A manifest written from the form's four
+/// line shapes, each placeholder filled, parses, and each value lands in the field the form
+/// names it by. A form that spelled a key otherwise than the parser, left a line out, or gave a
+/// module's parts in another order would fail here.
+#[test]
+fn the_stated_form_is_the_form_the_parser_reads() {
+    let filled = [
+        ("<release>", "k"),
+        ("<digest>", "c"),
+        ("<revision>", "p"),
+        ("<name>", "vfio_pci"),
+        ("<file>", "/m.ko"),
+        ("<sha256>", "h"),
+        ("<srcversion>", "s"),
+    ];
+    // The line shapes are the form's quoted words that hold a `=`.
+    let lines: Vec<String> = (WcManifest::FORM.split('`').skip(1).step_by(2))
+        .filter(|quoted| quoted.contains('='))
+        .map(|shape| {
+            filled
+                .iter()
+                .fold(shape.to_owned(), |line, (placeholder, value)| {
+                    line.replace(placeholder, value)
+                })
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "kernel=k",
+            "config_sha256=c",
+            "patch=p",
+            "module=vfio_pci:/m.ko:h:s"
+        ]
+    );
+    assert_eq!(
+        WcManifest::parse(&lines.join("\n")),
+        Ok(WcManifest {
+            kernel: "k".into(),
+            config_sha256: "c".into(),
+            patch: "p".into(),
+            modules: vec![WcModule {
+                name: "vfio_pci".into(),
+                file: "/m.ko".into(),
+                sha256: "h".into(),
+                srcversion: "s".into(),
+            }],
+        })
+    );
+}
+
 #[test]
 fn only_a_manifest_root_alone_can_write_is_read() {
     let fixture = Fixture::new(512);

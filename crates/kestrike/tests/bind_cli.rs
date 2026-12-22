@@ -61,7 +61,9 @@ fn release_accepts_other_owners_state_directories() {
 /// for a path or textual option, an unknown option, a non-UTF-8 option name,
 /// volume, ENI or peer, a volume, ENI or peer outside its grammar, and a
 /// single-valued option given twice. Every case names the isolated state
-/// directory first, so every case runs against that directory.
+/// directory first, so every case runs against that directory. The usage
+/// states the manifest's four line shapes, so a caller that is not yet root
+/// reads from it what the file of `--wc-manifest` holds.
 #[test]
 fn every_invalid_request_exits_with_usage_before_any_effect() {
     let dir = scratch("invalid");
@@ -204,6 +206,14 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             stderr.contains("; give --wc-manifest"),
             "{case:?}: {stderr}"
         );
+        for shape in [
+            "`kernel=<release>`",
+            "`config_sha256=<digest>`",
+            "`patch=<revision>`",
+            "`module=<name>:<file>:<sha256>:<srcversion>`",
+        ] {
+            assert!(stderr.contains(shape), "{case:?}: {shape}: {stderr}");
+        }
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
