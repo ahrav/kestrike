@@ -20,7 +20,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -153,7 +153,9 @@ pub(super) fn unhooked() {
 /// The device units of the delta region that the sizing gives `acts`: the journal's blocks.
 pub(super) fn delta_region(acts: &Acts) -> std::ops::Range<u64> {
     let pattern = super::commands::counted(acts);
-    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
+    let layout = sizing::sized(&widened(&shape()), pattern, &BOUNDS)
+        .unwrap()
+        .layout;
     let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     delta..layout.units
 }
@@ -3199,10 +3201,15 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         let planned = std::thread::spawn(move || {
             crate::seccomp::install(&filter, 0);
             let crash = super::instants::Given::default();
-            let pattern = super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
+            let (pattern, width) =
+                super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
             let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
-            let layout = sizing::sized(&shape, pattern, &BOUNDS).unwrap().layout;
-            let built = sizing::storage(&shape, pattern, &layout);
+            let wide = sizing::Wide {
+                shape: &shape,
+                width,
+            };
+            let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
+            let built = sizing::storage(&wide, pattern, &layout);
             (shape.cpus, built.map(|storage| storage.recovery.cpus))
         });
         let planned = planned.join().unwrap();
@@ -3244,6 +3251,79 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     );
     let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
     assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
+}
+
+/// A workload file whose `rates.concurrency` reads 32 reaches its tenure at that width through the command's handoff: [`super::commands::carried`] hands on a width of 32 beside an exercise shape that stays serial. Over the arena the command places for that shape, 8 response buffers and 16 receive-write buffers, a tenure of the handoff is refused `bounds` with both figures, the 16 buffers below the 33 that 32 fill records and one need. Over an arena of 33 receive-write buffers the endpoint's PUT cap is 32 beside the 2 slots a read backs, and a tenure opens fresh.
+#[test]
+fn a_workload_at_a_concurrency_of_thirty_two_reaches_its_tenure_at_that_width_through_the_command_s_handoff()
+ {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let wide = stated.replace("\"concurrency\": 2,", "\"concurrency\": 32,");
+    assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+    std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+    let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+    let workload = std::fs::read(&exercise.workload).unwrap();
+    let digest = super::super::cell::tools::sha256_of(&workload);
+    let crash = super::instants::Given::default();
+    let (pattern, width) = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+    let (_, shape) = exercise.shaped(&workload, None).unwrap();
+    assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: shape.clone(),
+            width: Some(width),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    let tenured = tenured_over(&placed);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 16 receive-write buffers fall below the 33 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let roomy = super::owner_tests::arena_of((8, bytes), (33, bytes), 1);
+    let handed = sizing::Wide {
+        shape: &shape,
+        width,
+    };
+    let config = super::owner::endpoint(&handed, &roomy);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (32, 2, 34),
+        "the endpoint a tenure of the handoff starts"
+    );
+    let tenured = tenured_over(&roomy);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
 }
 
 #[test]
@@ -3535,7 +3615,9 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     );
     let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash, None);
+    let carried = |crash: &Given| {
+        super::commands::carried(&exercise, &digest, crash, None).map(|(pattern, _)| pattern)
+    };
     let (plain, streamed) = (
         carried(&Given::default()).unwrap(),
         carried(&given).unwrap(),
