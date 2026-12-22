@@ -6458,9 +6458,21 @@
     },
     "kestrike-c": {
       "targets": [
+        "header",
         "load"
       ],
       "required": {
+        "header": {
+          "modules": [
+            "interface"
+          ],
+          "tests": [
+            "interface::the_header_alone_compiles_as_c11_and_as_cpp17_with_warnings_as_errors",
+            "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
+            "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
+            "interface::control_each_check_fails_on_its_planted_defect"
+          ]
+        },
         "load": {
           "modules": [
             "library"
