@@ -428,12 +428,17 @@ The files:
   seal fails names the error on standard error and leaves no
   `status.sealed`. A verifier keeps the last four boots of a writer
   (`BOOTS`), and each run of the service is a new boot that stamps its
-  seals with the wall clock. After the wall clock steps back across a
-  restart, a verifier can refuse the new run's statuses as `Duplicate`
-  until a new seal carries a stamp above the lowest seal stamp it kept, and
-  `status-absent` fires meanwhile. Correct the clock against a trusted
-  source and keep the verifier's replay state; within one run the writer
-  stamps the higher of the wall clock and its previous stamp.
+  seals with the wall clock. `StatusReader::accept_boot` returns each
+  accepted status with the admission of its boot: new to the verifier,
+  or kept, with the slot the verifier keeps the boot in. Two runs that
+  seal under one `writer` at the same time are two kept boots, each
+  admitted in turn at its own slot. After the wall clock steps back
+  across a restart, a verifier can refuse the new run's statuses as
+  `Duplicate` until a new seal carries a stamp above the lowest seal
+  stamp it kept, and `status-absent` fires meanwhile. Correct the clock
+  against a trusted source and keep the verifier's replay state; within
+  one run the writer stamps the higher of the wall clock and its
+  previous stamp.
 
 The report source answers `Unreachable` for every host, so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its

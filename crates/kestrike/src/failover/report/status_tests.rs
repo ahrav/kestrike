@@ -7,7 +7,7 @@ use super::codec::tests::fixed;
 use super::*;
 use crate::failover::records::{ATTEMPTS_MAX, Host};
 use crate::failover::report::tests::{hex, kebab, paths, unhex};
-use crate::failover::report::{Members, ReportError, ReportKey, SealError};
+use crate::failover::report::{BootAdmission, Members, ReportError, ReportKey, SealError};
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
@@ -1238,6 +1238,40 @@ fn a_refused_seal_leaves_the_writer_s_sequence_stamp_and_pacing() {
     let mut reader = StatusReader::default();
     reader.accept(&first, key_of).unwrap();
     assert_eq!(reader.accept(&second, key_of).unwrap().sequence, 2);
+}
+
+/// The reader names how it held the boot of each status it accepts. Two writers that seal under one host, each
+/// under its own boot, each read as a new boot in its own slot and from then on as a kept boot in that slot, turn
+/// by turn. A repeat of an accepted status refuses as a duplicate, and a writer of a third boot reads as new in
+/// the next slot beside the two kept boots.
+#[test]
+fn accept_boot_names_the_slot_of_each_of_two_boots_that_seal_under_one_writer_in_turn() {
+    let zones = [sample(1, 1)];
+    let period = PERIOD.get();
+    let seal = |writer: &mut StatusWriter, tick: u64| {
+        let sealed = writer.seal(&zones, SEALED + tick * period, tick * period);
+        sealed.unwrap()
+    };
+    let (mut first, mut second) = (writer_at([0x51; 16]), writer_at([0x52; 16]));
+    let mut reader = StatusReader::default();
+    let mut admitted = |bytes: &[u8]| {
+        let accepted = reader.accept_boot(bytes, key_of);
+        accepted.map(|(_, admission)| admission)
+    };
+    let new = |slot| Ok(BootAdmission::New { slot });
+    let kept = |slot| Ok(BootAdmission::Kept { slot });
+    assert_eq!(admitted(&seal(&mut first, 0)), new(0));
+    assert_eq!(admitted(&seal(&mut second, 0)), new(1));
+    for tick in 1..4 {
+        assert_eq!(admitted(&seal(&mut first, tick)), kept(0), "tick {tick}");
+        assert_eq!(admitted(&seal(&mut second, tick)), kept(1), "tick {tick}");
+    }
+    let repeated = seal(&mut first, 4);
+    assert_eq!(admitted(&repeated), kept(0));
+    assert_eq!(admitted(&repeated), Err(ReportError::Duplicate));
+    let mut third = writer_at([0x53; 16]);
+    assert_eq!(admitted(&seal(&mut third, 5)), new(2));
+    assert_eq!(admitted(&seal(&mut second, 5)), kept(1));
 }
 
 /// The writers' `Debug` text names the envelope and holds no key: the status writer's and the report writer's each

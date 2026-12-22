@@ -16,8 +16,8 @@ use crate::failover::assignment::hmac;
 use crate::failover::records::ATTEMPTS_MAX;
 use crate::failover::records::{Host, Reader as Bytes};
 use crate::failover::report::{
-    Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit, authenticated, field,
-    flag, flagged, take_writer,
+    BootAdmission, Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit,
+    authenticated, field, flag, flagged, take_writer,
 };
 use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -496,6 +496,20 @@ impl StatusReader {
         bytes: &[u8],
         key: impl FnOnce(Host) -> Option<StatusKey>,
     ) -> Result<ReconcilerStatus, ReportError> {
+        self.accept_boot(bytes, key).map(|(status, _)| status)
+    }
+
+    /// The reader applies the acceptance checks of [`StatusReader::accept`] and returns the accepted status with
+    /// its [`BootAdmission`].
+    ///
+    /// # Errors
+    ///
+    /// The reader checks for the errors listed in [`StatusReader::accept`] in the same order.
+    pub fn accept_boot(
+        &mut self,
+        bytes: &[u8],
+        key: impl FnOnce(Host) -> Option<StatusKey>,
+    ) -> Result<(ReconcilerStatus, BootAdmission), ReportError> {
         let layout = |bytes: &[u8]| match bytes.len() > super::MAX_LEN {
             true => Err(ReportError::Length),
             false => Ok(()),
@@ -503,13 +517,13 @@ impl StatusReader {
         let key = |host| key(host).map(|key| key.0);
         let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
         let status = decode(body)?;
-        admit(
+        let admission = admit(
             &mut self.seen,
             status.writer,
             status.sequence,
             status.sealed_at_us,
         )?;
-        Ok(status)
+        Ok((status, admission))
     }
 }
 
