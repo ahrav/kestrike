@@ -168,10 +168,16 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
         "",
         "a clean run prints on standard output alone"
     );
+    let wait = (run_end + (2 * SKEW_SECONDS + 1) as f64 - case.plane.borrow().wall()).ceil();
+    assert!(
+        wait >= 1.0,
+        "premise: the run ends ahead of the bound, {wait}"
+    );
     let ended = format!(
         "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is pending \
-         and the alarms are no longer watched: start the instance, then run restore. {bound} \
-         before the run window's end\n"
+         and the alarms are no longer watched: wait {wait:.0} s, then start the instance and run \
+         restore. {bound} before the run window's end. The wait counts from this line on this \
+         host's wall clock, and the bound is a POSIX second on that clock\n"
     );
     assert!(case.stdout().ends_with(&ended), "{}", case.stdout());
     let last = log.last().expect("a call");
@@ -1021,9 +1027,15 @@ fn the_printed_start_bound_adds_the_packages_clock_error() {
     assert_eq!(code, 0, "{}", case.output());
     let package_value = value(&String::from_utf8(package()).expect("the package is UTF-8"));
     let run_end = seconds(member(member(&package_value, "run"), "end"));
+    let late = run_end as i64 + 2 * SKEW_SECONDS + 1 + 3;
+    let wait = (late as f64 - case.plane.borrow().wall()).ceil();
+    assert!(
+        wait >= 1.0,
+        "premise: the run ends ahead of the bound, {wait}"
+    );
     let bound = format!(
-        "A start before {} may end the judge's observation",
-        run_end as i64 + 2 * SKEW_SECONDS + 1 + 3
+        "wait {wait:.0} s, then start the instance and run restore. A start before {late} may end \
+         the judge's observation"
     );
     assert!(
         case.stdout().contains(&bound),

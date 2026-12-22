@@ -167,7 +167,9 @@ window where no restoration stands. Where no `stopped.json` stands, an abort who
 launch is admitted and the time is the abort's. The judge ends its observation at a restoration dated from the run
 window's start to less than the package's `clock_error_seconds` after its end (its `ends_observation`), and `time` may
 precede the start by 2 * SKEW_SECONDS and the second `LaunchTime` leaves out, so a start less than that plus
-`clock_error_seconds` after the run window's end may end it; `run` prints that bound. `restore` reads and writes the
+`clock_error_seconds` after the run window's end may end it; `run` prints that bound, a POSIX second on its wall clock,
+and, while that clock reads before the bound, the whole seconds left to it, rounded up and counted from that line, as a
+wait ahead of the start (`wait N s, then start the instance and run restore`). `restore` reads and writes the
 marks by the pathname `DIR/injection`: its lock excludes a run, a seal and another restore of the directory it
 opened, it refuses once it holds the lock where a lookup of that name finds another entry than the directory it
 locked, keeping that directory under that name until `restore` ends is the operator's, and exit 0 says the mark

@@ -3068,7 +3068,10 @@ target may have run again, so a target started inside the run window ends the
 judge's observation there, and a start less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
-bound. A record that dates no return (unread, of another state, without a
+bound, a POSIX second on its wall clock, and, while that clock reads before
+the bound, the whole seconds left to it, rounded up and counted from that
+line, as a wait ahead of the start
+(`wait N s, then start the instance and run restore`). A record that dates no return (unread, of another state, without a
 `LaunchTime` in UTC, or one that shows no start after the stopped report)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
 where no restoration stands, so that evidence is not to be judged as it

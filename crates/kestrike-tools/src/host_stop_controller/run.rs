@@ -397,13 +397,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let error = exact(member(run.package(), "clock_error_seconds"))
             .expect("the package check admitted the clock error");
         let margin = exact(&Number::from(2 * SKEW_SECONDS + 1).value()).expect("an integer");
-        let late = shown(&(&(&end + &margin) + &error));
+        let bound = &(&end + &margin) + &error;
+        let ahead = start_words(bound.nearest() - self.wall(), &shown(&bound));
         let mut line = Text::from(TOOL);
         line.push_text(run.instance());
         line.push_str(&format!(
             " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: start the instance, then run restore. A start before {late} may end \
-             the judge's observation before the run window's end",
+             longer watched: {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -779,6 +779,22 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
             Text::from_os(root.as_os_str()),
             " can be linked to a mark's name",
         )),
+    }
+}
+
+fn start_words(left: f64, late: &str) -> String {
+    let bound = format!(
+        "A start before {late} may end the judge's observation before the run window's end"
+    );
+    let wait = left.ceil();
+    if wait.is_finite() && wait >= 1.0 {
+        format!(
+            "wait {wait:.0} s, then start the instance and run restore. {bound}. The wait counts \
+             from this line on this host's wall clock, and the bound is a POSIX second on that \
+             clock"
+        )
+    } else {
+        format!("start the instance, then run restore. {bound}")
     }
 }
 
