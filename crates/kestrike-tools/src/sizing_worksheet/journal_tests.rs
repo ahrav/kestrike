@@ -69,6 +69,7 @@ fn filled(mutations_a_second: u64, tenure_changes_a_year: u64) -> Value {
     ] {
         entry(&mut sheet, "inputs", name).insert("value", whole(value));
     }
+    entry(&mut sheet, "inputs", "lsns_per_mutation").insert("value", Value::Float(PER_MUTATION));
     sheet
 }
 
@@ -131,7 +132,7 @@ fn life_days(row: &Object) -> f64 {
 fn expected_days(mutations_a_second: f64, tenure_changes_a_year: f64) -> f64 {
     let (year, step) = (YEAR_S as f64, STEP as f64);
     let sealed = year * mutations_a_second * PER_MUTATION;
-    let rolled = sealed * (1.0 + step / (DELTA_BLOCKS - MARGIN) as f64);
+    let rolled = sealed * (1.0 + MARGIN as f64 / (DELTA_BLOCKS - MARGIN) as f64);
     let consumed = rolled + tenure_changes_a_year * step;
     year / (consumed / LSN_LIMIT) / 86_400.0
 }
@@ -238,7 +239,12 @@ fn a_margin_of_the_whole_delta_region_reads_an_unbounded_row_with_a_null_life() 
 
 #[test]
 fn the_committed_worksheet_passes_its_check_and_lists_the_journal_row_s_null_inputs() {
-    let open = checked(&committed_sheet()).expect("the committed worksheet passes");
+    checked(&committed_sheet()).expect("the committed worksheet passes");
+    let mut sheet = committed_sheet();
+    for (name, _) in NULL_OWNER_INPUTS {
+        entry(&mut sheet, "inputs", name).insert("value", Value::Null);
+    }
+    let open = checked(&sheet).expect("the worksheet with its journal inputs null passes");
     for (name, owner) in NULL_OWNER_INPUTS {
         let item = Text::from(format!("owner input {name} is unrecorded ({owner})"));
         assert!(open.contains(&item), "{name}");
@@ -304,4 +310,96 @@ fn a_scored_or_unbounded_journal_row_shows_its_inputs_and_an_unscored_one_shows_
     assert_eq!(members(margin).get("value"), Some(&whole(DELTA_BLOCKS)));
     entry(&mut sheet, "inputs", "suffix_margin").insert("value", Value::Null);
     assert_eq!(row(&sheet).get("inputs"), None);
+}
+
+fn valued(sheet: &mut Value, values: &[(&str, Value)]) {
+    for (name, value) in values {
+        entry(sheet, "inputs", name).insert("value", value.clone());
+    }
+}
+
+#[test]
+fn a_recorded_life_of_zero_is_refused_whatever_the_tenure_changes() {
+    let refused = "malformed sizing worksheet: row journal_life names a life whose recorded value \
+                   is not above zero";
+    for changes in [0, 5] {
+        let mut sheet = filled(1_000, changes);
+        valued(&mut sheet, &[("planned_service_life", whole(0))]);
+        let refusal = checked(&sheet).expect_err("a zero life is refused");
+        assert_eq!(refusal.sentence().to_string(), refused, "{changes}");
+        valued(&mut sheet, &[("planned_service_life", whole(1))]);
+        assert_eq!(status(&row(&sheet)), &word("conditional"), "{changes}");
+        valued(&mut sheet, &[("planned_service_life", Value::Null)]);
+        assert_eq!(row(&sheet).get("life_days"), Some(&Value::Null));
+    }
+}
+
+#[test]
+fn a_roll_at_the_suffix_bound_is_charged_its_margin_and_not_its_step() {
+    let mut sheet = filled(1_000, 0);
+    valued(
+        &mut sheet,
+        &[
+            ("suffix_step", whole(DELTA_BLOCKS)),
+            ("suffix_margin", whole(0)),
+        ],
+    );
+    let sealed = YEAR_S as f64 * 1_000.0 * PER_MUTATION;
+    assert!(close(ratio(&row(&sheet)), sealed / LSN_LIMIT));
+    let mut sheet = filled(1, 0);
+    valued(
+        &mut sheet,
+        &[
+            ("lsns_per_mutation", Value::Float(1.0)),
+            ("delta_blocks", whole(80)),
+            ("suffix_margin", whole(16)),
+            ("suffix_step", whole(64)),
+        ],
+    );
+    let counted = row(&sheet);
+    let blocks_a_second = (64.0 + 16.0) / 64.0;
+    assert!(close(
+        ratio(&counted),
+        YEAR_S as f64 * blocks_a_second / LSN_LIMIT
+    ));
+    assert!(close(
+        life_days(&counted),
+        LSN_LIMIT / blocks_a_second / 86_400.0
+    ));
+}
+
+#[test]
+fn a_roll_a_capture_refusal_sets_is_a_tenure_change_that_adds_one_step() {
+    let none = row(&filled(1_000, 0));
+    let one = row(&filled(1_000, 1));
+    let added = (ratio(&one) - ratio(&none)) * LSN_LIMIT;
+    assert!((added - STEP as f64).abs() < 1e-3, "{added}");
+    assert!(life_days(&one) < life_days(&none));
+    let conditions = items(one.get("conditions").expect("a scored row's conditions"));
+    let named = |words: &str| {
+        conditions
+            .iter()
+            .any(|condition| matches!(condition, Value::String(text) if text.to_string().contains(words)))
+    };
+    assert!(named("a capture start with no free checkpoint slot"));
+    assert!(named("a stage refused for placement"));
+    assert!(named("leaves at most suffix_margin blocks unused"));
+}
+
+#[test]
+fn a_ratio_of_exactly_1_fits_with_a_life_equal_to_the_planned_life() {
+    let mut sheet = filled(0, 2_147_483_647);
+    valued(&mut sheet, &[("suffix_step", whole(2))]);
+    let row = row(&sheet);
+    assert_eq!(ratio(&row), 1.0);
+    assert_eq!(life_days(&row), 365.0);
+    assert_eq!(row.get("fits"), Some(&Value::Bool(true)));
+    let meaning = match row.get("meaning") {
+        Some(Value::String(meaning)) => meaning.to_string(),
+        other => panic!("the row's meaning is a text, not {other:?}"),
+    };
+    assert!(
+        meaning.contains("which a ratio below 1 states"),
+        "{meaning}"
+    );
 }

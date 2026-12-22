@@ -486,6 +486,15 @@ fn row_reads<'w>(tables: &Tables<'w>) -> Result<Rows<'w>, Refusal> {
                 " names as its life no owner input in s that its ratio reads"
             ));
         }
+        if let Some(life) = row.get("life")
+            && spent(tables, life)?
+        {
+            return refused(text!(
+                "row ",
+                name,
+                " names a life whose recorded value is not above zero"
+            ));
+        }
         rows.insert(
             name,
             Row {
@@ -552,6 +561,17 @@ fn lasting(
         && read.contains(name)
         && spells(input.get("kind"), &["owner"])
         && spells(input.get("unit"), &["s"]))
+}
+
+fn spent(tables: &Tables<'_>, life: &Value) -> Result<bool, Refusal> {
+    let Some((_, input)) = tables.lookup(life)? else {
+        return Ok(false);
+    };
+    let zero = Value::Integer(Integer::from(0_u64));
+    Ok(match input.get("value") {
+        None | Some(Value::Null) => false,
+        Some(value) => less(&zero, value) != Some(true),
+    })
 }
 
 /// `known` holds where every member of `held` is a text that names an assumption of the worksheet.

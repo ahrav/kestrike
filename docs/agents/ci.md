@@ -2143,7 +2143,9 @@ the value of its `life` input divided by the row's ratio and by 86,400. The
 ratio is the resource's mean consumption over that duration against its
 limit, so `life_days` is the time the resource lasts where that mean rate
 holds. `life_days` reads `unbounded` at a ratio of zero and null for an
-unscored or unbounded row.
+unscored or unbounded row. `check` refuses a row whose `life` input holds a
+recorded value that is not above zero, so `unbounded` states a resource that
+nothing consumes over a positive duration.
 
 The worksheet's SHA-256 is pinned twice: by `records.sizing` of
 `verification/measurement/acceptance.json`, and through that record's bytes
