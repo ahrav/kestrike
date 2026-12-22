@@ -12,6 +12,7 @@ use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
+use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -5099,7 +5100,7 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 }
 
 #[test]
-fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of_matching_bytes_error()
+fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
  {
     use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
@@ -5117,20 +5118,35 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     let control = rig.control().unwrap().clone();
-    let short = Request {
-        class: 0,
+    let chunk = BUFFER_BYTES as usize;
+    let (_, config, _) = shape().plan(false).unwrap();
+    let stored = ObjectGeometry::new((metadata + body) as u64, &config.record()).unwrap();
+    assert_eq!(stored.extents(), 1, "the record is one extent");
+    let handed = chunk - stored.header_bytes(0) as usize;
+    let first = Class {
+        metadata,
+        body: handed - metadata,
+    };
+    let classes = [classes[0], classes[1], first];
+    assert!(
+        classes[0].staged() < handed,
+        "the first chunk passes the short class"
+    );
+    assert!(
+        first.staged() == handed && handed < metadata + body,
+        "the first chunk fills the third class, and the record passes it"
+    );
+    let under = |class: usize| Request {
+        class,
         ..request(Op::Get, 1)
     };
-    let chunk = BUFFER_BYTES as usize;
-    assert!(
-        classes[0].staged() < chunk,
-        "one chunk passes the short class"
-    );
-    for (seed, get, outcome) in [
-        (SEED ^ 1, request(Op::Get, 1), Outcome::Mismatched),
-        (SEED, request(Op::Get, 1), Outcome::Error),
-        (SEED, short, Outcome::Mismatched),
-    ] {
+    let rows = [
+        (SEED ^ 1, under(1), Outcome::Mismatched),
+        (SEED, under(1), Outcome::Error),
+        (SEED, under(0), Outcome::Mismatched),
+        (SEED, under(2), Outcome::Error),
+    ];
+    for (seed, get, outcome) in rows {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
         assert_eq!(ops.start(0, get), None);
         let first = control.ready(Stage::Execute);
@@ -5156,7 +5172,7 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
     assert_eq!(
         hit,
         [Outcome::Hit],
-        "the record stands behind both failures"
+        "the record stands behind the four failed gets"
     );
     stop(&mut rig, tenure).unwrap();
 }
