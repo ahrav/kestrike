@@ -77,6 +77,11 @@ impl SuffixLimits {
     }
 }
 
+pub fn widest_span() -> u64 {
+    let forms = [BlockWrite::Atomic, BlockWrite::Sealed];
+    forms.into_iter().map(Packer::widest).max().unwrap_or(0) as u64
+}
+
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
 /// read earlier than that record.

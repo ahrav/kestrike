@@ -405,6 +405,11 @@ impl Packer {
         Some((sealed + later, u16::try_from(1 + later).ok()?))
     }
 
+    pub fn widest(write: BlockWrite) -> usize {
+        let last = |open| Self::plan(write, open, BODY_LIMIT).map(|(last, _)| last);
+        (0..=room_under(write)).filter_map(last).max().unwrap_or(0)
+    }
+
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
     /// the record's `len` body bytes.
     pub fn push(&mut self, seq: u64, (kind, len): (u8, usize), fill: impl FnOnce(&mut Vec<u8>)) {

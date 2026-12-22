@@ -74,6 +74,7 @@ use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
 pub use super::recovery::suffix::SuffixLimits;
+use super::recovery::suffix::widest_span;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
 pub use super::volume::PlacementRefusal;
@@ -1000,6 +1001,21 @@ pub struct SuffixBounds {
     pub limits: SuffixLimits,
     pub step: u64,
     pub margin: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsRefusal {
+    Margin { margin: u64, span: u64 },
+}
+
+impl SuffixBounds {
+    pub fn admitted(&self) -> Result<(), BoundsRefusal> {
+        let (margin, span) = (self.margin, widest_span());
+        match margin < span {
+            true => Err(BoundsRefusal::Margin { margin, span }),
+            false => Ok(()),
+        }
+    }
 }
 
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
