@@ -881,8 +881,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
     /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
-    /// refused one last. `refuses` borrows a result whose mark the log may not hold yet, so what a caller decides
-    /// from one stands only with the returned result of the same key. A read or a `refuses` that unwinds withdraws
+    /// refused one last. `refuses` sees the record a read returned, or the read's error, and no [`Read`]: no witness
+    /// of a read stands ahead of the log write that makes its mark durable. What a caller decides from a record it
+    /// was shown stands only with the returned result of the same key. A read or a `refuses` that unwinds withdraws
     /// the client before the unwind leaves the call.
     ///
     /// # Errors
@@ -891,16 +892,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// key with [`StoreError::Log`], the refused result where its key is among them. A refused result whose key
     /// raised no mark returns as it was read, so the log's error shows in the results of the raised keys and not
     /// always in the refused one.
-    pub fn read_until<R: Tracked>(
+    pub(in crate::storage) fn read_until<R: Tracked>(
         &mut self,
         keys: &[Key],
-        mut refuses: impl FnMut(Result<&Read<R>, StoreError>) -> bool,
+        mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             for &key in keys {
                 let read = client.read_one(key);
-                let refused = refuses(read.as_ref().map(|(read, _)| read).map_err(|&error| error));
+                let shown = read.as_ref().map(|(read, _)| read.value());
+                let refused = refuses(shown.map_err(|&error| error));
                 results.push(read);
                 if refused {
                     break;

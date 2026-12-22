@@ -48,7 +48,6 @@
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
 //!   of the build, the reply carries the index as the request held it, and the re-read's check refuses the page.
 
-use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroU16;
@@ -1627,6 +1626,24 @@ impl fmt::Debug for Fencing {
     }
 }
 
+/// A page that a read returned, as [`Fencing::checked`] takes it: the read itself, which a re-read's reply holds,
+/// or a borrow of the page's value, which is what the client shows the fence ahead of its log write.
+trait ReadPage {
+    fn value(&self) -> &CoveragePage;
+}
+
+impl ReadPage for Read<CoveragePage> {
+    fn value(&self) -> &CoveragePage {
+        Read::value(self)
+    }
+}
+
+impl ReadPage for &CoveragePage {
+    fn value(&self) -> &CoveragePage {
+        self
+    }
+}
+
 impl Fencing {
     pub fn page_bytes(record: &ShardRecord) -> Result<usize, FencingRefusal> {
         let page_bytes = usize::try_from(record.page_cap.get()).expect("a u32 fits a 64-bit usize");
@@ -1778,8 +1795,8 @@ impl Fencing {
     }
 
     /// The read of page `page` once it passed the check; a read that returned no value yields `Ok(None)`. `read`
-    /// holds the read itself, as a re-read's reply does, or a borrow of it, as the fence holds one while the client
-    /// shows it each page's read; a passing read returns as it was given.
+    /// holds the read itself, as a re-read's reply does, or a borrow of the page's value, as the client shows the
+    /// fence each page ahead of its log write; a passing read returns as it was given.
     ///
     /// # Errors
     ///
@@ -1788,17 +1805,16 @@ impl Fencing {
     /// its entries do not decode or hold a key of another page, it holds more intervals per key than
     /// `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can, or it reads saturated
     /// and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other client error.
-    fn checked<R: Borrow<Read<CoveragePage>>>(
+    fn checked<P: ReadPage>(
         &self,
         page: u16,
-        read: Result<R, StoreError>,
-    ) -> Result<Option<R>, Withdraw> {
-        let given = match read {
+        read: Result<P, StoreError>,
+    ) -> Result<Option<P>, Withdraw> {
+        let read = match read {
             Ok(read) => read,
             Err(StoreError::Unavailable) => return Ok(None),
             Err(error) => return Err(Withdraw::Store(error)),
         };
-        let read: &Read<CoveragePage> = given.borrow();
         let fence = read.value().fence;
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
@@ -1823,7 +1839,7 @@ impl Fencing {
         {
             return Err(Withdraw::Malformed { page });
         }
-        Ok(Some(given))
+        Ok(Some(read))
     }
 
     /// Takes `read` as page `page`'s known value, counting the page fenced when it was not, and moves the kept
