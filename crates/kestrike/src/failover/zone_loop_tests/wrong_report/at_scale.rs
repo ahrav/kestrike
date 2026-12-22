@@ -343,13 +343,17 @@ impl Scene {
         self.tally.most_behind = self.tally.most_behind.max(behind);
     }
 
-    fn run(mut self) -> Self {
+    fn run(self) -> Self {
         let lost = match self.wave.lose {
             true => partition(self.wave.size.0),
             false => Vec::new(),
         };
-        self.lose(&lost);
-        for tick in 0..RUN {
+        self.run_without(&lost, RUN)
+    }
+
+    fn run_without(mut self, lost: &[u64], ticks: usize) -> Self {
+        self.lose(lost);
+        for tick in 0..ticks {
             self.step(tick);
         }
         self
@@ -676,4 +680,49 @@ fn no_restart_or_rollback_wave_of_the_small_zone_holds_more_than_two_units_or_fo
 #[test]
 fn no_restart_or_rollback_wave_of_the_large_zone_holds_more_than_two_units_or_four_shards() {
     swept(LARGE);
+}
+
+fn losses(name: &str, lost: impl Iterator<Item = Vec<u64>>) -> Vec<(usize, usize, usize)> {
+    let mut seen = Vec::new();
+    for hosts in lost {
+        let scene = Scene::settled(wave(LARGE, 1, false)).run_without(&hosts, 240);
+        let needs = scene.tally.began.len();
+        let (last, unsettled) = (scene.lab.figures.last(), scene.lab.never().len());
+        println!(
+            "LOSS {name} {hosts:?}: needs {needs}, last settled at tick {last} ({:.2} x target), past the target {}, unsettled at tick 240: {unsettled}",
+            scene.times(last),
+            late(&scene)
+        );
+        seen.push((needs, last, late(&scene)));
+    }
+    let needs = seen.iter().map(|(needs, ..)| *needs);
+    println!(
+        "LOSS {name}: {} runs; needs {:?} to {:?}; latest last settle {:?}; runs with a shard past the target {}",
+        seen.len(),
+        needs.clone().min(),
+        needs.max(),
+        seen.iter().map(|(_, last, _)| *last).max(),
+        seen.iter().filter(|(.., late)| *late > 0).count()
+    );
+    seen
+}
+
+#[test]
+fn the_loss_of_one_host_of_the_large_zone_makes_fewer_needs_than_one_window_admits() {
+    let seen = losses("one host", (1..=30).map(|host| vec![host]));
+    assert!(
+        seen.iter()
+            .all(|(needs, _, late)| *needs <= 16 && *late == 0)
+    );
+}
+
+#[test]
+fn the_loss_of_two_hosts_of_the_large_zone_makes_fewer_needs_than_one_window_admits() {
+    let pairs = (1..=30u64)
+        .flat_map(|host| [1, 2, 3, 6].map(|step| vec![host, (host - 1 + step) % 30 + 1]));
+    let seen = losses("two hosts", pairs);
+    assert!(
+        seen.iter()
+            .all(|(needs, _, late)| *needs <= 16 && *late == 0)
+    );
 }
