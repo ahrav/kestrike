@@ -124,6 +124,10 @@ const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
+/// The compiler reads the selected output from `OUT_DIR/generated`, the copy [`captured`] takes.
+const CAPTURED: &str = "generated";
+const CAPTURING: &str = "generated.staged";
+const OUTPUT_FILES: [&str; 3] = ["bindings.rs", "layout.inc", "layout_table.rs"];
 /// The directory under `OUT_DIR` that holds, for each library the link takes by a bare name whose
 /// archive does not stand in the library directory, a link to that archive's place: [`watch`].
 const CANDIDATES: &str = "candidates";
@@ -183,15 +187,20 @@ fn main() {
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
     emit_sanitizer(&target, sanitizer);
+    let reading = select::shared(Path::new(GENERATED), select::LOCK_WAIT)
+        .unwrap_or_else(|e| fail(&format!("locking {GENERATED}/{}: {e}", select::LOCK)));
     let install = select_install(&target, sanitizer, &cflags);
-    let generated = Path::new(GENERATED)
+    let selected = Path::new(GENERATED)
         .join(select::OUTPUTS)
         .join(&install.output);
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
+    let generated = captured(Path::new(GENERATED), &install, &out);
+    drop(reading);
     let manifest_dir =
         env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| fail("CARGO_MANIFEST_DIR is unset"));
     println!(
         "cargo::rustc-env=SPDK_SYS_GENERATED={}",
-        Path::new(&manifest_dir).join(&generated).display()
+        generated.display()
     );
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
@@ -272,7 +281,6 @@ fn main() {
     // The watch for the archives of bare names is armed ahead of the check that reads them below: an
     // archive that stands at the watch's look is read by the check, and one that appears behind the
     // look, ahead of the check's read or behind it, reruns the script at the next build.
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
     watch(&libdir, &plan.system, &out)
         .unwrap_or_else(|e| fail(&format!("watching {} for archives: {e}", libdir.display())));
     // The record under the prefix describes the linked archives only where they are the prefix's
@@ -365,7 +373,7 @@ fn main() {
     // generation-input check reports before the compile error, naming the
     // installed headers' digest and the record it differs from, or the
     // generator digest and the bindings file it differs from.
-    check_generation_inputs(headers, generator, &target, &install, &generated);
+    check_generation_inputs(headers, generator, &target, &install, &generated, &selected);
     if let Err(e) = compiled {
         fail(&format!("compiling the native shim: {e}"));
     }
@@ -556,12 +564,18 @@ fn publish(staged: &Path, linked: &Path, plan: &Path, recorded: &str) {
 /// library it names does not exist, so a build that links the crate fails.
 fn bindings_only(name: &str, target: &str) {
     let host = env::var("HOST").unwrap_or_default();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(GENERATED);
+    let manifest_dir =
+        env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| fail("CARGO_MANIFEST_DIR is unset"));
+    let root = Path::new(&manifest_dir).join(GENERATED);
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
+    let reading = select::shared(&root, select::LOCK_WAIT)
+        .unwrap_or_else(|e| fail(&format!("locking {GENERATED}/{}: {e}", select::LOCK)));
     let all = select::recorded(&root).unwrap_or_else(|e| fail(&e.to_string()));
     let named = |install: &&select::Install| select::bindings_only(install, name, target, &host);
     let refused = format!("`{name}` is no record of {target}, or the build host is {target}");
     let install = all.iter().find(named).unwrap_or_else(|| fail(&refused));
-    let output = root.join(select::OUTPUTS).join(&install.output);
+    let output = captured(&root, install, &out);
+    drop(reading);
     let (record, rustc) = (&install.record, env::var("RUSTC").unwrap_or_default());
     emit_sanitizer(target, select::recorded_sanitizer(install));
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
@@ -793,16 +807,51 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
     }
 }
 
+/// [`captured`] publishes the three files from `selected` at `out/generated` only after all
+/// three copies succeed. The caller holds the shared lock of the generated tree across the
+/// call, so the three files belong to one output.
+fn captured(root: &Path, install: &select::Install, out: &Path) -> PathBuf {
+    let selected = root.join(select::OUTPUTS).join(&install.output);
+    let files = OUTPUT_FILES.map(|name| selected.join(name));
+    let records = [root.join(select::INSTALLS), install.record.clone()];
+    for watched in records.iter().chain(&files) {
+        println!("cargo::rerun-if-changed={}", watched.display());
+    }
+    let (staged, copy) = (out.join(CAPTURING), out.join(CAPTURED));
+    let emptied = |directory: &Path| match fs::remove_dir_all(directory) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            fail(&format!("emptying {}: {e}", directory.display()))
+        }
+        _ => {}
+    };
+    emptied(&staged);
+    fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
+    for (name, file) in OUTPUT_FILES.iter().zip(&files) {
+        let copied = select::regular(file).and_then(|opened| {
+            let mut from =
+                opened.ok_or_else(|| io::Error::other("the entry is no regular file"))?;
+            io::copy(&mut from, &mut fs::File::create_new(staged.join(name))?)
+        });
+        copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", file.display())));
+    }
+    emptied(&copy);
+    fs::rename(&staged, &copy)
+        .unwrap_or_else(|e| fail(&format!("moving the copy of {}: {e}", selected.display())));
+    copy
+}
+
 fn check_generation_inputs(
     headers: Digest,
     generator: Digest,
     target: &str,
     install: &select::Install,
     generated: &Path,
+    selected: &Path,
 ) {
-    let path = generated.join("bindings.rs");
-    let bindings = fs::read_to_string(&path)
-        .unwrap_or_else(|e| fail(&format!("reading {}: {e}", path.display())));
+    let path = selected.join("bindings.rs");
+    let copy = generated.join("bindings.rs");
+    let bindings = fs::read_to_string(&copy)
+        .unwrap_or_else(|e| fail(&format!("reading {}: {e}", copy.display())));
     let recorded = |prefix: &str| {
         bindings
             .lines()

@@ -741,7 +741,8 @@ pub fn names_mappings(mappings: &Path) -> bool {
 }
 
 /// The returned lock guards the parent of `mappings`: a 0700 directory of the current user, outside `/run` and
-/// `/var/run`, whose ancestors only root or that user can write.
+/// `/var/run`, whose ancestors only root or that user can write. The checks reject a parent whose `fstatfs` type
+/// reads tmpfs or ramfs.
 ///
 /// # Errors
 ///
@@ -764,7 +765,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let named = state;
     let refused = |error: &dyn std::fmt::Debug| {
         format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
+            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
         )
     };
     let owner = std::fs::metadata("/proc/self")
