@@ -1358,6 +1358,8 @@ struct Carried {
     release: Release,
     authorization: Option<Authorization>,
     done: Vec<Color>,
+    /// The hosts the replaced gate recorded as finished under `release` ([`Started::finished_hosts`]).
+    finished_hosts: BTreeSet<Host>,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
@@ -1517,6 +1519,7 @@ impl Gate {
             release: started.release.clone(),
             authorization: Some(started.authorization),
             done: started.done.clone(),
+            finished_hosts: started.finished_hosts.clone(),
         });
         gate.halt = earlier.halt;
         gate.carried_wave = installed.or_else(|| earlier.carried_wave.clone());
@@ -3176,7 +3179,7 @@ impl Gate {
         if rollback {
             self.halt = None;
         }
-        self.carried_wave = None;
+        let carried = (self.carried_wave.take()).filter(|held| held.release.id == release.id);
         if let Some(owed) = self.recovered.as_mut() {
             owed.colors
                 .retain(|(color, _)| *color != wave.color && !done.contains(color));
@@ -3189,6 +3192,7 @@ impl Gate {
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
+            .or(carried.map(|held| held.finished_hosts))
             .unwrap_or_default();
         self.wave = Some(Started {
             release,
