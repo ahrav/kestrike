@@ -147,6 +147,24 @@ start check on the first view and resumes `standby` with no drain stage. A resta
 `LowSequence` on two of two deliveries and starts nothing, where the same restart alone restarts the tenure.
 The owner's entry reads `resumed-standby` for the later request. No command of the gate sends such a request.
 
+## Two requests of the present schema that are meant to start nothing
+
+Both bind the abandoned tenure under an operation of their own and a deadline of 1 microsecond. S is a restart.
+T is a transfer whose target is the owner itself. The cases are at the owner's driver, in
+`crates/kestrike/src/host/duties_transfer_tests.rs`.
+
+| Row | S | T | Case |
+| --- | --- | --- | --- |
+| alone on a serving tenure, the clock running | accepted; no machine, no drain stage; the entry reads `received` for the turn of the receipt, then `resumed-deadline`; each copy sealed ahead of it reads `LowSequence` | the same | `a_restart_with_a_one_microsecond_deadline_ends_before_any_drain_and_spends_each_earlier_copy`; T in the clock case |
+| beside a running requested exit, or a roll | `Busy`; no exit of its own in the entry; the running exit ends as it does alone | the ledger reads no kind | `a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark` |
+| its first view on the clock sample of its receipt | its machine starts and a drain stage is entered; it resumes `deadline` on the next higher sample | its machine starts, fails the standby check and resumes `standby` with no drain stage | `a_short_restart_drains_when_its_first_view_reads_the_receipt_s_instant_and_a_transfer_to_the_owner_does_not` |
+| a request of the tenure sealed ahead of it, delivered behind it | that request reads `LowSequence`, wanted or not | the ledger reads no kind | `a_short_restart_spends_a_request_sealed_ahead_of_it_and_none_sealed_behind` |
+| a request sealed behind it | accepted behind it, and its `received` replaces the mark; delivered ahead of it, it runs and the short request reads `LowSequence` | the ledger reads no kind | the same case |
+| a tenure ahead of its boundary, or with 64 accepted operations | `NotServing` or `Full`: no mark. A later copy is accepted once the tenure serves. At 64 none is | the same | ledger: `a_request_outside_serving_refuses_not_serving`, `a_tenure_refuses_operations_past_its_limit` |
+
+Each use takes one of the tenure's 64 operations. The entry keeps the mark until the tenure accepts another
+request or ends. No command of the gate and no step of the deploy phase sends either request.
+
 ## The sentences judged
 
 25 sentences, listed with their places in the bet's research notes: 13 of RB-emergency-stop ("What the code
@@ -195,6 +213,10 @@ New, in `crates/kestrike/src/host/duties_transfer_tests.rs`, run with
 
 - `of_two_operations_bound_to_one_tenure_the_first_to_arrive_runs_and_the_other_starts_nothing`
 - `a_later_request_that_resumes_before_any_drain_spends_an_earlier_sealed_copy`
+- `a_restart_with_a_one_microsecond_deadline_ends_before_any_drain_and_spends_each_earlier_copy`
+- `a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark`
+- `a_short_restart_drains_when_its_first_view_reads_the_receipt_s_instant_and_a_transfer_to_the_owner_does_not`
+- `a_short_restart_spends_a_request_sealed_ahead_of_it_and_none_sealed_behind`
 
 Existing, run at the base and cited:
 
