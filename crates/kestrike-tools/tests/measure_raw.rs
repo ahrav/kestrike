@@ -1340,13 +1340,16 @@ fn a_command_that_leaves_its_admission_exits_behind_the_end_of_the_fio_that_stat
         (
             "a signal to the command alone",
             None,
-            "measure-raw: the admission did not return ahead of a recorded signal\n",
+            "measure-raw: the admission did not return ahead of a recorded signal; signal 15 \
+             arrived while the fio that states its release ran; it ended behind the command's \
+             SIGKILL\n",
         ),
         (
             "the admission's bound",
             Some(RESERVE_S + NEED_S + 1),
             "measure-raw: the admission did not return by the bound the command holds it to, \
-             and the command left the call running\n",
+             and the command left the call running; the fio that states its release passed the \
+             bound the command holds it to; it ended behind the command's SIGKILL\n",
         ),
     ];
     for (row, limit, reason) in rows {

@@ -724,36 +724,48 @@ enum Probe {
 }
 
 #[derive(Default)]
-pub(super) struct Asking(Mutex<Probe>);
+struct Asked {
+    probe: Probe,
+    refusal: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Asking(Mutex<Asked>);
 
 impl Asking {
     fn begun(&self) -> bool {
-        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match *probe {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match asked.probe {
             Probe::Shut => false,
             Probe::Idle | Probe::Live => {
-                *probe = Probe::Live;
+                asked.probe = Probe::Live;
                 true
             }
         }
     }
 
-    fn ended(&self) {
-        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if *probe == Probe::Live {
-            *probe = Probe::Idle;
+    fn ended(&self, refusal: Option<&String>) {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.probe == Probe::Live {
+            asked.probe = Probe::Idle;
+            asked.refusal = refusal.cloned();
         }
     }
 
     pub(super) fn shut_unless_live(&self) -> bool {
-        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match *probe {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match asked.probe {
             Probe::Live => false,
             Probe::Idle | Probe::Shut => {
-                *probe = Probe::Shut;
+                asked.probe = Probe::Shut;
                 true
             }
         }
+    }
+
+    fn refusal(&self) -> Option<String> {
+        let asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.refusal.clone()
     }
 }
 
@@ -785,7 +797,7 @@ pub(super) fn released(
         children::asked(fio, "--version", home, name, (bound, &INTERRUPT), &ASKED)
     };
     let answered = asked();
-    asking.ended();
+    asking.ended(answered.as_ref().err());
     taken(fio, &answered.map_err(named)?)
 }
 
@@ -829,10 +841,10 @@ fn admitted(top: &Path, inputs: &Arc<Inputs>, begun: Instant) -> Result<Admitted
     let stop = || INTERRUPT.recorded().is_some();
     let asking = Arc::new(Asking::default());
     let probe = Arc::clone(&asking);
-    let admitted = held("the admission", cutoff, &stop, move |watch| {
+    let admitted = within(cutoff, &stop, None, move |watch| {
         surveyed(&top, &inputs, begun, watch, &probe)
     });
-    admitted.map_err(|reason| settled(&asking, reason))
+    admitted.unwrap_or_else(|cause| Err(settled(&asking, unfinished("the admission", cause))))
 }
 
 fn settled(asking: &Asking, reason: String) -> String {
@@ -843,7 +855,10 @@ fn settled(asking: &Asking, reason: String) -> String {
         Ok(asking.shut_unless_live().then_some(()))
     });
     match idle {
-        Ok(Some(())) => reason,
+        Ok(Some(())) => match asking.refusal() {
+            Some(refusal) => format!("{reason}; {refusal}"),
+            None => reason,
+        },
         _ => format!(
             "{reason}; the fio that states its release may still run: the admission's thread \
              did not end its stop within {} s",

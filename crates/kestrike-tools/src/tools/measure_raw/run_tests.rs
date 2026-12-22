@@ -570,7 +570,7 @@ fn a_shut_asking_admits_no_start_of_fio_and_a_live_one_is_not_shut() {
     let asking = Arc::new(Asking::default());
     assert!(asking.begun());
     assert!(!asking.shut_unless_live(), "a live start holds the command");
-    asking.ended();
+    asking.ended(None);
     assert!(asking.shut_unless_live(), "an idle asking is shut");
     assert!(!asking.begun(), "a shut asking admits no start");
     let scratch = Scratch::new("measure-raw-run-shut");
@@ -611,6 +611,31 @@ fn a_shut_asking_admits_no_start_of_fio_and_a_live_one_is_not_shut() {
         open.shut_unless_live(),
         "the start is ended behind its answer"
     );
+}
+
+#[test]
+fn a_command_that_left_the_admission_says_how_the_fio_that_states_its_release_ended() {
+    let scratch = Scratch::new("measure-raw-run-left");
+    let program = scratch.0.join("fio");
+    crate::stand_in::executable(&program, "#!/bin/sh\nexit 3\n");
+    let fio = program.to_str().expect("UTF-8").to_owned();
+    let home = scratch.0.to_str().expect("UTF-8").to_owned();
+    let asking = Arc::new(Asking::default());
+    let far = Instant::now() + Duration::from_secs(600);
+    let (asked, probe) = (fio.clone(), Arc::clone(&asking));
+    let refused = within(far, &|| false, None, move |watch| {
+        super::released(&asked, &home, watch, &probe)
+    })
+    .expect("the call returns");
+    let ended = "the fio that states its release ended with exit status: 3";
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_FIO {fio:?}: {ended}")));
+    assert_eq!(
+        settled(&asking, "the command left the admission".to_owned()),
+        format!("the command left the admission; {ended}"),
+        "the command that left the admission's thread names the end of that thread's fio"
+    );
+    let idle = Asking::default();
+    assert_eq!(settled(&idle, "a refusal".to_owned()), "a refusal");
 }
 
 #[test]
