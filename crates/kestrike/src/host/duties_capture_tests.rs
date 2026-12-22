@@ -3704,7 +3704,7 @@ fn a_settled_layout_or_manifest_refusal_stops_the_open_and_a_store_error_views_a
         for (refused, settled) in rows {
             let mut duties = capture_duties(&stage);
             (duties.open, duties.writing) = (Open::Opening, true);
-            duties.settle(Err(refused), Open::Opened, 0);
+            duties.settle((Err(refused), false), Open::Opened, 0);
             assert_eq!(duties.open, settled, "{refused:?}");
             assert!(!duties.writing, "{refused:?}: the write ended");
         }
