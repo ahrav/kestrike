@@ -37,7 +37,9 @@ impl Write for Kept {
 }
 
 /// A sink whose every write reports that it began and then waits for the case's word: `true` takes the bytes
-/// and `false` refuses them. A case that drops its end lets every later write through.
+/// and `false` refuses them. A case that drops its end lets every later write through, and so does a word
+/// that has not come at the case's deadline: a call under test that waited for the sink then returns, and the
+/// case fails at its next assertion.
 struct Gated {
     began: Sender<()>,
     word: Receiver<bool>,
@@ -58,7 +60,7 @@ fn gated() -> (Gated, Receiver<()>, Sender<bool>, Kept) {
 impl Write for Gated {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let _ = self.began.send(());
-        match self.word.recv() {
+        match self.word.recv_timeout(DEADLINE) {
             Ok(false) => Err(io::ErrorKind::StorageFull.into()),
             Ok(true) | Err(_) => self.kept.write(bytes),
         }
@@ -126,7 +128,7 @@ fn a_line_that_finds_the_queue_full_is_refused_whole_while_the_sink_holds_a_writ
 fn an_empty_line_and_a_line_past_the_bound_are_refused_whole() {
     let kept = Kept::default();
     let mut handoff = Handoff::over(kept.clone(), "handoff-case-bound", 4, 8).unwrap();
-    for line in [&b""[..], b"123456789"] {
+    for line in [&b""[..], b"12345678\n"] {
         let refused = handoff.write(line).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
     }
@@ -178,12 +180,20 @@ fn a_handoff_that_ends_inside_a_held_write_returns_behind_its_bound_and_keeps_it
 
 /// The child case's test ID, which a parent case starts in a process of its own.
 const CHILD: &str = "native::handoff::tests::a_handoff_child";
+/// The arguments a parent case starts the child case under, and the only ones it runs a scenario under.
+const ALONE: [&str; 4] = ["--exact", CHILD, "--nocapture", "--test-threads=1"];
 /// Names the child's scenario; a run with no scenario makes the child case return at once.
 const SCENARIO: &str = "KESTRIKE_HANDOFF_SCENARIO";
 /// Opens each line the child reports on its standard error.
 const PREFIX: &str = "handoff: ";
 /// The exit status of a child that reached its own deadline.
 const LATE: i32 = 75;
+/// The exit status of a child whose scenario panicked.
+const PANICKED: i32 = 70;
+/// The exit status of a child whose handoff refused a line otherwise than for its full queue.
+const UNARMED: i32 = 65;
+/// The three signals [`ignore_write_signals`] sets ignored.
+const SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
 
 /// A line of 200 bytes with its line feed, which a pipe takes whole or not at all.
 fn line() -> Vec<u8> {
@@ -212,9 +222,15 @@ fn report(ended: Tally, rest: &str) {
 
 /// The child of the process cases: it runs the scenario its environment names over a handoff in front of its
 /// own standard output and ends the process with the scenario's status, so no line of the test harness
-/// follows the scenario's writes.
+/// follows the scenario's writes. It runs a scenario only as the lone case of its process, under the
+/// arguments a parent case starts it with: a run of the library's cases that inherited the scenario's
+/// variable returns here at once. A scenario that panics ends the process with a status of its own, ahead of
+/// any line the harness would write for it.
 #[test]
 fn a_handoff_child() {
+    if !std::env::args().skip(1).eq(ALONE) {
+        return;
+    }
     let Ok(scenario) = std::env::var(SCENARIO) else {
         return;
     };
@@ -222,42 +238,51 @@ fn a_handoff_child() {
         std::thread::sleep(DEADLINE);
         std::process::exit(LATE);
     });
-    let status = match scenario.as_str() {
+    let status = std::panic::catch_unwind(|| match scenario.as_str() {
         "pipe" => piped(),
         "limit" => limited(true),
         "limit-default" => limited(false),
         _ => 64,
-    };
-    std::process::exit(status);
+    });
+    std::process::exit(status.unwrap_or(PANICKED));
 }
 
-/// Fills the unread pipe behind standard output until the handoff refuses every line, reports that it is
-/// armed, waits for its stop request and ends the handoff behind a bound of 50 ms.
+/// Fills the unread pipe behind standard output until the handoff refuses every line for its full queue,
+/// reports that it is armed, sends itself its stop request and ends the handoff behind a bound of 50 ms.
 fn piped() -> i32 {
     ignore_write_signals().expect("the signals' dispositions");
     let stop = Serving::try_installed().expect("the stop request's guard");
     let mut handoff = Handoff::over(standard_output(), "handoff-child", 4, 256).unwrap();
     let line = line();
+    let full = |offered: &io::Result<usize>| matches!(offered, Err(refused) if refused.kind() == io::ErrorKind::WouldBlock);
     let (mut longest, mut refusing) = (Duration::ZERO, None::<Instant>);
     loop {
         let offering = Instant::now();
         let offered = handoff.write(&line);
         longest = longest.max(offering.elapsed());
-        match offered {
-            Ok(_) => refusing = None,
-            // The drain thread stands inside a write the full pipe holds once the refusals last.
-            Err(_) if offering - *refusing.get_or_insert(offering) > Duration::from_millis(300) => {
-                break;
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        if offered.is_ok() {
+            refusing = None;
+            continue;
         }
+        if !full(&offered) {
+            return UNARMED;
+        }
+        // The drain thread stands inside a write the full pipe holds once the refusals last.
+        let since = *refusing.get_or_insert(offering);
+        if offering - since > Duration::from_millis(300) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
     eprintln!("{PREFIX}armed");
+    // The stop request comes from the process itself, so no other process signals this one by its number.
+    // SAFETY: `getpid` names the calling process, and `SIGTERM` meets the guard's handler.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
     while !Serving::requested() {
         std::thread::sleep(Duration::from_millis(2));
     }
     let ending = Instant::now();
-    let refused = handoff.write(&line).is_err();
+    let refused = full(&handoff.write(&line));
     let ended = handoff.finish(Duration::from_millis(50));
     let (longest, ending) = (longest.as_millis(), ending.elapsed().as_millis());
     drop(stop);
@@ -268,20 +293,45 @@ fn piped() -> i32 {
     0
 }
 
+/// The action of `signal` as the kernel holds it.
+fn disposition(signal: libc::c_int) -> libc::sighandler_t {
+    // SAFETY: all-zero bytes are a valid `sigaction` for the call to fill, and a null new action changes
+    // nothing.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
+        action.sa_sigaction
+    }
+}
+
 /// Sets the soft file size limit to the size standard output's file has, offers one line and ends the handoff.
-/// With `ignored` the three signals are ignored first; without it `SIGXFSZ` takes its default action on every
-/// thread the scenario starts, whatever disposition and mask the child inherited.
+/// Both arms start from the default action of the three signals, with `SIGXFSZ` open on the scenario's thread
+/// and on every thread it starts, whatever dispositions and mask the child inherited. With `ignored` the three
+/// signals are then ignored and each disposition is read back; without it the process leaves no core file
+/// behind the signal that ends it.
 fn limited(ignored: bool) -> i32 {
+    for signal in SIGNALS {
+        // SAFETY: `SIG_DFL` selects the default action, and the call changes the disposition of `signal` alone.
+        let set = unsafe { libc::signal(signal, libc::SIG_DFL) };
+        assert_ne!(set, libc::SIG_ERR, "the default action of signal {signal}");
+    }
+    let open = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `open` is an initialized set and a null old mask is valid.
+    let opened = unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) };
+    assert_eq!(opened, 0, "`SIGXFSZ` is open on the scenario's thread");
     if ignored {
         ignore_write_signals().expect("the signals' dispositions");
-    } else {
-        let open = crate::net::serving::only(libc::SIGXFSZ);
-        // SAFETY: the calls set the default action of `SIGXFSZ` and take it out of the calling thread's mask,
-        // `open` is an initialized set and a null old mask is valid.
-        unsafe {
-            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut());
+        for signal in SIGNALS {
+            assert_eq!(disposition(signal), libc::SIG_IGN, "signal {signal}");
         }
+    } else {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` is a valid limit for the call to read.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+        assert_eq!(set, 0, "the process writes no core file");
     }
     let out = standard_output();
     let size = out.metadata().expect("the file's size").len();
@@ -291,12 +341,12 @@ fn limited(ignored: bool) -> i32 {
     };
     // SAFETY: `limit` is a valid place for the limit the first call reads and the second sets, which lowers
     // the soft limit alone.
-    let set = unsafe {
-        libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+    let (read, set) = unsafe {
+        let read = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
         limit.rlim_cur = size;
-        libc::setrlimit(libc::RLIMIT_FSIZE, &limit)
+        (read, libc::setrlimit(libc::RLIMIT_FSIZE, &limit))
     };
-    assert_eq!(set, 0, "the soft file size limit is set");
+    assert_eq!((read, set), (0, 0), "the soft file size limit is set");
     let mut handoff = Handoff::over(out, "handoff-child", 4, 256).unwrap();
     handoff.write_all(&line()).unwrap();
     report(handoff.finish(DEADLINE), "");
@@ -308,7 +358,7 @@ fn limited(ignored: bool) -> i32 {
 fn spawn(scenario: &str, out: Stdio) -> Child {
     let spawning = crate::bind::fixture::spawn_quiet();
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", CHILD, "--nocapture", "--test-threads=1"])
+        .args(ALONE)
         .env(SCENARIO, scenario)
         .stdin(Stdio::null())
         .stdout(out)
@@ -353,9 +403,10 @@ fn reaped(mut child: Child, mut errors: impl Read) -> ExitStatus {
 }
 
 /// A process whose standard output is a pipe nobody reads fills it through its handoff, and each offer still
-/// returns: the lines the full pipe cannot take are refused. On its stop request the process offers one more
-/// line, which is refused, ends the handoff behind its bound with taken lines unwritten, and exits 0 inside
-/// its deadline while the drain thread still stands in its write.
+/// returns: the lines the full pipe cannot take are refused. On its stop request, which it sends itself once
+/// it is armed, the process offers one more line, which is refused for the full queue, ends the handoff
+/// behind its bound with taken lines unwritten, and exits 0 inside its deadline while the drain thread still
+/// stands in its write.
 #[test]
 fn a_child_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_inside_its_deadline() {
     let mut child = spawn("pipe", Stdio::piped());
@@ -363,9 +414,6 @@ fn a_child_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_insi
     let unread = child.stdout.take().expect("the pipe's read end");
     let mut errors = BufReader::new(child.stderr.take().expect("the child's standard error"));
     reported(&mut errors, "armed");
-    let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-    // SAFETY: `pid` names this case's own child, which it has not reaped.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
     let ended = reported(&mut errors, "ended");
     let status = reaped(child, errors);
     drop(unread);
@@ -379,6 +427,27 @@ fn a_child_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_insi
     // child's deadline, which a wait for the unread pipe would reach.
     assert!(field(&ended, "longest_ms") < 5_000, "{ended}");
     assert!(field(&ended, "ending_ms") < 5_000, "{ended}");
+}
+
+/// A child case started with a scenario and under other arguments than a parent case's, as a run of the
+/// library's cases that inherited the scenario's variable starts it, runs no scenario: the harness ends the
+/// run itself and reports the case as passed.
+#[test]
+fn the_child_case_runs_no_scenario_under_other_arguments_than_a_parent_case_s() {
+    let spawning = crate::bind::fixture::spawn_quiet();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD, "--test-threads=1"])
+        .env(SCENARIO, "limit")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(spawning);
+    let run = child.wait_with_output().expect("the child is reaped");
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert!(out.contains("test result: ok. 1 passed"), "{out}");
 }
 
 /// A regular file of this case's own, which holds one line, opened for writing at its end.
@@ -404,6 +473,8 @@ fn scratch_file(row: &str) -> (std::path::PathBuf, File) {
 fn a_child_whose_standard_output_is_a_file_at_its_size_limit_fails_the_write_and_goes_on() {
     let (path, file) = scratch_file("ignored");
     let mut child = spawn("limit", Stdio::from(file));
+    // The child holds the file open, and no assertion below leaves it in the directory.
+    std::fs::remove_file(&path).expect("the case's file is removed");
     let mut errors = BufReader::new(child.stderr.take().expect("the child's standard error"));
     let ended = reported(&mut errors, "ended");
     let status = reaped(child, errors);
@@ -412,10 +483,10 @@ fn a_child_whose_standard_output_is_a_file_at_its_size_limit_fails_the_write_and
         ended, "ended taken=1 refused=0 written=0 failed=1",
         "the write at the limit failed as a write"
     );
-    std::fs::remove_file(&path).expect("the case's file is removed");
 
     let (path, file) = scratch_file("default");
     let mut child = spawn("limit-default", Stdio::from(file));
+    std::fs::remove_file(&path).expect("the case's file is removed");
     let errors = child.stderr.take().expect("the child's standard error");
     let status = reaped(child, errors);
     assert_eq!(
@@ -423,5 +494,4 @@ fn a_child_whose_standard_output_is_a_file_at_its_size_limit_fails_the_write_and
         Some(libc::SIGXFSZ),
         "under the default action the write at the limit ends the process: {status:?}"
     );
-    std::fs::remove_file(&path).expect("the case's file is removed");
 }
