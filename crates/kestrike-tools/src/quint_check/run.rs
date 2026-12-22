@@ -286,8 +286,8 @@ fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> 
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
 /// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
 /// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
-/// of `PATH`, and the search would start another `quint`, of a piece of the split entry or of the
-/// inherited path, in the selected binary's place. Such a `directory` is refused ahead of the
+/// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
+/// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
 fn replay_environment(
     quint: &OsStr,

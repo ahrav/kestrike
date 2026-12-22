@@ -736,12 +736,18 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
 /// A search path splits at each colon and quotes none, so `bin` under such a directory cannot be
 /// one entry of the case's `PATH`: the refusal names the directory and makes nothing in it. The
 /// colon stands in a directory above the case's, as an output directory gives it, and in the
-/// directory's own name, as a case's name gives it.
+/// directory's own name, as a case's name gives it. The check reads the path's bytes: the third
+/// directory holds its colon two above the case's, beside a byte outside UTF-8, as an output
+/// path can.
 #[test]
 fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bin() {
     let scratch = Scratch::new("quint-replay");
     let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
-    for below in ["output:held/case", "case:held"] {
+    for below in [
+        OsStr::new("output:held/case"),
+        OsStr::new("case:held"),
+        OsStr::from_bytes(b"above:\xffheld/output/case"),
+    ] {
         let directory = scratch.0.join(below);
         fs::create_dir_all(&directory).unwrap();
         let refused = replay_environment(OsStr::new("/opt/quint"), false, &directory, &environ);
@@ -750,7 +756,7 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
             directory.display()
         );
         assert_eq!(refused, Err(sentence));
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "{below:?}");
     }
 }
 
