@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -37,11 +37,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading a host report](README.md#reading-a-host-report)). For `volume-lost`, which reads a zone count, list the
   zone's volumes with their state:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
-  and their status checks with `describe-volume-status` under the same zone filter, join the two listings by
+  and their status checks with
+  `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`,
+  join the two listings by
   volume id, and record the id of each volume the joined listing shows in state `error`: the Deviation judges
   each recorded volume by its id on every later listing. A `Replacing` row's `volume`
   names the created replacement, not the lost volume. For each shard row of `status.json`, read its shard record
-  and decode it with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)),
+  and decode it: type the 32-line block of [reading a store record](README.md#reading-a-store-record) whole, then
+  the key `shard#<shard>` where the block waits. Its decoder, `kestrike-record 'shard#<shard>'`,
   which prints the record's active volume in its `active:` line and its reach in its `reach:` line, `instance`
   for a record of `Instance` reach: the page
   matches a listed volume to the record that names it active by that id. For `read-defect`, the alarm's series names the volume:
