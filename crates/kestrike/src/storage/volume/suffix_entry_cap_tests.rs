@@ -118,6 +118,7 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::publication_tests::{publish as fill, reserved};
 use crate::storage::publish_tests::key;
 use crate::storage::record::Crc32c;
+use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
 use crate::storage::recovery::session_at;
@@ -2076,7 +2077,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let (open, queued) = queue();
     let position = slot_position(&storage, entry.slot_index());
     let tail = storage.pool().suffix_tail.load(Ordering::Relaxed);
-    let block = position >> 32;
+    let block = position >> LSN_SHIFT;
     assert_eq!(
         (idle, queued.0, queued.1 > 0, open, block),
         ((0, 0), 1, true, head, open),

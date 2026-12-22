@@ -5,6 +5,7 @@ use super::super::owner::Storage;
 use super::super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
 use super::super::test_platform::TestPlatform;
 use super::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent};
+use super::durable::LSN_SHIFT;
 use super::*;
 
 pub(crate) fn entry(slot: usize, incarnation: u32, start: u64) -> CaptureEntry {
@@ -2145,7 +2146,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
             .suffix
             .append(0, &super::delta::Record::Insert(entry(0, 1, 0)))
             .unwrap();
-        assert_eq!(before >> 32, 5);
+        assert_eq!(before >> LSN_SHIFT, 5);
     }
     let started = s
         .try_start_capture(&mut policy, 0, false, false, true)
@@ -2160,7 +2161,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
         .append(0, &super::delta::Record::Insert(entry(1, 1, 8)))
         .unwrap();
     assert_eq!(
-        after >> 32,
+        after >> LSN_SHIFT,
         cut,
         "a record after the start lands at the cut"
     );
@@ -2240,7 +2241,7 @@ fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::Suff
     capture
         .suffix
         .append(0, &insert(slot))
-        .map(|position| position >> 32)
+        .map(|position| position >> LSN_SHIFT)
 }
 /// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
 fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {

@@ -13,7 +13,7 @@ use crate::storage::recovery::checkpoint_tests::{
     canon, canonical, colliding, damaged, loaded, outside, routing, settle, whole,
 };
 use crate::storage::recovery::delta::Record;
-use crate::storage::recovery::{Capture, CutIntact, SideCap};
+use crate::storage::recovery::{Capture, CutIntact, LSN_SHIFT, SideCap};
 use crate::storage::recovery::{CaptureEntry, GuardedLoad, LoadRefusal, guarded_load};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
@@ -6536,7 +6536,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         );
         let continued = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
         let insert = Record::Insert(entry(99, 1, 800));
-        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> 32));
+        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> LSN_SHIFT));
         let mut successor = client(&store);
         let viewed = read(&mut successor);
         let started = successor

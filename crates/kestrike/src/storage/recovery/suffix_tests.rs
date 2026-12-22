@@ -15,7 +15,9 @@ use super::capture::CaptureEntry;
 use super::delta::{Cause, Identity, Record, UNIT_LEN, decode, identity_of, room};
 use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, remove, shard, wide};
-use super::durable::{LSN_LIMIT, NO_RECORD, UNSTAGED, position, reusable};
+use super::durable::{
+    LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
+};
 use super::suffix::*;
 use super::{JournalHold, JournalWords, PARKED_EPOCH};
 use crate::failover::records::{Layout, Suffix};
@@ -301,12 +303,16 @@ fn a_partly_filled_block_spills_a_fitting_record_and_the_lsn_limit_is_exhaustion
 fn the_cut_lies_between_the_records_appended_before_and_after_it() {
     let mut log = open(10, 20, 20);
     let before = log.append(0, &insert(0, 0)).unwrap();
-    assert_eq!(before >> 32, 10, "the first record lands in block 10");
+    assert_eq!(
+        before >> LSN_SHIFT,
+        10,
+        "the first record lands in block 10"
+    );
     let cut = log.seal_cut();
     assert_eq!(cut, 11, "the sealed block is below the cut");
     let after = log.append(2, &insert(1, 8)).unwrap();
     assert_eq!(
-        after >> 32,
+        after >> LSN_SHIFT,
         cut,
         "a record after the cut lands at or above it"
     );
@@ -499,7 +505,7 @@ fn a_removed_slot_returns_its_units_only_after_its_last_block_is_durable() {
             "premise: both removals wait for the tenure's first block"
         );
         let held = |log: &SuffixLog| {
-            [first, second, position(start, u32::MAX)]
+            [first, second, position(start, u16::MAX)]
                 .map(|at| reusable(0, at, log.durable(), false))
         };
         assert_eq!(
@@ -543,7 +549,7 @@ fn a_removed_slot_returns_its_units_only_after_its_last_block_is_durable() {
         };
         let last = log.append(0, &replace).unwrap();
         assert!(
-            last >> 32 > start + 1,
+            last >> LSN_SHIFT > start + 1,
             "the record ends past its first block"
         );
         log.seal_cut();
@@ -569,7 +575,7 @@ fn a_slot_is_admitted_exactly_when_its_block_lies_below_the_prefix() {
             at
         })
         .collect();
-    let blocks: Vec<u64> = waits.iter().map(|at| at >> 32).collect();
+    let blocks: Vec<u64> = waits.iter().map(|at| at >> LSN_SHIFT).collect();
     assert_eq!(
         blocks,
         [start, start + 1, start + 2],
@@ -654,7 +660,7 @@ fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     assert_eq!(no_record, [true; 3], "a slot waiting on no block was held");
 
     let reserved = [UNSTAGED, PARKED_EPOCH[0], PARKED_EPOCH[1]];
-    let last = position(LSN_LIMIT, u32::MAX);
+    let last = position(LSN_LIMIT, u16::MAX);
     let mut held_closed = Vec::new();
     for at in [waiting, last, NO_RECORD].into_iter().chain(reserved) {
         for prefix in prefixes {
@@ -683,6 +689,35 @@ fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     assert!(
         !reusable(0, UNSTAGED, u64::MAX, false),
         "the reserved word is refused at a prefix past its own LSN bits, so at every prefix while admission is open"
+    );
+}
+
+#[test]
+fn the_highest_position_keeps_its_lsn_and_its_index_below_every_reserved_word() {
+    let highest = position(LSN_READ_LIMIT, u16::MAX);
+    assert_eq!(highest, 0xFFFF_FFFF_FFFE_FFFF);
+    assert_eq!(PARKED_EPOCH[1] - highest, 65_531);
+    assert_eq!(
+        (highest >> LSN_SHIFT, highest as u16),
+        (0xFFFF_FFFF_FFFE, u16::MAX)
+    );
+    let past_32_bits = position(1 << 32, 7);
+    assert_eq!(past_32_bits, 0x0001_0000_0000_0007);
+    assert_eq!(
+        (past_32_bits >> LSN_SHIFT, past_32_bits as u16),
+        (1 << 32, 7)
+    );
+    let end = LSN_READ_LIMIT + 1;
+    assert_eq!(
+        [LSN_READ_LIMIT, end].map(|prefix| reusable(0, highest, prefix, false)),
+        [false, true],
+        "the highest position returns once the prefix passes its block"
+    );
+    let held =
+        [UNSTAGED, PARKED_EPOCH[0], PARKED_EPOCH[1]].map(|word| reusable(0, word, end, false));
+    assert_eq!(
+        held, [false; 3],
+        "a reserved word returned at the highest prefix while admission was open"
     );
 }
 
@@ -1215,7 +1250,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             }
             reach.split += usize::from(log.head() > head);
             if let Ok(position) = appended {
-                let last = position >> 32;
+                let last = position >> LSN_SHIFT;
                 let (removed, inserted) = effects(&record);
                 if let Some(id) = removed {
                     let unit = live.iter().find(|e| identity_of(e) == id).unwrap().extents[0];

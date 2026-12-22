@@ -30,9 +30,9 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Cause, Record};
-use super::super::super::recovery::position;
 use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
+use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::super::volume_fixture::{Device, arena_with, read_back};
@@ -2263,7 +2263,7 @@ fn judge_first_tenure(seen: &ClosedReturn) {
     );
     assert!(
         seen.held
-            && seen.position >> 32 == seen.lsn
+            && seen.position >> LSN_SHIFT == seen.lsn
             && seen.position.checked_add(1) == Some(seen.tail)
             && seen.prefix == seen.lsn
             && seen.absent,
