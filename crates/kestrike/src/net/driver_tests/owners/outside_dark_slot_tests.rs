@@ -8,6 +8,8 @@ use super::{Owners, SHARDS, down, owners, put_of, two_slots};
 use crate::net::driver::{Outcome, Request, Terminal};
 use crate::net::driver_tests::{OPEN_US, PASS_OVER_DOWN, Plant, ROUND_US, plant};
 use crate::net::owner_tests::key;
+use crate::storage::owner_fixture::{TestPlatform, set_clock};
+use crate::storage::{CacheVersion, Storage};
 
 /// Each get and each fill receives its own `WAIT_US` timeout at submission.
 const WAIT_US: u64 = 20_000;
@@ -97,12 +99,14 @@ fn start(form: Form) -> (Option<impl Sized>, PassOver) {
     (planted, PassOver)
 }
 
-fn both_serve(scene: &mut Owners<'_>) {
+fn both_serve<'m>(scene: &mut Owners<'m>) -> &'m Storage<TestPlatform> {
+    let first = scene.homes.last().expect("a spare storage").0;
     scene.launch(0, (SHARDS[0], 1, 0));
     scene.launch(1, (SHARDS[1], 1, 0));
     scene.until(4_000, "both owners serve", |scene| {
         scene.serves(0) && scene.serves(1)
     });
+    first
 }
 
 fn darken(scene: &mut Owners<'_>) -> u64 {
@@ -209,23 +213,35 @@ enum Purge {
 
 type Ending = (Outcome, Option<u32>);
 
-fn purged(purge: Purge) -> ([Ending; 5], bool) {
+fn purged(purge: Purge, lifetime_ms: Option<u32>) -> ([Ending; 5], bool) {
     let _form = start(Form::Rerouted);
     let mut read = None;
     owners(0xDA2C_0071, &two_slots(), 2, 3, |mut scene| {
-        both_serve(&mut scene);
+        let first = both_serve(&mut scene);
         darken(&mut scene);
         let key = key_of(1, 0);
         let bytes = body(key);
         let of = |ended: &Terminal| (ended.outcome, ended.endpoint);
         let asked = Request::Invalidate { low: 1, high: 1 };
-        let put = ended(&mut scene, key, put_of(1, &bytes), &bytes);
+        let stored = match lifetime_ms {
+            None => put_of(1, &bytes),
+            Some(ttl_ms) => Request::Put {
+                version: CacheVersion(1),
+                metadata_len: 0,
+                body_len: bytes.len() as u32,
+                ttl_ms,
+            },
+        };
+        let put = ended(&mut scene, key, stored, &bytes);
         let got = ended(&mut scene, key, Request::Get, &[]);
         relaunch(&mut scene);
         let home = ended(&mut scene, key, Request::Get, &[]);
         let mut invalidated = None;
         if purge == Purge::AtTheReturnedOwner {
             invalidated = Some(ended(&mut scene, key, asked, &[]));
+        }
+        if lifetime_ms.is_some() {
+            set_clock(first, &[Some(3_600_000_000_000)]);
         }
         darken(&mut scene);
         if purge == Purge::AtTheOtherOwner {
@@ -394,7 +410,7 @@ fn under_the_reroute_a_purge_at_the_returned_owner_leaves_the_other_owners_copy_
         (Outcome::Complete, Some(0)),
         (Outcome::Missing, Some(1)),
     ];
-    let (read, same) = purged(Purge::AtTheReturnedOwner);
+    let (read, same) = purged(Purge::AtTheReturnedOwner, None);
     assert_eq!(read[..3], placed, "the copy at the other owner");
     assert_eq!(
         (read[3], read[4], same),
@@ -405,7 +421,7 @@ fn under_the_reroute_a_purge_at_the_returned_owner_leaves_the_other_owners_copy_
         ),
         "the purge the returned owner acknowledged, and the next get while it is down again"
     );
-    let (read, same) = purged(Purge::AtTheOtherOwner);
+    let (read, same) = purged(Purge::AtTheOtherOwner, None);
     assert_eq!(read[..3], placed, "the copy at the other owner");
     assert_eq!(
         (read[3], read[4], same),
@@ -416,6 +432,19 @@ fn under_the_reroute_a_purge_at_the_returned_owner_leaves_the_other_owners_copy_
         ),
         "the purge the other owner acknowledged, and the next get"
     );
+}
+
+#[test]
+fn under_the_reroute_a_copy_past_its_lifetime_is_gone_at_the_next_dark_time() {
+    let (read, same) = purged(Purge::AtTheReturnedOwner, Some(1_000));
+    let expected = [
+        (Outcome::Published, Some(0)),
+        (Outcome::Complete, Some(0)),
+        (Outcome::Missing, Some(1)),
+        (Outcome::Acknowledged, Some(1)),
+        (Outcome::Missing, Some(0)),
+    ];
+    assert_eq!((read, same), (expected, false));
 }
 
 #[test]
@@ -449,6 +478,13 @@ fn outside_probe_a_dark_slot_under_each_router() {
         }
     }
     for purge in [Purge::AtTheReturnedOwner, Purge::AtTheOtherOwner] {
-        println!("OUTSIDE_DARK_SLOT purge={purge:?} {:?}", purged(purge));
+        println!(
+            "OUTSIDE_DARK_SLOT purge={purge:?} {:?}",
+            purged(purge, None)
+        );
     }
+    println!(
+        "OUTSIDE_DARK_SLOT purge=AtTheReturnedOwner lifetime_ms=1000 {:?}",
+        purged(Purge::AtTheReturnedOwner, Some(1_000))
+    );
 }
