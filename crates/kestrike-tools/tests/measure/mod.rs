@@ -2129,6 +2129,11 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         let glob = format!("{include}\npub use crate::helpers::*;");
         let refusal = Err(format!("{TOOLS}: line 2 imports * beside {line}"));
         assert_eq!(root(name, lib, &glob, &listed), refusal, "{name}");
+        let second = format!(
+            "use std::ffi::OsString;\npub use crate::helpers::{{nothing, env}};\n{include}"
+        );
+        let refusal = Err(format!("{TOOLS}: line 2 imports env beside {line}"));
+        assert_eq!(root(name, lib, &second, &listed), refusal, "{name}");
         for beside in [
             "use std::ffi::OsString;\nuse std::path::Path;",
             "fn home() -> impl Sized + use<> {\n    std::env::var(\"HOME\")\n}",
