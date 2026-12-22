@@ -22,35 +22,35 @@
 //! mappings file also fails the bind or release before any driver write.
 //! The manifest names the approved write-combining kernel and VFIO modules;
 //! `--wc-manifest` names the manifest file itself, which the tool opens with
-//! `O_NOFOLLOW`. The file is text of four line shapes, and the usage line
-//! prints them with the place the host states each value at
-//! ([`WcManifest::FORM`]):
+//! `O_NOFOLLOW`. The file is text of four line shapes, which
+//! [`WcManifest::FORM`] states and the usage prints. One `module` line
+//! approves one module. The manifest approves `vfio_pci` and each of `vfio`
+//! and `vfio_pci_core` that is loaded, and the operator loads each module it
+//! approves ahead of the bind: the tool only reads module state. `patch`
+//! names the revision of the patch the approved modules were built with; the
+//! tool takes any word there and records it in the mappings file.
 //!
-//! ```text
-//! kernel=<release>
-//! config_sha256=<digest>
-//! patch=<revision>
-//! module=<name>:<file>:<sha256>:<srcversion>
-//! ```
+//! A file the tool cannot take is refused as `Manifest` with the part at
+//! fault: `file`, `mode` or `owner` for the file itself; `line` for a line
+//! with no `=`; `key` for a key outside the four; `kernel`, `config_sha256`
+//! or `patch` where that line is missing, repeated or empty, or its value
+//! holds a `=`; and `module` for a module line of another shape and for a
+//! second line of one name. A manifest that reads is held to the host before
+//! any device binds, and the bind refuses with `Wc`:
 //!
-//! One `module` line approves one module. The manifest approves `vfio_pci`
-//! and each of `vfio` and `vfio_pci_core` that is loaded, and each module it
-//! approves is loaded when the bind runs: the tool reads module state and
-//! loads no module. `patch` names the revision of the patch the approved
-//! modules were built with: the tool takes any word there, records it in the
-//! mappings file and holds it against nothing. A file the tool cannot take
-//! is refused as `Manifest` with the part at fault: `file`, `mode` or
-//! `owner` for the file itself, `line` for a line with no `=`, `key` for a
-//! key outside the four, and a key's own name where its line is missing,
-//! repeated, empty or malformed. A manifest that reads is held to the host
-//! before any device binds, and the bind refuses with `Wc`: `Kernel` where
-//! the release or the configuration's digest differs or does not read,
-//! `Interface` with the
-//! configuration symbol at fault, or with `iommu` where the IOMMU class does
-//! not read, `Loaded` with the module where the manifest lacks `vfio_pci`, a
-//! loaded VFIO module has no line, or an approved module is not loaded with
-//! its `srcversion`, and `Module` with the module whose file does not hash to
-//! its digest or declares another `srcversion`.
+//! - `Kernel`: the release or the configuration's digest differs or does not
+//!   read.
+//! - `Interface` with a configuration symbol: the configuration assigns
+//!   `CONFIG_IOMMUFD` or `CONFIG_VFIO_DEVICE_CDEV`, or lacks the backend of
+//!   the host's VFIO mode, `CONFIG_VFIO_IOMMU_TYPE1` with a guest IOMMU and
+//!   `CONFIG_VFIO_NOIOMMU` built in without one. `Interface` with `iommu`:
+//!   the IOMMU class does not read.
+//! - `Loaded` with a module: the manifest lacks `vfio_pci`, a loaded VFIO
+//!   module has no line, or an approved module is not loaded with its
+//!   `srcversion`.
+//! - `Module` with a module: its file does not read, does not hash to its
+//!   digest, or declares no `srcversion` or another one.
+//!
 //! Run as root in the host's PID namespace. The state directory and every
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
@@ -63,8 +63,7 @@
 //! the command to carry `--allow-no-iommu`. On a host with a guest IOMMU it
 //! refuses while that parameter reads `Y`, with the option or without it.
 //! `Posture` is also the answer where `/sys/bus/pci/drivers` holds no
-//! `vfio-pci`, and where the IOMMU class, the parameter or the mount table
-//! does not read.
+//! `vfio-pci`, and where the parameter stands and does not read.
 //!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A
@@ -430,7 +429,7 @@
 //! and `--serial` come with `--volume` alone. A missing, conflicting, unknown or
 //! malformed argument, a non-UTF-8 textual one, a single-valued option
 //! given twice, or a bind without `--wc-manifest`, exits 2 with the
-//! usage line before the privilege check, the PID-namespace check or any
+//! usage before the privilege check, the PID-namespace check or any
 //! file, kernel or metadata effect. Every other refusal and failure exits 1;
 //! a failed driver step, or a recorded address that changed, also prints the
 //! device's actual state.

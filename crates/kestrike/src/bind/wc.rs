@@ -166,10 +166,10 @@ impl WcManifest {
     /// refusal of a manifest it cannot take.
     pub const FORM: &str = "a file of root's that neither its group nor another user can write, of one line \
 `kernel=<release>` (the text of /proc/sys/kernel/osrelease), one line `config_sha256=<digest>` (the SHA-256 of \
-/boot/config-<release>, in lowercase hexadecimal), one line `patch=<revision>` (a word the mappings file \
-records) and, for `vfio_pci` and for each of `vfio` and `vfio_pci_core` that is loaded, one line \
-`module=<name>:<file>:<sha256>:<srcversion>` (the module's name under /sys/module, the absolute path of its \
-uncompressed file, that file's SHA-256, and the `srcversion` the file declares and the loaded module reports)";
+/boot/config-<release>), one line `patch=<revision>` (a word the mappings file records) and, for `vfio_pci` \
+and for each of `vfio` and `vfio_pci_core` that is loaded, one line `module=<name>:<file>:<sha256>:<srcversion>` \
+(the module's name under /sys/module, the absolute path of its uncompressed file, that file's SHA-256, and \
+the `srcversion` the file declares and the loaded module reports), each SHA-256 in lowercase hexadecimal";
 
     /// Parses a manifest: one `key=value` line each for `kernel`,
     /// `config_sha256` and `patch`, and one `module=` line per approved module.

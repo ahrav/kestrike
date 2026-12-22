@@ -52,7 +52,7 @@ fn release_accepts_other_owners_state_directories() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Every invalid request exits 2 with the usage line before the privilege
+/// Every invalid request exits 2 with the usage before the privilege
 /// check, so the isolated state directory it names stays absent and the
 /// process exits ahead of every kernel and metadata step: a bind with a
 /// volume or an ENI but no manifest, a release with a volume, an ENI, a
@@ -219,36 +219,40 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A bind that names an ENI and no peer, or a peer and no ENI, chose its
-/// action, so the usage names the pair it lacks. `choose one action` there
-/// would send the caller to the words it already gave.
+/// A bind that names an ENI and no peer, or a volume and a peer and no ENI,
+/// chose its action, so the usage names the pair it lacks. A peer beside no
+/// device and a release that names a peer chose no one action, and the usage
+/// says that.
 #[test]
-fn an_eni_without_a_peer_and_a_peer_without_an_eni_are_refused_by_the_pair() {
+fn a_bind_short_of_the_eni_s_pair_is_refused_by_the_pair_and_no_one_action_by_the_action() {
     let dir = scratch("pair");
     let (state, manifest) = (dir.join("state"), dir.join("manifest"));
-    let common: [&OsStr; 4] = [
-        "--state-dir".as_ref(),
-        state.as_os_str(),
-        "--wc-manifest".as_ref(),
-        manifest.as_os_str(),
+    let pair = "--eni needs a --peer, and --peer needs --eni";
+    let action = "choose one action";
+    let cases: [(&[&str], bool, &str); 4] = [
+        (&["--eni", "eni-0123456789abcdef0"], true, pair),
+        (
+            &["--volume", "vol-0123456789abcdef0", "--peer", "10.0.0.2"],
+            true,
+            pair,
+        ),
+        (&["--peer", "10.0.0.2"], true, action),
+        (&["--release", "--peer", "10.0.0.2"], false, action),
     ];
-    let cases: [&[&str]; 2] = [
-        &["--eni", "eni-0123456789abcdef0"],
-        &["--volume", "vol-0123456789abcdef0", "--peer", "10.0.0.2"],
-    ];
-    for case in cases {
-        let args: Vec<&OsStr> = (common.iter().copied())
-            .chain(case.iter().map(OsStr::new))
-            .collect();
+    for (words, manifested, expected) in cases {
+        let mut args: Vec<&OsStr> = vec!["--state-dir".as_ref(), state.as_os_str()];
+        if manifested {
+            args.extend(["--wc-manifest".as_ref(), manifest.as_os_str()]);
+        }
+        args.extend(words.iter().map(OsStr::new));
         let output = bind(&args);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert_eq!(output.status.code(), Some(2), "{words:?}: {stderr}");
         assert!(
-            stderr
-                .starts_with("kestrike-bind: --eni needs a --peer, and --peer needs --eni; give "),
-            "{case:?}: {stderr}"
+            stderr.starts_with(&format!("kestrike-bind: {expected}; give ")),
+            "{words:?}: {stderr}"
         );
-        assert!(!state.exists(), "{case:?} created the state directory");
+        assert!(!state.exists(), "{words:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
 }
