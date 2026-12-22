@@ -455,7 +455,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. Lines that the rendered program omits give the same configuration a budget of no byte ahead of the start and hold its refusal to the last of the configuration's checks, the entries' debit: every check ahead of that one took the example's values, the check of the mappings path's form among them, so the refusal the program reads is the start's own. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. Lines that the rendered program omits start a copy of the configuration with a budget of no byte, ahead of the program's start, and hold that start's refusal to the last of the configuration's checks, the entries' debit: every check ahead of that one took the example's values, the check of the mappings path's form among them, so the refusal the program reads is the start's own. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -492,8 +492,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// };
 /// let config = Config {
 ///     dataplane: Dataplane {
-///         // Nine pages of 2 MiB. A hosted client puts, so the arena holds a `ReadResponse` buffer of
-///         // at least one fragment.
+///         // Nine pages of 2 MiB. A hosted client puts, so the arena holds a `ReadResponse` buffer
+///         // of at least one fragment.
 ///         pools: vec![
 ///             PoolSpec { kind: PoolKind::ReadResponse, count: 1, buffer_len: 16_384 },
 ///             PoolSpec { kind: PoolKind::PacketReceive, count: 1_024, buffer_len: 16_384 },
@@ -536,9 +536,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     silence_floor_us: 1_000_000,
 /// };
 ///
-/// # // The same configuration with a budget of no byte: the last of the configuration's checks, the
-/// # // entries' debit, refuses it, so every check ahead of that one took the example's values, the
-/// # // check of the mappings path's form among them.
+/// # // A copy of the configuration with a budget of no byte: the last of the configuration's checks,
+/// # // the entries' debit, refuses its start, so every check ahead of that one took the example's
+/// # // values, the check of the mappings path's form among them.
 /// # let short = Config {
 /// #     dataplane: Dataplane { engine_bytes: 0, ..config.dataplane.clone() },
 /// #     ..config.clone()
@@ -560,8 +560,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         return;
 ///     }
 ///     // A stage refused behind the thread's carries the start's `release`. A service reads it
-///     // before its process ends: held with no `Undo` among the stages that ran, it leaves memory
-///     // the device may still reach, as such a stop's report does.
+///     // before its process ends: held from the port's attach on with no `Undo` among the stages
+///     // that ran, it leaves memory the device may still reach, as such a stop's report does.
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
 ///
