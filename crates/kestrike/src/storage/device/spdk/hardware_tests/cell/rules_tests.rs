@@ -4852,7 +4852,15 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
     let hits: Vec<Answer> = (hits.into_iter())
         .chain(none[1..].iter().cloned())
         .collect();
-    let rows: [(&str, &Opening, u64, Event, &[Answer], Option<Order>); 9] = [
+    type Row<'r> = (
+        &'r str,
+        &'r Opening,
+        u64,
+        Event,
+        &'r [Answer],
+        Option<Order>,
+    );
+    let rows: [Row<'_>; 9] = [
         (
             "the own generation alone",
             &returned,
