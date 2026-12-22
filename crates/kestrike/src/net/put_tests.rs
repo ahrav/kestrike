@@ -7532,6 +7532,7 @@ fn owner_turns_stay_within_their_allowances_at_each_join_size_and_write_allowanc
     );
     for join in [0, 2 * unit, 4 * unit] {
         for commands in [1, 2] {
+            eprintln!("write_join {join}, {commands} write commands a turn");
             let storage = crate::storage::owner_fixture::storage_joining(join);
             allowances_over_a_burst(storage, commands, |configured| configured);
         }
@@ -13906,7 +13907,8 @@ fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waite
         let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
         scene.inject_edited(1, &header, &fragment, |_| {});
         let mut submits = Vec::new();
-        for _ in 0..4 {
+        let waits = scene.owner.put_report().command_waits;
+        for turn in 0..4 {
             let before = scene.owner.volume_report();
             let charged = scene.owner.put_report().write_commands;
             scene.turns(1);
@@ -13915,6 +13917,12 @@ fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waite
                 after.writes_submitted - before.writes_submitted,
                 scene.owner.put_report().write_commands - charged,
             ));
+            if turn == 0 {
+                assert!(
+                    scene.owner.put_report().command_waits > waits,
+                    "premise: the first turn held the PUT's fragment for want of a command"
+                );
+            }
         }
         assert_eq!(
             submits,

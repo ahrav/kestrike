@@ -958,8 +958,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn begin_turn(&mut self) {
         self.turn_number += 1;
         self.lending = !std::mem::take(&mut self.short);
-        let commands = self.config.commands;
-        self.turn = WorkBudget::with_io(0, commands, self.config.command_bytes);
+        self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
     }
 
