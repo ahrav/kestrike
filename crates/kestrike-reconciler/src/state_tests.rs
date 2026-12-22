@@ -1,11 +1,56 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
 use super::{State, StateError, WATERMARK};
-use crate::fixture::Scratch;
+use crate::fixture::Scratch as Fixture;
+
+static SPAWNING: Mutex<()> = Mutex::new(());
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+struct Scratch(Fixture);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let fixture = Fixture::new(name);
+        HELD.fetch_add(1, Ordering::SeqCst);
+        Self(fixture)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A spawn copies the descriptor table, and the copy holds each open state directory's `flock` until the child's exec.
+/// `spawned` waits for `HELD` to reach zero and blocks [`Scratch::new`] through the spawn attempt. [`Scratch::drop`] decrements `HELD` before fixture cleanup, so cleanup can overlap the spawn.
+fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    use std::time::{Duration, Instant};
+    let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let until = Instant::now() + Duration::from_secs(60);
+    while HELD.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < until,
+            "premise: every case of this process drops its scratch directory within 60 s"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let piped = std::process::Stdio::piped;
+    let child = command.stdout(piped()).stderr(piped()).spawn();
+    drop(spawning);
+    child?.wait_with_output()
+}
 
 #[test]
 fn init_records_the_empty_watermark_once() {
@@ -295,7 +340,7 @@ fn in_a_mount_namespace(id: &str) -> bool {
         command.stdin(Stdio::null());
         command
     };
-    let probe = bounded("20s").arg("true").output();
+    let probe = spawned(bounded("20s").arg("true"));
     match probe.as_ref().map(|probe| probe.status.code()) {
         Ok(Some(0)) => {}
         Ok(Some(1)) => {
@@ -307,12 +352,12 @@ fn in_a_mount_namespace(id: &str) -> bool {
         _ => panic!("the namespace probe broke: {probe:?}"),
     }
     let exe = std::env::current_exe().expect("the test executable has a path");
-    let output = bounded("60s")
+    let mut child = bounded("60s");
+    child
         .arg(exe)
         .args(["--exact", id, "--nocapture", "--test-threads=1"])
-        .env(MARK, id)
-        .output()
-        .expect("premise: the test executable starts in the namespace");
+        .env(MARK, id);
+    let output = spawned(&mut child).expect("premise: the test executable starts in the namespace");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("test result: ok. 1 passed;"),
