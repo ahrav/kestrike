@@ -19,16 +19,29 @@ use super::tree::{
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
 
+/// `rooted` reads the header of a stored commit, the bytes that `git cat-file commit` gives
+/// ahead of the first empty line: `Some(true)` where the header opens with `tree` and a whole
+/// object id and names no parent, `Some(false)` where such a header names one, and `None` for
+/// a reply that holds no whole header, an empty one and one cut ahead of the empty line among
+/// them.
+fn rooted(stored: &[u8]) -> Option<bool> {
+    let end = stored.windows(2).position(|pair| pair == b"\n\n")?;
+    let mut lines = stored[..end].split(|&byte| byte == b'\n');
+    let tree = lines.next()?.strip_prefix(b"tree ")?;
+    is_object_id(tree).then(|| !lines.any(|line| line.starts_with(b"parent ")))
+}
+
 /// `chain` lists the commits on `head`'s first-parent chain that are unreachable from `base`,
 /// oldest first, each with its first parent's id. `head` and `base` are full object ids. A
-/// commit with no parent is one whose stored header names none: a shallow history leaves the
-/// parents of its boundary commits out, and a range that holds such a commit has no verdict.
+/// commit with no parent is one whose stored header is whole and names none: a shallow history
+/// leaves the parents of its boundary commits out, and a range that holds such a commit, or a
+/// commit stored with no whole header, has no verdict.
 ///
 /// # Errors
 ///
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
 /// commit id followed by parent ids, and an error for a commit whose stored header names a
-/// parent that the reply leaves out.
+/// parent that the reply leaves out or is not whole.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -57,17 +70,18 @@ pub fn chain(
         }
         // Git gives no parent for a root commit and for a commit at the boundary of a shallow
         // history, whose parents this repository leaves out. The stored commit names them in
-        // its header, the lines ahead of its first empty line: a commit read by its tree alone
-        // there would pass what the comparison with its first parent refuses.
+        // its header: a commit read by its tree alone there would pass what the comparison
+        // with its first parent refuses. A reply that holds no whole header shows neither.
         if parents.is_empty() {
             let stored = output(start, &["cat-file", "commit", commit])?;
-            let mut header = stored
-                .split(|&byte| byte == b'\n')
-                .take_while(|line| !line.is_empty());
-            if header.any(|line| line.starts_with(b"parent ")) {
+            let cause = match rooted(&stored) {
+                Some(true) => None,
+                Some(false) => Some("has a parent that this repository's history leaves out"),
+                None => Some("is stored with no whole header, which shows no parent and no root"),
+            };
+            if let Some(cause) = cause {
                 return Err(format!(
-                    "the commit {commit} has a parent that this repository's history leaves \
-                     out, so the range has no verdict"
+                    "the commit {commit} {cause}, so the range has no verdict"
                 ));
             }
         }
@@ -205,4 +219,35 @@ pub fn ranged(
         judged.push((commit, faults));
     }
     Ok(judged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rooted;
+
+    /// A stored commit counts as a root only behind a whole header: the `tree` line with a
+    /// whole id, no `parent` line and the empty line that ends the header. A header that names
+    /// a parent is no root, whatever the message behind it holds. A reply that ends ahead of
+    /// the empty line gives no reading: an empty one, the `tree` line alone, a header with no
+    /// end, and one whose `tree` line holds an id of 39 digits. A reader that takes each reply
+    /// without a `parent` line for a root's reads those four as roots.
+    #[test]
+    fn a_stored_commit_is_a_root_only_behind_a_whole_header_that_names_no_parent() {
+        let id = "a".repeat(40);
+        let tree = format!("tree {id}\n");
+        let people = "author a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n";
+        let read = |stored: String| rooted(stored.as_bytes());
+        assert_eq!(
+            read(format!("{tree}{people}\nparent of none\n")),
+            Some(true)
+        );
+        assert_eq!(
+            read(format!("{tree}parent {id}\n{people}\nchild\n")),
+            Some(false)
+        );
+        assert_eq!(read(String::new()), None);
+        assert_eq!(read(tree.clone()), None);
+        assert_eq!(read(format!("{tree}{people}")), None);
+        assert_eq!(read(format!("tree {}\n{people}\nroot\n", &id[..39])), None);
+    }
 }
