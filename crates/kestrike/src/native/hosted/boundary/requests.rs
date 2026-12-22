@@ -307,7 +307,7 @@ fn taken(
 ///
 /// # Safety
 ///
-/// `taken` is null or valid for the write of a record.
+/// `taken` is null, off its record's alignment, which is refused ahead of any write, or valid for the write of a record.
 pub unsafe fn take(handle: abi::HandleToken, ticket: abi::Ticket, taken: *mut abi::Taken) -> i32 {
     // SAFETY: the caller's contract.
     unsafe { answer(taken, || self::taken(handle, ticket, Handle::take)) }
@@ -329,7 +329,7 @@ pub unsafe fn wait(handle: abi::HandleToken, ticket: abi::Ticket, taken: *mut ab
 ///
 /// # Safety
 ///
-/// `ended` is null or valid for the write of a `u32`.
+/// `ended` is null, off a `u32`'s alignment, which is refused ahead of any write, or valid for the write of a `u32`.
 pub unsafe fn cancel(handle: abi::HandleToken, ticket: abi::Ticket, ended: *mut u32) -> i32 {
     let cancel = || {
         let handle = tables::resolve(handle).ok_or(REFUSED)?;

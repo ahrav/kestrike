@@ -750,8 +750,10 @@ typedef struct kestrike_loan_token {
  * wait on the library's lock. The deadline is judged at the handle's read
  * of that clock for the submitting call, which for a get and an invalidate
  * is the read `attempted_us` reports and for a put is a later one, at the
- * put: so a put made at or after its deadline is refused as invalid though
- * its stamp stands ahead of the deadline.
+ * put: so, while admission is open, a put made at or after its deadline is
+ * refused as invalid though its stamp stands ahead of the deadline. Behind
+ * a stop a put is refused as stopped, whatever its deadline. Its stamp is
+ * its lend's in either case.
  */
 typedef struct kestrike_submit_result {
 	kestrike_ticket ticket;

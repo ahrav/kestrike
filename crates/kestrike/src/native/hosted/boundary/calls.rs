@@ -40,7 +40,7 @@ pub fn guarded<T: Guarded>(call: impl FnOnce() -> T) -> T {
 ///
 /// # Safety
 ///
-/// `out` is null or, where `call` answers, valid for the write of a `T`.
+/// `out` is null, off `T`'s alignment, which is refused ahead of `call` and of any write, or, where `call` answers, valid for the write of a `T`.
 pub(super) unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
     if !checks::placed(out.cast_const()) {
         return REFUSED;
@@ -70,7 +70,7 @@ pub fn version() -> u32 {
 ///
 /// # Safety
 ///
-/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, each slot's list of endpoints likewise, and its credential is null or points to 32 initialized bytes; the record and what its pointers name, a slot's endpoints among them, stay allocated, and nothing writes them, while the call runs; `result` is null or, where the start comes up, valid for the write of a result.
+/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, each slot's list of endpoints likewise, and its credential is null or points to 32 initialized bytes; the record and what its pointers name, a slot's endpoints among them, stay allocated, and nothing writes them, while the call runs; `result` is null, off its record's alignment, which is refused ahead of any write, or, where the start comes up, valid for the write of a result.
 ///
 /// # Panics
 ///
@@ -139,7 +139,7 @@ fn refused(error: &StartError) -> i32 {
 ///
 /// # Safety
 ///
-/// `report` is null or valid for the write of a report.
+/// `report` is null, off its record's alignment, which is refused ahead of any write, or valid for the write of a report.
 ///
 /// # Panics
 ///
@@ -165,7 +165,7 @@ pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> 
 ///
 /// # Safety
 ///
-/// `handle` is null or valid for the write of a token.
+/// `handle` is null, off a token's alignment, which is refused ahead of any write, or valid for the write of a token.
 pub unsafe fn handle(runtime: abi::RuntimeToken, handle: *mut abi::HandleToken) -> i32 {
     // SAFETY: the caller's contract.
     unsafe { answer(handle, || tables::handle(runtime).ok_or(REFUSED)) }
@@ -177,7 +177,7 @@ pub unsafe fn handle(runtime: abi::RuntimeToken, handle: *mut abi::HandleToken) 
 ///
 /// # Safety
 ///
-/// `now_us` is null or valid for the write of a `u64`.
+/// `now_us` is null, off a `u64`'s alignment, which is refused ahead of any write, or valid for the write of a `u64`.
 pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
     let read = || Ok(tables::resolve(handle).ok_or(REFUSED)?.now_us());
     // SAFETY: the caller's contract.
@@ -190,7 +190,7 @@ pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
 ///
 /// # Safety
 ///
-/// `record` is null or, where `size` is the library's own size of the record, valid for the write of a record.
+/// `record` is null, off the record's alignment, which is refused ahead of any write, or, where `size` is the library's own size of the record, valid for the write of a record.
 pub unsafe fn counters(
     handle: abi::HandleToken,
     size: u32,
