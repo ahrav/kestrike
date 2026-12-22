@@ -1111,34 +1111,223 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
         both(|arch| cfg_holds("not(any(test, feature = \"measure\"))", arch)),
         (false, false)
     );
-    let manifest = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/Cargo.toml"),
-    )
-    .unwrap();
-    let document = toml::de::DeTable::parse(&manifest).unwrap();
-    let Some(toml::de::DeValue::Table(features)) = document
-        .get_ref()
-        .get("features")
-        .map(|value| value.get_ref())
-    else {
-        panic!("the kestrike manifest holds a features table")
-    };
-    for feature in LANE_FEATURES_OFF {
-        assert!(features.get(feature).is_some(), "{feature}");
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    let mut manifests = vec![("Cargo.toml".to_owned(), read(crates.join("../Cargo.toml")))];
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let path = entry.unwrap().path().join("Cargo.toml");
+        if path.is_file() {
+            let member = path.parent().and_then(|member| member.file_name());
+            let member = member.and_then(OsStr::to_str).expect("a member's name");
+            manifests.push((format!("crates/{member}/Cargo.toml"), read(path)));
+        }
     }
-    let defaults = features.get("default").map(|value| value.get_ref());
-    let defaults: Vec<String> = match defaults {
-        None => Vec::new(),
-        Some(toml::de::DeValue::Array(items)) => items
-            .iter()
-            .map(|item| match item.get_ref() {
-                toml::de::DeValue::String(name) => name.to_string(),
-                other => panic!("a default feature is a string, not {other:?}"),
-            })
-            .collect(),
-        Some(other) => panic!("the default features are an array, not {other:?}"),
-    };
+    let own = manifests.iter().find(|(name, _)| name == OWN);
+    let (_, own) = own.expect("the kestrike manifest");
+    let declared = feature_table(&toml::de::DeTable::parse(own).unwrap().into_inner());
     for feature in LANE_FEATURES_OFF {
-        assert!(!defaults.iter().any(|name| name == feature), "{feature}");
+        assert!(declared.contains_key(feature), "{feature}");
+    }
+    assert!(manifests.len() > 8, "{}", manifests.len());
+    assert_eq!(turned_on(&manifests), Vec::<String>::new());
+}
+
+const OWN: &str = "crates/kestrike/Cargo.toml";
+const PACKAGE: &str = "kestrike";
+
+/// `strings` returns each string of the array `value`, and an empty list for a missing member.
+fn strings(value: Option<&toml::Spanned<toml::de::DeValue<'_>>>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let toml::de::DeValue::Array(items) = value.get_ref() else {
+        panic!("a list of features is an array, not {:?}", value.get_ref())
+    };
+    let name = |item: &toml::Spanned<toml::de::DeValue<'_>>| match item.get_ref() {
+        toml::de::DeValue::String(name) => name.to_string(),
+        other => panic!("a feature is a string, not {other:?}"),
+    };
+    items.iter().map(name).collect()
+}
+
+fn table<'a, 'i>(
+    holder: Option<&'a toml::de::DeTable<'i>>,
+    name: &str,
+) -> Option<&'a toml::de::DeTable<'i>> {
+    match holder?.get(name)?.get_ref() {
+        toml::de::DeValue::Table(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// `feature_table` maps each feature of the manifest `document` to the entries its line lists.
+fn feature_table(
+    document: &toml::de::DeTable<'_>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let features = table(Some(document), "features");
+    let entries = features.into_iter().flat_map(|features| features.iter());
+    entries
+        .map(|(name, listed)| (name.get_ref().to_string(), strings(Some(listed))))
+        .collect()
+}
+
+/// `enabled` returns the features that `asked` turn on under `table`: `asked` and each feature
+/// that an enabled feature lists, to a fixed point. Its second answer holds each entry that
+/// names a dependency's feature, `key/feature` or `key?/feature`, as the pair of that key and
+/// that feature. An entry `dep:key` adds to neither answer.
+fn enabled(
+    table: &std::collections::BTreeMap<String, Vec<String>>,
+    asked: Vec<String>,
+) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+    let (mut on, mut passed, mut pending) = (BTreeSet::new(), BTreeSet::new(), asked);
+    while let Some(entry) = pending.pop() {
+        if let Some((key, feature)) = entry.split_once('/') {
+            passed.insert((key.trim_end_matches('?').to_owned(), feature.to_owned()));
+        } else if !entry.starts_with("dep:") && on.insert(entry.clone()) {
+            pending.extend(table.get(&entry).into_iter().flatten().cloned());
+        }
+    }
+    (on, passed)
+}
+
+/// `turned_on` lists each place of `manifests` that turns a feature of [`LANE_FEATURES_OFF`] on
+/// in `kestrike` for a build of the workspace under default features, as
+/// `<manifest>: <place> turns on <feature>`. The places are the package's own `default`, each
+/// dependency entry on the package in a manifest's dependency tables, target-specific and
+/// workspace tables included, and each entry `<key>/<feature>` that a manifest's `default`
+/// reaches, where `<key>` is the key of such a dependency entry. Each list of features is closed
+/// over the features that an enabled feature of `kestrike` lists.
+fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
+    let parsed: Vec<(&str, toml::de::DeTable<'_>)> = manifests
+        .iter()
+        .map(|(name, text)| {
+            let document = toml::de::DeTable::parse(text);
+            (name.as_str(), document.expect(name).into_inner())
+        })
+        .collect();
+    let own = parsed.iter().find(|(name, _)| *name == OWN);
+    let package = feature_table(&own.expect("the kestrike manifest").1);
+    let off = |asked: Vec<String>| -> Vec<String> {
+        let (on, _) = enabled(&package, asked);
+        let held = LANE_FEATURES_OFF.iter().filter(|name| on.contains(**name));
+        held.map(|name| (*name).to_owned()).collect()
+    };
+    let mut found = Vec::new();
+    for (name, document) in &parsed {
+        let mut told = |place: String, asked: Vec<String>| {
+            let turned = off(asked).into_iter();
+            found.extend(turned.map(|feature| format!("{name}: {place} turns on {feature}")));
+        };
+        let (_, passed) = enabled(&feature_table(document), vec!["default".to_owned()]);
+        if *name == OWN {
+            told("default".to_owned(), vec!["default".to_owned()]);
+        }
+        let mut holders = vec![
+            (String::new(), Some(document)),
+            ("workspace.".to_owned(), table(Some(document), "workspace")),
+        ];
+        let targets = table(Some(document), "target");
+        for (target, _) in targets.into_iter().flat_map(|targets| targets.iter()) {
+            let target = target.get_ref();
+            holders.push((format!("target.{target}."), table(targets, target)));
+        }
+        for (scope, holder) in holders {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                let entries = table(holder, kind);
+                for (key, spec) in entries.into_iter().flat_map(|entries| entries.iter()) {
+                    let key = key.get_ref().as_ref();
+                    let spec = match spec.get_ref() {
+                        toml::de::DeValue::Table(spec) => Some(spec),
+                        _ => None,
+                    };
+                    let renamed = spec.and_then(|spec| spec.get("package"));
+                    let names = match renamed.map(toml::Spanned::get_ref) {
+                        Some(toml::de::DeValue::String(package)) => package.as_ref() == PACKAGE,
+                        _ => key == PACKAGE,
+                    };
+                    if !names {
+                        continue;
+                    }
+                    let asked = strings(spec.and_then(|spec| spec.get("features")));
+                    told(format!("{scope}{kind}.{key}"), asked);
+                    for (_, feature) in passed.iter().filter(|(of, _)| of == key) {
+                        let place = format!("default, through {key}/{feature},");
+                        told(place, vec![feature.clone()]);
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// A feature of [`LANE_FEATURES_OFF`] is on in the lane's build where the package's `default`
+/// reaches it through another feature, where a member's or the workspace's dependency entry on
+/// the package asks for it or for a feature that lists it, under the package's name or under
+/// another key, and where a member's `default` reaches an entry that names it through such a
+/// key. A feature that only names a dependency, a member's feature outside its `default` and a
+/// dependency entry on another package turn it on nowhere.
+#[test]
+fn a_feature_the_lane_leaves_off_is_found_behind_a_default_a_dependent_and_a_member_s_default() {
+    let own = |features: &str| {
+        let text = format!("[package]\nname = \"kestrike\"\n\n[features]\n{features}");
+        (OWN.to_owned(), text)
+    };
+    let member = |text: &str| ("crates/member/Cargo.toml".to_owned(), text.to_owned());
+    let plain = "measure = [\"dep:serde\"]\n";
+    let wide = "measure = [\"dep:serde\"]\nwide = [\"narrow\"]\nnarrow = [\"measure\"]\n";
+    let on = |manifests: &[(String, String)]| turned_on(manifests);
+    let named = |place: &str| vec![format!("{place} turns on measure")];
+    assert_eq!(on(&[own(plain)]), Vec::<String>::new());
+    assert_eq!(
+        on(&[own(&format!("{plain}default = [\"measure\"]\n"))]),
+        named("crates/kestrike/Cargo.toml: default")
+    );
+    assert_eq!(
+        on(&[own(&format!("{wide}default = [\"wide\"]\n"))]),
+        named("crates/kestrike/Cargo.toml: default")
+    );
+    assert_eq!(
+        on(&[own(&format!("{wide}default = [\"dep:serde\"]\n"))]),
+        Vec::<String>::new()
+    );
+    let rows = [
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\", features = [\"wide\"] }\n",
+            Some("dependencies.kestrike"),
+        ),
+        (
+            "[target.'cfg(unix)'.dev-dependencies]\ncache = { package = \"kestrike\", path = \"../kestrike\", features = [\"measure\"] }\n",
+            Some("target.cfg(unix).dev-dependencies.cache"),
+        ),
+        (
+            "[build-dependencies.kestrike]\npath = \"../kestrike\"\nfeatures = [\"narrow\"]\n",
+            Some("build-dependencies.kestrike"),
+        ),
+        (
+            "[workspace.dependencies]\nkestrike = { path = \"crates/kestrike\", features = [\"measure\"] }\n",
+            Some("workspace.dependencies.kestrike"),
+        ),
+        (
+            "[dependencies]\ncache = { package = \"kestrike\", path = \"../kestrike\" }\n\n[features]\ndefault = [\"timed\"]\ntimed = [\"cache?/wide\"]\n",
+            Some("default, through cache/wide,"),
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\" }\n\n[features]\ntimed = [\"kestrike/measure\"]\n",
+            None,
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\", features = [\"dep:serde\"] }\nother = { path = \"../other\", features = [\"measure\"] }\n",
+            None,
+        ),
+        ("[dependencies]\nkestrike = \"0.1\"\n", None),
+    ];
+    for (text, place) in rows {
+        let expected = place.map_or_else(Vec::new, |place| {
+            named(&format!("crates/member/Cargo.toml: {place}"))
+        });
+        assert_eq!(on(&[own(wide), member(text)]), expected, "{text}");
     }
 }
