@@ -58,12 +58,7 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
                              refused by the variable's name): mode 0700 under root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
-                             /proc mounted, since the identity record is linked from such a file; the
-                             measure of the cell and of io2 also hold it, behind the owner lock and ahead of
-                             the device probe, to the soak store's rule for its state directory: owned by
-                             the command's user under ancestors only root or that user can write, outside
-                             /run and /var/run by path and by identity, on a file system whose type reads
-                             other than tmpfs and ramfs (io2's characterize applies no such rule)
+                             /proc mounted, since the identity record is linked from such a file
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -363,11 +358,10 @@ sync is refused, the levels made ahead of it stay. Behind the creation the comma
 lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
 until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
 measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
-nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
-rule for the state directory, the device, the device's size, the identity record) leaves that directory; a
-refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
-cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
-leaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.
+nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
+the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
+its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
+of its size or of the identity record leaves its bind.lock too.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
