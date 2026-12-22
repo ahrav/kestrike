@@ -203,6 +203,114 @@ fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
     }
 }
 
+/// Each format 3 slot preserves its mark and uses tag 0 for an empty observation.
+fn format_3_of(log: &[u8]) -> Vec<u8> {
+    let mut file = under_version(&log[..64], 3);
+    file.resize(128, 0);
+    for (index, slot) in (0u32..).zip(log[64..].as_chunks::<64>().0) {
+        let mut wide = [0; 128];
+        wide[..52].copy_from_slice(&slot[..52]);
+        let digest = Sha256::new()
+            .chain_update(index.to_be_bytes())
+            .chain_update(&wide[..116])
+            .finalize();
+        wide[116..].copy_from_slice(&digest[..12]);
+        file.extend(wide);
+    }
+    file
+}
+
+fn under_version(log: &[u8], version: u16) -> Vec<u8> {
+    let mut file = log.to_vec();
+    file[4..6].copy_from_slice(&version.to_be_bytes());
+    let digest = Sha256::digest(&file[..32]);
+    file[32..64].copy_from_slice(&digest);
+    file
+}
+
+/// The reload preserves every mark when it rewrites a tag-0 format 3 watermark in format 2. Both runs advance
+/// from epoch 2 to epoch 4 and produce byte-identical `watermark`, `shard-1`, and `page-1-0` files.
+#[test]
+fn a_run_over_the_store_s_own_log_in_format_3_leaves_the_files_of_a_run_over_format_2() {
+    let run = |name: &str, wide: bool| {
+        let state = state(name);
+        let mut lock = lock(&state);
+        let first = volume_session(&mut lock, "vol-0a").unwrap();
+        let store = state.join("soak-store");
+        if wide {
+            let log = fs::read(store.join("watermark")).unwrap();
+            let laid_out = format_3_of(&log);
+            assert_eq!(
+                laid_out.len(),
+                2 * log.len(),
+                "control: format 3 doubles each slot"
+            );
+            fs::write(store.join("watermark"), laid_out).unwrap();
+        }
+        let second = volume_session(&mut lock, "vol-0a").unwrap();
+        let files =
+            ["watermark", "shard-1", "page-1-0"].map(|file| fs::read(store.join(file)).unwrap());
+        drop(lock);
+        remove(&state);
+        (first.epoch().get(), second.epoch().get(), files)
+    };
+    let (over_wide, over_narrow) = (run("own-format-3", true), run("own-format-2", false));
+    assert_eq!((over_wide.0, over_wide.1), (2, 4));
+    assert!(
+        over_wide == over_narrow,
+        "the run over format 3 leaves other sessions or other bytes than the run over format 2"
+    );
+    assert_eq!(
+        over_wide.2[0][4..6],
+        2u16.to_be_bytes(),
+        "the log stands in format 2"
+    );
+}
+
+/// The reload rejects header versions 1 and 4 and a slot digest mismatch. Each whole log under such a version
+/// yields the torn log's refusal text, which ends in the restore step, and keeps its bytes.
+#[test]
+fn today_a_whole_watermark_of_an_unread_version_ends_in_the_restore_step_of_a_torn_one() {
+    const COMMITTED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    type Planted = fn(&[u8]) -> Vec<u8>;
+    let rows: [(&str, Planted); 4] = [
+        ("unread-torn", |own| {
+            let mut torn = own.to_vec();
+            torn[70] ^= 1;
+            torn
+        }),
+        ("unread-4-committed", |_| under_version(COMMITTED, 4)),
+        ("unread-4-own", |own| under_version(&format_3_of(own), 4)),
+        ("unread-1-own", |own| under_version(own, 1)),
+    ];
+    let refusals = rows.map(|(case, planted)| {
+        let state = state(case);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let watermark = state.join("soak-store/watermark");
+        let planted = planted(&fs::read(&watermark).unwrap());
+        fs::write(&watermark, &planted).unwrap();
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(
+            fs::read(&watermark).unwrap() == planted,
+            "{case}: the refusal changed the log"
+        );
+        drop(lock);
+        remove(&state);
+        refused
+    });
+    let [torn, whole @ ..] = &refusals;
+    assert!(
+        torn.starts_with("soak watermark: ") && torn.ends_with(&format!("; {RESTORE}")),
+        "a torn log: {torn}"
+    );
+    assert_eq!(
+        whole,
+        &[torn.clone(), torn.clone(), torn.clone()],
+        "a whole log of an unread version"
+    );
+}
+
 #[test]
 fn a_watermark_with_a_second_hard_link_names_the_link_and_runs_again_under_one_name() {
     let state = state("watermark-linked");
