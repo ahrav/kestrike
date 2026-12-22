@@ -18,7 +18,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use super::binder::{BindError, Binder, mappings_path};

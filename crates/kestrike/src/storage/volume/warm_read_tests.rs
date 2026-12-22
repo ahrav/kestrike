@@ -5323,9 +5323,9 @@ fn refused_attach(
             }
             assert!(armed, "the read at byte {after} was submitted");
             assert_eq!(
-                volume.report().metadata_refused,
+                control.refused(super::super::super::device::sim::Origin::Script),
                 1,
-                "{label:?}: the device refused the one submit behind the read at byte {after}"
+                "{label:?}: the device used the one scripted refusal behind the read at byte {after}"
             );
             assert!(
                 prefix_reads(control).is_empty(),

@@ -5308,11 +5308,13 @@ fn child_or_parent_runs_the_parent_s_side_in_a_process_that_holds_a_base_without
     }
     let held = OsStr::new("/held-for-another-purpose");
     for role in [None, Some("bind::binder_tests::another_case")] {
-        let env: Vec<_> = [(RELEASE_BASE, held)]
-            .into_iter()
-            .chain(role.map(|role| (RELEASE_ROLE, OsStr::new(role))))
-            .collect();
-        let outcome = ExactChild::spawn(id, &env)
+        let base = (RELEASE_BASE, held);
+        // The `None` case clears `RELEASE_ROLE` in the child regardless of its value in the parent.
+        let spawned = match role {
+            None => ExactChild::spawn_under("env", &["-u", RELEASE_ROLE], id, &[base]),
+            Some(role) => ExactChild::spawn(id, &[base, (RELEASE_ROLE, OsStr::new(role))]),
+        };
+        let outcome = spawned
             .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
             .finish(Instant::now() + Duration::from_secs(60));
         assert!(
