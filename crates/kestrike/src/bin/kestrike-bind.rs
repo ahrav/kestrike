@@ -261,7 +261,13 @@ fn quoted(path: &Path) -> Option<String> {
 
 const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory under /run, which the tool creates with mode 0700";
 
-fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
+const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
+
+fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
+    let named = match release {
+        true => HELD,
+        false => FRESH,
+    };
     let refusal = StateDirRefusal::of(error)?;
     let (path, dir) = (refusal.path().display(), state_dir.display());
     let (at, above) = match refusal.path() == state_dir {
@@ -276,7 +282,7 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
     };
     let planted = |by: &str| {
         format!(
-            "{FRESH}; {path} can hold entries {by} placed, which a bind or a release there would read"
+            "{named}; {path} can hold entries {by} placed, which a bind or a release there would read"
         )
     };
     match refusal.fault() {
@@ -290,7 +296,7 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
                  for an owner outside this user namespace's mapping and for an account that holds \
                  that ID"
             ),
-            format!("run kestrike-bind as root of the host's own user namespace, or {FRESH}"),
+            format!("run kestrike-bind as root of the host's own user namespace, or {named}"),
         ),
         StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
@@ -301,11 +307,11 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
                 "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
                  ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
             ),
-            FRESH,
+            named,
         ),
         StateDirFault::Untrusted(PathFault::Unread) => Slip::of(
             format!("{at} could not be opened, or its file system type or metadata read"),
-            FRESH,
+            named,
         ),
         StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
             format!(
@@ -316,10 +322,10 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
             "name the --state-dir by an absolute path whose links all resolve",
         ),
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
-            Slip::of(format!("{at} exists and is no directory"), FRESH)
+            Slip::of(format!("{at} exists and is no directory"), named)
         }
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::NotADirectory => {
-            Slip::of(format!("an entry above {above} is no directory"), FRESH)
+            Slip::of(format!("an entry above {above} is no directory"), named)
         }
         StateDirFault::Untrusted(PathFault::Proc) | StateDirFault::Create(_) => None,
     }
@@ -1281,7 +1287,8 @@ fn main() -> ExitCode {
     // could swap in a planted lock or mappings file, or redirect its creation.
     if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
         eprintln!("kestrike-bind: {error}");
-        explain(state_dir_slip(&arguments.state_dir, &error));
+        let release = matches!(arguments.action, Action::Release);
+        explain(state_dir_slip(&arguments.state_dir, release, &error));
         return ExitCode::FAILURE;
     }
     let binder = Binder {
@@ -1606,7 +1613,7 @@ mod tests {
             let error = refused_at("/run", StateDirFault::Untrusted(fault));
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             let first = format!("kestrike-bind: {error}");
-            printed(first, state_dir_slip(Path::new(STATE), &error))
+            printed(first, state_dir_slip(Path::new(STATE), false, &error))
         };
         let fresh = "name a --state-dir that root alone owns and can write";
         let cases: [(PathFault, &[&str], &[&str]); 6] = [
@@ -1660,7 +1667,7 @@ mod tests {
         let own = refused_at(STATE, StateDirFault::Untrusted(PathFault::Owner(7)));
         let lines = printed(
             format!("kestrike-bind: {own}"),
-            state_dir_slip(Path::new(STATE), &own),
+            state_dir_slip(Path::new(STATE), false, &own),
         );
         assert!(
             lines[1].contains("the state directory /run/kb is owned by user 7"),
@@ -1672,7 +1679,7 @@ mod tests {
             let error = refused_at(path, made);
             printed(
                 format!("kestrike-bind: {error}"),
-                state_dir_slip(Path::new(STATE), &error),
+                state_dir_slip(Path::new(STATE), false, &error),
             )
         };
         assert_slip(
@@ -1701,9 +1708,54 @@ mod tests {
             ["kestrike-bind: No space left on device (os error 28)"]
         );
         let proc = refused_at("/proc/1", StateDirFault::Untrusted(PathFault::Proc));
-        assert_eq!(state_dir_slip(Path::new(STATE), &proc), None);
+        assert_eq!(state_dir_slip(Path::new(STATE), false, &proc), None);
         let unread = io::Error::from(io::ErrorKind::NotFound);
-        assert_eq!(state_dir_slip(Path::new(STATE), &unread), None);
+        assert_eq!(state_dir_slip(Path::new(STATE), false, &unread), None);
+    }
+
+    #[test]
+    fn a_refused_state_directory_of_a_release_names_the_binding_s_directory_and_no_new_one() {
+        let held = "give --state-dir the directory that holds this binding's record";
+        let rows = [
+            (
+                PathFault::Owner(1000),
+                "/run can hold entries user 1000 placed",
+            ),
+            (
+                PathFault::Overflow(65534),
+                "run kestrike-bind as root of the host's own user namespace",
+            ),
+            (
+                PathFault::Writable(0o1777),
+                "/run can hold entries another user placed",
+            ),
+            (PathFault::FileSystem(0x6969), held),
+            (PathFault::Unread, held),
+        ];
+        for (fault, kept) in rows {
+            let error = refused_at("/run", StateDirFault::Untrusted(fault));
+            let released = state_dir_slip(Path::new(STATE), true, &error);
+            let released = released.expect("premise: a slip at a release");
+            for word in [held, kept, "escalate with this output"] {
+                assert!(
+                    released.remedy.contains(word),
+                    "{fault:?}: {word}: {released:?}"
+                );
+            }
+            for word in ["new directory under /run", "creates"] {
+                assert!(
+                    !released.remedy.contains(word),
+                    "{fault:?}: {word}: {released:?}"
+                );
+            }
+            let bound = state_dir_slip(Path::new(STATE), false, &error);
+            let bound = bound.expect("premise: a slip at a bind");
+            assert!(
+                bound.remedy.contains("such as a new directory under /run"),
+                "{fault:?}: {bound:?}"
+            );
+            assert_eq!(bound.cause, released.cause, "{fault:?}");
+        }
     }
 
     fn manifest_lines(error: &WcError) -> Vec<String> {
