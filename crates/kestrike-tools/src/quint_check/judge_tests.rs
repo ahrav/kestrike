@@ -844,6 +844,18 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
             Ok([8, 7, 0]),
         ),
         (
+            "Progress(2): 9 states generated (9 s/min), 7 distinct states found (7 ds/min)\n8 states generated, 7 distinct states found, 0 states left on queue.",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "wrote /x/9 states generated, 1 distinct states found, 0 states left on queue\n8 states generated, 7 distinct states found, 0 states left on queue.",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "-9 states generated, 7 distinct states found, 0 states left on queue\n9 states generated, x distinct\n8 states generated, 7 distinct states found, 0 states left on queue.",
+            Ok([8, 7, 0]),
+        ),
+        (
             "-8 states generated, 7 distinct states found, 0 states left on queue",
             damaged("-8 states generated, 7 distinct states found, 0 states left on queue"),
         ),
