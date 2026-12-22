@@ -5276,7 +5276,7 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
     }
 }
 
-fn staged(path: &Path, bytes: &[u8]) {
+pub(in crate::soak) fn staged(path: &Path, bytes: &[u8]) {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()

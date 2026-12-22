@@ -86,6 +86,8 @@ thread_local! {
     pub(crate) static UNOPENED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The next metadata read of a pin in [`reopened_regular`] on the calling thread fails with this errno.
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
+    pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -389,7 +391,11 @@ impl HeldDirectory {
 
     pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
         let pinned = self.pinned(name)?;
-        let cause = match self.shares_mount(&pinned) {
+        #[cfg(test)]
+        let failed = UNREAD.take().map(io::Error::from_raw_os_error);
+        #[cfg(not(test))]
+        let failed = None;
+        let cause = match failed.map_or_else(|| self.shares_mount(&pinned), Err) {
             Ok(true) => return Ok(pinned),
             Ok(false) => Misplaced::OtherMount(name.to_owned()),
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {

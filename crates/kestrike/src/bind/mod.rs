@@ -405,7 +405,7 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::reopened_regular;
 pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNOPENED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNOPENED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub use host::{

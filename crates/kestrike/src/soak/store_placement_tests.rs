@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::state;
+use super::tests::{staged, state};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -19,22 +19,14 @@ fn class(unopened: Unopened) -> (&'static str, String) {
     }
 }
 
-fn written(path: &Path, bytes: &[u8]) {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .unwrap();
-}
-
 #[test]
 fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() {
     let other = "the file shard-1 stands on another mount than its directory";
     let unread = "the kernel reports no mount ID for the file shard-1 or for its directory";
+    let failed =
+        "the mount of the file shard-1 or of its directory could not be read: entity not found";
+    let unopened_parent: fn(std::ffi::OsString) -> Misplaced =
+        |name| Misplaced::Unread(name, io::ErrorKind::NotFound.into());
     let seen = [
         class(unopened(placed(Misplaced::OtherMount))),
         class(unopened(placed(Misplaced::NoMountId))),
@@ -46,6 +38,8 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
             "soak store",
             &placed(Misplaced::NoMountId),
         )),
+        class(unopened(placed(unopened_parent))),
+        class(Unopened::unread("soak store", &placed(unopened_parent))),
     ];
     assert_eq!(
         seen,
@@ -54,6 +48,8 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
             ("other", format!("soak watermark: {unread}")),
             ("other", format!("soak store: {other}")),
             ("other", format!("soak store: {unread}")),
+            ("other", format!("soak watermark: {failed}")),
+            ("other", format!("soak store: {failed}")),
         ],
         "(the reload's classifier, the load's classifier) over each placement cause"
     );
@@ -73,12 +69,12 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     let root = state("look-placement");
     let directory = root.join("store");
     DirBuilder::new().mode(0o700).create(&directory).unwrap();
-    written(
+    staged(
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
     let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    written(&directory.join("watermark.tmp"), stage);
+    staged(&directory.join("watermark.tmp"), stage);
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
@@ -92,19 +88,23 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let unread = look();
     crate::bind::UNREPORTED.set(0);
+    crate::bind::UNOPENED.set(Some(libc::EMFILE));
+    let closed = look();
     let read = look();
     drop(store);
     fs::remove_dir_all(&root).unwrap();
     let no_mount_id = "the kernel reports no mount ID for the file watermark or for its directory";
+    let no_parent = "the mount of the file watermark or of its directory could not be read";
     let kept = "the staging entry \"watermark.tmp\" of its watermark";
     assert_eq!(
         (
             unread.map_err(|line| line.contains(no_mount_id)),
+            closed.map_err(|line| line.contains(no_parent)),
             read.map_err(|line| line.contains(kept)),
         ),
-        (Err(true), Err(true)),
-        "(the look where the load's mount ID is unread names that cause, the look where it is read names \
-         the kept stage)"
+        (Err(true), Err(true), Err(true)),
+        "(the look where the load's mount ID is unread names that cause, the look where the parent's open \
+         fails names that cause, the look where both are read names the kept stage)"
     );
 }
 
@@ -113,11 +113,14 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
 {
     let root = state("log-no-mount-id");
     let path = root.join("watermark");
-    written(&path, &Watermark::default().encode().unwrap());
+    staged(&path, &Watermark::default().encode().unwrap());
     let told = |error: io::Error| (error.kind(), error.to_string());
     let mut log = FileLog::new(path.clone()).unwrap();
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
-    let unread = [log.load().map_err(told), log.reload().map_err(told)];
+    let mut unread = None;
+    let opened = crate::bind::fixture::data_opened(&path, || {
+        unread = Some([log.load().map_err(told), log.reload().map_err(told)]);
+    });
     crate::bind::UNREPORTED.set(0);
     let kept = fs::read(&path).unwrap();
     let read = [log.load().map_err(told), log.reload().map_err(told)];
@@ -128,8 +131,12 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
     );
     assert_eq!(
         unread,
-        [Err(refusal.clone()), Err(refusal)],
+        Some([Err(refusal.clone()), Err(refusal)]),
         "(the load, the reload) where the mount ID is unread"
+    );
+    assert!(
+        !opened,
+        "the refused load and reload opened the log for data"
     );
     assert_eq!(kept, Watermark::default().encode().unwrap());
     assert_eq!(
@@ -195,13 +202,19 @@ fn a_pin_whose_metadata_read_returns_not_found_leaves_the_record_read_as_standin
 }
 
 #[test]
+fn a_mount_id_read_that_returns_not_found_leaves_the_record_read_as_standing() {
+    let refused = (io::ErrorKind::InvalidData, true);
+    the_record_stands_under(&crate::bind::UNREAD, "mount-unread", refused);
+}
+
+#[test]
 fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
     let root = state("log-unread");
     let directory = root.join("store");
     DirBuilder::new().mode(0o700).create(&directory).unwrap();
     let marks = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let path = directory.join("watermark");
-    written(&path, marks);
+    staged(&path, marks);
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
     crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));

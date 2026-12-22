@@ -648,8 +648,19 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
     );
 }
 
+type Open = fn(&HeldDirectory, &OsStr, bool) -> std::io::Result<fs::File>;
+
 #[test]
 fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(HeldDirectory::regular);
+}
+
+#[test]
+fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
+}
+
+fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 
     use super::held_directory::PINNED;
@@ -667,7 +678,7 @@ fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_al
         PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
         let mut opened = None;
         let new_opened = super::fixture::data_opened(&other, || {
-            opened = Some(held.regular(OsStr::new("record"), false));
+            opened = Some(open(&held, OsStr::new("record"), false));
         });
         let read = opened
             .unwrap()
