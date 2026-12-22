@@ -43,7 +43,7 @@
 //! positive value that the process already held as a process descriptor
 //! of the same process passes every check. The ownership of a returned
 //! process descriptor rests on no code of the process, the caller
-//! included, holding one for that process at the call while another party
+//! included, holding one for that process from the call through the adoption while another party
 //! answers `pidfd_open` in the kernel's place. The ownership of a root or
 //! a record rests on the kernel answering its open: where another party
 //! answers the open with a positive number the process already holds, the
@@ -86,6 +86,7 @@ use std::path::Path;
 /// - The `pidfd_open` error unchanged, including `ESRCH` when no process
 ///   holds process ID `child`. No other error of this call carries an OS
 ///   error code.
+/// - When `pidfd_open` returns a value below `-1`, or returns `-1` with `errno` outside `1..=MAX_ERRNO`, `of_child` returns an `InvalidData` error whose `raw_os_error()` is `None`.
 /// - `InvalidData` for 0 from `pidfd_open`, `InvalidInput` for an ID of 0
 ///   or above `pid_t`'s range, for which `pidfd_open` is not called, and
 ///   each failed check's error, which leaves the value open and unowned.
@@ -128,7 +129,10 @@ impl Proc {
         // passed the check because the process already held, at that number, a
         // process descriptor of that same process. The check does not detect
         // that case; the ownership of `fd` rests on no code of the process
-        // holding such a descriptor at the call.
+        // holding such a descriptor from the call through this adoption.
+        // `named` verifies the identity of `fd` when `self.root` is the
+        // kernel's process file system and the kernel answers every call
+        // `named` uses for verification.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 }
@@ -208,12 +212,62 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
+/// The kernel's highest error number. A call that fails returns the
+/// negated error number, a value in `-MAX_ERRNO..=-1`.
+pub(crate) const MAX_ERRNO: libc::c_int = 4095;
+
+/// [`decoded`] returns `Err(UNDECODED)` when `result < -1`, or when `result == -1` and the calling thread's `errno` falls outside `1..=MAX_ERRNO`.
+pub(crate) const UNDECODED: libc::c_int = -2;
+
+/// `result` follows the `syscall` and `clock_gettime` convention: -1
+/// signals failure, and `errno` identifies the error.
+/// `decoded` reads the calling thread's `errno`, so the caller passes the result of that thread's latest C library call.
+pub(crate) fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
+    if result >= 0 {
+        return Ok(result);
+    }
+    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if result == -1 && (1..=MAX_ERRNO).contains(&errno) {
+        Err(errno)
+    } else {
+        Err(UNDECODED)
+    }
+}
+
+/// For `result == -1`, `failed` uses the calling thread's `errno` if it lies in `1..=MAX_ERRNO`.
+/// Callers must preserve `errno` between the failed call and `failed`.
+pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
+    let told = match decoded(result) {
+        Err(UNDECODED) => {
+            format!("`{call}` returned {result} beside no error number of the kernel's")
+        }
+        Err(errno) => return io::Error::from_raw_os_error(errno),
+        Ok(other) => format!("`{call}` returned {other}, and its one success result is 0"),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, told)
+}
+
+/// `wrapped` sets the calling thread's `errno` to 0 immediately before
+/// calling `made`, so a -1 that `made` returns with `errno` unwritten
+/// leaves `errno` at 0.
+fn wrapped(call: &str, made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
+    // SAFETY: `__errno_location` returns the address of the calling
+    // thread's `errno`, which lives as long as the thread.
+    unsafe { *libc::__errno_location() = 0 };
+    match made() {
+        0 => Ok(()),
+        result => Err(failed(call, libc::c_long::from(result))),
+    }
+}
+
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
 /// that returns a descriptor number, and descriptor 0 can be one the
 /// process already holds, so `returned` rejects 0.
+/// For a negative `result`, `returned` produces an error whose OS code is the calling thread's `errno` only when `result == -1` and `errno` lies in `1..=MAX_ERRNO`.
+/// Callers must pass `result` before any other call sets `errno`.
 pub(crate) fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
     if result < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed(call, result));
     }
     if result == 0 {
         return Err(io::Error::new(
@@ -248,6 +302,7 @@ fn numbered_proc() -> io::Result<Proc> {
 ///   `pid_t`'s range, which names no one process.
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
 ///   process ID `process`.
+/// - When `pidfd_open` returns a value below `-1`, or returns `-1` with `errno` outside `1..=MAX_ERRNO`, [`failed`] returns an `InvalidData` error whose `raw_os_error()` is `None`.
 /// - `returned` rejects descriptor 0 from `pidfd_open`.
 /// - If the check fails, `named` returns its error and leaves the value
 ///   open and unowned in the caller.
@@ -297,11 +352,15 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
     // call, which this value alone owns. Where a seccomp filter or a
     // tracer answered in the kernel's place, `fd` passed the check because
     // the process already held, at that number, a process descriptor of
-    // that same process, opened since `child` was created. The caller
-    // holds `child` from its creation to this call, so that case needs
-    // other code of the process to open a process descriptor for a child
-    // whose start has not returned to its owner. The check does not detect
-    // that case; the ownership of `fd` rests on no code doing so.
+    // that same process. The checks pass in that case, so the ownership of
+    // `fd` rests on the module's ownership condition: from the `pidfd_open` through
+    // this adoption, no code of the process, the caller included, owns the slot `fd`.
+    // The checks identify what `fd` names, but other code can close or replace `fd` before adoption.
+    // `waits` found through `fd` a process this process may wait on, and
+    // `parented` read this process as that process's parent. The three
+    // readings hold where `root` is the kernel's process file system and
+    // the kernel answered each call the checks made, the module's two
+    // premises.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -346,10 +405,9 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value and writes `state`, storage for one `siginfo_t`. The kernel
     // returns `EBADF` for an unassigned descriptor number.
-    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
-    if waited != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    wrapped("waitid", || unsafe {
+        libc::waitid(libc::P_PIDFD, id, &raw mut state, options)
+    })?;
     Ok(state.si_signo)
 }
 
@@ -517,7 +575,7 @@ pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Se
         )
     };
     if read < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed("statx", read));
     }
     let written = STATX_TYPE | STATX_INO;
     let kind = libc::mode_t::from(found.stx_mode) & libc::S_IFMT;
@@ -579,6 +637,7 @@ pub(crate) fn identifies(
 /// `adopted` owns the descriptor an open returned as `result`, once
 /// [`returned`] admits it as a descriptor number: the returned `File`
 /// closes it on drop. A failed open and a result of 0 own nothing.
+/// [`returned`] reads a negative `result` against the calling thread's `errno`, so the caller passes `result` to `adopted` before any other call sets `errno`.
 ///
 /// # Safety
 ///
@@ -592,7 +651,7 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
     if flags < 0 {
-        let error = io::Error::last_os_error();
+        let error = failed("fcntl", flags);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("`{call}` returned {number}, which names no open descriptor: {error}"),
@@ -614,6 +673,7 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
 /// read reaches `limit + 1` bytes. [`opened`] owns the descriptor of the
 /// open, so each error behind the open, of [`identifies`] included,
 /// leaves that descriptor closed.
+/// `record` returns `InvalidData` if a `read` count exceeds the 4096-byte buffer of [`bounded`] or the accumulated byte count exceeds `limit`.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     let held = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
@@ -703,9 +763,6 @@ pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<File> {
     unsafe { adopted("openat2", fd) }
 }
 
-/// `in_proc` returns `InvalidData` unless `fstatfs` reports
-/// `PROC_SUPER_MAGIC` as the file-system type of the file at `fd`. If
-/// `fstatfs` fails, `in_proc` returns `io::Error::last_os_error()`.
 pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `statfs` holds integers alone, so all-zero bytes are a value
     // of it.
@@ -713,10 +770,7 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `fstatfs` takes `fd` by value and writes `found`, storage
     // for one `statfs`. The kernel returns `EBADF` for an unassigned
     // descriptor number.
-    let read = unsafe { libc::fstatfs(fd, &raw mut found) };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    wrapped("fstatfs", || unsafe { libc::fstatfs(fd, &raw mut found) })?;
     if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -726,6 +780,9 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// `kind` returns the file type bits and the device ID that one `fstat` of `fd` reports, in that order.
+/// Where `fstat` returns 0 and leaves the zeroed `stat` unwritten, `kind`
+/// returns type 0, so `regular` and `proc_root` each return an `InvalidData` error.
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
     let found = status(fd)?;
     Ok((found.st_mode & libc::S_IFMT, found.st_dev))
@@ -738,13 +795,12 @@ fn status(fd: RawFd) -> io::Result<libc::stat> {
     // SAFETY: `fstat` takes `fd` by value and writes `found`, storage for
     // one `stat`. The kernel returns `EBADF` for an unassigned descriptor
     // number.
-    let read = unsafe { libc::fstat(fd, &raw mut found) };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    wrapped("fstat", || unsafe { libc::fstat(fd, &raw mut found) })?;
     Ok(found)
 }
 
+/// `regular` returns the device ID of the regular file at `fd`, which `record`
+/// stores as `Record::device`, and `InvalidData` for any other file type.
 pub(crate) fn regular(fd: RawFd) -> io::Result<u64> {
     let (kind, device) = kind(fd)?;
     if kind != libc::S_IFREG {
@@ -782,7 +838,7 @@ pub(crate) fn bounded(fd: BorrowedFd<'_>, limit: u64) -> io::Result<Vec<u8>> {
             )
         };
         let Ok(read) = usize::try_from(read) else {
-            let error = io::Error::last_os_error();
+            let error = failed("read", read);
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
