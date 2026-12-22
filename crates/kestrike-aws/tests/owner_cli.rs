@@ -1,5 +1,3 @@
-//! `kestrike-owner` in a default build refuses every invocation: it exits 2 with its one refusal line on standard
-//! error, prints nothing on standard output and creates no entry in the directory it was started in and named.
 //! The case starts the built binary through `CARGO_BIN_EXE_kestrike-owner`.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 

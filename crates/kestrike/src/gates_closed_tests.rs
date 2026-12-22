@@ -527,14 +527,24 @@ const SETS: &str = "rustc-env=";
 /// The owner binary's root file.
 const OWNER_MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
 
-/// What a build of the owner binary without the lab cfg compiles: two imports, the refusal's constant and a
-/// `main` that writes the refusal to standard error and returns status 2. The comparison is by tokens, in which
+/// The fixture specifies the expected owner binary source when the lab cfg is disabled. The comparison is by tokens, in which
 /// every string literal reads as an empty one; the case of `owner_cli` holds the refusal's text.
 const REFUSING: &str = r#"
 use std::io::Write;
 use std::process::ExitCode;
 const REFUSAL: &str = "";
+#[cfg(all(target_os = "", target_pointer_width = ""))]
+const REVISION: Option<&str> =
+    kestrike::version::revision(option_env!(""));
 fn main() -> ExitCode {
+    #[cfg(all(target_os = "", target_pointer_width = ""))]
+    {
+        let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if kestrike::version::asked(&words) {
+            let status = kestrike::version::answer("", REVISION, &[]);
+            return ExitCode::from(status);
+        }
+    }
     let _ = writeln!(std::io::stderr().lock(), "");
     ExitCode::from(2)
 }
@@ -4669,16 +4679,6 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
     assert_eq!(library.matches(resolved).count(), 1, "{library}");
 }
 
-/// The owner binary's default build is its refusal alone. With each item and statement under the lab cfg left
-/// out, the tokens of the binary's root file are those of [`REFUSING`], so a build without the lab cfg compiles
-/// two imports, the refusal's constant and a `main` of two statements, the write of the refusal and the return
-/// of status 2: no module, and no call that opens a file, a device, a table or a store. The package's manifest
-/// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
-/// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
-/// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
-/// that only a lab build compiles change none, and neither does a lab-only function with a `where` clause of
-/// one bound or of two, as rustfmt writes them, or with a braced const argument that holds a `<` in a later
-/// bound, whose group the reader of the body passes whole.
 #[test]
 fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     const ENTERS: &str = "fn main() -> ExitCode {\n";
@@ -4756,6 +4756,103 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
         let planted = main.replacen(from, to, 1);
         assert_eq!(default_build(&planted) == refusing, same, "{to}");
     }
+    let answer = &files[ANSWER];
+    let named = |source: &str| rooted(source).into_iter().collect::<Vec<_>>();
+    assert_eq!(named(answer), ANSWER_NAMES, "{ANSWER}");
+    const BLOCKS: &str = "    if !file_size_signal_blocked() {\n        return 1;\n    }\n";
+    const IMPORTS: &str = "use std::ffi::OsStr;\n";
+    let plants = [
+        (
+            BLOCKS,
+            "    let _device = std::fs::File::open(\"/dev/nvme0n1\");\n",
+            false,
+        ),
+        (
+            BLOCKS,
+            "    let _ = std::fs::write(\"owner.pid\", b\"\");\n",
+            false,
+        ),
+        (
+            BLOCKS,
+            "    let _ = std::fs::OpenOptions::new().append(true).open(name);\n",
+            false,
+        ),
+        (IMPORTS, "use std::fs;\n", false),
+        (IMPORTS, "use std::{fs::File, net::TcpStream};\n", false),
+        (
+            BLOCKS,
+            "    let _table = std::net::TcpStream::connect(\"127.0.0.1:8000\");\n",
+            false,
+        ),
+        (
+            BLOCKS,
+            "    let _ = std::process::Command::new(\"sh\").status();\n",
+            false,
+        ),
+        (
+            BLOCKS,
+            "    let _host = crate::bind::Host::system();\n",
+            false,
+        ),
+        (
+            BLOCKS,
+            "    let _descriptor = libc::open(c\"/dev/nvme0n1\".as_ptr(), 0);\n",
+            false,
+        ),
+        (BLOCKS, "    let _words = std::env::args_os();\n", false),
+        (
+            BLOCKS,
+            "    let _both = (name.len(), formats.len());\n",
+            true,
+        ),
+    ];
+    for (behind, plant, same) in plants {
+        assert_eq!(answer.matches(behind).count(), 1, "{behind}");
+        let planted = answer.replacen(behind, &format!("{behind}{plant}"), 1);
+        assert_eq!(named(&planted) == ANSWER_NAMES, same, "{plant}");
+    }
+}
+
+const ANSWER: &str = "crates/kestrike/src/version.rs";
+
+const ANSWER_NAMES: [&str; 10] = [
+    "crate::failover::rollout::{Family,FormatSet}",
+    "crate::storage::device::connect::file_size_signal_blocked",
+    "std::ffi::OsStr",
+    "std::fmt::Arguments",
+    "std::fmt::Write",
+    "std::fs::File::from",
+    "std::io::Write",
+    "std::io::stderr",
+    "std::io::stdout",
+    "std::os::fd::AsFd",
+];
+
+fn rooted(source: &str) -> std::collections::BTreeSet<String> {
+    let tokens = tokens(source);
+    let mut paths = std::collections::BTreeSet::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let root = ["std", "core", "alloc", "libc", "crate", "kestrike"].contains(&tokens[at]);
+        let opens =
+            root && tokens.get(at + 1) == Some(&"::") && (at == 0 || tokens[at - 1] != "::");
+        if !opens {
+            at += 1;
+            continue;
+        }
+        let mut end = at + 1;
+        while tokens.get(end) == Some(&"::")
+            && tokens.get(end + 1).is_some_and(|t| is_identifier(t))
+        {
+            end += 2;
+        }
+        if tokens.get(end) == Some(&"::") && tokens.get(end + 1) == Some(&"{") {
+            end = closing(&tokens, end + 1) + 1;
+        }
+        paths.insert(tokens[at..end.min(tokens.len())].concat());
+        at = end;
+    }
+    paths
 }
 
 /// The owner binary's lab cases verify a stored assignment, since the signer is this crate's own and no other

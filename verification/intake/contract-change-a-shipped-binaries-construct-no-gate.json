@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-shipped-binaries-construct-no-gate",
+  "kind": "contract-change",
+  "changed": "The owner binary answers --version and -V with its name and the source revision its build recorded, ahead of its refusal. The invariant of a-shipped-binaries-construct-no-gate held a default build of that binary to its refusal alone: two imports, the refusal's constant and a main of two statements. That clause now reads: a build of the owner binary without the lab cfg compiles its version answer and its refusal alone, which adds the revision's constant and one block of main that returns the status of kestrike::version::answer where kestrike::version::asked holds for the arguments. The case still compares the default build's tokens with one fixed text, so every other statement, item or module in that file fails it as before, and each of its controls still changes the tokens. Every other clause of the record stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-shipped-binaries-construct-no-gate",
+    "reason": "The record held the owner binary's default build to two statements, a write of the refusal and a return of status 2, so that no shipped build of it opens a device, a table or a store. A build that answers --version ahead of the refusal holds a third act. The answer writes to the two standard streams alone: kestrike::version::answer duplicates the descriptor of standard output and opens no file, and the module constructs no gate, which the record's other clauses hold for every source. The fixed text the case compares with gains the constant and the block, and the controls that plant an open, a write, an early return and a module each still change the tokens."
+  }
+}
