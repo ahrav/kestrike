@@ -12,20 +12,22 @@
 //! - Readers: one request and two waiters of its ticket. Its terminal is published by a polling actor beside the waiters, or by one polling turn ahead of them with the clock then moved to the deadline or past it, or written by a take of the model's thread at the deadline beside them. Exactly one reader takes the terminal and every other reads `Gone`.
 //! - Stop: a table of two entries, two callers of one request each and a polling actor that starts requests and publishes nothing, under `Signalled`. The model's thread closes admission and stops. Every caller whose submit was taken reads `Stopped`, every other submit is refused `Stopped`, and so is one behind the stop. Two entries are the least that hold two waiters apart: the waiters of one ticket wake each other, since the one that takes the terminal signals its entry.
 //! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
+//! - Word: no table. The model's thread is a starter that waits on the production [`Tell`] for the one word of a thread whose closure holds the production ending frame from its first line. The closure tells its word and has not ended when its starter returns, as a polling thread that runs on has not; or it tells its word and returns; or it returns with no word; or it unwinds with no word, caught where a spawned thread's own start catches it. The starter returns in each: with the word where the closure told, whether or not it has ended since, and with none where it ended without one.
 //!
-//! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), and an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers).
+//! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers), and an ending frame that marks the closure's end and signals no one, which leaves a starter that parked ahead of the end parked (word, the closure that returns with no word).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn, join or panic of the standard library: its unwind is one raised and caught inside the model's thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. Its thread never blocks, so a history that Loom ends in its deadlock report ends with that thread's frames gone: the closure that has not ended forgets its frame in place of holding it across a wait.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as Plain};
 
 use loom::sync::{Condvar, MutexGuard};
 use loom::thread;
 
-use super::{Report, Shared, Submitted, Timer};
+use super::{Report, Shared, Submitted, Tell, Timer};
 use crate::net::driver::table::{Done, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
@@ -646,6 +648,71 @@ fn reuse(witnesses: &Witnesses) {
     witnesses.note("a refusal between the retirement and the return", seen[2]);
 }
 
+/// The word the thread of the word kernel tells.
+const WORD: u64 = 7;
+
+/// How the closure of the word kernel's thread ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closure {
+    /// It tells its word and has not ended when its starter returns: the thread forgets its frame, so the end of no schedule stands in for the word's wake.
+    TellsAndRunsOn,
+    /// It tells its word and returns.
+    TellsAndReturns,
+    /// It returns with no word.
+    Returns,
+    /// It unwinds with no word.
+    Unwinds,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Production,
+    /// The control marks the closure's end and signals no one.
+    WithoutWake,
+}
+
+/// The ending frame's control: its drop marks the closure's end and signals no one.
+struct EndsWithoutWake<'t>(&'t Tell<u64>);
+
+impl Drop for EndsWithoutWake<'_> {
+    fn drop(&mut self) {
+        self.0.said.lock().unwrap().ended = true;
+    }
+}
+
+fn starting(closure: Closure, frame: Frame) {
+    let tell = Arc::new(Tell::new());
+    let thread = {
+        let tell = Arc::clone(&tell);
+        thread::spawn(move || {
+            let body = || {
+                let ending = (frame == Frame::Production).then(|| tell.ending());
+                let _unwoken = (frame == Frame::WithoutWake).then(|| EndsWithoutWake(&tell));
+                match closure {
+                    Closure::TellsAndRunsOn => {
+                        tell.send(WORD);
+                        std::mem::forget(ending);
+                    }
+                    Closure::TellsAndReturns => tell.send(WORD),
+                    Closure::Returns => {}
+                    // An unwind that runs no panic hook, so a schedule prints nothing.
+                    Closure::Unwinds => std::panic::resume_unwind(Box::new(())),
+                }
+            };
+            let unwound = std::panic::catch_unwind(AssertUnwindSafe(body)).is_err();
+            assert_eq!(unwound, closure == Closure::Unwinds);
+        })
+    };
+    let told = tell.told();
+    let tells = matches!(closure, Closure::TellsAndRunsOn | Closure::TellsAndReturns);
+    assert_eq!(
+        told,
+        tells.then_some(WORD),
+        "a starter read another word than its thread told"
+    );
+    thread.join().unwrap();
+}
+
 #[test]
 fn a_completion_leaves_the_table_at_most_once_for_its_own_caller() {
     let polling = Some(Polling::Production);
@@ -707,6 +774,18 @@ fn an_entry_is_used_again_only_once_returned_and_retired() {
 }
 
 #[test]
+fn a_starter_returns_where_its_thread_tells_and_where_its_closure_ends_with_no_word() {
+    for closure in [
+        Closure::TellsAndRunsOn,
+        Closure::TellsAndReturns,
+        Closure::Returns,
+        Closure::Unwinds,
+    ] {
+        loom::model(move || starting(closure, Frame::Production));
+    }
+}
+
+#[test]
 #[should_panic(expected = "deadlock; threads")]
 fn negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked() {
     let polling = Some(Polling::WithoutWake);
@@ -741,4 +820,10 @@ fn negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit() {
     explore_bounded(move |witnesses| {
         callers(Mode::Signalled, polling, Wait::Production, witnesses)
     });
+}
+
+#[test]
+#[should_panic(expected = "deadlock; threads")]
+fn negative_control_an_ending_frame_that_signals_no_one_leaves_its_starter_blocked() {
+    loom::model(|| starting(Closure::Returns, Frame::WithoutWake));
 }

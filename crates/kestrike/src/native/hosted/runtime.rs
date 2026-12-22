@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, and nothing else.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, the start's one word, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
@@ -27,7 +27,7 @@ use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -47,7 +47,7 @@ use super::config::{Charged, Config, ConfigError};
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
-use super::lock::Report;
+use super::lock::{Report, Tell};
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
@@ -273,21 +273,25 @@ impl Drop for Unwound<'_> {
     }
 }
 
-/// Spawns the polling thread over `polling`, which gets the shell and the channel to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal has run its release by then, and is joined here. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
+/// Spawns the polling thread over `polling`, which gets the shell and its word to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal has run its release by then, and is joined here. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
+///
+/// THE START'S WORD: the wait is the word's own, a condition under a lock, so the start leaves nothing on its calling thread, whichever runtime started that thread. The thread's closure holds the word's ending frame from its first line, so a closure that ends with no word wakes the starter too.
 ///
 /// # Panics
 ///
 /// With the polling thread's own panic, where it unwound ahead of telling.
 pub(crate) fn spawn(
     shell: Arc<Shell>,
-    polling: impl FnOnce(&Shell, &mpsc::Sender<Told>) -> Release<Infallible> + Send + 'static,
+    polling: impl FnOnce(&Shell, &Tell<Told>) -> Release<Infallible> + Send + 'static,
 ) -> Result<Runtime, StartError> {
-    let (tell, told) = mpsc::channel();
+    let tell = Arc::new(Tell::new());
     let spawned = {
-        let shell = Arc::clone(&shell);
+        let (shell, tell) = (Arc::clone(&shell), Arc::clone(&tell));
         thread::Builder::new()
             .name("kestrike-client".to_owned())
             .spawn(move || {
+                // The ending frame is made first and so dropped last: a thread that unwinds closes admission ahead of waking its starter.
+                let _ending = tell.ending();
                 let _unwound = Unwound(&shell);
                 polling(&shell, &tell)
             })
@@ -296,18 +300,18 @@ pub(crate) fn spawn(
         let (cause, release) = (Failure::Spawn(error.kind()), Ok(ReleaseReport::default()));
         StartError::stage(Stage::Thread, cause, release, Vec::new())
     })?;
-    match told.recv() {
-        Ok(Ok(times)) => Ok(Runtime {
+    match tell.told() {
+        Some(Ok(times)) => Ok(Runtime {
             shell,
             thread: Some(thread),
             times,
         }),
-        Ok(Err(error)) => {
+        Some(Err(error)) => {
             // The release ran before the thread told; the join waits for the thread's last frames.
             let _ = thread.join();
             Err(error)
         }
-        Err(mpsc::RecvError) => match thread.join() {
+        None => match thread.join() {
             Err(panic) => std::panic::resume_unwind(panic),
             // The thread tells before it returns, so a silent thread unwound.
             Ok(_) => unreachable!("the polling thread ended without telling its start"),
@@ -487,15 +491,14 @@ fn polling<S, P>(
     charged: &Charged,
     reservation: Reservation<'static>,
     shell: &Shell,
-    tell: &mpsc::Sender<Told>,
+    tell: &Tell<Told>,
     rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError>,
 ) -> Release<Infallible>
 where
     S: Stages<P>,
     P: Platform,
 {
-    // A starter that is gone has no use for what the thread tells.
-    let tell = |told: Told| drop(tell.send(told));
+    let tell = |told: Told| tell.send(told);
     let mut rig = match rig(&charged.config) {
         Ok(rig) => rig,
         Err(error) => {

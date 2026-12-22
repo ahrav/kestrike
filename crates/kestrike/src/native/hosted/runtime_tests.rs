@@ -644,7 +644,7 @@ fn link_start(
             }
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
             assert_eq!(free(), sources, "a refused build returned its source slots");
-            let lent = || drop(tell.send(Ok(Vec::new())));
+            let lent = || tell.send(Ok(Vec::new()));
             let mut cutting = Cutting {
                 end: &mut end,
                 gate: &gate,
@@ -684,7 +684,7 @@ fn link_start(
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
                 let refused = StartError::stage(stage, cause, release, Vec::new());
-                drop(tell.send(Err(refused)));
+                tell.send(Err(refused));
             }
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
@@ -3452,7 +3452,7 @@ fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
         let before = crate::instrument::live_bytes();
         let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
             thread::sleep(HELD);
-            drop(tell.send(Ok(Vec::new())));
+            tell.send(Ok(Vec::new()));
             let mut work = Vec::new();
             loop {
                 let (now_us, closed) = shell.lock.drain(&mut work);

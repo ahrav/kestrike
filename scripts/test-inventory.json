@@ -100,6 +100,7 @@
       "tests": [
         "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
         "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
+        "native::hosted::lock::hosted_model::a_starter_returns_where_its_thread_tells_and_where_its_closure_ends_with_no_word",
         "native::hosted::lock::hosted_model::a_stop_answers_every_waiter_and_refuses_every_later_submit",
         "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
         "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired",
@@ -107,6 +108,7 @@
         "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
         "native::hosted::lock::hosted_model::negative_control_a_wait_that_parks_uncounted_is_signalled_by_no_publish",
         "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+        "native::hosted::lock::hosted_model::negative_control_an_ending_frame_that_signals_no_one_leaves_its_starter_blocked",
         "native::hosted::lock::hosted_model::negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit",
         "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
         "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline"

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
+use super::super::lock::Tell;
 use super::super::runtime::{Failure, Told, spawn};
 use super::super::{Config, ConfigError, Counters, Outcome, Runtime, Stage, StartError};
 use super::abi::{
@@ -100,8 +101,8 @@ fn polled(
     release: Release<Infallible>,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
-    spawn(shell, move |shell: &Shell, tell: &mpsc::Sender<Told>| {
-        drop(tell.send(Ok(Vec::new())));
+    spawn(shell, move |shell: &Shell, tell: &Tell<Told>| {
+        tell.send(Ok(Vec::new()));
         let mut work = Vec::new();
         loop {
             let (now_us, closed) = shell.lock.drain(&mut work);
