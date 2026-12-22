@@ -1,8 +1,7 @@
 //! The cases hold [`check_alarms`], [`monitors`], [`check_runbooks`] and [`entry_digest`] to the
 //! results that `runbooks_recorded.json` records for each arrangement. A row of the runbook check or
 //! of the digest runs over a scratch tree of the recorded sources, tracked with git, with the row's
-//! documents written beside them, and builds its `Sources` with stand-ins for Cargo, the lister and
-//! the Python command.
+//! documents written beside them, and builds its `Sources` with stand-ins for Cargo and the lister.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,9 +14,7 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{
-    ModuleStandIns, built, module_stand_ins, python, respelled,
-};
+use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, respelled};
 use crate::readiness::{
     Cited, Context, INPUT_LIMIT, Seen, check_pins, check_sections, cited_anchors, readme_text,
     record_support,
@@ -193,14 +190,7 @@ pub(crate) fn planted() -> Planted {
         written(&root, path, content);
     }
     tracked_tree::tracked_tree(&root);
-    let Some(Value::Array(declared)) = tree().get("declared") else {
-        panic!("the tree declares a list");
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let tools = module_stand_ins(&scratch.0, &declared);
+    let tools = module_stand_ins(&scratch.0);
     Planted {
         scratch,
         root,
@@ -377,7 +367,6 @@ pub(crate) fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal
         let planted = planted.expect("a row of the runbook check or the digest runs over a tree");
         laid(planted, row);
         let sources = built(&planted.root, &planted.tools);
-        assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         (planted, sources)
     };
@@ -518,8 +507,8 @@ fn case_rows(case: &str, count: usize) {
     checked(&held);
 }
 
-/// The separate logs distinguish two executables that both record `python`, so the start the first
-/// log holds is the stand-in's that the `Sources` names.
+/// The separate logs distinguish two executables that both record `cargo`, so the starts the first
+/// log holds are the stand-ins' that the `Sources` names.
 #[test]
 fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let rows = rows();
@@ -530,15 +519,15 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let planted = planted();
     holds(row, &ran(row, Some(&planted)));
     let logged = starts(&planted.tools.log);
-    assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
+    for tool in ["cargo", "lister"] {
+        assert!(logged.iter().any(|start| start == tool), "{logged:?}");
+    }
     let other = planted.scratch.0.join("other");
     fs::create_dir(&other).expect("the other stand-in's directory is made");
-    let other_log = other.join("starts.log");
-    python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere =
-        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
+    let others = module_stand_ins(&other);
+    let mut elsewhere = built(&planted.root, &others);
     holds(row, &checked_index(row, &planted.root, &mut elsewhere));
-    assert_eq!(starts(&other_log), ["python"]);
+    assert_eq!(starts(&others.log), logged);
     assert_eq!(starts(&planted.tools.log), logged);
     let placed = named(
         &rows,
@@ -911,7 +900,6 @@ const STATED: [(&str, &str, &str); 9] = [
 
 const RUNBOOK: &str = "docs/runbooks/failover/hold-device.md";
 const PAIRS: usize = 144;
-const INDEX_PATH: &str = "docs/runbooks/failover/index.json";
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
@@ -1141,27 +1129,6 @@ fn the_index_case_s_pin_arm_is_refused_by_the_pins_check_beside_its_first_call()
     );
 }
 
-#[test]
-fn the_entries_of_one_check_resolve_one_anchor_once_through_one_seen() {
-    let rows = rows();
-    let shared = named(&rows, "two entries of one file agree");
-    let together = planted();
-    holds(shared, &ran(shared, Some(&together)));
-    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
-    assert_eq!(pythons(&starts(&together.tools.log)), 1);
-    let single = named(
-        &rows,
-        "a DRAFT entry reads its reason and the absent catalog's",
-    );
-    let apart = planted();
-    laid(&apart, single);
-    let mut sources = built(&apart.root, &apart.tools);
-    for _ in 0..2 {
-        holds(single, &checked_index(single, &apart.root, &mut sources));
-    }
-    assert_eq!(pythons(&starts(&apart.tools.log)), 2);
-}
-
 /// `counted` runs the runbook check of `row` over `planted` with a README reader and a sections
 /// check that count their calls, and returns the outcome with both counts.
 fn counted(row: &Row, planted: &Planted) -> (Result<(), Refusal>, usize, usize) {
@@ -1267,36 +1234,57 @@ fn the_absent_index_case_s_pin_is_refused_by_the_pins_check_beside_a_null_pin() 
     }
 }
 
+/// The entry's action and a listed section anchor one declaration of one source. The README's reader
+/// here rewrites that source before it reads the README, which the check reads behind the entry's
+/// actions, so the bytes on disk no longer declare the symbol when the sections are checked. Handed
+/// the `Seen` of the entries, the sections check takes the anchor the action resolved and the check
+/// passes. Handed a fresh `Seen`, it reads the source again and refuses the section's anchor.
 #[test]
 fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
     let rows = rows();
-    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
+    let source = "crates/kestrike/src/storage/store/dynamo.rs";
     for name in [
         "a DRAFT entry's action and a listed section anchor one source",
         "a rehearsed entry's action and the section it links anchor one source",
     ] {
         let row = named(&rows, name);
-        let together = planted();
-        holds(row, &ran(row, Some(&together)));
-        let shared = pythons(&starts(&together.tools.log));
-        let apart = planted();
-        laid(&apart, row);
-        let ctx = context(row, &apart.root);
-        let mut sources = built(&apart.root, &apart.tools);
-        let got = check_alarms(&ctx).and_then(|alarms| {
-            runbooks_with(
-                object(row.args.get("record"), row.name),
-                &ctx,
-                alarms.as_ref(),
-                &mut sources,
-                || readme_text(&ctx.root, INPUT_LIMIT),
-                |listed: &Value, text: Option<&str>, _: &mut Seen, sources: &mut Sources| {
-                    check_sections(listed, text, &mut Seen::default(), sources)
-                },
-            )
-        });
-        assert!(got.is_ok(), "{name}: {got:?}");
-        assert_eq!(pythons(&starts(&apart.tools.log)), shared + 1, "{name}");
+        for shared in [true, false] {
+            let planted = planted();
+            laid(&planted, row);
+            let ctx = context(row, &planted.root);
+            let mut sources = built(&planted.root, &planted.tools);
+            let got = check_alarms(&ctx).and_then(|alarms| {
+                runbooks_with(
+                    object(row.args.get("record"), row.name),
+                    &ctx,
+                    alarms.as_ref(),
+                    &mut sources,
+                    || {
+                        fs::write(planted.root.join(source), "pub fn text() {}\n")
+                            .expect("the source is rewritten");
+                        readme_text(&ctx.root, INPUT_LIMIT)
+                    },
+                    |listed: &Value, text: Option<&str>, seen: &mut Seen, sources: &mut Sources| {
+                        if shared {
+                            check_sections(listed, text, seen, sources)
+                        } else {
+                            check_sections(listed, text, &mut Seen::default(), sources)
+                        }
+                    },
+                )
+            });
+            if shared {
+                assert!(got.is_ok(), "{name}: {got:?}");
+            } else {
+                let refusal = got.expect_err("a fresh Seen reads the rewritten source");
+                assert!(
+                    refusal
+                        .sentence()
+                        .contains(&Text::from("declares no 'pub fn classify'")),
+                    "{name}: {refusal:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1328,85 +1316,6 @@ fn a_digest_over_sources_of_another_root_panics_in_debug_builds() {
     holds(row, &ran(row, Some(&one)));
     let mut sources = built(&other.root, &other.tools);
     let _ = entry_digest(&Text::from(RUNBOOK), &one.root, &mut sources);
-}
-
-/// `anchors` pushes onto `found` the path and symbol of each action and section source in the index
-/// text `index`, where [`crate::readiness::read_index`] admits it.
-fn anchors(index: &str, found: &mut Vec<(Text, Text)>) {
-    let Ok((entries, sections)) = crate::readiness::read_index(Some(&padded(index))) else {
-        return;
-    };
-    let listed = |holder: &Value, key: &str| match holder {
-        Value::Object(holder) => match holder.get(key) {
-            Some(Value::Array(items)) => items.clone(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-    let held = entries
-        .iter()
-        .flat_map(|entry| listed(entry, "actions"))
-        .chain(
-            sections
-                .iter()
-                .flat_map(|section| listed(section, "sources")),
-        );
-    for anchor in held {
-        if let Value::Object(anchor) = anchor
-            && let (Some(Value::String(path)), Some(Value::String(symbol))) =
-                (anchor.get("path"), anchor.get("symbol"))
-        {
-            found.push((path.clone(), symbol.clone()));
-        }
-    }
-}
-
-/// The Python stand-in prints the recorded declarations for any source, so this case holds each row's
-/// anchor of a recorded declaration in a `.py` source to that source's own text.
-#[test]
-fn each_python_anchor_of_a_row_names_a_declaration_of_its_own_source() {
-    let sources = object(tree().get("sources"), "the sources");
-    let Some(Value::Array(declared)) = tree().get("declared") else {
-        panic!("the tree declares a list");
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let mut found = Vec::new();
-    for row in rows() {
-        let pinned = row
-            .args
-            .get("files")
-            .and_then(|files| text_of(object(Some(files), row.name).get("runbooks_sha256")));
-        let laid = row.files.into_iter().flat_map(|files| {
-            [INDEX_PATH, EXTRA_DOC]
-                .into_iter()
-                .filter_map(|path| text_of(files.get(path)))
-        });
-        for index in pinned.into_iter().chain(laid) {
-            anchors(index, &mut found);
-        }
-    }
-    let held = |path: &Text, symbol: &str| {
-        sources.get_text(path).is_some_and(|source| {
-            let source = String::from_utf8(padded(word(Some(source), "a source")))
-                .expect("a source is UTF-8");
-            source.contains(&format!("{symbol}("))
-        })
-    };
-    let mut checked = 0;
-    for (path, symbol) in &found {
-        let Some(symbol) = symbol.to_str() else {
-            continue;
-        };
-        if path.ends_with(&Text::from(".py")) && declared.contains(&symbol) {
-            assert!(held(path, symbol), "{path:?} declares {symbol}");
-            checked += 1;
-        }
-    }
-    assert!(checked > 0, "the rows anchor a recorded declaration");
-    assert!(!held(&Text::from("scripts/readiness.py"), "def read_open"));
 }
 
 #[test]
