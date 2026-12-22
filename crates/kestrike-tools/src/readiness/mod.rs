@@ -90,7 +90,11 @@
 //! action is `{path, symbol, sha256}`. `path` is repository-relative and resolves as production
 //! code in a source file that decodes under its language's rules, and `sha256` holds the SHA-256 of
 //! that source's bytes once rehearsed, null on a DRAFT entry. `rehearsal` is null or
-//! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`].
+//! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`]. `check`
+//! refuses an entry whose runbook holds, in the `Status` row of its header table
+//! ([`stated_status`]), a cell that is, whole and as plain text, a word of [`STATUSES`] other than
+//! the entry's `status`. A cell of any other text, a status word inside marks among them, is not
+//! compared, so keeping the page and the entry equal stays the author's.
 //!
 //! Each alarm catalog `runbook` slug needs an entry, and the `alarms` of an entry that no row names
 //! is empty, for paging and ticket rows alike. `executor` and `author` are opaque handles copied
@@ -327,8 +331,8 @@
 //!
 //! # The report of `check`
 //!
-//! On a record that passes, `check` prints a JSON report, then the report's `verdict`, NOT READY,
-//! on a line of its own, and exits 0. The report holds:
+//! On a record that passes, `check` prints a JSON report as one document, whose `verdict` member
+//! reads NOT READY, and exits 0. The report holds:
 //!
 //! - `gates`, every gate that reads `lifted: false`, in record order;
 //! - `open`, each gate whose lift `check` contradicts, with the contradictions a lift would meet,
@@ -602,7 +606,8 @@
 //! - per class row its cells by kind (the worst of its citations by [`ORDER`], EXCLUDED, or
 //!   MISSING with the citations that grade nothing, and the cited items marked `unjudged`) and, for
 //!   a row delegated to the acceptance record, its class verdict.
-//! - the open gates with their reasons, and the lifted gates the evidence contradicts: a lifted
+//! - each open gate as `{owner, lifts_when, reasons}`, the record's two members for the gate and
+//!   the reasons `check` reports for it, and the lifted gates the evidence contradicts: a lifted
 //!   `monitors`, `runbooks`, `gamedays` or `real-path` gate whose `LIFT_EVIDENCE` items are
 //!   unresolved, and the acceptance gate without an accepted receipt at the revision;
 //! - the exception register ([`register`]) with each exception's declared fields and state and its
@@ -726,7 +731,7 @@ pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
-    readings, routed, shown, stated_effect, unlived,
+    readings, routed, shown, stated_effect, stated_status, unlived,
 };
 pub use entry::{check_entry, check_rehearsal, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};

@@ -508,6 +508,32 @@ fn faulted(receipt: &Value, full: &Object) -> Value {
     receipt
 }
 
+/// A recorded receipt holds each open gate's reasons alone. `gated` gives each gate of `receipt`
+/// the form `{owner, lifts_when, reasons}`, with the two members `record` holds for that gate.
+fn gated(mut receipt: Value, record: &Value) -> Value {
+    let Value::Object(members) = &mut receipt else {
+        panic!("a recorded receipt is an object");
+    };
+    let gates = members
+        .get_mut("gates")
+        .expect("a recorded receipt holds gates");
+    let mut formed = Object::new();
+    for (name, reasons) in self::members(gates).iter() {
+        let stated = at(
+            record,
+            &["gates", name.to_str().expect("a gate's name is UTF-8")],
+        );
+        let mut gate = Object::new();
+        for key in ["owner", "lifts_when"] {
+            gate.insert(key, at(stated, &[key]).clone());
+        }
+        gate.insert("reasons", reasons.clone());
+        formed.insert(name.clone(), Value::Object(gate));
+    }
+    *gates = Value::Object(formed);
+    receipt
+}
+
 /// `first_difference` names the first member path at which `got` and `expected` differ.
 fn first_difference(got: &Value, expected: &Value, path: &str) -> Option<String> {
     match (got, expected) {
@@ -542,7 +568,11 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     let outcome = judgment.get("outcome").expect("an outcome");
     match (outcome, got) {
         (Value::String(word), Ok(receipt)) if *word == "receipt" => {
-            let expected = spoken(&faulted(full.get("receipt").expect("a receipt"), full));
+            let record = full.get("record").expect("a record");
+            let expected = gated(
+                spoken(&faulted(full.get("receipt").expect("a receipt"), full)),
+                record,
+            );
             if let Some(at) = first_difference(receipt, &expected, "") {
                 panic!("{name}: the receipt differs at {at}");
             }
@@ -685,6 +715,31 @@ fn no_evidence_grades_every_applicable_item_missing_and_reads_not_ready() {
         ),
         &Value::Array(dependencies)
     );
+}
+
+/// The row's record holds `attach-slots` unlifted and its report gives that gate no reason. An
+/// implementation that prints the reasons alone, as the script did, or that leaves a gate with no
+/// reason out of the map, fails the first comparison, whose members are copied by hand from the
+/// passing record.
+#[test]
+fn an_open_gate_reads_its_owner_its_lifting_condition_and_its_reasons() {
+    let outcomes = case("no_evidence_grades_every_applicable_item_missing_and_reads_not_ready");
+    let gates = receipt(&outcomes[0]).get("gates").expect("gates");
+    let unreasoned = json::parse(concat!(
+        r#"{"owner": "attach-slot-reclamation", "lifts_when": "a volume takes a fourth and later "#,
+        r#"attachment after earlier ones ended, through production code, and an ended attachment "#,
+        r#"passes no enrollment, designation, takeover or restart check and retires nothing", "#,
+        r#""reasons": []}"#,
+    ));
+    assert_eq!(at(gates, &["attach-slots"]), &unreasoned.expect("JSON"));
+    let runbooks = members(at(gates, &["runbooks"]));
+    assert_eq!(runbooks.get("owner"), Some(&word("failover-rehearsals")));
+    let reasons = items(runbooks.get("reasons").expect("reasons"));
+    assert_eq!(
+        reasons.first(),
+        Some(&word("the runbook index holds no entry"))
+    );
+    assert_eq!((runbooks.len(), reasons.len()), (3, 3));
 }
 
 #[test]
@@ -2899,7 +2954,9 @@ fn the_second_deferred_pair_reaches_the_whole_check() {
     let got = ran(&one, &full, &planted, &mut StandIn::new(results));
     let gates = members(at(got.as_ref().expect("a receipt"), &["gates"]));
     assert_eq!(
-        gates.get("hardware-multi-shard"),
+        gates
+            .get("hardware-multi-shard")
+            .map(|gate| at(gate, &["reasons"])),
         Some(&parsed(
             r#"["the caller defers this gate for one judgment"]"#
         ))

@@ -150,17 +150,9 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
         return Ok(Some(Effect::Risky));
     }
     let lines = lines(content);
-    if !(lines[0].starts_with("# ")
-        && !lines[0].contains('<')
-        && lines.get(1..4) == Some(&["", HEADER[0], HEADER[1]][..]))
-    {
+    let Some(rows) = header_rows(&lines).filter(|_| !lines[0].contains('<')) else {
         return Ok(None);
-    }
-    let rows = &lines[4..];
-    let rows = &rows[..rows
-        .iter()
-        .position(|line| line.is_empty())
-        .unwrap_or(rows.len())];
+    };
     let held = rows.len() == HEADER_ROWS.len()
         && rows.iter().zip(HEADER_ROWS).all(|(row, name)| {
             HEADER_ROW
@@ -176,6 +168,39 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
     } else {
         Effect::Marked
     }))
+}
+
+/// `header_rows` returns the lines of `lines` from the fifth up to the next empty line where the
+/// first line starts with `# `, the second is empty and the third and fourth are [`HEADER`].
+fn header_rows<'l, 'c>(lines: &'l [&'c str]) -> Option<&'l [&'c str]> {
+    if !(lines[0].starts_with("# ") && lines.get(1..4) == Some(&["", HEADER[0], HEADER[1]][..])) {
+        return None;
+    }
+    let rows = &lines[4..];
+    Some(
+        &rows[..rows
+            .iter()
+            .position(|line| line.is_empty())
+            .unwrap_or(rows.len())],
+    )
+}
+
+/// `stated_status` returns the cell of the first `Status` row of the header table of `content`:
+/// the [`header_rows`] up to the first line that does not start with `|`, so a fence or a
+/// paragraph that follows the table with no empty line between ends it. The cell is the text
+/// behind `| Status |` without the spaces and tabs at the row's end, without one closing `|`
+/// where the row holds it, and without the spaces and tabs around what remains.
+pub fn stated_status(content: &str) -> Option<&str> {
+    let blank = [' ', '\t'];
+    let lines = lines(content);
+    header_rows(&lines)?
+        .iter()
+        .take_while(|row| row.starts_with('|'))
+        .find_map(|row| row.strip_prefix("| Status |"))
+        .map(|cell| {
+            let cell = cell.trim_end_matches(blank);
+            cell.strip_suffix('|').unwrap_or(cell).trim_matches(blank)
+        })
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a
