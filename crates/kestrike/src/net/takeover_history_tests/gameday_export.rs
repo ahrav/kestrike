@@ -103,35 +103,39 @@ fn unified(cgroup: &str) -> Option<&str> {
     inside.then_some(path)
 }
 
-/// The bytes a cgroup whose `memory.max` reads `max` and whose `memory.current` reads `current` could still
-/// take: `Some(None)` under no limit, the limit less the charge under one, and `None` for a text that is neither.
-fn headroom(max: &str, current: &str) -> Option<Option<u64>> {
-    let max = max.strip_suffix('\n')?;
-    if max == "max" {
+/// The bytes a cgroup could still take under a limit of it, `memory.max` or `memory.high`, whose file reads `limit`,
+/// where its `memory.current` reads `current`: `Some(None)` under no limit, the limit less the charge under one,
+/// and `None` for a text that is neither.
+fn headroom(limit: &str, current: &str) -> Option<Option<u64>> {
+    let limit = limit.strip_suffix('\n')?;
+    if limit == "max" {
         return Some(None);
     }
     let current = current.strip_suffix('\n')?.parse::<u64>().ok()?;
-    Some(Some(max.parse::<u64>().ok()?.saturating_sub(current)))
+    Some(Some(limit.parse::<u64>().ok()?.saturating_sub(current)))
 }
 
 /// Where the unified cgroup hierarchy is mounted.
 const CGROUPS: &str = "/sys/fs/cgroup";
 
 /// The bytes this process could still take, by the files `read` gives: the least of the host's `MemAvailable`
-/// and the headroom of its cgroup and of each cgroup above it that holds a `memory.max`. The hierarchy's root
-/// holds none, and neither does a cgroup whose parent does not hand the memory controller down: such a level
-/// sets no limit of its own. `None` where another reading is missing or malformed, which [`permits`] answers
-/// with one run at a time.
+/// and the headroom of its cgroup and of each cgroup above it, under the level's `memory.max` and under its
+/// `memory.high`, past which the kernel throttles the cgroup. The hierarchy's root holds neither file, and
+/// neither does a cgroup whose parent does not hand the memory controller down: such a level sets no limit of
+/// its own. `None` where another reading is missing or malformed, which [`permits`] answers with one run at a
+/// time.
 fn spare(read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
     let mut spare = available(&read(Path::new("/proc/meminfo"))?)?;
     let cgroup = read(Path::new("/proc/self/cgroup"))?;
     let leaf = Path::new(CGROUPS).join(unified(&cgroup)?.trim_start_matches('/'));
     for group in (leaf.ancestors()).take_while(|group| group.starts_with(CGROUPS)) {
-        let Some(max) = read(&group.join("memory.max")) else {
-            continue;
-        };
-        if let Some(room) = headroom(&max, &read(&group.join("memory.current"))?)? {
-            spare = spare.min(room);
+        for limit in ["memory.max", "memory.high"] {
+            let Some(limit) = read(&group.join(limit)) else {
+                continue;
+            };
+            if let Some(room) = headroom(&limit, &read(&group.join("memory.current"))?)? {
+                spare = spare.min(room);
+            }
         }
     }
     Some(spare)
@@ -1523,7 +1527,8 @@ fn the_permits_are_the_runs_that_fit_in_half_of_the_spare_memory_and_one_at_the_
 
 /// The spare memory of a process in the cgroup `/lane/suite` of a host with 64 GiB available, by hand: 10 GiB
 /// where `/lane` holds a limit of 12 GiB with 2 GiB charged and the leaf holds none, which fails a reading of the
-/// leaf alone; 64 GiB where no level holds a limit; 1 GiB where the host has less available than the cgroup has
+/// leaf alone; 9 GiB where `/lane` also holds a `memory.high` of 11 GiB, which fails a reading of `memory.max`
+/// alone; 64 GiB where no level holds a limit; 1 GiB where the host has less available than the cgroup has
 /// room; nothing where the charge passed the limit; and no reading for a version 1 line, a path outside the
 /// mount, a limit with no charge beside it, a limit that is no number and a host with no `MemAvailable`.
 #[test]
@@ -1555,6 +1560,9 @@ fn the_spare_memory_is_the_least_of_the_hosts_available_bytes_and_each_cgroup_le
     }
     let unified = "0::/lane/suite\n";
     assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)), Some(10 * GIB));
+    let mut throttled = host(unified, KIB_OF_64_GIB);
+    throttled.push(("/sys/fs/cgroup/lane/memory.high", format!("{}\n", 11 * GIB)));
+    assert_eq!(spare_of(&throttled), Some(9 * GIB));
     assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)[..2]), Some(64 * GIB));
     assert_eq!(spare_of(&host(unified, 1_048_576)), Some(GIB));
     let mut over = host(unified, KIB_OF_64_GIB);
