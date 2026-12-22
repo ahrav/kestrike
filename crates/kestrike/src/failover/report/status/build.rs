@@ -28,8 +28,9 @@
 //!   keeps its run for the next tick that reads it.
 //! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost, with a flag.
 //!   A failed volume listing carries the lost count and sets the flag when the shard's records name the kept volume
-//!   as active and its health is unjudged. When the volume listing is complete and the flag is set, an impaired or
-//!   unjudged health result for the kept active volume counts as lost and clears the shard's entry. A judgement
+//!   as active and its health is unjudged. When the volume listing is complete, the flag is set and the listing shows
+//!   the kept active volume in state `error`, an impaired or unjudged health result for that volume counts as lost
+//!   and clears the shard's entry. A judgement
 //!   that reads the volume lost keeps the entry with its flag clear. A tick that could not read the shard keeps
 //!   the entry unchanged.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
@@ -38,7 +39,7 @@
 //!   those of a shard the tick could not read. An exception row's age, the stale age and the age of an enrollment
 //!   count from those times. The builder of the next tick is their one reader.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_ROWS;
 use super::events::{at, count_one};
@@ -169,6 +170,7 @@ pub struct Builder<'a> {
     enrolling: Vec<(Shard, u64)>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
     lost: BTreeMap<Shard, (VolumeId, bool)>,
+    errored: BTreeSet<VolumeId>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
     highest: Option<Highest>,
@@ -317,6 +319,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             lost: BTreeMap::new(),
+            errored: BTreeSet::new(),
             rows: Vec::new(),
             highest: None,
             pairs_used: 0,
@@ -326,6 +329,12 @@ impl<'a> Builder<'a> {
             builder.host(view, silent);
         }
         builder
+    }
+
+    /// `errored` takes the volumes the tick's complete listing shows in state `error`. LOST-CARRIED counts a kept
+    /// volume as lost on a complete listing only when the volume is among them.
+    pub fn errored(&mut self, volumes: impl IntoIterator<Item = VolumeId>) {
+        self.errored = volumes.into_iter().collect();
     }
 
     /// One host of the zone: a host the directory does not retire counts in the silent gauge's population, and a
@@ -473,10 +482,13 @@ impl<'a> Builder<'a> {
         let kept = self.memory.lost.get(&shard).filter(|kept| kept.0 == volume);
         let failed = kept.map(|kept| kept.1);
         let listed = self.part.flags.volumes;
+        let errored = self.errored.contains(&volume);
         let (health, keep) = match (read, failed) {
             (Some(Health::Lost), _) => (read, Some(false)),
             (None, Some(_)) if !listed => (Some(Health::Lost), Some(true)),
-            (None | Some(Health::Impaired), Some(true)) if listed => (Some(Health::Lost), None),
+            (None | Some(Health::Impaired), Some(true)) if listed && errored => {
+                (Some(Health::Lost), None)
+            }
             _ => (read, None),
         };
         if let Some(failed) = keep {

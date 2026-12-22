@@ -2464,55 +2464,71 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
 #[test]
 fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_whole_one_behind() {
     use crate::failover::records::VolumeId;
-    type Step = (bool, Option<Option<Health>>, Option<&'static str>, u32);
+    type Step = (
+        (bool, bool),
+        Option<Option<Health>>,
+        Option<&'static str>,
+        u32,
+    );
     let lost = Some(Some(Health::Lost));
     let impaired = Some(Some(Health::Impaired));
     let available = Some(Some(Health::Available));
     let unjudged = Some(None);
-    let histories: [&[Step]; 7] = [
+    let (failed, error, other) = ((false, false), (true, true), (true, false));
+    let histories: [&[Step]; 9] = [
         &[
-            (true, lost, None, 1),
-            (false, unjudged, None, 1),
-            (false, unjudged, None, 1),
-            (true, impaired, None, 1),
-            (true, impaired, None, 0),
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (failed, unjudged, None, 1),
+            (error, impaired, None, 1),
+            (error, impaired, None, 0),
         ],
         &[
-            (true, lost, None, 1),
-            (true, impaired, None, 0),
-            (false, unjudged, None, 0),
+            (error, lost, None, 1),
+            (error, impaired, None, 0),
+            (failed, unjudged, None, 0),
         ],
         &[
-            (true, lost, None, 1),
-            (false, unjudged, None, 1),
-            (true, available, None, 0),
-            (false, unjudged, None, 0),
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, available, None, 0),
+            (failed, unjudged, None, 0),
         ],
         &[
-            (true, lost, None, 1),
-            (false, unjudged, None, 1),
-            (true, unjudged, None, 1),
-            (true, unjudged, None, 0),
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (error, unjudged, None, 1),
+            (error, unjudged, None, 0),
         ],
         &[
-            (true, lost, None, 1),
-            (false, None, None, 0),
-            (false, unjudged, None, 1),
-            (true, lost, None, 1),
-            (true, unjudged, None, 0),
+            (error, lost, None, 1),
+            (failed, None, None, 0),
+            (failed, unjudged, None, 1),
+            (error, lost, None, 1),
+            (error, unjudged, None, 0),
         ],
         &[
-            (true, lost, None, 1),
-            (false, unjudged, Some("vol-0b"), 0),
-            (false, unjudged, None, 0),
+            (error, lost, None, 1),
+            (failed, unjudged, Some("vol-0b"), 0),
+            (failed, unjudged, None, 0),
         ],
-        &[(false, unjudged, None, 0), (true, impaired, None, 0)],
+        &[(failed, unjudged, None, 0), (error, impaired, None, 0)],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, impaired, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, unjudged, None, 0),
+        ],
     ];
     let tally = Tally::default();
     let bounds = wide();
     for (history, steps) in histories.into_iter().enumerate() {
         let mut memory = Memory::default();
-        for (step, &(listed, read, active, expected)) in steps.iter().enumerate() {
+        for (step, &((listed, errored), read, active, expected)) in steps.iter().enumerate() {
             let fed = read.map(|health| {
                 let mut fed = records(1, v3(), Vec::new());
                 fed.judgement.health = health;
@@ -2542,6 +2558,8 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
                 store,
                 clock,
             );
+            let named = fed.as_ref().map(|fed| fed.record.active);
+            builder.errored(named.filter(|_| errored));
             builder.shard(&status.shards[0], fed.as_ref(), false);
             let part = builder.finish();
             assert_eq!(

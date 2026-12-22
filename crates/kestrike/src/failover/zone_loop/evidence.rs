@@ -849,6 +849,15 @@ impl VolumeMemory {
         entry.is_some_and(|&(_, errors)| errors > 0)
     }
 
+    /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
+    /// every `status` value.
+    pub fn errored(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {
+        let listed = self.current(tick).into_iter().flat_map(BTreeMap::iter);
+        listed
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(&volume, _)| volume)
+    }
+
     /// The volumes of tick `tick`'s complete listing whose health is `Some(Health::Impaired)`,
     /// `Some(Health::Lost)` or `None`, ascending. A tick without a complete listing yields none.
     pub fn unavailable(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {

@@ -220,6 +220,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (alarm, &tally),
             clock,
         );
+        builder.errored(self.volumes.errored(self.ticks));
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
         let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {
