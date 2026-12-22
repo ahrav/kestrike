@@ -463,14 +463,14 @@ fn opens_with_its_field(row: &Row, line: &str) {
     );
 }
 
-/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's printed line opens with that field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
-fn refused(row: &Row) {
+/// `row`'s change to a valid configuration is refused with the row's field, and the text `printed` gives for the refusal opens with that field. A row that passes is followed to the engine, whose own refusal of it is the failure's text. The table's case and the control of its lines run this one check and differ in `printed` alone.
+fn refused_as(row: &Row, printed: impl Fn(&ConfigError) -> String) {
     let mut config = config();
     (row.change)(&mut config);
     match config.validate() {
         Err(error) => {
             assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
-            opens_with_its_field(row, &error.to_string());
+            opens_with_its_field(row, &printed(&error));
         }
         Ok(valid) => panic!(
             "{}: a refused row reached the engine's own refusal: {:?}",
@@ -478,6 +478,11 @@ fn refused(row: &Row) {
             engine_s_refusal(&valid)
         ),
     }
+}
+
+/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's printed line opens with that field.
+fn refused(row: &Row) {
+    refused_as(row, ConfigError::to_string);
 }
 
 /// The scripted stages' configuration passes the checks and lends the bring-up its own form. The case holds the configuration's view alone: it builds no client and no driver, so the client's own check of the transport's receive ring is not run here, and the value is no example a writing service can copy.
@@ -650,7 +655,7 @@ fn negative_control_a_reserve_let_through_reaches_the_receive_view_s_own_refusal
     refused(&RESERVE);
 }
 
-/// The control of `b-refusal-line-names-its-field-or-file`: the refusal's `Debug` form, which prints the kind alone and is the one printed form a refusal has where the configuration's error has no text of its own, is handed to the table's check in the line's place, and the check fails at the table's first row.
+/// The control of `b-refusal-line-names-its-field-or-file`: the refusal's `Debug` form, which prints the kind alone and is the one printed form a refusal has where the configuration's error has no text of its own, is handed to the table's check in the line's place, and the check fails at the table's first row. The control runs the check the table's case runs, [`refused_as`], so it fails only while that check holds the printed text to its opening.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -660,11 +665,7 @@ fn negative_control_a_reserve_let_through_reaches_the_receive_view_s_own_refusal
     expected = "a node mask of no node: the line opens with `dataplane.nodes: `: Arena(EmptyNodeMask)"
 )]
 fn negative_control_a_text_that_prints_the_kind_alone_fails_the_check_of_the_line_s_opening() {
-    let row = &ROWS[0];
-    let mut config = config();
-    (row.change)(&mut config);
-    let error = config.validate().expect_err("the row is refused");
-    opens_with_its_field(row, &format!("{error:?}"));
+    refused_as(&ROWS[0], |error| format!("{error:?}"));
 }
 
 /// The printed line of the refusal of the row of [`ROWS`] whose bound reads `bound`.

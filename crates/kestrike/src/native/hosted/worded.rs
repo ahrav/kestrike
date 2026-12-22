@@ -4,7 +4,7 @@
 //!
 //! - WORDED HERE, FOR THE HOSTED LINES ALONE: [`Worded`] is this module's own type over a borrowed error, so the types of the engine, the request driver and the storage layer hold no trait implementation for these lines. The lines of a refused configuration and of a refused stage hold these words for the error under them.
 //! - A NUMBER COMES FROM ITS CONSTANT OR ITS ERROR: a bound's number is read from the constant that states it and a value from the error that carries it, so no sentence copies a number.
-//! - THE BYTES NEEDED, NOT THE LAST CHARGE: a budget's refusal reads as the bytes its refused charge needed in all, the budget's use and that charge together, beside the limit. The charge alone understates what the limit is to hold whenever the budget was in use.
+//! - THE BYTES NEEDED, NOT THE LAST CHARGE: a budget's refusal reads as the bytes its refused charge needed in all, the budget's use and that charge together, beside the limit. The charge alone understates what the limit is to hold whenever the budget was in use. Where the use and the charge together pass what a count of bytes holds, as under a charge of `usize::MAX`, the mark of a count that cannot be formed, the sentence states no total: it says that the bytes needed pass a count of bytes and gives the bytes charged and the limit.
 //! - THE POOL'S LINE NAMES THE BOUND THAT FAILED: the engine client refuses its receive pool by three bounds under one kind, which carries the six values they read. The sentence forms each bound from those values as the kind's own text states it and names the ones that fail, each with its values, the transport's receive ring among them, which no field of the configuration states. A value none of whose bounds reads as failed, which the engine's check does not form, reads as the six values, so the line never stands without a cause.
 //!
 //! A kind no hosted start reaches, as a key set of several principals, reads as one general sentence: the typed value holds what the sentence leaves out.
@@ -43,11 +43,16 @@ impl Display for Worded<'_, EngineBudgetExceeded> {
             used,
             requested,
         } = *self.0;
-        let needed = used.saturating_add(requested);
-        write!(
-            f,
-            "{needed} bytes are needed, {used} charged and {requested} more, and the limit is {limit}"
-        )
+        match used.checked_add(requested) {
+            Some(needed) => write!(
+                f,
+                "{needed} bytes are needed, {used} charged and {requested} more, and the limit is {limit}"
+            ),
+            None => write!(
+                f,
+                "the bytes needed pass what a count of bytes holds, with {used} charged, and the limit is {limit}"
+            ),
+        }
     }
 }
 
@@ -161,7 +166,7 @@ impl Display for Worded<'_, DriverError> {
                 "`silence_floor_us` lies below the larger retry interval of a client's fetch and upload",
             ),
             DriverError::Boxes => f.write_str(
-                "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view",
+                "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`",
             ),
             DriverError::Routes => f.write_str(
                 "the shard route table holds fewer routes than the slots need, or no place for a slot's declared shard",

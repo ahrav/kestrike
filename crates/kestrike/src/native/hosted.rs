@@ -7,8 +7,8 @@
 //! order at [`Runtime::stop`]. A [`Handle`] submits gets, puts and
 //! invalidates from any thread and reads one [`Completion`] for each.
 //! `docs/agents/hosted-client.md` states what a service may rely on, and
-//! the modules `config`, `handle`, `lock` and `runtime` own the library's
-//! invariants.
+//! the modules `config`, `handle`, `lock`, `runtime` and `worded` own the
+//! library's invariants.
 //!
 //! The program is the module's second part: one start of a hosted
 //! client's dataplane through [`start`]'s own path, held until the service
@@ -1492,8 +1492,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         })
     };
     let mut unready = None;
-    // Whether the release held from the port's attach on with the port's stop unproven, by the reading of the value this start holds: its stop's report, or its refused stage.
-    let mut parks = false;
+    // Whether the release held from the port's attach on with the port's stop unproven, by the reading of the value this start holds: its stop's report, or its refused stage. Each arm of the start's outcome assigns it, so none reads a value another arm left.
+    let parks;
     let (ready, refused, release, times) = match runtime::start_over(words.hosted(), reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
@@ -1528,6 +1528,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 }
                 // A start refused ahead of every stage acquired nothing.
                 StartError::Config(_) | StartError::Started => {
+                    parks = false;
                     (Ok(ReleaseReport::default()), Vec::new())
                 }
             };
