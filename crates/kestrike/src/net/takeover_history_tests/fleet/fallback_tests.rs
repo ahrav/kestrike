@@ -2798,8 +2798,10 @@ fn drop_write() -> (u32, &'static Report) {
     (*passes, report)
 }
 
-pub(super) fn committed_drop() -> Report {
-    hosted_drop(COMMITTED, Then::End, drop_write().0)
+pub(super) fn committed_drop() -> &'static Report {
+    static RUN: std::sync::OnceLock<Report> = std::sync::OnceLock::new();
+    let (passes, _) = drop_write();
+    RUN.get_or_init(|| hosted_drop(COMMITTED, Then::End, passes))
 }
 
 #[test]
@@ -2814,14 +2816,13 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
         unanswered.evidence.retention[FAULTED].judged,
         Judged::Violated(lost)
     );
-    for (arm, then) in [
-        (COMMITTED, Then::End),
-        (Arm::Hold, Then::Release),
-        (Arm::Delay, Then::End),
+    for (arm, report) in [
+        (COMMITTED, committed_drop()),
+        (Arm::Hold, &hosted_drop(Arm::Hold, Then::Release, passes)),
+        (Arm::Delay, &hosted_drop(Arm::Delay, Then::End, passes)),
     ] {
-        let report = hosted_drop(arm, then, passes);
         let shard = &report.shards[FAULTED];
-        let records = versions(&report);
+        let records = versions(report);
         let stored = &report.evidence.shard_versions[FAULTED].1;
         let at = (records.iter())
             .position(|record| record.checkpoint.is_none())

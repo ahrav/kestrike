@@ -1536,6 +1536,7 @@ pub(crate) struct Recovered {
     pub(crate) rounds: u64,
     /// The objects the sweep counted eligible and how many of them it received with exact bytes. The sweep sends a
     /// GET of every object of the shard's world.
+    /// A cold sweep after a checkpoint drop can count an object the cold tenure served.
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
@@ -1572,8 +1573,6 @@ pub(crate) struct ShardReport {
     pub(crate) requested: Vec<u8>,
     /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
-    /// Each eligible object a sweep's exact count excludes, with the sweeping tenure, in send order. A sweep's
-    /// exact count is its eligible count less its entries here.
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
@@ -1874,7 +1873,8 @@ impl Report {
     pub(crate) fn judged(&self) -> Verdicts {
         let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
-        judge(config, self.crashes, rows, &self.recon, faults)
+        let tenures = (&self.duties, &self.hosts);
+        judge(config, self.crashes, rows, tenures, &self.recon, faults)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -2314,6 +2314,7 @@ fn judge(
     config: &Config,
     crashes: u32,
     (shards, evidence): (&[ShardReport], &Evidence),
+    (duties, hosts): (&DutyLog, &HostLog),
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
@@ -2334,33 +2335,61 @@ fn judge(
         let Some(shard) = placed(row.shard) else {
             return false;
         };
-        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
-        let mut open: Vec<(Tenure, Host)> =
-            logged.map(|&(_, tenure, host)| (tenure, host)).collect();
+        let dropped: Vec<Tenure> = (evidence.drops.iter())
+            .filter(|drop| drop.shard == row.shard)
+            .map(|drop| drop.tenure)
+            .collect();
+        let lists = |log: &[(u32, Tenure)], tenure| log.contains(&(row.shard.get(), tenure));
+        let mut open: Vec<(Tenure, Host)> = (evidence.activations.iter())
+            .filter(|(of, ..)| *of == row.shard)
+            .map(|&(_, tenure, host)| (tenure, host))
+            .filter(|(tenure, _)| !dropped.contains(tenure))
+            .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
+            .collect();
+        let lined = (duties.lines.iter())
+            .filter(|(of, _)| *of == row.shard.get())
+            .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
             at.map(|at| open.swap_remove(at)).is_some()
         };
+        let taken = shard.recoveries.iter().all(takes);
+        let served = open
+            .iter()
+            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
+        let counted = shard.recoveries.len() + served.count() <= row.activations;
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let behind_a_drop = |tenure: Tenure| {
-            let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
-            drops.any(|drop| drop.tenure < tenure)
+        let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
+        let history = match (histories.next(), histories.next()) {
+            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => {
+                Some(&versions[..])
+            }
+            _ => None,
+        };
+        let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
+        let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
+        let sourced = history.is_some() || !behind;
+        let cold_behind_a_drop = |tenure: Tenure| {
+            let loaded = first_naming(history.unwrap_or_default(), tenure);
+            behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
         };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
-            (recovered.sweep).is_none_or(|(asked, served)| {
-                match asked == 0 && behind_a_drop(recovered.tenure) {
-                    true => missed == 0,
-                    false => u64::from(served) + missed == u64::from(asked),
+            match recovered.sweep {
+                None => missed == 0,
+                Some((asked, _)) if cold_behind_a_drop(recovered.tenure) => {
+                    asked == 0 && missed == 0
                 }
-            })
+                Some((asked, served)) => u64::from(served) + missed == u64::from(asked),
+            }
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
+        let backed = sweeps.eq(row.sweeps.iter().copied());
+        lined && taken && counted && backed && sourced && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
@@ -2369,13 +2398,21 @@ fn judge(
             let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
             Verdict::Fail(oracles::RETENTION_ROWS, at)
         }
-        judged => match evidence.retention.iter().find(|row| !swept(row)) {
-            Some(row) => Verdict::Fail(
-                oracles::RETENTION_BACKING,
-                format!("shard {}", row.shard.get()),
-            ),
-            None => judged,
-        },
+        judged => {
+            let unbacked = evidence.retention.iter().find(|row| !swept(row));
+            let mut named = shards.iter().map(|shard| shard.placement.shard.get());
+            let unretained = named.find(|shard| !rostered.contains(shard));
+            match (unbacked, unretained) {
+                (Some(row), _) => Verdict::Fail(
+                    oracles::RETENTION_BACKING,
+                    format!("shard {}", row.shard.get()),
+                ),
+                (None, Some(shard)) => {
+                    Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
+                }
+                (None, None) => judged,
+            }
+        }
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
         .map(|row| row.shard.get())
@@ -3580,11 +3617,18 @@ fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool 
         return false;
     };
     recoveries.iter().skip(1).any(|recovered| {
-        let Tenure { g, a } = recovered.tenure;
-        (history.iter())
-            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
+        first_naming(history, recovered.tenure)
             .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
     })
+}
+
+/// A tenure loads the checkpoint named by its first matching `ShardRecord`, or starts cold where that record names
+/// none.
+fn first_naming(history: &[ShardRecord], tenure: Tenure) -> Option<&ShardRecord> {
+    let named = |record: &&ShardRecord| {
+        (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a)
+    };
+    history.iter().find(named)
 }
 
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {
