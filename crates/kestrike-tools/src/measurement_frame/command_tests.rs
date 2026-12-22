@@ -542,6 +542,41 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
     assert!(!items(members(&open).get("open").expect("an open list")).is_empty());
 }
 
+/// `request_tail` and `hit_latency` each anchor a file that the recorded frame names once, so that
+/// field's lookup alone reads the file's reply. The replay of `check` leaves neither reply unread.
+/// A check that resolves neither field's source leaves both unread; it passes each case that asks
+/// for no unread reply where a third field anchors the same file.
+#[test]
+fn check_reads_the_reply_of_each_file_that_request_tail_or_hit_latency_alone_anchors() {
+    let text = input("frame");
+    let frame = json::parse_unique(&text).expect("the recorded frame is JSON");
+    let tree = tree(&[]);
+    let replies: Vec<String> = ["request_tail", "hit_latency"]
+        .into_iter()
+        .map(|field| {
+            let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
+            let path = string(at(source, "path")).to_string();
+            let mention = format!("\"path\": \"{path}\"");
+            assert_eq!(text.matches(&mention).count(), 1, "{field}");
+            hexdigest(&std::fs::read(tree.root().join(&path)).expect("the anchor's file reads"))
+        })
+        .collect();
+    let unread = tree.unread();
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
+    replayed("check", &mut tree.sources(), "");
+    let unread = tree.unread();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| unread.contains(reply))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+}
+
 #[test]
 fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_ahead_of_the_check()
 {
@@ -640,6 +675,27 @@ fn a_small_accepted_alpha_keeps_a_finite_z() {
 #[test]
 fn a_negative_request_count_is_refused_as_itself() {
     idle(&["a negative count"], "floors 0");
+}
+
+/// The row `a base with the log` holds in its member `committed` the earlier log that its recorder
+/// gave the script for the base: the recorder made no commit and put a stand-in in the place of
+/// the script's lookup of the base's log, which returned the member. The case commits the member's
+/// text at a base and replays the row over it, so the check reads the member through Git. A member
+/// that kept a digest the inputs' log no longer holds, as one that a change of the frame's bytes
+/// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
+/// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
+/// the member of the rewritten row alone, so it passes such a member.
+#[test]
+fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
+    let name = "a base with the log";
+    let committed = match row(name).get("committed") {
+        Some(Value::String(committed)) => committed.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let tree = tree(&[(LOG, committed.as_bytes())]);
+    let base = commit(tree.root(), name);
+    let mut sources = tree.sources();
+    replayed(name, &mut sources, &base);
 }
 
 #[test]
