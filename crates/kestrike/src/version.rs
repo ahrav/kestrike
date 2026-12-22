@@ -8,9 +8,6 @@
 //!
 //! OWN-UNIT: each binary reads [`VARIABLE`] through `option_env!` in its own source, so a build with another
 //! value compiles those sources again and reuses this library.
-//!
-//! Each binary declares its list of formats beside its parser, and a line takes its versions from
-//! [`FormatSet::current`].
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
