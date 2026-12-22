@@ -3,8 +3,11 @@
 //! every later call takes that parse or that failure. So the catalog's lookup of the names a
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
 //! of the file, whatever stands at its path by the time of the second. The parse is the Quint
-//! judge's, which refuses an object that repeats a member. The pointer rule and
-//! [`super::admit::quint_blocks`] read the file themselves, apart from this parse.
+//! judge's, which refuses an object that repeats a member. Three reads of the same file stand
+//! apart from this parse: the pointer rule's, [`super::admit::quint_blocks`] and, in an
+//! aggregate of a heavy event, that of `lane_domains`, which takes the lane's tests less the
+//! blocked ones. The last two read the file with [`super::shared::read_json`], which keeps the
+//! last value of a repeated member.
 
 use std::cell::OnceCell;
 use std::fs::File;
@@ -15,20 +18,26 @@ use super::fault::Fault;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened};
 use crate::json::{self, UniqueError, Value};
 use crate::ownership::ignored;
+use crate::text::push_repr;
 
-/// `refused` is the parser's refusal on one line: each control character of its text stands
-/// as its escape. The name of a repeated member is the file's own text and can hold a line
-/// feed, and the crash that names it is one line of a command's standard error.
+/// `refused` is the parser's refusal as the reason of a crash. The name of a repeated member
+/// is the file's own text, so each of its code points is written as [`crate::text::Text::repr`]
+/// writes it inside the quotes: a backslash, a tab, a line feed and a carriage return as their
+/// backslash escapes, and each nonprintable code point, the line and paragraph separators and
+/// the format characters among them, as `\xXX`, `\uXXXX` or `\UXXXXXXXX`. So the name adds no
+/// line end to the crash, and two names that differ are written differently. A refusal of the
+/// syntax holds no text of the file and is the parser's own sentence.
 fn refused(refusal: UniqueError) -> String {
-    let mut line = String::new();
-    for here in refusal.to_string().chars() {
-        if here.is_control() {
-            line.extend(here.escape_default());
-        } else {
-            line.push(here);
+    match refusal {
+        UniqueError::Repeated(name, _) => {
+            let mut reason = String::from("repeated member ");
+            for code in name.code_points() {
+                push_repr(code, &mut reason);
+            }
+            reason
         }
+        UniqueError::Syntax(error) => error.to_string(),
     }
-    line
 }
 
 /// A read that gave no declaration: the crash that says why, and whether the open found no
@@ -78,8 +87,8 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// `value` returns each crash of [`super::shared::read_json`], `unreadable <path>:
     /// <reason>`, that of a failed open of an absent file among them, with the reason
-    /// `repeated member <name>` for an object that repeats a member, the name's control
-    /// characters as their escapes.
+    /// `repeated member <name>` for an object that repeats a member, the name written as
+    /// [`refused`] writes it.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())
