@@ -114,6 +114,9 @@ pub struct HostView {
     pub answered: bool,
     /// The last report this loop holds for the host under the instance the directory names for it.
     pub report: Option<Arc<HostReport>>,
+    /// The shards and volumes whose entry, a standing serving machine's, left the host's reports beside a missing
+    /// producer and has not returned (UNREPORTED-KEPT in `zone_loop::evidence`).
+    pub unreported: Vec<(Shard, VolumeId)>,
     /// This tick's evidence apart from the directory state shows that the host answers no new probe
     /// (`evidence::answers_no_probe`): its instance is down, or its checks are impaired past their dwell under a
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
@@ -548,6 +551,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
+        // UNREPORTED-KEPT: a reading stands while its shard's records name its volume active with a live attach of
+        // its host, and through a call that leaves the shard's records unread.
+        self.reports.release(|host, shard, volume| {
+            let at = shards.binary_search_by_key(&shard, |view| view.shard);
+            let records = at
+                .ok()
+                .and_then(|at| shards[at].records.as_ref().ok()?.as_ref());
+            records.is_none_or(|records| {
+                records.record.active == volume && records.active.live(host).is_some()
+            })
+        });
         let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
         let answered = |shard: &ShardView| {
             let records = &shard.records;
@@ -685,6 +699,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 verdict: tick_evidence(&rule, entry.state, silence, answered_us, instance),
                 answered: !unanswered.contains(&host),
                 report: self.reports.latest(host).cloned(),
+                unreported: self.reports.unreported(host).to_vec(),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
             }
         };

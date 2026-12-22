@@ -1,6 +1,6 @@
 use crate::failover::poll::Holder;
 use crate::failover::records::{Host, ShardRecord};
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Members, Phase, RecordedRole, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
@@ -52,7 +52,8 @@ fn round(cell: &mut Cell, others: &[(Host, VolumeEntry)]) -> Survey {
     survey
 }
 
-fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
+/// A cell of `hosts` hosts whose shard 1 names a standby.
+fn protected(hosts: u64) -> Cell {
     let mut cell = Cell::new(hosts, 1);
     for _ in 0..40 {
         if cell.shard(1).standby.is_some() {
@@ -60,6 +61,17 @@ fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
         }
         round(&mut cell, &[]);
     }
+    cell
+}
+
+fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
+    let mut cell = protected(hosts);
+    let (deposed, lost) = take_over(&mut cell);
+    (cell, deposed, lost)
+}
+
+/// The named standby's takeover write of shard 1: the deposed owner and the entry its last report held.
+fn take_over(cell: &mut Cell) -> (Host, VolumeEntry) {
     let before = cell.shard(1);
     let (deposed, successor) = (before.owner, before.standby.expect("a named standby"));
     let mut client = owner(cell.store());
@@ -71,7 +83,34 @@ fn taken_over(hosts: u64) -> (Cell, Host, VolumeEntry) {
         (cell.shard(1).owner, cell.shard(1).standby),
         (successor, None)
     );
-    (cell, deposed, serving(&before))
+    (deposed, serving(&before))
+}
+
+/// The gauge host `host`'s agent seals from now on: `used` of its owned roles with no fresh entry of their owner
+/// process.
+fn producers(cell: &mut Cell, host: Host, used: u64) {
+    let gauge = Members::Known { used, limit: 1 };
+    cell.fixture.producers.insert(host.get(), gauge);
+}
+
+/// Shard 1's owner process stops sealing its status: its host's agent seals `reports` reports with no entry of
+/// the shard that count the missing producer. Then the named standby takes the shard over, and the deposed host's
+/// agent, which has synced the new record, counts none.
+fn stopped_sealing(hosts: u64, reports: usize) -> (Cell, Host) {
+    let mut cell = protected(hosts);
+    let record = cell.shard(1);
+    let owner = record.owner;
+    producers(&mut cell, owner, 1);
+    for _ in 0..reports {
+        let survey = cell.survey_of(|_| Vec::new());
+        assert_eq!(verdict(&survey, owner), HostEvidence::Live);
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    let (deposed, _) = take_over(&mut cell);
+    assert_eq!(deposed, owner);
+    producers(&mut cell, deposed, 0);
+    (cell, deposed)
 }
 
 fn names(step: &Step, named: Host) -> bool {
@@ -222,6 +261,115 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     );
     round(&mut cell, &[(deposed, waits)]);
     assert_eq!(cell.shard(1).standby, Some(deposed));
+    assert_eq!(hosts_of(&cell.volume(1)), entries);
+    let attached = cell.fixture.world.events()[calls..]
+        .iter()
+        .any(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
+    assert!(!attached);
+    cell.clean();
+}
+
+/// The owner's process stops sealing its status past the restart grace and its standby takes the shard over. The
+/// deposed host's agent runs on: its reports read the host live, hold no entry of the shard and, behind its sync
+/// of the new record, count no missing producer. A planner that reads the missing entry as a withdrawn tenure
+/// reserves the host on the first tick behind the takeover and names it on the second.
+#[test]
+fn a_deposed_owner_whose_process_stopped_sealing_is_not_named_standby_on_reports_that_omit_its_entry()
+ {
+    let (mut cell, deposed) = stopped_sealing(6, 1);
+    let mut enrolling = Vec::new();
+    let mut named = None;
+    for tick in 1..=7 {
+        let survey = round(&mut cell, &[]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        let steps = survey.plan().steps.iter();
+        enrolling.extend(steps.filter(|step| names(step, deposed)).copied());
+        let standby = cell.shard(1).standby;
+        assert_ne!(standby, Some(deposed), "tick {tick} names the deposed host");
+        if let Some(standby) = standby {
+            named = Some(standby);
+            break;
+        }
+    }
+    assert!(enrolling.is_empty(), "{enrolling:?}");
+    assert!(
+        named.is_some(),
+        "a standby within seven ticks of the takeover"
+    );
+    cell.clean();
+}
+
+/// The host of the case above in a zone of two hosts, where it is the one host the placement admits: the shard
+/// names no standby while the host's reports omit the shard, and the plan reserves and names the host, on its
+/// kept attach, from the first report that holds the entry of its next process's standby wait. A planner that
+/// keeps its reading past that entry never names the host.
+#[test]
+fn a_deposed_owner_whose_process_stopped_sealing_is_named_standby_once_its_wait_entry_stands() {
+    let (mut cell, deposed) = stopped_sealing(2, 1);
+    let entries = hosts_of(&cell.volume(1));
+    let calls = cell.fixture.world.events().len();
+    for _ in 0..3 {
+        let survey = round(&mut cell, &[]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        let plan = survey.plan();
+        let held = plan.shards[0];
+        assert_eq!(
+            (held.state, held.blocker),
+            (ShardState::NoCandidate, Some(Blocker::NoEligibleHost))
+        );
+        assert!(
+            !plan.steps.iter().any(|step| names(step, deposed)),
+            "{:?}",
+            plan.steps
+        );
+        assert_eq!(cell.shard(1).standby, None);
+    }
+    let waits = waiting(&cell, deposed);
+    assert_eq!(waits.serving, None);
+    let first = round(&mut cell, &[(deposed, waits)]);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    assert!(
+        first.plan().steps.iter().any(reserves),
+        "{:?}",
+        first.plan()
+    );
+    round(&mut cell, &[(deposed, waits)]);
+    assert_eq!(cell.shard(1).standby, Some(deposed));
+    assert_eq!(hosts_of(&cell.volume(1)), entries);
+    let attached = cell.fixture.world.events()[calls..]
+        .iter()
+        .any(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
+    assert!(!attached);
+    cell.clean();
+}
+
+/// A planned handoff's outgoing owner: its process ends at once on its transfer, so the report its agent seals
+/// next holds no entry of the shard, and the agent, which has synced the record that names the new owner, counts
+/// no missing producer. The plan reserves the host on the first tick and names it on the second, on its kept
+/// attach. A planner that keeps a reading for every entry that leaves a host's reports gives the shard no standby
+/// here, and with another host in the zone gives the standby to that host on a new attach.
+#[test]
+fn a_handoffs_outgoing_owner_whose_report_omits_its_entry_is_named_standby_at_once_on_its_kept_attach()
+ {
+    let (mut cell, outgoing, last) = taken_over(2);
+    assert_eq!(last.serving, Some(State::Serving));
+    producers(&mut cell, outgoing, 0);
+    let entries = hosts_of(&cell.volume(1));
+    let calls = cell.fixture.world.events().len();
+    let first = round(&mut cell, &[]);
+    assert_eq!(verdict(&first, outgoing), HostEvidence::Live);
+    let zone = first.observation().zone.as_ref().unwrap();
+    let view = zone.hosts.iter().find(|view| view.entry.host == outgoing);
+    let report = view.unwrap().report.as_ref().unwrap();
+    assert!(report.entries.is_empty(), "{:?}", report.entries);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == outgoing);
+    assert!(
+        first.plan().steps.iter().any(reserves),
+        "{:?}",
+        first.plan()
+    );
+    round(&mut cell, &[]);
+    assert_eq!(cell.shard(1).standby, Some(outgoing));
     assert_eq!(hosts_of(&cell.volume(1)), entries);
     let attached = cell.fixture.world.events()[calls..]
         .iter()
