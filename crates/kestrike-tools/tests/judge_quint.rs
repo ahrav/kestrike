@@ -432,15 +432,20 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    let unaltered = ran(&["shard", "--shard", "0"], &[]);
+    assert_eq!((unaltered.code, unaltered.err.as_str()), (Some(0), ""));
+    assert!(!unaltered.out.is_empty());
+    assert_eq!(ended.out, unaltered.out);
     let hexdigest = kestrike_tools::python::hexdigest;
     let born = crate::quint_starts::born_in_rust();
-    let born = born.iter().flat_map(|family| &family.names);
-    let born: Vec<&str> = born
+    let added = crate::quint_cases::added();
+    let beside = born.iter().flat_map(|family| &family.names).chain(&added);
+    let beside: Vec<&str> = beside
         .filter(|name| crate::judge_quint_replay::shard_of(name) == 0)
         .map(String::as_str)
         .collect();
     let digest = |listing: &str| {
-        recorded_names(listing, &born).map(|recorded| hexdigest(recorded.as_bytes()))
+        recorded_names(listing, &beside).map(|recorded| hexdigest(recorded.as_bytes()))
     };
     let recorded = recorded_shard();
     assert_eq!(digest(&ended.out), Ok(recorded.clone()));

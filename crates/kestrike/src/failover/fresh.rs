@@ -1,6 +1,7 @@
 //! Fresh acquisition brings a new owner to the fencing boundary (FB) on the pre-attached spare a flip made its
 //! shard's active volume, then activates the tenure there. [`Fresh::run`] orders its effects in this sequence and
-//! refuses at the first failed check: the record and listing checks; the local record and the enrollment of its pair
+//! refuses at the first failed check: the record and listing checks, which end with the fencing's own judgment of
+//! the shard record's page cap (`Fencing::page_bytes`); the local record and the enrollment of its pair
 //! in the volume record, both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an
 //! acknowledgment; the host ID, Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the
 //! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
@@ -34,7 +35,10 @@
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
 //!   deposing or controller-event status on the activation command; a Confirm store outcome that is unavailable,
 //!   unknown or a failed version condition; a shard record superseded before Confirm; every refusal of the
-//!   coverage fence, whose record and pages a replacement volume reads unchanged; a failed or unacknowledged
+//!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
+//!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
+//!   enrollment and the bump, where the fence would refuse it behind them and every device command; a failed or
+//!   unacknowledged
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
@@ -152,6 +156,11 @@ pub enum Check {
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
+    /// The record checks: the shard record's `C_page` lies below the encoded empty page, by the judgment the fence
+    /// makes of it (`Fencing::page_bytes`). The refusal precedes the local record, the enrollment, the bump and
+    /// every device command, requests no flip and leaves `E = 0`. [`Check::Fencing`] is the fence's own refusal
+    /// behind the bump; the two stay apart because a refusal's phase tells the bump's state.
+    PageCap,
     Persist(AdmissionError),
     /// The enrollment write of the volume record failed or returned no acknowledgment.
     EnrollWrite(StoreError),
@@ -210,9 +219,10 @@ impl Check {
     /// read `false` because they show a later tenure, so the next start's role read selects the sequence: a
     /// [`Check::Superseded`], whose Confirm reread showed the shard record naming another `(g, owner, E)` or another
     /// active volume, and a [`Check::Fence`] of a page whose newer fence is an activated session
-    /// ([`Session::is_activated`]), which only a later tenure writes. Every other coverage refusal, a newer fence
-    /// that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
-    /// [`Check::Bump`] reads `false`. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
+    /// ([`Session::is_activated`]), which only a later tenure writes. Every other refusal of the coverage fence, a
+    /// newer fence that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
+    /// [`Check::Bump`] reads `false`, and so does a [`Check::PageCap`], which the record checks refuse ahead of the
+    /// bump. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
     /// failed version condition. The phase marks the bump because the first device command is the next point of
     /// refusal after it.
     pub(crate) fn restarts(&self) -> bool {
@@ -238,6 +248,7 @@ impl Check {
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
+            | Check::PageCap
             | Check::Persist(_)
             | Check::EnrollWrite(_)
             | Check::EnrollRefused(_)
@@ -628,6 +639,10 @@ impl Fresh {
             return Err(refuse(Check::Origin));
         }
         exhausted(record).map_err(|refusal| refuse(Check::Exhausted(refusal)))?;
+        // The one refusal of `Fencing::page_bytes` is the page cap, which the fence would find behind the bump.
+        if Fencing::page_bytes(record).is_err() {
+            return Err(quiet(Check::PageCap));
+        }
         Ok((shard, volume))
     }
 
