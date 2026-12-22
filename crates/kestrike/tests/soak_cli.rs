@@ -77,6 +77,71 @@ fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
     soak_command(mappings, receipt, seconds).output().unwrap()
 }
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+const ARGUMENTS: &str = "kestrike-soak: the only arguments are --version and -V; the environment selects a run and configures it\n";
+
+#[test]
+fn version_answers_ahead_of_the_environment_and_any_other_argument_is_refused_ahead_of_it() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::both(Family::ShardRecord),
+        version::both(Family::CoveragePage),
+        version::reads(Family::HostRecord),
+        version::both(Family::RecordHeader),
+        version::both(Family::RecoveryBlock),
+        version::both(Family::Watermark),
+        version::reads(Family::Assignment),
+        version::writes(Family::ClockContract),
+        version::reads(Family::Mappings),
+    ];
+    let dir = scratch("version");
+    let (absent, receipt) = (dir.join("absent-mappings"), dir.join("receipt"));
+    // Each environment triggers a usage error on its own, so a version response or argument diagnostic establishes that argument handling takes precedence.
+    let refusing = || {
+        let mut acceptance = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+        acceptance
+            .env_clear()
+            .env("KESTRIKE_DEVICE_ACCEPTANCE", "0");
+        let mut bare = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+        bare.env_clear();
+        [soak_command(&absent, &receipt, "0"), acceptance, bare]
+    };
+    for mut command in refusing() {
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("KESTRIKE_"), "{stderr}");
+    }
+    for asked in ["--version", "-V"] {
+        for words in [&[asked][..], &["version", asked], &[asked, "--bogus"]] {
+            for mut command in refusing() {
+                let output = command.args(words).output().unwrap();
+                version::assert_answer("kestrike-soak", &formats, &output, &words);
+            }
+        }
+    }
+    for words in [&["version"][..], &["--help"], &[""], &["run", "now"]] {
+        for mut command in refusing() {
+            let output = command.args(words).output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                ARGUMENTS,
+                "{words:?}"
+            );
+            assert!(output.stdout.is_empty(), "{words:?}");
+        }
+    }
+    assert!(!receipt.exists(), "no receipt for a refused run");
+    assert!(fs::read_dir(&*dir).unwrap().next().is_none());
+}
+
 #[test]
 fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
     let dir = scratch("zero");

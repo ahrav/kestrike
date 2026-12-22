@@ -8,6 +8,9 @@
 //!     kestrike-soak
 //! ```
 //!
+//! `main` answers `--version` or `-V` through `version::answer` and returns its status. It refuses every
+//! other argument with exit status 2 ahead of its read of `KESTRIKE_DEVICE_ACCEPTANCE`.
+//!
 //! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a
@@ -45,14 +48,33 @@
 //! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
 
 use std::env::VarError;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use kestrike::failover::rollout::Family;
 use kestrike::soak::{
     BoundConfig, Locked, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
-    device_acceptance, exit_status, names_mappings, selected, soak_bound,
+    device_acceptance, exit_status, limits_as_errors, names_mappings, selected, soak_bound,
 };
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 9] = [
+    Format::Family(Family::ShardRecord, Access::Both),
+    Format::Family(Family::CoveragePage, Access::Both),
+    Format::Family(Family::HostRecord, Access::Reads),
+    Format::Family(Family::RecordHeader, Access::Both),
+    Format::Family(Family::RecoveryBlock, Access::Both),
+    Format::Family(Family::Watermark, Access::Both),
+    Format::Family(Family::Assignment, Access::Reads),
+    Format::Family(Family::ClockContract, Access::Writes),
+    Format::Family(Family::Mappings, Access::Reads),
+];
+
+const ARGUMENTS: &str = "kestrike-soak: the only arguments are --version and -V; the environment selects a run and configures it";
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
@@ -83,8 +105,20 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    match selected(selector.as_deref(), soak, acceptance) {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) {
+        return ExitCode::from(version::answer("kestrike-soak", REVISION, &FORMATS));
+    }
+    let ran = if words.is_empty() {
+        let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+        selected(selector.as_deref(), soak, acceptance)
+    } else {
+        limits_as_errors().map(|()| {
+            complain(ARGUMENTS);
+            ExitCode::from(2)
+        })
+    };
+    match ran {
         Ok(status) => status,
         Err(error) => {
             complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
