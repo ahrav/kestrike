@@ -40,8 +40,12 @@
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
   seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
   ended. The planner counts the former owner on each of the three. It counts it from the first such report
-  that advances in or behind the first survey that reads the transfer (`Zone::undated`), so a former
-  owner whose agent sealed a report since the transfer is counted on that survey.
+  whose advance counts for the first survey that reads the transfer (`Zone::undated`): an advance the loop
+  stamps in that survey, or one behind it that follows a read of the owner's report source that answered at
+  or behind that survey, with a report, with the same report again or with no publication. So a former
+  owner whose agent sealed a report since the transfer is counted on that survey where the loop accepts the
+  report in it; where the loop first reads the report later, with no answered read of the owner's report
+  source since that survey, the planner counts the owner from its next report.
   On a tick that still holds an earlier
   report, where no census entry of the shard names the former owner, the planner reserves another host that
   passes its filters, and with no other live, active host the
