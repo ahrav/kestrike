@@ -17,17 +17,39 @@
 //! `mod NAME;` declaration in one of them resolves to. No identifier in
 //! those files is a name in [`MUTATING_ADAPTERS`]. Each listed name must be
 //! declared as a type by some workspace source, so a misspelled entry fails
-//! the rule. The walk follows one form of a `path` attribute:
-//! `#[path = "FILE"]` with a string literal, directly ahead of a
-//! `mod NAME;` at the file's top level, so in no inline module. It takes
-//! FILE against the directory of the declaring file, as the compiler does,
-//! and reads the file it names as the compiler reads it, as a file that
-//! owns its directory: a `mod NAME;` inside it resolves beside it. The walk
-//! records a finding when a visited file contains a `path` attribute of
-//! any other form, an `include!` call or an unterminated string literal,
-//! or a `mod` declaration that resolves to no file, by its name or by its
-//! `path` attribute. Past such a point the walk cannot name every file the
-//! binary compiles.
+//! the rule.
+//!
+//! The walk follows one form of a `path` attribute and records a finding
+//! for every other. The form: an outer attribute whose whole content is
+//! `path = "FILE"`, with FILE one string literal that is not raw, has no
+//! prefix or suffix and holds no backslash; the one attribute that names
+//! `path` among the attributes of a `mod NAME;` declaration with no
+//! visibility; that declaration at the top level of its file, inside no
+//! brace, parenthesis or bracket, so in no inline module, no function's
+//! body and no macro's input. The walk takes FILE against the directory of
+//! the declaring file, whatever that file's name, with each `.` and `..`
+//! applied by the path's text. That names the file the compiler reads
+//! where no directory on the way is a link, and the guard's readers refuse
+//! a link. The walk reads the file FILE names as a binary source and as a
+//! file that owns its directory, as the compiler reads it: a `mod NAME;`
+//! inside it resolves beside it. The walk visits a file once for each
+//! directory it owns, so a file that one declaration reaches by its name
+//! and another by the attribute has its own declarations resolved both
+//! ways.
+//!
+//! The walk's findings, past each of which it cannot name every file the
+//! binary compiles: a `path` attribute in any other form or place; a
+//! followed attribute whose FILE is absolute, holds an empty component,
+//! leaves the workspace's root or names no file the guard reads; a `mod`
+//! declaration that resolves to no file, or to two; an `include!` call; an
+//! unterminated string literal.
+//!
+//! A followed attribute can name a file outside the `src` trees.
+//! [`workspace`] reads the manifests and the `src` trees alone, and the
+//! closed-gates rule (`gates_closed_tests`) adds the files it reads beside
+//! them itself. The adapter rule reads the Rust files under each member's
+//! `benches` directory through a reader of its own, [`benches`], into a map
+//! of its own, [`walk_files`].
 //!
 //! A change that adds an adapter whose calls change AWS state, such as an
 //! EC2 client that creates, attaches or detaches volumes, adds the
@@ -100,7 +122,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::oracle::guard_tests::{
-    UNTERMINATED, attribute_names_path, manifest_dependencies, sources, string_value, tokens,
+    UNTERMINATED, attribute_names_path, manifest_dependencies, sources, tokens,
 };
 
 /// The keys of the normal and build dependencies that Kestrike and
@@ -174,24 +196,58 @@ pub(crate) fn workspace() -> Files {
     files
 }
 
-/// The files the adapter rule reads: [`workspace`], and every `.rs` file
-/// under each crate's `benches/` directory, where a `path` attribute of a
-/// binary source can name a file.
+/// The Rust files under each `crates/NAME/benches` of `root`, keyed as
+/// [`workspace`] keys a file. A followed `path` attribute can name a file
+/// there, and `workspace` reads none of them.
+///
+/// The walk applies each `..` of a followed FILE by the path's text, which
+/// names the compiler's file only where no directory on the way is a link.
+/// This reader therefore refuses a link at `crates`, at each directory of
+/// it, and at that directory's `src` and `benches`; [`sources`] refuses one
+/// below a `src` or a `benches`.
 ///
 /// # Panics
 ///
-/// If a directory or file the guard reads cannot be read.
-fn compiled() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = workspace();
+/// If one of those directories is a symbolic link, or a listing fails, or
+/// [`sources`] panics under a `benches` directory: on a link, on an entry
+/// named `*.rs` that is no regular file, and on a file it cannot read as
+/// text.
+fn benches(root: &Path) -> Vec<(String, String)> {
+    // Whether `path` is a directory; no entry there is no directory.
+    let directory = |path: &Path| {
+        let kind = fs::symlink_metadata(path).ok()?.file_type();
+        let name = path.strip_prefix(root).unwrap().display();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        Some(kind.is_dir())
+    };
     let mut found = Vec::new();
-    for entry in fs::read_dir(root.join("crates")).unwrap() {
-        let benches = entry.unwrap().path().join("benches");
-        if benches.is_dir() {
-            sources(&root, &benches, &mut found);
+    let crates = root.join("crates");
+    assert_eq!(directory(&crates), Some(true), "crates: no directory");
+    for entry in fs::read_dir(crates).unwrap() {
+        let dir = entry.unwrap().path();
+        if directory(&dir) != Some(true) {
+            continue;
+        }
+        // A link at `src` ends the read here; `workspace` reads that tree.
+        directory(&dir.join("src"));
+        if directory(&dir.join("benches")) == Some(true) {
+            sources(root, &dir.join("benches"), &mut found);
         }
     }
-    files.extend(found);
+    found
+}
+
+/// The files the adapter rule's walk reads in the checkout: [`workspace`]
+/// and [`benches`]. The attempt guard of `sim::chaos_guard_tests` reads the
+/// same files for a path that leaves this crate's `src`.
+///
+/// # Panics
+///
+/// As [`workspace`] and [`benches`] do.
+pub(crate) fn walk_files() -> Files {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = workspace();
+    files.extend(benches(&root));
     files
 }
 
@@ -330,47 +386,113 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
 }
 
 /// One `mod NAME;` of a source: the names of the inline modules that enclose it, NAME, and
-/// the FILE of its `path` attribute where it has one.
-type Declared<'s> = (Vec<&'s str>, &'s str, Option<String>);
+/// the FILE of its followed `path` attribute where it has one.
+pub(crate) type Declared<'s> = (Vec<&'s str>, &'s str, Option<&'s str>);
 
-/// Each `mod NAME;` that `source` declares, as the names of the inline
-/// modules enclosing the declaration, NAME and the FILE of its `path`
-/// attribute where it has one, in file order. A declaration has one where
-/// `#[path = "FILE"]` with a string literal stands directly ahead of its
-/// `mod` at the file's top level.
+/// The opening words of each finding for a `path` attribute that the walk
+/// does not follow; the finding's close says which form or place it is.
+const UNFOLLOWED: &str = "a `path` attribute the guard does not follow";
+
+/// The FILE of the followed `path` attribute at `tokens[at]`, the `#` of
+/// the first attribute of its item that names `path`, and the position of
+/// that item's `mod`. `top` says that the attribute stands inside no brace,
+/// parenthesis or bracket.
 ///
 /// # Errors
 ///
-/// A finding for a `path` attribute of any other form, an `include!` call
-/// or an unterminated string literal, each of which can bring in source
-/// text that the module walk does not resolve.
-fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
+/// The close of the finding for an attribute in any form or place but the
+/// one the walk follows, which the module documentation states.
+fn followed<'s>(
+    source: &'s str,
+    tokens: &[&'s str],
+    at: usize,
+    top: bool,
+) -> Result<(usize, &'s str), &'static str> {
+    if tokens.get(at + 1) == Some(&"!") {
+        return Err("an inner attribute");
+    }
+    // Each attribute of the item from `at` on: `#`, `[` and the tokens
+    // through the `]` that closes it.
+    let (mut item, mut paths) = (at, 0);
+    while tokens.get(item) == Some(&"#") && tokens.get(item + 1) == Some(&"[") {
+        paths += usize::from(attribute_names_path(&tokens[item + 1..]));
+        let mut level = 0_usize;
+        let close = tokens[item + 1..].iter().position(|&token| {
+            match token {
+                "[" => level += 1,
+                "]" => level -= 1,
+                _ => {}
+            }
+            level == 0
+        });
+        item += 2 + close.ok_or("an attribute that does not close")?;
+    }
+    match tokens.get(item..).unwrap_or_default() {
+        ["mod", _, ";", ..] => {}
+        ["mod", _, "{", ..] => return Err("on an inline module"),
+        ["pub", ..] => return Err("on an item with a visibility"),
+        _ => return Err("on an item that is no `mod NAME;` declaration"),
+    }
+    if paths != 1 {
+        return Err("a second one on its declaration");
+    }
+    if !top {
+        return Err("inside a brace, a parenthesis or a bracket");
+    }
+    if tokens.get(at + 1..at + 6) != Some(&["[", "path", "=", "\"\"", "]"][..]) {
+        return Err("its content is not `path = \"FILE\"`");
+    }
+    // The source text between the `=` and the `]`: the literal as written.
+    let offset = |token: &str| token.as_ptr().addr() - source.as_ptr().addr();
+    let value = source[offset(tokens[at + 3]) + 1..offset(tokens[at + 5])].trim();
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|file| !file.contains(['\\', '"']))
+        .map(|file| (item, file))
+        .ok_or("its value is no plain string literal without a backslash")
+}
+
+/// Each `mod NAME;` that `source` declares, as the names of the inline
+/// modules enclosing the declaration, NAME and the FILE of its `path`
+/// attribute where it has one in the form the walk follows, in file order.
+///
+/// # Errors
+///
+/// A finding for a `path` attribute in any other form or place
+/// ([`UNFOLLOWED`]), an `include!` call or an unterminated string literal,
+/// each of which can bring in source text that the module walk does not
+/// resolve.
+pub(crate) fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
     let tokens = tokens(source);
     let mut found = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
     let mut depth = 0;
-    let mut file = None;
+    // How many parentheses and brackets stand open.
+    let mut open = 0_usize;
+    // The `mod` that the last followed attribute stands on, and its FILE.
+    // The attributes of that item are read once, from its first that names
+    // `path`.
+    let mut file: Option<(usize, &str)> = None;
     for (i, &token) in tokens.iter().enumerate() {
         let next = tokens.get(i + 1).copied().unwrap_or("");
         let after = tokens.get(i + 2).copied().unwrap_or("");
         match token {
             UNTERMINATED => return Err(UNTERMINATED.to_owned()),
-            "#" if attribute_names_path(&tokens[i + 1..]) => {
-                let plain = ["[", "path", "=", "\"\"", "]", "mod"];
-                let declared =
-                    tokens[i + 1..].starts_with(&plain) && tokens.get(i + 8) == Some(&";");
-                let named = (depth == 0 && declared).then(|| string_value(source, tokens[i + 2]));
-                file = named.flatten();
-                if file.is_none() {
-                    return Err("a `path` attribute, which the guard does not follow".to_owned());
-                }
+            "#" if file.is_none() && attribute_names_path(&tokens[i + 1..]) => {
+                let top = depth == 0 && open == 0;
+                file = Some(
+                    followed(source, &tokens, i, top)
+                        .map_err(|close| format!("{UNFOLLOWED}: {close}"))?,
+                );
             }
             "include" if next == "!" => {
                 return Err("`include!`, which the guard does not follow".to_owned());
             }
             "mod" if after == ";" => {
                 let enclosing = inline.iter().map(|&(name, _)| name).collect();
-                found.push((enclosing, next, file.take()));
+                let file = file.take_if(|(at, _)| *at == i).map(|(_, file)| file);
+                found.push((enclosing, next, file));
             }
             "mod" if after == "{" => inline.push((next, depth)),
             "{" => depth += 1,
@@ -380,28 +502,37 @@ fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
                     inline.pop();
                 }
             }
+            "(" | "[" => open += 1,
+            ")" | "]" => open = open.saturating_sub(1),
             _ => {}
         }
     }
     Ok(found)
 }
 
-/// The file that a `path` attribute's `file` names from the source at
-/// `declaring`: `file` against that source's directory, each `..` taken by
-/// the path's text. `None` for an absolute `file`, for one with an empty
-/// component and for one that leaves the workspace's root.
-fn attributed(declaring: &str, file: &str) -> Option<String> {
+/// The file that a followed `path` attribute's `file` names from the
+/// source at `declaring`: `file` against that source's directory, each `.`
+/// and `..` applied by the path's text.
+///
+/// # Errors
+///
+/// The close of the finding for a `file` that is absolute, that holds an
+/// empty component or that leaves the workspace's root.
+fn attributed(declaring: &str, file: &str) -> Result<String, &'static str> {
+    if file.starts_with('/') {
+        return Err("is absolute");
+    }
     let mut parts: Vec<&str> = declaring.split('/').collect();
     parts.pop();
     for part in file.split('/') {
         match part {
-            "" => return None,
+            "" => return Err("holds an empty component"),
             "." => {}
-            ".." => drop(parts.pop()?),
+            ".." => drop(parts.pop().ok_or("leaves the workspace's root")?),
             part => parts.push(part),
         }
     }
-    Some(parts.join("/"))
+    Ok(parts.join("/"))
 }
 
 /// The binary sources of `members` in `files`, with the findings for the
@@ -412,10 +543,12 @@ fn attributed(declaring: &str, file: &str) -> Option<String> {
 /// resolves each `mod NAME;` as Cargo does: in a root or a `mod.rs` file,
 /// against the file's directory; in any other file `F.rs`, against the
 /// directory `F`; in both cases below the enclosing inline modules, to
-/// `NAME.rs` or `NAME/mod.rs`. A declaration with a `path` attribute
-/// resolves to the file [`attributed`] gives, which is walked as a root is:
-/// the compiler reads each such file as one that owns its directory. Every file under a member's `src/bin/` is a
-/// binary source, reached or not.
+/// `NAME.rs` or `NAME/mod.rs`, and to both is a finding. A declaration
+/// with a followed `path` attribute resolves to the file [`attributed`]
+/// gives, which is walked as a root is: the compiler reads each such file
+/// as one that owns its directory. A file is walked once for each directory
+/// it owns. Every file under a member's `src/bin/` is a binary source,
+/// reached or not.
 pub(crate) fn binary_sources(
     files: &Files,
     members: &BTreeMap<String, String>,
@@ -453,33 +586,58 @@ pub(crate) fn binary_sources(
         }
     }
     let mut walked = BTreeSet::new();
-    while let Some((path, root)) = pending.pop() {
+    while let Some((path, owns)) = pending.pop() {
         reached.insert(path.clone());
-        if !walked.insert(path.clone()) {
-            continue;
-        }
-        let base = if root || path.ends_with("/mod.rs") {
+        let base = if owns || path.ends_with("/mod.rs") {
             path.rsplit_once('/').map_or("", |(dir, _)| dir)
         } else {
             path.strip_suffix(".rs").unwrap_or(&path)
         };
-        match declared_modules(&files[&path]) {
-            Err(finding) => findings.push(format!("{path}: {finding}")),
-            Ok(modules) => {
-                for (inline, name, file) in modules {
+        if !walked.insert((path.clone(), base.to_owned())) {
+            continue;
+        }
+        let mut finding = |finding: String| {
+            let finding = format!("{path}: {finding}");
+            if !findings.contains(&finding) {
+                findings.push(finding);
+            }
+        };
+        let modules = match declared_modules(&files[&path]) {
+            Ok(modules) => modules,
+            Err(found) => {
+                finding(found);
+                continue;
+            }
+        };
+        for (inline, name, file) in modules {
+            let named: Vec<String> = match file.map(|file| attributed(&path, file)) {
+                Some(Ok(target)) if files.contains_key(&target) => vec![target],
+                Some(Ok(target)) => {
+                    finding(format!(
+                        "mod {name}: its `path` names {target}, which the guard does not read"
+                    ));
+                    continue;
+                }
+                Some(Err(close)) => {
+                    finding(format!("mod {name}: its `path` {close}"));
+                    continue;
+                }
+                None => {
                     let dir = inline
                         .iter()
                         .fold(base.to_owned(), |dir, module| format!("{dir}/{module}"));
-                    let candidates = match &file {
-                        Some(file) => attributed(&path, file).into_iter().collect(),
-                        None => vec![format!("{dir}/{name}.rs"), format!("{dir}/{name}/mod.rs")],
-                    };
-                    match candidates.into_iter().find(|file| files.contains_key(file)) {
-                        Some(found) => pending.push((found, file.is_some())),
-                        None => findings.push(format!("{path}: mod {name} resolves to no file")),
-                    }
+                    [format!("{dir}/{name}.rs"), format!("{dir}/{name}/mod.rs")]
+                        .into_iter()
+                        .filter(|file| files.contains_key(file))
+                        .collect()
                 }
+            };
+            match named.len() {
+                0 => finding(format!("mod {name} resolves to no file")),
+                1 => {}
+                _ => finding(format!("mod {name} resolves to two files")),
             }
+            pending.extend(named.into_iter().map(|found| (found, file.is_some())));
         }
     }
     (reached, findings)
@@ -553,7 +711,7 @@ fn kestrike_declares_only_its_pinned_dependencies() {
 /// that a binary declares, so the rule reads more than the roots.
 #[test]
 fn no_binary_names_a_mutating_adapter() {
-    let files = compiled();
+    let files = walk_files();
     let findings = adapter_findings(&files, MUTATING_ADAPTERS);
     assert!(findings.is_empty(), "{findings:#?}");
     let (reached, _) = binary_sources(&files, &members(&files).unwrap());
@@ -673,7 +831,7 @@ fn a_binary_that_names_a_listed_adapter_fails_the_adapter_rule() {
     const ACT: &str = "crates/kestrike-aws/src/tick/act.rs";
     let declaration = format!("pub struct {PLANTED};");
     let declared = planted(
-        compiled(),
+        workspace(),
         &[("crates/kestrike-aws/src/planted.rs", &declaration)],
     );
     assert_eq!(adapter_findings(&declared, &[PLANTED]), [""; 0]);
@@ -715,52 +873,86 @@ fn a_binary_that_names_a_listed_adapter_fails_the_adapter_rule() {
     let quiet = planted(declared, &[(MAIN, &quiet_text)]);
     assert_eq!(adapter_findings(&quiet, &[PLANTED]), [""; 0]);
     assert_eq!(
-        adapter_findings(&compiled(), &[PLANTED]),
+        adapter_findings(&workspace(), &[PLANTED]),
         [format!(
             "MUTATING_ADAPTERS lists {PLANTED}, which no workspace source declares as a type"
         )]
     );
 }
 
-/// A file that a binary source reaches by a `path` attribute alone is a
-/// binary source: the walk reads it for a listed name, and reads a module
-/// it declares beside it, where the compiler reads that module, and not
-/// under a directory of the file's own name. A walk that stops at the
-/// attribute, or that resolves the inner module as it does for a file
-/// reached by its name, misses the plant.
+/// A file that a binary source reaches by a followed `path` attribute
+/// alone is a binary source, and so is each file it reaches in turn. The
+/// plants take the shape of a program whose root names a module under its
+/// crate's `benches`, which names a file of another crate's `src`: a listed
+/// name is found in each, and in an ordinary module of the first at the
+/// place the compiler reads it, beside that file and not under a directory
+/// of its name. The same edges with no listed name pass. A file that one
+/// declaration reaches by its name and another by the attribute has its
+/// module resolved against both directories.
+///
+/// Each of these wrong walks misses a plant: one that stops at the
+/// attribute, one that reads no file outside a `src` tree, one that
+/// resolves a followed file's module as it does for a file reached by its
+/// name, and one that walks a file once whatever directory it owns.
 #[test]
 fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
     const PLANTED: &str = "PlantedVolumeWriter";
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
-    const ENTRY: &str = "crates/kestrike/benches/planted/entry.rs";
-    const INNER: &str = "crates/kestrike/benches/planted/inner.rs";
+    const ENTRY: &str = "crates/kestrike-aws/benches/planted/entry.rs";
+    const INNER: &str = "crates/kestrike-aws/benches/planted/inner.rs";
+    const DRIVER: &str = "crates/kestrike/src/planted_driver.rs";
+    const SHARED: &str = "crates/kestrike-aws/src/shared.rs";
     let declaration = format!("pub struct {PLANTED};");
     let uses = format!("use kestrike_aws::{PLANTED};");
-    let main = "#[path = \"../../kestrike/benches/planted/entry.rs\"]\nmod entry;\nfn main() {}";
+    let main = "#[path = \"../benches/planted/entry.rs\"]\nmod entry;\nfn main() {}";
+    let driver = "#[allow(dead_code)]\n#[path = \"../../../kestrike/src/planted_driver.rs\"]\n\
+                  #[cfg(unix)]\nmod driver;\nmod inner;";
     let declared = planted(
-        compiled(),
+        workspace(),
         &[
             ("crates/kestrike-aws/src/planted.rs", &declaration),
             (MAIN, main),
+            (ENTRY, driver),
+            (DRIVER, ""),
+            (INNER, ""),
         ],
     );
-    let cases: [(&[(&str, &str)], &str); 2] = [
-        (&[(ENTRY, &uses)], ENTRY),
-        (&[(ENTRY, "mod inner;"), (INNER, &uses)], INNER),
-    ];
-    for (plants, named) in cases {
-        let tree = planted(declared.clone(), plants);
+    assert_eq!(adapter_findings(&declared, &[PLANTED]), [""; 0]);
+    let (reached, _) = binary_sources(&declared, &members(&declared).unwrap());
+    for file in [ENTRY, DRIVER, INNER] {
+        assert!(reached.contains(file), "the walk misses {file}");
+    }
+    for named in [ENTRY, DRIVER, INNER] {
+        let text = format!("{}\n{uses}", declared[named]);
+        let tree = planted(declared.clone(), &[(named, &text)]);
         assert_eq!(
             adapter_findings(&tree, &[PLANTED]),
             [format!("{named} names the mutating adapter {PLANTED}")],
-            "{plants:?}"
+            "{named}"
         );
     }
-    let elsewhere = "crates/kestrike/benches/planted/entry/inner.rs";
-    let tree = planted(declared, &[(ENTRY, "mod inner;"), (elsewhere, &uses)]);
+    let elsewhere = "crates/kestrike-aws/benches/planted/entry/inner.rs";
+    let mut moved = planted(declared.clone(), &[(elsewhere, &uses)]);
+    moved.remove(INNER);
     assert_eq!(
-        adapter_findings(&tree, &[PLANTED]),
+        adapter_findings(&moved, &[PLANTED]),
         [format!("{ENTRY}: mod inner resolves to no file")]
+    );
+    let twice = "mod shared;\n#[path = \"shared.rs\"]\nmod again;\nfn main() {}";
+    let below = "crates/kestrike-aws/src/shared/leaf.rs";
+    let beside = "crates/kestrike-aws/src/leaf.rs";
+    let both = planted(
+        declared,
+        &[
+            (MAIN, twice),
+            (SHARED, "mod leaf;"),
+            (below, &uses),
+            (beside, &uses),
+        ],
+    );
+    assert_eq!(
+        adapter_findings(&both, &[PLANTED]),
+        [beside, below].map(|leaf| format!("{leaf} names the mutating adapter {PLANTED}"))
     );
 }
 
@@ -768,7 +960,7 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
 fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     let tree = planted(
-        compiled(),
+        workspace(),
         &[(
             MAIN,
             "fn main() { let _ = kestrike_aws::ec2::VolumeActions::new; }",
@@ -781,70 +973,145 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 }
 
 /// A binary source whose compiled text the walk cannot resolve fails the
-/// adapter rule under an empty list: a `mod` declaration with no file, by
-/// its name or by a `path` attribute that names none or leaves the tree, a
-/// `path` attribute of each form the walk does not follow (in an inline
-/// module, in a block, under `cfg_attr`, ahead of a declaration with a
-/// visibility, beside a second one, with a value that is no string), an
-/// `include!` call, an unterminated string literal and a `[[bin]]` path
-/// outside the files the guard reads. A root manifest with another member
-/// list fails both rules.
+/// adapter rule under an empty list, each with its own finding: a `mod`
+/// declaration with no file or with two; a followed `path` attribute whose
+/// FILE names no file the guard reads, leaves the workspace, is absolute
+/// or holds an empty component; a `path` attribute in each form and place
+/// the walk does not follow, though the file it names stands in the map;
+/// an `include!` call; an unterminated string literal; and a `[[bin]]`
+/// path outside the files the guard reads. A root manifest with another
+/// member list fails both rules.
 #[test]
 fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
-    const UNFOLLOWED: &str = "a `path` attribute, which the guard does not follow";
-    let files = compiled();
+    const ROW: &str = "../../kestrike/src/planted_row.rs";
+    let files = planted(workspace(), &[("crates/kestrike/src/planted_row.rs", "")]);
+    let unfollowed = |close: &str| format!("a `path` attribute the guard does not follow: {close}");
+    let item = "on an item that is no `mod NAME;` declaration";
+    let nested = "inside a brace, a parenthesis or a bracket";
+    let shape = "its content is not `path = \"FILE\"`";
+    let value = "its value is no plain string literal without a backslash";
     for (text, finding) in [
         (
-            "mod absent;\nfn main() {}",
-            "mod absent resolves to no file",
+            "mod absent;\nfn main() {}".to_owned(),
+            "mod absent resolves to no file".to_owned(),
         ),
         (
-            "#[path = \"absent.rs\"]\nmod row;\nfn main() {}",
-            "mod row resolves to no file",
+            "#[path = \"absent.rs\"]\nmod row;\nfn main() {}".to_owned(),
+            "mod row: its `path` names crates/kestrike-aws/src/absent.rs, which the guard does not read"
+                .to_owned(),
         ),
         (
-            "#[path = \"../../../../oracle/row.rs\"]\nmod row;\nfn main() {}",
-            "mod row resolves to no file",
+            "#[path = \"../../../../kestrike/src/planted_row.rs\"]\nmod row;".to_owned(),
+            "mod row: its `path` leaves the workspace's root".to_owned(),
         ),
         (
-            "#[path = \"/kestrike/src/oracle/row.rs\"]\nmod row;\nfn main() {}",
-            "mod row resolves to no file",
+            "#[path = \"/kestrike/src/planted_row.rs\"]\nmod row;".to_owned(),
+            "mod row: its `path` is absolute".to_owned(),
         ),
         (
-            "mod inner {\n    #[path = \"../../kestrike/src/oracle/row.rs\"]\n    mod row;\n}",
-            UNFOLLOWED,
+            "#[path = \"../../kestrike/src//planted_row.rs\"]\nmod row;".to_owned(),
+            "mod row: its `path` holds an empty component".to_owned(),
         ),
         (
-            "fn main() {\n    #[path = \"../../kestrike/src/oracle/row.rs\"]\n    mod row;\n}",
-            UNFOLLOWED,
+            format!("#![path = \"{ROW}\"]\nmod row;"),
+            unfollowed("an inner attribute"),
         ),
         (
-            "#[cfg_attr(unix, path = \"../../kestrike/src/oracle/row.rs\")]\nmod row;",
-            UNFOLLOWED,
+            format!("#[path = \"{ROW}\"]\nmod row {{}}"),
+            unfollowed("on an inline module"),
         ),
         (
-            "#[path = \"../../kestrike/src/oracle/row.rs\"]\npub mod row;",
-            UNFOLLOWED,
+            format!("#[path = \"{ROW}\"]\npub mod row;"),
+            unfollowed("on an item with a visibility"),
         ),
         (
-            "#[path = \"a.rs\"]\n#[path = \"../../kestrike/src/oracle/row.rs\"]\nmod row;",
-            UNFOLLOWED,
+            format!("#[path = \"{ROW}\"]\npub(crate) mod row;"),
+            unfollowed("on an item with a visibility"),
         ),
-        ("#[path = b\"row.rs\"]\nmod row;", UNFOLLOWED),
         (
-            "include!(\"actuate.rs\");",
-            "`include!`, which the guard does not follow",
+            format!("#[path = \"{ROW}\"]\nfn main() {{}}"),
+            unfollowed(item),
         ),
-        ("fn main() { let _ = \"open; }", UNTERMINATED),
+        (
+            format!("#[path = \"{ROW}\"]\nuse std::fmt;"),
+            unfollowed(item),
+        ),
+        (
+            format!("#[path = \"a.rs\"]\n#[path = \"{ROW}\"]\nmod row;"),
+            unfollowed("a second one on its declaration"),
+        ),
+        (
+            format!("mod inner {{\n    #[path = \"{ROW}\"]\n    mod row;\n}}"),
+            unfollowed(nested),
+        ),
+        (
+            format!("fn main() {{\n    #[path = \"{ROW}\"]\n    mod row;\n}}"),
+            unfollowed(nested),
+        ),
+        (
+            format!("declare!(#[path = \"{ROW}\"] mod row;);"),
+            unfollowed(nested),
+        ),
+        (
+            format!("#[cfg_attr(unix, path = \"{ROW}\")]\nmod row;"),
+            unfollowed(shape),
+        ),
+        (
+            format!("#[path = concat!(\"{ROW}\")]\nmod row;"),
+            unfollowed(shape),
+        ),
+        (
+            format!("#[path = b\"{ROW}\"]\nmod row;"),
+            unfollowed(shape),
+        ),
+        (
+            format!("#[path = r\"{ROW}\"]\nmod row;"),
+            unfollowed(value),
+        ),
+        (
+            format!("#[path = r#\"{ROW}\"#]\nmod row;"),
+            unfollowed(value),
+        ),
+        (
+            "#[path = \"../../kestrike/src\\x2Fplanted_row.rs\"]\nmod row;".to_owned(),
+            unfollowed(value),
+        ),
+        (
+            "#[path = \"..\\\\..\\\\kestrike\\\\src\\\\planted_row.rs\"]\nmod row;".to_owned(),
+            unfollowed(value),
+        ),
+        (
+            "include!(\"actuate.rs\");".to_owned(),
+            "`include!`, which the guard does not follow".to_owned(),
+        ),
+        (
+            "fn main() { let _ = \"open; }".to_owned(),
+            UNTERMINATED.to_owned(),
+        ),
     ] {
-        let tree = planted(files.clone(), &[(MAIN, text)]);
+        let tree = planted(files.clone(), &[(MAIN, &text)]);
         assert_eq!(
             adapter_findings(&tree, &[]),
             [format!("{MAIN}: {finding}")],
             "{text}"
         );
     }
+    let plain = format!("#[path = \"{ROW}\"]\nmod row;\nfn main() {{}}");
+    let followed = planted(files.clone(), &[(MAIN, &plain)]);
+    assert_eq!(adapter_findings(&followed, &[]), [""; 0]);
+    let ambiguous = planted(
+        files.clone(),
+        &[
+            (MAIN, "mod serve;\nfn main() {}"),
+            ("crates/kestrike-aws/src/serve.rs", ""),
+            ("crates/kestrike-aws/src/serve/mod.rs", ""),
+        ],
+    );
+    assert_eq!(
+        adapter_findings(&ambiguous, &[]),
+        [format!("{MAIN}: mod serve resolves to two files")]
+    );
     let outside = edited(files.clone(), "crates/kestrike-aws/Cargo.toml", |text| {
         format!("{text}\n[[bin]]\nname = \"actuate\"\npath = \"tools/actuate.rs\"\n")
     });
@@ -860,6 +1127,61 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     let finding = r#"Cargo.toml: workspace members ["crates/*", "tools/*"], where the guard reads ["crates/*"]"#;
     assert_eq!(adapter_findings(&widened, &[]), [finding]);
     assert_eq!(dependency_findings(&widened, DEPENDENCIES), [finding]);
+}
+
+/// The reader of the `benches` trees hands over each Rust file below one,
+/// keyed from the root, and ends at a link and at a file that is no text:
+/// a linked file below a `benches`, a `benches` or a `src` that is a link,
+/// and a member's directory that is one. A reader that followed a link
+/// would hand the walk a map in which a followed FILE, its `..` applied by
+/// the path's text, names another file than the compiler reads; one that
+/// passed such a file by would leave the walk a finding in its place and
+/// no word of the cause.
+#[test]
+fn the_benches_reader_ends_at_a_link_and_at_a_file_that_is_no_text() {
+    use std::os::unix::fs::symlink;
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "closed-clients-benches", 0o700);
+    let member = root.join("crates/member");
+    let kept = member.join("benches/deep/kept.rs");
+    fs::create_dir_all(member.join("benches/deep")).unwrap();
+    fs::create_dir(member.join("src")).unwrap();
+    fs::write(&kept, "fn kept() {}").unwrap();
+    fs::write(member.join("benches/notes.txt"), "no source").unwrap();
+    fs::write(member.join("src/lib.rs"), "fn unread() {}").unwrap();
+    fs::write(root.join("crates/NOTES"), "no member").unwrap();
+    assert_eq!(
+        benches(&root),
+        [(
+            "crates/member/benches/deep/kept.rs".to_owned(),
+            "fn kept() {}".to_owned()
+        )]
+    );
+    let refusal = || {
+        let panic = std::panic::catch_unwind(|| benches(&root)).unwrap_err();
+        panic.downcast_ref::<String>().unwrap().clone()
+    };
+    let linked = member.join("benches/linked.rs");
+    symlink(&kept, &linked).unwrap();
+    assert!(refusal().ends_with("crates/member/benches/linked.rs: a symbolic link"));
+    fs::remove_file(linked).unwrap();
+    let binary = member.join("benches/binary.rs");
+    fs::write(&binary, [0xff, 0xfe]).unwrap();
+    assert!(refusal().contains("valid UTF-8"));
+    fs::remove_file(binary).unwrap();
+    let held = member.join("held");
+    fs::rename(member.join("benches"), &held).unwrap();
+    for name in ["benches", "src"] {
+        let link = member.join(name);
+        if name == "src" {
+            fs::remove_dir_all(&link).unwrap();
+        }
+        symlink(&held, &link).unwrap();
+        assert!(refusal().ends_with(&format!("crates/member/{name}: a symbolic link")));
+        fs::remove_file(link).unwrap();
+    }
+    symlink(&member, root.join("crates/alias")).unwrap();
+    assert!(refusal().ends_with("crates/alias: a symbolic link"));
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The dependency rule's reader keeps the kind of each table form, so the
