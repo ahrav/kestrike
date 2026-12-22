@@ -283,7 +283,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Evidence"}],
-   "in": ["step 3's hold samples and changed-owner reads, and what steps 1 and 5 record of the hold"]},
+   "in": ["step 3's hold samples and changed-owner reads, and what steps 1 and 5 record of the hold, in `{evidence_store}`."]},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [],
