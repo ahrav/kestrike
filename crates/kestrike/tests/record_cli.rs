@@ -853,8 +853,6 @@ fn a_read_only_standard_output_exits_2_with_the_usage() {
     }
 }
 
-/// A test's own directory under the scratch base. `Scratch` attempts to remove it on normal return and during
-/// panic unwinding.
 /// [`scratch`] creates the test directory; `Scratch` removes it on drop. This `Scratch` stays apart from the tools
 /// crate's checked helper: the tools crate builds that helper for its own tests alone, so this crate's test target
 /// defines its own guard.
