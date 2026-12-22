@@ -24,6 +24,11 @@
 # `build` and `record` start the tool through scripts/tool.sh, so each needs
 # rustup and the pinned stable toolchain, with which the launcher builds the
 # tool under target/tools as the user who runs the script.
+# `build` also needs the programs and libraries of SPDK's own build on its host,
+# which docs/agents/tools.md states under "The tool native-install": among them
+# the Python module `elftools`, which the Python that runs Meson imports from
+# its own search path, since `configure` and `make` start without the caller's
+# PYTHONPATH.
 #
 # `build` requires a PREFIX that its user owns and runs every step as that user.
 # To create PREFIX under a root-owned directory, run `mkdir -m 0755 -- PREFIX` and then

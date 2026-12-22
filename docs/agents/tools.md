@@ -3958,6 +3958,23 @@ the checkout's owner can fail to write until they are removed. A command line of
 `native-install: error: the run needs Linux`, and the tools crate builds there without the tool's
 modules.
 
+`build` needs more of its host than the launcher's toolchain: the programs and libraries of the
+pinned SPDK's own build, a C compiler, Make, Meson and Ninja among them. The SPDK tree installs
+them, as root, with `pkgdep.sh` under its `scripts` directory, and this checkout holds no list of
+them. Two needs turn on the variables `configure` and `make` start with, the list `KEPT` that
+this section states for the word `cleared`:
+
+- DPDK's build runs `buildtools/pmdinfogen.py` under the Python that runs Meson, and that Python
+  imports the module `elftools`, the package `pyelftools`, from its own search path: the system's
+  packages, or the user's under `HOME`, where `pip install --user pyelftools` puts it. `PYTHONPATH`
+  is no member of `KEPT`, so a caller's does not reach that Python. Without the module `build`
+  stops in DPDK's build, behind the clone, with Make's exit code 2: Meson prints
+  `Program python3 (elftools) found: NO` among its first lines, a traceback of the output holds
+  `Exception: elftools module not found`, and the last lines are Ninja's and Make's.
+- `make install` runs `pip install` for SPDK's Python package, so pip needs an index, or a
+  directory of wheels, that holds `hatchling`: `PIP_CONFIG_FILE` names either, as this section
+  states for `cleared`.
+
 `arm-part FILE` reads an Arm main ID register in the text form Linux gives `MIDR_EL1` under
 `/sys/devices/system/cpu/cpu<n>/regs/identification/`: `0x`, 1 to 16 hexadecimal digits of either case
 and at most one line feed. It prints the implementer (bits 31:24) and the part (bits 15:4) as

@@ -27,7 +27,10 @@
 //! `crates/spdk-sys/native/install.sh build PREFIX`.
 //! `build` runs `native-install` through `scripts/tool.sh`, so it needs
 //! `rustup` with the pinned stable toolchain.
-//! `docs/agents/tools.md` specifies the `PREFIX` requirements for `build`. For
+//! `docs/agents/tools.md` specifies the `PREFIX` requirements for `build` and
+//! states what `build` needs of its host: the programs and libraries of
+//! SPDK's own build, and among them the Python module `elftools`, which no
+//! `PYTHONPATH` of the caller supplies. For
 //! a manual build,
 //! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
 //! tree (`git submodule update --init dpdk isa-l isa-l-crypto`), apply each
