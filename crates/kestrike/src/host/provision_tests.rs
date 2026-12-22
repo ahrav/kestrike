@@ -258,7 +258,8 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
     assert_eq!(
         line(ended, || provision.stand(&lock)),
         Err(
-            "the principal key file that stands is one no start loads (Line(1)); it is kept as it stands \
+            "the principal key file that stands is one no start loads (line 1 of the key file is not \
+             `<principal>=<key>` with a principal's number and a key of 64 hexadecimal digits); it is kept as it stands \
              and nothing is written; of the three files these stand: the principal key file"
                 .to_owned()
         )
@@ -1544,6 +1545,13 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         Some(Unplaced::Keys(KeysError::Ring(KeyError::Duplicate {
             principal: 11
         })))
+    );
+    // The line of such a refusal is the key source's sentence, which names the configuration's own fault
+    // and not the refusal as the compiler prints it.
+    let unlisted = Unplaced::Keys(KeysError::Put(KeyError::Unknown { principal: 13 }));
+    assert_eq!(
+        unlisted.to_string(),
+        "`put` names principal 13, which is no client of the configuration"
     );
     fs::remove_file(&twice_path).unwrap();
     assert_eq!(rig.entries(), before, "a refusal writes nothing");

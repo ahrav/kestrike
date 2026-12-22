@@ -1550,7 +1550,8 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
     std::fs::write(&keys, b"no key line\n").expect("another key file");
     let before = snapshot([&files, &state]);
     let refused = format!(
-        "kestrike-owner: init: the principal key file that stands is one no start loads (Line(1)); it is \
+        "kestrike-owner: init: the principal key file that stands is one no start loads (line 1 of the key \
+         file is not `<principal>=<key>` with a principal's number and a key of 64 hexadecimal digits); it is \
          kept as it stands and nothing is written; {stand}\n"
     );
     assert_eq!(

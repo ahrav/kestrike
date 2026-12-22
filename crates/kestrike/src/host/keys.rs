@@ -11,7 +11,8 @@
 //!   bytes, and a line whose key is malformed, bytes that are no text among them, names its principal where
 //!   the configuration holds that principal and its line number otherwise. A refusal of [`KeyRing::load`] or of
 //!   the grant's load is carried as returned, and the ring's `Unknown` names a principal that stands in the key
-//!   file alone.
+//!   file alone. The line a refusal prints for an operator, its `Display`, names the same line number or
+//!   principals with the rule that was failed, and holds no key text either.
 //! - ONE-BODY-A-RULE: the rules over the peers are [`KeyRing::load`]'s and the rules over the PUT grant are
 //!   `PutPermits::load`'s, the two loads an owner's start runs over the same view. The loader runs each once
 //!   over a scratch budget it drops and restates neither, and [`PrincipalKeys::with_view`] is the one body
@@ -55,6 +56,54 @@ pub enum KeysError {
     Ring(KeyError),
     /// The PUT grant refused the configuration's `put` key: a principal that is no peer, or one listed twice.
     Put(KeyError),
+}
+
+impl std::fmt::Display for KeysError {
+    /// The refusal as a line for an operator: the line number or the principal the loader stopped at, or the
+    /// rule of the ring or of the grant that refused the configuration's clients, its `put` key or the file's
+    /// keys, with the principals that rule names (KEYS-NOT-QUOTED). A refusal of the ring or of the grant
+    /// that no load of a key file reaches is printed as it is carried.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(refusal) => write!(f, "{refusal}"),
+            Self::Line(at) => write!(
+                f,
+                "line {at} of the key file is not `<principal>=<key>` with a principal's number and a key of {} hexadecimal digits",
+                2 * KEY_LEN
+            ),
+            Self::Malformed { principal } => write!(
+                f,
+                "the key of principal {principal} is not {} hexadecimal digits",
+                2 * KEY_LEN
+            ),
+            Self::Ring(KeyError::Missing { principal }) => {
+                write!(
+                    f,
+                    "the client of principal {principal} has no key in the key file"
+                )
+            }
+            Self::Ring(KeyError::Unknown { principal }) => write!(
+                f,
+                "the key file holds a key of principal {principal}, which is no client of the configuration"
+            ),
+            Self::Ring(KeyError::Duplicate { principal }) => write!(
+                f,
+                "principal {principal} has two keys in the key file, or two clients of the configuration name it"
+            ),
+            Self::Ring(KeyError::Shared { first, second }) => {
+                write!(f, "principals {first} and {second} share one key")
+            }
+            Self::Ring(refusal) => write!(f, "the key ring refused the clients' keys: {refusal:?}"),
+            Self::Put(KeyError::Unknown { principal }) => write!(
+                f,
+                "`put` names principal {principal}, which is no client of the configuration"
+            ),
+            Self::Put(KeyError::Duplicate { principal }) => {
+                write!(f, "`put` names principal {principal} more than once")
+            }
+            Self::Put(refusal) => write!(f, "the PUT grant refused `put`: {refusal:?}"),
+        }
+    }
 }
 
 /// The peers' principals in peer order, the principals granted PUT and the key file's keys, which

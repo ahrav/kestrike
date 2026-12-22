@@ -1,5 +1,6 @@
 //! The key sources' table. A valid key file loads into the view an owner's start accepts. Each refusal carries the
-//! principal or the line the row names and no key text, and leaves the file's directory as it stood. The loader
+//! principal or the line the row names and no key text, in its own form and in the line it prints for an
+//! operator, and leaves the file's directory as it stood. The loader
 //! under test is a parameter of the table, so the control runs the same rows over a planted loader.
 
 use std::fs::{self, OpenOptions};
@@ -184,7 +185,7 @@ fn rows() -> Vec<Row> {
 type Load = fn(&Path, &[u32], &[u32]) -> Result<PrincipalKeys, KeysError>;
 
 /// Loads each row's key file through `load` and requires the row's refusal, a refusal that shows no key of the
-/// file, and a directory that holds the file alone, as written.
+/// file, in its own form and in its operator's line, and a directory that holds the file alone, as written.
 fn refuses_each_row(load: Load) {
     let scratch = Scratch::new("owner-keys");
     for row in rows() {
@@ -197,7 +198,7 @@ fn refuses_each_row(load: Load) {
             row.name,
             row.error
         );
-        let shown = format!("{loaded:?}");
+        let shown = format!("{loaded:?}\n{}", row.error);
         // What each line of the row wrote behind its principal, whole keys and malformed ones alike.
         let texts = (row.text.lines())
             .map(|line| line.split_once('=').map_or(line, |(_, key)| key))
@@ -213,6 +214,64 @@ fn refuses_each_row(load: Load) {
 #[test]
 fn each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing() {
     refuses_each_row(PrincipalKeys::load);
+}
+
+/// The line a refusal prints for its operator says what to change: the line of the key file, the principal
+/// whose key or whose client is at fault, or the configuration's `put` key. The words of each row are written
+/// here from the key file's format, a principal's number and 64 hexadecimal digits, and from the rules of the
+/// ring and of the grant. No line holds the compiler's form of a refusal, whose members stand in parentheses
+/// or braces.
+#[test]
+fn each_refusal_s_line_says_which_line_principal_or_key_its_operator_changes() {
+    let (ring, put) = (KeysError::Ring, KeysError::Put);
+    let rows: [(KeysError, &[&str]); 9] = [
+        (KeysError::File(FileError::Mode), &["mode 0600"]),
+        (
+            KeysError::Line(3),
+            &["line 3 of the key file", "64 hexadecimal digits"],
+        ),
+        (
+            KeysError::Malformed { principal: 12 },
+            &["the key of principal 12", "64 hexadecimal digits"],
+        ),
+        (
+            ring(KeyError::Missing { principal: 12 }),
+            &["principal 12 has no key in the key file"],
+        ),
+        (
+            ring(KeyError::Unknown { principal: 13 }),
+            &["a key of principal 13", "no client of the configuration"],
+        ),
+        (
+            ring(KeyError::Duplicate { principal: 11 }),
+            &["principal 11 has two keys", "two clients"],
+        ),
+        (
+            ring(KeyError::Shared {
+                first: 11,
+                second: 12,
+            }),
+            &["principals 11 and 12 share one key"],
+        ),
+        (
+            put(KeyError::Unknown { principal: 13 }),
+            &["`put` names principal 13", "no client of the configuration"],
+        ),
+        (
+            put(KeyError::Duplicate { principal: 12 }),
+            &["`put` names principal 12 more than once"],
+        ),
+    ];
+    for (refusal, phrases) in rows {
+        let line = refusal.to_string();
+        for phrase in phrases {
+            assert!(
+                line.contains(phrase),
+                "{refusal:?}: {line:?} lacks {phrase:?}"
+            );
+        }
+        assert!(!line.contains(['(', '{']), "{refusal:?}: {line:?}");
+    }
 }
 
 /// Control for `each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing`. The planted

@@ -258,7 +258,7 @@ impl fmt::Display for Unplaced {
                     "the name of {place} in the state directory is not plain ASCII or ends in a period or a space, and a directory that folds names could read it as an entry of the owner's"
                 )
             }
-            Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
+            Self::Keys(refusal) => refusal.fmt(f),
         }
     }
 }
@@ -568,7 +568,7 @@ impl fmt::Display for Unprovisioned {
             ),
             Self::KeptKeys(refusal) => write!(
                 f,
-                "the principal key file that stands is one no start loads ({refusal:?}); it is kept as it stands and nothing is written"
+                "the principal key file that stands is one no start loads ({refusal}); it is kept as it stands and nothing is written"
             ),
             Self::KeptAssignment(refusal) => write!(
                 f,
