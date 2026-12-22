@@ -10,7 +10,7 @@ use crate::host::recover_reach_tests::{recovered, tenure};
 use crate::host::recover_tests::{own_holds, role_pair};
 use crate::host::renewal::Renewal;
 use crate::host::serve::tests::{
-    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume_holding,
+    Wire, attachment, bound_unit, endpoint, inline, release, restarted, turns, warm_volume_holding,
     warm_volume_with,
 };
 use crate::host::serve::{Custody, Rising, bring_up};
@@ -22,7 +22,7 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store::{Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{BUFFER, config_for, facts};
-use crate::storage::warm_sim::{block_unit, storage};
+use crate::storage::warm_sim::{block_unit, object_key, storage};
 use crate::storage::{
     DeviceStatus, EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation,
     Readiness, WarmSource,
@@ -122,6 +122,8 @@ fn committed(id: FormatId) -> Option<Label> {
     })
 }
 
+type Opened = (Readiness, usize, usize, Option<u64>);
+
 fn incarnation<R>(
     world: (&World, &Media),
     then: impl FnOnce(
@@ -131,7 +133,7 @@ fn incarnation<R>(
         usize,
         Option<NamedCheckpoint>,
     ) -> R,
-) -> Result<(Readiness, usize, usize), R> {
+) -> Result<Opened, R> {
     incarnation_failing(world, None, then)
 }
 
@@ -145,7 +147,7 @@ fn incarnation_failing<R>(
         usize,
         Option<NamedCheckpoint>,
     ) -> R,
-) -> Result<(Readiness, usize, usize), R> {
+) -> Result<Opened, R> {
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(&world.store, (media, true), &arena);
     let tenure = tenure(recovery);
@@ -193,7 +195,10 @@ fn incarnation_failing<R>(
     let writes = control.accepted(Operation::Write);
     match rising {
         Rising::Short(exit) => Err(then(&mut owner, &exit, &named, writes, given)),
-        _ => Ok((owner.readiness(), residents(&storage), writes)),
+        _ => {
+            let bound = bound_unit(&storage, &object_key(2));
+            Ok((owner.readiness(), residents(&storage), writes, bound))
+        }
     }
 }
 
@@ -285,7 +290,7 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
             owner.volume_metadata_outcome()
         )
     });
-    let Ok((readiness, residents, writes)) = cold;
+    let Ok((readiness, residents, writes, _)) = cold;
     assert_eq!((readiness, residents), (Readiness::Live, 0));
     assert!(writes > 0, "a cold open writes its roots");
     assert_eq!(
@@ -301,7 +306,7 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
 #[test]
 fn a_single_reach_restart_holds_on_an_unreadable_block_that_a_later_suffix_follows_and_loads_once_it_reads()
  {
-    let (store, media, _) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
+    let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
     let world = World::over(store);
     assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
     let gate = HostGate::qualified();
@@ -379,10 +384,10 @@ fn a_single_reach_restart_holds_on_an_unreadable_block_that_a_later_suffix_follo
             owner.volume_metadata_outcome()
         )
     });
-    let Ok((readiness, residents, _)) = read;
+    let Ok((readiness, residents, _, bound)) = read;
     assert_eq!(
-        (readiness, residents),
-        (Readiness::Live, 4),
+        (readiness, residents, bound),
+        (Readiness::Live, 4, Some(u64::from(replaced))),
         "the load that reads the block opens warm with its REPLACE applied"
     );
 }
@@ -414,7 +419,7 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         let cold = incarnation((&world, &media), |_, exit, _, _, _| {
             panic!("{reason}: the cold incarnation ended {exit:?}")
         });
-        let Ok((readiness, residents, _)) = cold;
+        let Ok((readiness, residents, ..)) = cold;
         assert_eq!((readiness, residents), (Readiness::Live, 0), "{reason}");
         assert_eq!(
             shard_now(&world.store).1,
@@ -1077,7 +1082,7 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
                 owner.volume_metadata_outcome()
             )
         });
-        let Ok((readiness, residents, writes)) = cold;
+        let Ok((readiness, residents, writes, _)) = cold;
         assert_eq!((readiness, residents), (Readiness::Live, 0));
         assert!(writes > 0, "a cold open writes its roots");
         let reopened = ShardRecord {
