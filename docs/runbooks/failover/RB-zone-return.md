@@ -9,7 +9,7 @@
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). That part states the time of that provider listing as well, which step 2 takes as the time of the read of `{zone_baseline}`. A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
-| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{evidence_store}`, with a search by zone and directory `version` to read other runs' Evidence ahead of a clear (steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{evidence_store}`, with RB-zone-hold's search by `zone` and directory `version` to read other runs' Evidence ahead of a clear (steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -69,9 +69,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the three things that runbook's step 1 asks: the hold's value as read, the reason recorded for it, and whether
   this run changes it. A hold that already reads true is an inherited hold, which another run set: this run
   writes nothing, records the hold as inherited with its reason, and goes on under it. On the first or any
-  repeated read under the directory lock, if this run goes on under an inherited hold, record the claim as
-  step 1 of RB-zone-hold records it, before releasing the lock: beside the three things in this step's
-  Evidence, the `version` just read and that this run relies on the hold from that read on. The run that set
+  repeated read under the directory lock, if this run goes on under an inherited hold, record the claim and
+  read it back through the search as step 1 of RB-zone-hold states, before releasing the lock: beside the
+  three things in this step's Evidence, name this execution and record the `zone` and `version` just read
+  and that this run relies on the hold from that read on. The run that set
   an inherited hold can clear it only if the read of other runs' Evidence under the lock in step 1 of
   RB-zone-hold shows none of their claims still stands. That step
   reads a hold that another run changed since as an inherited one, whatever this run recorded.
@@ -102,7 +103,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   also stays set if the read fails or cannot rule out such a run. Where this
   run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
-  hold, also that it relies on the hold from that read on, recorded before this run releases the directory
+  hold, also its execution, the `zone` read and that it relies on the hold from that read on, recorded before
+  this run releases the directory
   lock, and, at this step's rollback, this run's end; where this run set the hold, also its own reason for
   the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
