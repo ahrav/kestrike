@@ -129,7 +129,7 @@ patterns! {
     HEADER = r"\AState (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
     BACK = r"\ABack to state (\d+)(?:\.|: .*)?\z";
-    EDGE = r"\ABack to state\b";
+    EDGE = r"\A\s*Back\s+to\s+state(?:\d|[^\w]|\z)";
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
     CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
@@ -140,7 +140,7 @@ patterns! {
     SUMMARY = r"\A\s*(?:[^\s]+\s+)?states\s+generated";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
     SEARCHED = r"\A\s*The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b";
-    TRAILER = r"\A(?:Back to state\b|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
+    TRAILER = r"\A(?:Back\s+to\s+state(?:\d|[^\w]|\z)|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
     LABEL = r"\AState ([^\s:]+): ";
     HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }

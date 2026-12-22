@@ -1207,7 +1207,6 @@ fn a_lasso_takes_its_back_edge_from_tlc_s_marker_line_directly_below_the_last_st
         format!("{quoted}State 4: Stuttering\n"),
         quoted.to_owned(),
         format!("note: {BACK_EDGE}"),
-        format!(" {BACK_EDGE}"),
     ] {
         assert_eq!(
             lasso(&log.replace(BACK_EDGE, &ending)),
@@ -1215,6 +1214,12 @@ fn a_lasso_takes_its_back_edge_from_tlc_s_marker_line_directly_below_the_last_st
             "{ending:?}"
         );
     }
+    let indented = "broken-progress: the violation's trace holds the back edge ' Back to state 2: \
+                    <retry>', not one of the form 'Back to state <state>'";
+    assert_eq!(
+        lasso(&log.replace(BACK_EDGE, &format!(" {BACK_EDGE}"))),
+        Err(Refused::Mismatch(indented.into()))
+    );
     let last = "State 3: ";
     assert_eq!(log.matches(last).count(), 1);
     let ahead = log
@@ -2396,4 +2401,56 @@ fn a_log_with_cr_lf_line_ends_is_judged_as_its_line_feed_form() {
         texts("a\r\nb\rc\n\rd\r\n"),
         [(0, "a"), (3, "b"), (5, "c"), (7, ""), (8, "d")]
     );
+}
+
+#[test]
+fn a_back_edge_behind_white_space_or_with_other_blanks_among_its_words_is_a_damaged_back_edge() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let damaged = |name: &str, line: &str| {
+        Err(Refused::Mismatch(format!(
+            "{name}: the violation's trace holds the back edge {}, not one of the form 'Back to state \
+             <state>'",
+            shown(line)
+        )))
+    };
+    let mut indented = Vec::new();
+    let mut spaced = vec![
+        "Back to state1".to_owned(),
+        "Back  to state 1".to_owned(),
+        "Back to  state 1: <step>".to_owned(),
+    ];
+    for blank in BLANKS.into_iter().chain(['\t']) {
+        indented.push(format!("{blank}Back to state 1: <step>"));
+        spaced.push(format!("Back{blank}to state 1: <step>"));
+        spaced.push(format!("Back to{blank}state 1"));
+    }
+    indented.push(" Back to state 1".to_owned());
+    for (edge, first_column) in indented
+        .iter()
+        .map(|edge| (edge, false))
+        .chain(spaced.iter().map(|edge| (edge, true)))
+    {
+        let states = format!("{FIRST}{second}{edge}\n{COUNTS}");
+        for invariant in [true, false] {
+            assert_eq!(
+                traced(&stray(invariant), &states),
+                damaged("stray", edge),
+                "{edge:?} under an invariant: {invariant}"
+            );
+        }
+        let twice = log.replace(BACK_EDGE, &format!("{BACK_EDGE}{edge}\n"));
+        let lasso = rejudged(row, &twice).map(|facts| facts.get("lasso").cloned());
+        assert_eq!(lasso, damaged("broken-progress", edge), "{edge:?}");
+        let under = format!("{FIRST}State 2: <step>\n{edge}\n{COUNTS}");
+        let wanted = if first_column {
+            empty(2)
+        } else {
+            damaged("stray", edge)
+        };
+        assert_eq!(traced(&stray(false), &under), wanted, "{edge:?}");
+    }
+    let other = format!("{FIRST}State 2: <step>\nBack to statement = 1\n{COUNTS}");
+    assert_eq!(traced(&stray(false), &other), length(2));
 }
