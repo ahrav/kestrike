@@ -653,6 +653,79 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
+fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
+    let form_0 = with_row(current, Family::CheckpointUnit, Versions::one(0));
+    let version = crate::storage::CHECKPOINT_READ_FORM + 1;
+    let writer = Versions {
+        reads: (0, version),
+        writes: (version, version),
+    };
+    (form_0, with_row(current, Family::CheckpointUnit, writer))
+}
+
+#[test]
+fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_of_family_version_2_is_not()
+ {
+    let current = FormatSet::current();
+    let forms = Family::CheckpointUnit;
+    let versions = current.versions(forms);
+    assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
+    let (form_0, writer) = checkpoint_builds(current);
+    for (what, present, target, expected) in [
+        ("this build over a build of form 0", form_0, current, Ok(())),
+        (
+            "this build rolled back to a build of form 0",
+            current,
+            form_0,
+            Ok(()),
+        ),
+        (
+            "a writer of family version 2 over this build",
+            current,
+            writer,
+            Err(FormatRefusal::PresentReads(forms)),
+        ),
+        (
+            "a writer of family version 2 rolled back to this build",
+            writer,
+            current,
+            Err(FormatRefusal::TargetReads(forms)),
+        ),
+        (
+            "a writer of family version 2 over a build of form 0",
+            form_0,
+            writer,
+            Err(FormatRefusal::PresentReads(forms)),
+        ),
+        (
+            "a writer of family version 2 rolled back to a build of form 0",
+            writer,
+            form_0,
+            Err(FormatRefusal::TargetReads(forms)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_orders() {
+    let current = FormatSet::current();
+    let forms = Family::CheckpointUnit;
+    assert_eq!(current.versions(forms).reads, (0, 1));
+    let peer = Versions {
+        reads: (0, 1),
+        writes: (1, 1),
+    };
+    let peer = with_row(current, forms, peer);
+    for (what, present, target) in [
+        ("the peer over this build", current, peer),
+        ("the peer rolled back to this build", peer, current),
+    ] {
+        assert_eq!(compatible(&present, &target), Ok(()), "{what}");
+    }
+}
+
 /// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
 /// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
 /// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
@@ -706,6 +779,55 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
+fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
+ {
+    let current = FormatSet::current();
+    let (form_0, writer) = checkpoint_builds(current);
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    for (what, back, present, target, expected) in [
+        ("onto this build", false, form_0, current, ok),
+        ("back from this build", true, current, form_0, ok),
+        (
+            "onto a writer of family version 2 over a build of form 0",
+            false,
+            form_0,
+            writer,
+            no,
+        ),
+        (
+            "back from a writer of family version 2 to a build of form 0",
+            true,
+            writer,
+            form_0,
+            no,
+        ),
+        (
+            "onto a writer of family version 2 over this build",
+            false,
+            current,
+            writer,
+            no,
+        ),
+        (
+            "back from a writer of family version 2 to this build",
+            true,
+            writer,
+            current,
+            no,
+        ),
+    ] {
+        let outcome = sent(back, present, target);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == no,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+    }
+}
+
+#[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
@@ -747,6 +869,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
         ),
         (
+            Family::CheckpointUnit,
+            one(crate::storage::CHECKPOINT_WRITTEN_FORM),
+        ),
+        (
             Family::Watermark,
             one(crate::storage::store::WATERMARK_FORMAT.into()),
         ),
@@ -772,6 +898,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
