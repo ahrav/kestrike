@@ -643,6 +643,7 @@
             "failover::reconcile_tests::a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_instance",
             "failover::reconcile_tests::a_standby_attach_binds_each_live_entry_unbound_names",
             "failover::reconcile_tests::a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left",
+            "failover::reconcile_tests::a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_entry_as_bound",
             "failover::reconcile_tests::a_standby_attach_entry_binds_its_instance_and_the_owners",
             "failover::reconcile_tests::a_standby_attach_reads_the_listed_instance_of_an_entry_that_binds_none_from_its_hosts_row",
             "failover::reconcile_tests::a_standby_attach_records_once_under_the_gate",

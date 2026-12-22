@@ -290,8 +290,7 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, end_binds, end_ready, foreign, relist_ready, reservable,
-    standby_successor,
+    ReconcileError, bind_listed, end_binds, end_ready, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1014,32 +1013,30 @@ impl<'a> Zone<'a> {
 
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
+        let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
+        reported
+            && volume.live(host).is_none()
+            && self.listed(records, host) == Some(false)
+            && self.row_unlisted(volume, self.view.directory.zone_hosts())
+    }
+
+    fn row_unlisted<'h>(
+        &self,
+        volume: &VolumeRecord,
+        hosts: impl Iterator<Item = &'h HostEntry>,
+    ) -> bool {
         let unbound = |(seq, _): (u32, Host)| {
             volume
                 .event(seq)
                 .is_some_and(|entry| entry.instance.is_none())
         };
-        let era =
-            (self.hosts.get(&host)).and_then(|view| Some(view.report.as_ref()?.host.build.era));
-        let found = (
-            self.view.directory.host(host),
-            era,
-            self.view.listing(records.record.active),
-        );
-        let (Some(entry), Some(era), Some(listing)) = found else {
-            return false;
-        };
-        if volume.live(host).is_some() || !volume.live_attaches().any(unbound) {
-            return false;
-        }
-        let peers = peers(self.view);
-        let binding = Binding {
-            instance: entry.instance,
-            unbound: &peers,
-            listing: Some(listing),
-        };
-        let successor = standby_successor(volume, host, era, &binding);
-        matches!(successor, Err(ReconcileError::RowUnlisted))
+        let listing = self.view.listing(volume.volume);
+        listing.is_some()
+            && volume.live_attaches().any(unbound)
+            && matches!(
+                bind_listed(volume, &peers(hosts), listing),
+                Err(ReconcileError::RowUnlisted)
+            )
     }
 
     fn shows(&self, records: &ShardRecords, instance: InstanceId) -> Option<bool> {
@@ -2620,13 +2617,12 @@ fn fresh_need(plan: &ShardPlan) -> bool {
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
 }
 
-/// Zone directory entries supply `Binding::unbound` for standby attaches.
-pub(super) fn peers(view: &ZoneView) -> Vec<Peer> {
+pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer> {
     let peer = |entry: &HostEntry| Peer {
         host: entry.host,
         instance: entry.instance,
     };
-    view.directory.zone_hosts().map(peer).collect()
+    hosts.map(peer).collect()
 }
 
 /// UNITS: gives the `free` units the kept slots left to the slots of `shards` that ask, a fresh need's slot first

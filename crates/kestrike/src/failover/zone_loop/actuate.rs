@@ -1860,7 +1860,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),
         }
-        let unbound = peers(view);
+        let unbound = peers(view.directory.zone_hosts());
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,

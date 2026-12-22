@@ -3198,22 +3198,14 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 ///
 /// The result is [`ReconcileError::Conflict`] in each of these cases:
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
-/// - `binding.unbound` names zero instances, or two different ones, for a live attach without an instance;
-/// - two attach or ended entries of `held` bind one instance, an instance `binding.unbound` gives among them;
+/// - [`bind_listed`] returns `Conflict`;
 /// - `held.next` is `u32::MAX`;
 /// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove.
-///
-/// BIND-LISTED: the result is [`ReconcileError::RowUnlisted`] where `binding.listing` omits an instance that
-/// `binding.unbound` gives a live attach and shows an instance that no attach or ended entry of `held` binds
-/// once each live attach holds its instance. The check follows the first three `Conflict` cases and precedes
-/// the last two.
-/// A listed instance counts as bound when `binding.unbound` names it for a host that
-/// [`VolumeRecord::bound_by_lookup`] admits.
 ///
 /// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
 /// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
 /// its own ([`binding_refusal`]).
-pub(crate) fn standby_successor(
+fn standby_successor(
     held: &VolumeRecord,
     host: Host,
     era: u32,
@@ -3229,43 +3221,11 @@ pub(crate) fn standby_successor(
         ),
         None => None,
     };
-    let shows = |instance: &InstanceId| listed.as_ref().is_some_and(|rows| rows.contains(instance));
-    if shows(&binding.instance) {
+    let shows = |rows: &Vec<InstanceId>| rows.contains(&binding.instance);
+    if listed.as_ref().is_some_and(shows) {
         return Err(CONFLICT);
     }
-    let mut filled = held.clone();
-    let mut omitted = false;
-    for (seq, live) in held.live_attaches() {
-        let entry = filled.events.iter_mut().find(|event| event.seq == seq);
-        let entry = entry.ok_or(CONFLICT)?;
-        if entry.instance.is_none() {
-            let mut named = binding
-                .unbound
-                .iter()
-                .filter(|peer| peer.host == live)
-                .map(|peer| peer.instance);
-            let instance = named.next().ok_or(CONFLICT)?;
-            if named.any(|other| other != instance) {
-                return Err(CONFLICT);
-            }
-            omitted |= !shows(&instance);
-            entry.instance = Some(instance);
-        }
-    }
-    if !bindings_hold(&filled) {
-        return Err(CONFLICT);
-    }
-    // BIND-LISTED: a listed instance that no attach or ended entry binds may be the attachment of a host whose
-    // entry took an instance the listing omits.
-    let looked_up = |row: &InstanceId| {
-        let names = |peer: &Peer| peer.instance == *row && held.bound_by_lookup(peer.host);
-        binding.unbound.iter().any(names)
-    };
-    let outside =
-        |rows: &Vec<InstanceId>| (rows.iter()).any(|row| !bound(&filled, *row) && !looked_up(row));
-    if omitted && listed.as_ref().is_some_and(outside) {
-        return Err(ReconcileError::RowUnlisted);
-    }
+    let filled = bind_listed(held, binding.unbound, binding.listing)?;
     let successor = |mut next: VolumeRecord, shed: Option<usize>| {
         if let Some(at) = shed {
             next.events.remove(at);
@@ -3289,6 +3249,62 @@ pub(crate) fn standby_successor(
         })
         .find_map(|at| successor(filled.clone(), Some(at)))
         .ok_or(CONFLICT)
+}
+
+/// `bind_listed` fills each unbound live attach in a copy of `held` with the unique instance `rows` names for
+/// its host.
+///
+/// `bind_listed` returns [`ReconcileError::Conflict`] when:
+/// - `rows` names zero instances, or two different ones, for a live attach without an instance;
+/// - two attach or ended entries of `held` bind one instance, an instance `rows` gives among them.
+///
+/// `bind_listed` returns [`ReconcileError::RowUnlisted`] when `listing` omits an instance that `rows` gives a
+/// live attach and holds a row that no attach or ended entry of `held` binds once each live attach holds its
+/// instance. A listed instance counts as bound when `rows` names it for a host that
+/// [`VolumeRecord::bound_by_lookup`] admits.
+pub(crate) fn bind_listed(
+    held: &VolumeRecord,
+    rows: &[Peer],
+    listing: Option<&[String]>,
+) -> Result<VolumeRecord, ReconcileError> {
+    const CONFLICT: ReconcileError = ReconcileError::Conflict;
+    let shows = |instance: InstanceId| {
+        listing.is_some_and(|ids| ids.iter().any(|id| id == instance.as_str()))
+    };
+    let mut filled = held.clone();
+    let mut omitted = false;
+    for (seq, live) in held.live_attaches() {
+        let entry = filled.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.ok_or(CONFLICT)?;
+        if entry.instance.is_none() {
+            let instance = row_of(rows, live).ok_or(CONFLICT)?;
+            omitted |= !shows(instance);
+            entry.instance = Some(instance);
+        }
+    }
+    if !bindings_hold(&filled) {
+        return Err(CONFLICT);
+    }
+    let looked_up = |row: InstanceId| {
+        let names = |peer: &Peer| peer.instance == row && held.bound_by_lookup(peer.host);
+        rows.iter().any(names)
+    };
+    let admitted =
+        |id: &String| InstanceId::new(id).is_some_and(|row| bound(&filled, row) || looked_up(row));
+    if omitted && listing.is_some_and(|ids| !ids.iter().all(admitted)) {
+        return Err(ReconcileError::RowUnlisted);
+    }
+    Ok(filled)
+}
+
+/// `row_of` returns `Some(instance)` when at least one row names `host` and all such rows name the same instance.
+fn row_of(rows: &[Peer], host: Host) -> Option<InstanceId> {
+    let mut named = rows
+        .iter()
+        .filter(|peer| peer.host == host)
+        .map(|peer| peer.instance);
+    let instance = named.next()?;
+    named.all(|other| other == instance).then_some(instance)
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique

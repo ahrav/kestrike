@@ -10632,6 +10632,67 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
     }
 }
 
+/// Two live entries bind no instance: the owner's, whose row names an instance the listing omits, and a third
+/// host's, whose row names the listing's one instance. `record_standby` binds both from their rows. With the
+/// owner's own instance listed as well, `record_standby` returns `RowUnlisted` and leaves the stored volume record
+/// unchanged.
+#[test]
+fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_entry_as_bound() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let third = SPARE + 5;
+    let third_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let rows = [peer(OWNER, wrong), peer(third, third_instance)];
+    let bound =
+        |held: &VolumeRecord, h: u64| held.event(held.live(host(h)).unwrap()).unwrap().instance;
+    for (listing, admitted) in [
+        (vec![third_instance.as_str().to_owned()], true),
+        (
+            vec![
+                third_instance.as_str().to_owned(),
+                OWNER_INSTANCE.to_owned(),
+            ],
+            false,
+        ),
+    ] {
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Attach, host(third), ERA);
+            next
+        });
+        let before = stored_volume(&store, active);
+        assert_eq!((bound(&before, OWNER), bound(&before, third)), (None, None));
+        let recorded = reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                ERA,
+                &wide(),
+                &binding_of(SPARE, &rows, Some(&listing)),
+            )
+            .map(drop);
+        let held = stored_volume(&store, active);
+        if admitted {
+            assert_eq!(recorded, Ok(()));
+            let binds = (bound(&held, OWNER), bound(&held, third));
+            assert_eq!(binds, (Some(wrong), Some(third_instance)));
+        } else {
+            assert_eq!(recorded, Err(ReconcileError::RowUnlisted));
+            assert_eq!(held, before);
+        }
+    }
+}
+
 #[test]
 fn a_standby_attach_reads_the_listed_instance_of_an_entry_that_binds_none_from_its_hosts_row() {
     use crate::failover::attachments::{InstanceId, Peer};
