@@ -43,7 +43,7 @@
 //! positive value that the process already held as a process descriptor
 //! of the same process passes every check. The ownership of a returned
 //! process descriptor rests on no code of the process, the caller
-//! included, holding one for that process at the call while another party
+//! included, holding one for that process from the call through the adoption while another party
 //! answers `pidfd_open` in the kernel's place. The ownership of a root or
 //! a record rests on the kernel answering its open: where another party
 //! answers the open with a positive number the process already holds, the
@@ -129,7 +129,7 @@ impl Proc {
         // passed the check because the process already held, at that number, a
         // process descriptor of that same process. The check does not detect
         // that case; the ownership of `fd` rests on no code of the process
-        // holding such a descriptor at the call.
+        // holding such a descriptor from the call through this adoption.
         // `named` verifies the identity of `fd` when `self.root` is the
         // kernel's process file system and the kernel answers every call
         // `named` uses for verification.
@@ -340,8 +340,9 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
     // tracer answered in the kernel's place, `fd` passed the check because
     // the process already held, at that number, a process descriptor of
     // that same process. The checks pass in that case, so the ownership of
-    // `fd` rests on the module's premise: at the `pidfd_open`, no code of the
-    // process, the caller included, holds a process descriptor of that process.
+    // `fd` rests on the module's ownership condition: from the `pidfd_open` through
+    // this adoption, no code of the process, the caller included, owns the slot `fd`.
+    // The checks identify what `fd` names, but other code can close or replace `fd` before adoption.
     // `waits` found through `fd` a process this process may wait on, and
     // `parented` read this process as that process's parent. The three
     // readings hold where `root` is the kernel's process file system and
