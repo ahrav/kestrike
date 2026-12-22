@@ -61,9 +61,11 @@
 //!   - `runbook:<index id>`, of the kind `rehearsal`;
 //!   - `runbooks`, for the item [`RUNBOOKS_ITEM`] of the kind `rehearsal`: `judge` grades it over
 //!     the alarm catalog, `MISSING` while the catalog is absent, holds no row or holds a row whose
-//!     runbook has no index entry, and otherwise as the worst of the entries its rows name. The
-//!     item `operator-procedures` cites no source: its criterion speaks of every operator action,
-//!     and the repository holds no inventory of them;
+//!     runbook has no index entry, and otherwise as the worst of the entries its rows name, each
+//!     aged by the item's `max_age_days`; a `VERIFIED` item holds the earliest of their rehearsal
+//!     dates under `oldest_rehearsal`, which bounds the receipt's `valid_until`. The item
+//!     `operator-procedures` cites no source: its criterion speaks of every operator action, and
+//!     the repository holds no inventory of them;
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
 //!   - `hit-gate` or `fis:<profile>`, of the kind `hardware`.
 //!
@@ -743,7 +745,9 @@ pub use entry::{check_entry, check_rehearsal, entry_place, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
-pub use grades::{grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade};
+pub use grades::{
+    OLDEST, grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade,
+};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
     INPUT_KEYS, Misplaced, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES,

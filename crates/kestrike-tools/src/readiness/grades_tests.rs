@@ -979,3 +979,58 @@ fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name
         ),
     ]);
 }
+
+/// `RB-a` is 11 days old on the judging day and `RB-b` 21. A grader that ages the first entry
+/// alone, or the entry it shows, verifies the two rows of 15 days where `RB-b` stands second, and
+/// one that bounds the receipt by the entry it shows gives 2026-12-20 where `RB-a` stands first.
+#[test]
+fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehearsal() {
+    let (both, a, b) = (
+        Some("t1:RB-a t2:RB-b"),
+        "runbook RB-a is VERIFIED",
+        "runbook RB-b is VERIFIED",
+    );
+    let expired = "the evidence of 2026-11-10 is older than 15 days";
+    let undated = "the inputs or the evidence name no date to age it by";
+    let ahead = "the evidence is dated 2026-11-20, after the judging day 2026-11-15";
+    coverage_holds(&[
+        (both, "RB-a RB-b", "15", DAY, "STALE", expired, None),
+        (both, "RB-b RB-a", "15", DAY, "STALE", expired, None),
+        (
+            both,
+            "RB-a RB-b",
+            "30",
+            DAY,
+            "VERIFIED",
+            a,
+            Some("2026-12-10"),
+        ),
+        (
+            both,
+            "RB-b RB-a",
+            "30",
+            DAY,
+            "VERIFIED",
+            b,
+            Some("2026-12-10"),
+        ),
+        (
+            Some("t1:RB-a"),
+            "RB-a",
+            "30",
+            "null",
+            "UNVERIFIED",
+            undated,
+            None,
+        ),
+        (
+            Some("t1:RB-a"),
+            "RB-a",
+            "30",
+            r#""2026-11-15""#,
+            "UNVERIFIED",
+            ahead,
+            None,
+        ),
+    ]);
+}
