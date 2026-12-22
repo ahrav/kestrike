@@ -12121,10 +12121,12 @@ fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_i
             control.clear_capture();
             let before = control.device(0, prefix as usize);
             let faulted = std::rc::Rc::new(std::cell::Cell::new(false));
+            let pending = std::rc::Rc::new(std::cell::RefCell::new(None));
             if torn {
-                let seen = faulted.clone();
+                let (seen, wrote) = (faulted.clone(), pending.clone());
                 rig.ahead = Some(Box::new(move |control: &SimControl| {
                     if let (Some(&(token, _)), false) = (runs(control).first(), seen.get()) {
+                        *wrote.borrow_mut() = control.submitted(token);
                         let short = Fault::Short { units: 2 };
                         seen.set(control.try_fault(token, short).is_ok());
                     }
@@ -12140,15 +12142,41 @@ fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_i
             assert_eq!(submitted.len(), 1, "premise: the stop's first joined run is submitted");
             let start = submitted[0].1 as usize;
             let after = control.device(0, prefix as usize);
-            let landed = |units: std::ops::Range<usize>| {
-                let bytes = start + units.start * 4096..start + units.end * 4096;
-                after[bytes.clone()] != before[bytes]
+            let wrote: Option<Vec<u8>> = pending.borrow_mut().take();
+            assert_eq!(
+                wrote.as_ref().map(Vec::len),
+                torn.then_some(16384),
+                "torn {torn}: premise: the hook copied the pending run's four units"
+            );
+            let short = Captured::Delivered {
+                token: submitted[0].0,
+                status: crate::storage::device::DeviceStatus::Kernel(8192),
             };
             assert_eq!(
-                (landed(0..2), landed(2..4)),
-                (torn, false),
-                "torn {torn}: the run's first two units land where the write is short"
+                control.capture().events.contains(&short),
+                torn,
+                "torn {torn}: the device delivers the run's command as a transfer of two units"
             );
+            for unit in 0..4 {
+                let in_run = unit * 4096..(unit + 1) * 4096;
+                let on_device = start + in_run.start..start + in_run.end;
+                let kept = &before[on_device.clone()];
+                let expected = match &wrote {
+                    Some(wrote) if unit < 2 => {
+                        assert!(
+                            wrote[in_run.clone()] != *kept,
+                            "premise: unit {unit} of the pending run differs from the device's bytes"
+                        );
+                        &wrote[in_run]
+                    }
+                    _ => kept,
+                };
+                assert!(
+                    after[on_device] == *expected,
+                    "torn {torn}: unit {unit} holds the pending run's bytes where the short write moved it, and \
+                     the bytes it held before the stop otherwise"
+                );
+            }
             let failed = cut.what.starts_with("checkpoint-unit Some(Failed {")
                 && cut.what.ends_with("unit: 0, count: 4 })");
             assert_eq!(
