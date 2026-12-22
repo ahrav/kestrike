@@ -842,6 +842,8 @@ impl Tick<'_> {
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
+        #[cfg(test)]
+        let yields = yields || super::plan::cures::failed(shard, host);
         lost(self.view, host) || yields || self.ended.contains(&(shard, host))
     }
 }

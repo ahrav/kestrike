@@ -1054,9 +1054,23 @@ impl<'a> Zone<'a> {
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
     /// attach of the active volume, or it yields the slot under DRAIN-YIELDS (`drained`).
     fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
+        #[cfg(test)]
+        if cures::failed(records.record.shard, host) {
+            return true;
+        }
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
+    }
+
+    #[cfg(test)]
+    fn request_out(&self, records: &ShardRecords) -> bool {
+        let volume = &records.active;
+        let slot = self.census.slot(records.record.shard);
+        slot.is_some_and(|slot| {
+            let entry = volume.live(slot.host).map(|seq| (volume.volume, seq));
+            entry.is_some_and(cures::requested) && self.listed(records, slot.host) != Some(true)
+        })
     }
 
     /// What the shard's census slot reads of the in-flight units of `enroll_inflight_max`, with the slot: `None`
@@ -2720,6 +2734,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                         Work::Idle
                     }
                 };
+                #[cfg(test)]
+                let claim = claim.filter(|_| {
+                    let stepped = matches!(work, Work::InFlight(..));
+                    !cures::FOLLOWS.get() || stepped || zone.request_out(records)
+                });
                 match claim {
                     Some((slot, Claim::Kept)) if inflight < budget => {
                         inflight += 1;
@@ -3159,9 +3178,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             debts: &memory.debts,
             moving: &moving,
         };
+        #[cfg(test)]
+        cures::judge(
+            self.requests.keys().copied(),
+            now_us,
+            config.attach_stuck_us,
+        );
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
         let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
+        #[cfg(test)]
+        if let Some(census) = census {
+            cures::observe(census, &plan, now_us);
+        }
         if let Some(census) = census {
             memory.units.clear();
             if plan.inflight > 0 {
@@ -3239,5 +3268,106 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn deadline(&self) -> Option<u64> {
         let tick = self.bounds.config().tick_us;
         self.survey.last_us.map(|last| last.saturating_add(tick))
+    }
+}
+
+/// Two test-only rules for a census slot that takes no step, each behind a switch of its own thread.
+#[cfg(test)]
+pub(crate) mod cures {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Blocker, Census, Host, Plan, Shard, ShardState, Step, Unit, VolumeId};
+
+    thread_local! {
+        /// A slot holds an in-flight unit only while the plan gives it a step or an attach request of its entry is
+        /// out.
+        pub(crate) static FOLLOWS: Cell<bool> = const { Cell::new(false) };
+        /// A slot that has taken no step for `attach_stuck_us` counts as failed for its host.
+        pub(crate) static IDLE_FAILS: Cell<bool> = const { Cell::new(false) };
+        static REQUESTED: RefCell<BTreeSet<(VolumeId, u32)>> = const { RefCell::new(BTreeSet::new()) };
+        static SINCE: RefCell<BTreeMap<(Shard, Host), u64>> = const { RefCell::new(BTreeMap::new()) };
+        static FAILED: RefCell<BTreeSet<(Shard, Host)>> = const { RefCell::new(BTreeSet::new()) };
+    }
+
+    pub(crate) fn reset() {
+        REQUESTED.take();
+        SINCE.take();
+        FAILED.take();
+    }
+
+    pub(super) fn requested(entry: (VolumeId, u32)) -> bool {
+        REQUESTED.with_borrow(|held| held.contains(&entry))
+    }
+
+    pub(crate) fn failed(shard: Shard, host: Host) -> bool {
+        IDLE_FAILS.get() && FAILED.with_borrow(|failed| failed.contains(&(shard, host)))
+    }
+
+    pub(super) fn judge(
+        requests: impl Iterator<Item = (VolumeId, u32)>,
+        now_us: u64,
+        stuck_us: u64,
+    ) {
+        REQUESTED.set(requests.collect());
+        let old = |since: &BTreeMap<(Shard, Host), u64>| {
+            let aged = since
+                .iter()
+                .filter(|(_, at)| now_us.saturating_sub(**at) >= stuck_us);
+            aged.map(|(slot, _)| *slot).collect()
+        };
+        FAILED.set(SINCE.with_borrow(old));
+    }
+
+    pub(super) fn observe(census: &Census, plan: &Plan, now_us: u64) {
+        let waits = |shard: Shard, host: Host| {
+            let Some(row) = plan.shards.iter().find(|row| row.shard == shard) else {
+                return false;
+            };
+            let on_host = match row.state {
+                ShardState::Enrolling { host: named, .. } => named == host,
+                ShardState::NoCandidate => matches!(
+                    row.blocker,
+                    Some(Blocker::DeviceFailureHold | Blocker::Headroom | Blocker::NoEligibleHost)
+                ),
+                _ => false,
+            };
+            let unread = matches!(
+                row.blocker,
+                Some(Blocker::ControlPlaneUnavailable | Blocker::StoreUnavailable)
+            );
+            let stepped = plan.steps.iter().any(|step| match *step {
+                Step::Reserve {
+                    shard: of,
+                    host: named,
+                    ..
+                }
+                | Step::RecordAttach {
+                    shard: of,
+                    host: named,
+                    ..
+                }
+                | Step::Attach {
+                    shard: of,
+                    host: named,
+                    ..
+                }
+                | Step::Designate {
+                    shard: of,
+                    host: named,
+                    ..
+                } => of == shard && named == host,
+                _ => false,
+            });
+            on_host && !unread && !stepped && row.unit != Unit::Waiting
+        };
+        let failed = FAILED.with_borrow(Clone::clone);
+        SINCE.with_borrow_mut(|since| {
+            let slots = census.entries().map(|(shard, entry)| (shard, entry.host));
+            let kept = slots
+                .filter(|slot| failed.contains(slot) || waits(slot.0, slot.1))
+                .map(|slot| (slot, since.get(&slot).copied().unwrap_or(now_us)));
+            *since = kept.collect();
+        });
     }
 }

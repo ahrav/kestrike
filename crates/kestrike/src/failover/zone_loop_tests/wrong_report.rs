@@ -13,7 +13,7 @@ use crate::failover::report::{
 use crate::failover::sim::host;
 use crate::failover::zone_loop::actuate::Outcome;
 use crate::failover::zone_loop::config::ZoneConfig;
-use crate::failover::zone_loop::plan::Survey;
+use crate::failover::zone_loop::plan::{Survey, cures};
 use crate::failover::zone_loop::status::ShardState;
 use crate::host::HostGate;
 use crate::host::agent::tests::{boot_of, keys};
@@ -126,6 +126,10 @@ struct Lab {
     /// The shards a named standby took over in `lose`.
     moved: Vec<u32>,
     deposed: Option<VolumeEntry>,
+    /// The switches of `plan::cures` this run sets: `FOLLOWS` and `IDLE_FAILS`.
+    cure: (bool, bool),
+    /// The state and blocker of each row of the last survey.
+    rows: Vec<(u32, String)>,
     dead: Vec<u64>,
     figures: Figures,
     cursor: usize,
@@ -146,6 +150,7 @@ enum Turn {
 impl Lab {
     fn new(hosts: u64, shards: u32, wrong: u64) -> Self {
         let bounds = config_of(shards as usize).validate().unwrap();
+        cures::reset();
         let cell = Cell::with(hosts, shards, true, bounds);
         let origin = (1..=shards).map(|number| tenure(&cell, number)).collect();
         Self {
@@ -163,6 +168,8 @@ impl Lab {
             origin,
             moved: Vec::new(),
             deposed: None,
+            cure: (false, false),
+            rows: Vec::new(),
             dead: Vec::new(),
             figures: Figures::default(),
             cursor: 0,
@@ -214,6 +221,8 @@ impl Lab {
             }
             self.cell.fixture.publish(number, &entries);
         }
+        cures::FOLLOWS.set(self.cure.0);
+        cures::IDLE_FAILS.set(self.cure.1);
         let directory = Ok(self.cell.fixture.directory());
         let now_us = self.cell.now_us;
         let survey = (self.cell.zone).survey(directory, &mut self.cell.fixture.world, now_us);
@@ -272,6 +281,15 @@ impl Lab {
             }
         }
         self.cursor = log.len();
+        let rows = survey.status().shards.iter();
+        self.rows = rows
+            .map(|row| {
+                (
+                    row.shard.get(),
+                    format!("{:?}, {:?}", row.state, row.blocker),
+                )
+            })
+            .collect();
         for row in &survey.status().shards {
             figures.overdue += usize::from(row.overdue);
             let state = match row.state {
@@ -847,5 +865,40 @@ fn a_deposed_owner_s_hold_stops_a_reservation_while_the_new_owner_s_entry_is_abs
             (Agent, _) => 0..=0,
         };
         assert!(range.contains(&guarded), "{guarded}");
+    }
+}
+
+/// `plan::cures` holds two test-only rules: a slot holds an in-flight unit only while the plan gives it a step or an
+/// attach request of its entry is out (`FOLLOWS`), and a slot that has taken no step for `attach_stuck_us` counts as
+/// failed for its host (`IDLE_FAILS`). Each row below is the count of shards that never settle under one setting of
+/// the two switches.
+#[test]
+fn two_prototype_rules_for_a_slot_that_takes_no_step() {
+    let cures = [(false, false), (true, false), (false, true), (true, true)];
+    let expected = |hosts: u64, cure: (bool, bool), turn: Turn| match (cure, turn, hosts) {
+        ((false, false), Turn::Hold, 6) => 10,
+        ((true, false), Turn::Hold, 6) => 4,
+        ((true, true), Turn::Hold, 6) => 1,
+        ((_, true), _, _) => 0,
+        _ => 1,
+    };
+    for maker in MAKERS {
+        for size in [(6, 24), (30, 24)] {
+            for cure in cures {
+                for turn in [Turn::Hold, Turn::EraLow, Turn::BumpRoomLow] {
+                    let mut lab = zone(size, 1, maker).turning(turn, At::Reserved);
+                    lab.cure = cure;
+                    let lab = lab.run(RUN);
+                    let line = lab.figures.line(size.1);
+                    println!("== rules {cure:?}, {turn:?}, size {size:?}, {maker:?}: {line}");
+                    let never = lab.never();
+                    let rows = lab.rows.iter().filter(|(number, _)| never.contains(number));
+                    let rows: Vec<_> = rows.collect();
+                    println!("   never {never:?}; last rows {rows:?}");
+                    println!("   drawn {:?}", lab.figures.drawn);
+                    assert_eq!(never.len(), expected(size.0, cure, turn));
+                }
+            }
+        }
     }
 }
