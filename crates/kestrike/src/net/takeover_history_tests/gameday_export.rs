@@ -32,7 +32,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -70,27 +71,122 @@ const OUTSIDE: [&str; 4] = [
 /// The evidence directory's files by their path under it.
 type Files = BTreeMap<String, Vec<u8>>;
 
-/// `ONE_BUILD` serializes launcher runs that can build tools from an empty build directory.
-/// libtest's case threads share `ONE_BUILD` within the test process.
-/// If a case panics while holding `ONE_BUILD`, the next case acquires the poisoned lock.
-static ONE_BUILD: Mutex<()> = Mutex::new(());
+/// The bytes one launcher run is counted at: more than the compiler of a build of the tools from an empty build
+/// directory reads at its peak, which is the most one launcher run holds at a time, since a run that builds the
+/// shared tools and then starts a rerun's build ends the first compiler ahead of the second.
+const BUILD_BYTES: u64 = 5 << 30;
 
-static BUILDING: AtomicUsize = AtomicUsize::new(0);
+/// The launcher runs [`BUILDS`] lets run at once in a process that could still take `spare` bytes: the runs
+/// that fit, at [`BUILD_BYTES`] each, in half of those bytes, and one where fewer fit or the bytes are unknown.
+/// The other half stays with the cases that run beside the builds, whose memory the one reading does not see.
+fn permits(spare: Option<u64>) -> usize {
+    let fit = spare.unwrap_or(0) / 2 / BUILD_BYTES;
+    usize::try_from(fit).unwrap_or(usize::MAX).max(1)
+}
 
-struct Building;
+/// The value of `MemAvailable` in the text of `/proc/meminfo`, in bytes.
+fn available(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    (line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?).checked_mul(1024)
+}
 
-impl Drop for Building {
+/// The process's cgroup as the one line `0::<path>` of `/proc/self/cgroup` names it under the unified hierarchy,
+/// and `None` for every other text: a host that mounts a version 1 hierarchy writes a line of another form, and
+/// its limits stand in files this module does not read; a path with a `..` names a cgroup outside the mounted
+/// tree, whose files the mount does not show.
+fn unified(cgroup: &str) -> Option<&str> {
+    let path = cgroup.strip_suffix('\n')?.strip_prefix("0::")?;
+    let inside =
+        path.starts_with('/') && !path.contains('\n') && path.split('/').all(|name| name != "..");
+    inside.then_some(path)
+}
+
+/// The bytes a cgroup whose `memory.max` reads `max` and whose `memory.current` reads `current` could still
+/// take: `Some(None)` under no limit, the limit less the charge under one, and `None` for a text that is neither.
+fn headroom(max: &str, current: &str) -> Option<Option<u64>> {
+    let max = max.strip_suffix('\n')?;
+    if max == "max" {
+        return Some(None);
+    }
+    let current = current.strip_suffix('\n')?.parse::<u64>().ok()?;
+    Some(Some(max.parse::<u64>().ok()?.saturating_sub(current)))
+}
+
+/// Where the unified cgroup hierarchy is mounted.
+const CGROUPS: &str = "/sys/fs/cgroup";
+
+/// The bytes this process could still take, by the files `read` gives: the least of the host's `MemAvailable`
+/// and the headroom of its cgroup and of each cgroup above it that holds a `memory.max`. The hierarchy's root
+/// holds none, and neither does a cgroup whose parent does not hand the memory controller down: such a level
+/// sets no limit of its own. `None` where another reading is missing or malformed, which [`permits`] answers
+/// with one run at a time.
+fn spare(read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
+    let mut spare = available(&read(Path::new("/proc/meminfo"))?)?;
+    let cgroup = read(Path::new("/proc/self/cgroup"))?;
+    let leaf = Path::new(CGROUPS).join(unified(&cgroup)?.trim_start_matches('/'));
+    for group in (leaf.ancestors()).take_while(|group| group.starts_with(CGROUPS)) {
+        let Some(max) = read(&group.join("memory.max")) else {
+            continue;
+        };
+        if let Some(room) = headroom(&max, &read(&group.join("memory.current"))?)? {
+            spare = spare.min(room);
+        }
+    }
+    Some(spare)
+}
+
+/// A gate that lets at most `permits` of its runs go on at once and holds each further run until one ends.
+struct Builds {
+    permits: usize,
+    running: Mutex<usize>,
+    ended: Condvar,
+}
+
+/// One run of a gate, counted from its admission until this value is dropped, a panic's unwind included.
+struct Running<'b>(&'b Builds);
+
+impl Drop for Running<'_> {
     fn drop(&mut self) {
-        BUILDING.fetch_sub(1, Ordering::SeqCst);
+        let mut running = (self.0.running.lock()).unwrap_or_else(PoisonError::into_inner);
+        *running -= 1;
+        drop(running);
+        self.0.ended.notify_one();
     }
 }
 
-fn one_build<T>(launch: impl FnOnce() -> T) -> T {
-    let _built = ONE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
-    let earlier = BUILDING.fetch_add(1, Ordering::SeqCst);
-    let _building = Building;
-    assert_eq!(earlier, 0, "two launcher runs overlap under ONE_BUILD");
-    launch()
+impl Builds {
+    fn new(permits: usize) -> Self {
+        Self {
+            permits,
+            running: Mutex::new(0),
+            ended: Condvar::new(),
+        }
+    }
+
+    /// Runs `launch` once fewer than `permits` runs of this gate are going on. A run that panics ends as every
+    /// other does: its count is given back as it unwinds.
+    fn run<T>(&self, launch: impl FnOnce() -> T) -> T {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        while *running >= self.permits {
+            running = (self.ended.wait(running)).unwrap_or_else(PoisonError::into_inner);
+        }
+        *running += 1;
+        drop(running);
+        let _running = Running(self);
+        launch()
+    }
+}
+
+/// `BUILDS` bounds the launcher runs that go on at once, each of which can build the tools from an empty build
+/// directory: [`permits`] of them for the memory [`spare`] read in the host's files when the first run asked.
+/// libtest's case threads share `BUILDS` within the test process.
+static BUILDS: OnceLock<Builds> = OnceLock::new();
+
+fn built<T>(launch: impl FnOnce() -> T) -> T {
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    (BUILDS.get_or_init(|| Builds::new(permits(spare(read))))).run(launch)
 }
 
 fn host_name(host: Host) -> String {
@@ -498,7 +594,7 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
     }
     let record_path = scratch.0.join("record.json");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = one_build(|| {
+    let output = built(|| {
         output_quiet(
             Command::new("bash")
                 .arg(&launcher)
@@ -1220,7 +1316,7 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
         std::fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
     }
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = one_build(|| {
+    let output = built(|| {
         output_quiet(
             Command::new("bash")
                 .arg(&launcher)
@@ -1260,7 +1356,7 @@ fn fresh_image() -> String {
     let build = top.join("build");
     std::fs::create_dir(&build).expect("the build directory is made");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = one_build(|| {
+    let output = built(|| {
         output_quiet(
             Command::new("bash")
                 .arg(&launcher)
@@ -1366,29 +1462,110 @@ fn control_a_record_stating_a_verdict_the_rerun_does_not_reproduce_is_refused_by
     );
 }
 
-#[test]
-fn two_launcher_runs_under_one_build_do_not_overlap() {
-    let arrived = AtomicUsize::new(0);
-    let seen: Vec<usize> = std::thread::scope(|scope| {
-        let runs: Vec<_> = (0..2)
-            .map(|_| {
-                scope.spawn(|| {
-                    arrived.fetch_add(1, Ordering::SeqCst);
-                    one_build(|| {
-                        while arrived.load(Ordering::SeqCst) < 2 {
-                            std::thread::yield_now();
-                        }
-                        for _ in 0..1_000 {
-                            std::thread::yield_now();
-                        }
-                        BUILDING.load(Ordering::SeqCst)
-                    })
-                })
-            })
-            .collect();
-        runs.into_iter()
-            .map(|run| run.join().expect("the run ends"))
-            .collect()
+/// The most runs of a gate of `permits` permits that were inside it at once, of `runs` runs that all ask
+/// together. A run stays inside until every run has asked and as many are inside as a gate of that many permits
+/// lets in, then long enough for a run the gate should hold to show itself; a gate that lets fewer in ends the
+/// wait at `PATIENCE`. The counts are this function's own, apart from the gate's.
+fn most_at_once(permits: usize, runs: usize) -> usize {
+    const PATIENCE: Duration = Duration::from_secs(2);
+    let gate = Builds::new(permits);
+    let (asked, inside, most) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..runs {
+            scope.spawn(|| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                gate.run(|| {
+                    let entered = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(entered, Ordering::SeqCst);
+                    let patience = Instant::now() + PATIENCE;
+                    while (asked.load(Ordering::SeqCst) < runs
+                        || most.load(Ordering::SeqCst) < permits.min(runs))
+                        && Instant::now() < patience
+                    {
+                        std::thread::yield_now();
+                    }
+                    for _ in 0..1_000 {
+                        std::thread::yield_now();
+                    }
+                    inside.fetch_sub(1, Ordering::SeqCst);
+                });
+            });
+        }
     });
-    assert_eq!(seen, [1, 1]);
+    most.load(Ordering::SeqCst)
+}
+
+/// A gate of one permit runs two launcher runs one behind the other, as the workspace lane's cgroup needs, and a
+/// gate of two runs two at once and holds the third. The first line fails a gate that lets a run in past its
+/// permits; the second fails that gate and one that runs its runs one at a time whatever its permits.
+#[test]
+fn a_gate_runs_as_many_launcher_runs_at_once_as_its_permits_and_holds_the_next() {
+    assert_eq!(most_at_once(1, 2), 1);
+    assert_eq!(most_at_once(2, 3), 2);
+}
+
+/// The permits by hand, at 5 GiB a run in half of the spare bytes. Unknown and no spare bytes give one. The
+/// lane's whole 12,288 MiB gives one: its half, 6 GiB, holds one run. A byte under 20 GiB gives one and 20 GiB
+/// two. 677,370,904,576 bytes give 63: the half is 338,685,452,288, which is 63 runs and 456,777,728 bytes.
+#[test]
+fn the_permits_are_the_runs_that_fit_in_half_of_the_spare_memory_and_one_at_the_least() {
+    assert_eq!(permits(None), 1);
+    assert_eq!(permits(Some(0)), 1);
+    assert_eq!(permits(Some(12_288 * 1_048_576)), 1);
+    assert_eq!(permits(Some(20 * 1_073_741_824 - 1)), 1);
+    assert_eq!(permits(Some(20 * 1_073_741_824)), 2);
+    assert_eq!(permits(Some(677_370_904_576)), 63);
+}
+
+/// The spare memory of a process in the cgroup `/lane/suite` of a host with 64 GiB available, by hand: 10 GiB
+/// where `/lane` holds a limit of 12 GiB with 2 GiB charged and the leaf holds none, which fails a reading of the
+/// leaf alone; 64 GiB where no level holds a limit; 1 GiB where the host has less available than the cgroup has
+/// room; nothing where the charge passed the limit; and no reading for a version 1 line, a path outside the
+/// mount, a limit with no charge beside it, a limit that is no number and a host with no `MemAvailable`.
+#[test]
+fn the_spare_memory_is_the_least_of_the_hosts_available_bytes_and_each_cgroup_levels_room() {
+    const GIB: u64 = 1_073_741_824;
+    const KIB_OF_64_GIB: u64 = 67_108_864;
+    fn spare_of(files: &[(&str, String)]) -> Option<u64> {
+        spare(|path| {
+            (files.iter())
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, text)| text.clone())
+        })
+    }
+    fn host(cgroup: &str, available_kib: u64) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "/proc/meminfo",
+                format!("MemTotal:       99999999999 kB\nMemAvailable:   {available_kib} kB\n"),
+            ),
+            ("/proc/self/cgroup", cgroup.to_owned()),
+            ("/sys/fs/cgroup/lane/suite/memory.max", "max\n".to_owned()),
+            ("/sys/fs/cgroup/lane/suite/memory.current", "1\n".to_owned()),
+            ("/sys/fs/cgroup/lane/memory.max", format!("{}\n", 12 * GIB)),
+            (
+                "/sys/fs/cgroup/lane/memory.current",
+                format!("{}\n", 2 * GIB),
+            ),
+        ]
+    }
+    let unified = "0::/lane/suite\n";
+    assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)), Some(10 * GIB));
+    assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)[..2]), Some(64 * GIB));
+    assert_eq!(spare_of(&host(unified, 1_048_576)), Some(GIB));
+    let mut over = host(unified, KIB_OF_64_GIB);
+    over[5].1 = format!("{}\n", 13 * GIB);
+    assert_eq!(spare_of(&over), Some(0));
+    let version_1 = "5:memory:/lane/suite\n0::/lane/suite\n";
+    assert_eq!(spare_of(&host(version_1, KIB_OF_64_GIB)), None);
+    assert_eq!(spare_of(&host("0::/../lane/suite\n", KIB_OF_64_GIB)), None);
+    assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)[..5]), None);
+    let mut worded = host(unified, KIB_OF_64_GIB);
+    worded[4].1 = "twelve\n".to_owned();
+    assert_eq!(spare_of(&worded), None);
+    assert_eq!(spare_of(&host(unified, KIB_OF_64_GIB)[1..]), None);
 }
