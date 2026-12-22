@@ -3329,6 +3329,7 @@
             "net::driver_tests::sessions::negative_control_with_an_exponent_never_reset_the_second_relaunch_backs_off_above_its_floor",
             "net::driver_tests::sessions::negative_control_with_the_silence_trigger_held_to_gets_puts_alone_open_no_session",
             "net::driver_tests::sessions::negative_control_with_the_silence_trigger_off_no_session_opens_after_a_relaunch",
+            "net::driver_tests::sessions::negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_owners_last_datagram",
             "net::driver_tests::sessions::the_decision_follows_its_table_and_backs_off_without_overflow",
             "net::driver_tests::sessions::the_driver_opens_again_behind_a_lost_first_train_and_serves",
             "net::driver_tests::sessions::the_driver_serves_a_put_and_its_get_after_each_of_two_owner_relaunches",

@@ -3454,6 +3454,15 @@ fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram(
     third_get_by_its_ladder(&dark, ladder);
 }
 
+/// The control of the case with a slot free: with no silent request reported to the policy, no HELLO leaves behind the owner's last datagram in the rounds the scene waits, and the case fails at its assertion on the time.
+#[test]
+#[should_panic(expected = "with a slot free the scene read None rounds")]
+fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_owners_last_datagram()
+{
+    let _planted = plant(Plant::SilenceOff);
+    with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram();
+}
+
 /// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the three steps: the third get's admission in the turn that ends the two gets, its ending one ladder behind that admission, and the HELLO one round behind that ending.
 #[test]
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
