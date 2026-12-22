@@ -345,8 +345,14 @@ fn a_refused_line_keeps_the_exit_status() {
 
 /// A write to the returned pipe end fails with `EPIPE`: its read end is
 /// closed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for a sibling case's child process, which runs on the host, is bounded with host time"
+)]
 fn closed_pipe() -> fs::File {
+    use std::io::Write;
     use std::os::fd::{FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
     let mut ends = [0; 2];
     // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
     let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
@@ -355,7 +361,27 @@ fn closed_pipe() -> fs::File {
     let (reader, writer) =
         unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     drop(reader);
-    fs::File::from(writer)
+    let mut writer = fs::File::from(writer);
+    // A child that another test thread forks between `pipe2` and this drop
+    // holds a copy of the read end until its `execve`, and a write succeeds
+    // while a copy is open.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "premise: the pipe's read end stayed open for ten seconds"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        refusal.raw_os_error(),
+        Some(libc::EPIPE),
+        "premise: a pipe whose reader has gone"
+    );
+    writer
 }
 
 #[derive(Clone, Copy, Debug)]
