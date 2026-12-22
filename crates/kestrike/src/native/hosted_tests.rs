@@ -2033,6 +2033,13 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The regular files of `dir` but the lock file, which a start that took its lock leaves there: each by its name with its bytes.
+fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = files(dir);
+    files.retain(|(name, _)| name != "bind.lock");
+    files
+}
+
 fn names(dir: &Path) -> Vec<String> {
     files(dir).into_iter().map(|(name, _)| name).collect()
 }
@@ -2197,6 +2204,7 @@ fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earl
     let client = Client::new("serve", true);
     let entry = client.state.join("requests");
     std::fs::write(&entry, b"an operator's own file").unwrap();
+    let stood = kept_files(&client.state);
     let (status, heard, out) = client.admit(Duration::ZERO);
     assert_eq!(status, 1, "{heard:?}");
     assert_eq!(heard.len(), 1, "{heard:?}");
@@ -2205,11 +2213,8 @@ fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earl
         "{heard:?}"
     );
     assert!(out.is_empty());
-    assert_eq!(
-        std::fs::read(&entry).unwrap(),
-        b"an operator's own file",
-        "the file stands"
-    );
+    // The file and both records stand, each with its bytes.
+    assert_eq!(kept_files(&client.state), stood);
     let kept = names(&client.state);
     assert!(
         ["end", "ready", "requests"]
@@ -2218,10 +2223,77 @@ fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earl
         "no record was removed: {kept:?}"
     );
     std::fs::remove_file(&entry).unwrap();
-    drop(std::os::unix::net::UnixListener::bind(&entry).unwrap());
+    // The socket is bound through the directory's descriptor, so its path fits a socket address whatever the scratch root's length.
+    let held = std::fs::File::open(&client.state).unwrap();
+    let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+    drop(std::os::unix::net::UnixListener::bind(through).unwrap());
+    let bound = std::fs::symlink_metadata(&entry).unwrap().file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_socket(&bound));
     client.went_on(
         &client.admit(Duration::ZERO),
         "a socket an earlier start left",
+    );
+    let gone = std::fs::symlink_metadata(&entry).map_err(|error| error.kind());
+    assert_eq!(
+        gone.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the socket went"
+    );
+}
+
+/// RECORDS: the staging name of the requests' socket is the start's own only as what an earlier start left of its bind. A link there to a directory that holds an entry `requests`, a regular file there, and a directory there that holds a regular file each refuse the start under its locks, with one line that names the entry, and every entry and both records stand with their bytes. A directory there that holds a socket alone is an earlier start's: it goes, and the start goes on.
+///
+/// The case rejects a start that removes `requests.new/requests` by its path, which through a link unlinks an entry of another directory, and one that removes whatever directory bears the staging name.
+#[test]
+fn a_start_refuses_a_staging_entry_it_did_not_leave_and_removes_an_earlier_start_s() {
+    let client = Client::new("serve", true);
+    let staging = client.state.join("requests.new");
+    let elsewhere = client.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("requests"), b"another's entry").unwrap();
+    let refused = |what: &str| {
+        let stood = (kept_files(&client.state), files(&elsewhere));
+        let (status, heard, out) = client.admit(Duration::ZERO);
+        assert_eq!(status, 1, "{what}: {heard:?}");
+        assert_eq!(heard.len(), 1, "{what}: {heard:?}");
+        assert!(heard[0].contains("requests.new"), "{what}: {heard:?}");
+        assert!(out.is_empty(), "{what}");
+        assert_eq!(
+            (kept_files(&client.state), files(&elsewhere)),
+            stood,
+            "{what}"
+        );
+    };
+    std::os::unix::fs::symlink(&elsewhere, &staging).unwrap();
+    refused("a link to another directory");
+    let link = std::fs::symlink_metadata(&staging).unwrap();
+    assert!(link.file_type().is_symlink(), "the link stands");
+    std::fs::remove_file(&staging).unwrap();
+    std::fs::write(&staging, b"a file").unwrap();
+    refused("a regular file");
+    std::fs::remove_file(&staging).unwrap();
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&staging).unwrap();
+    std::fs::write(staging.join("requests"), b"a file").unwrap();
+    refused("a directory that holds a regular file");
+    assert_eq!(
+        files(&staging),
+        [("requests".to_owned(), b"a file".to_vec())]
+    );
+    std::fs::remove_file(staging.join("requests")).unwrap();
+    let held = std::fs::File::open(&staging).unwrap();
+    let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+    drop(std::os::unix::net::UnixListener::bind(through).unwrap());
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a staging directory an earlier start left",
+    );
+    let gone = std::fs::symlink_metadata(&staging).map_err(|error| error.kind());
+    assert_eq!(
+        gone.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the staging directory went"
     );
 }
 

@@ -1056,7 +1056,7 @@ fn a_word_reaches_the_socket_it_read_and_neither_a_link_nor_an_entry_of_another_
     let pin = pinned(&held(&state), rule()).expect("the socket a start bound");
     std::fs::remove_file(&entry).unwrap();
     std::os::unix::fs::symlink(other.join(SOCKET), &entry).unwrap();
-    let through = dialed(&pin).expect("the pinned socket listens");
+    let through = dialed(pin, Instant::now() + LIMIT).expect("the pinned socket listens");
     assert!(
         ours.accept().is_ok(),
         "the connect reaches the socket that was read"
@@ -1084,4 +1084,94 @@ fn a_word_reaches_the_socket_it_read_and_neither_a_link_nor_an_entry_of_another_
     std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o666)).unwrap();
     refused("a socket that others can write");
     assert!(open.accept().is_err(), "the open socket gets no connection");
+}
+
+/// A step ends at its deadline, the serial gets among them: with the polling thread held, the first get of `get` ends at the step's limit of 200 ms and no further get is started, so the fact holds that one get and the reply reads `failed` with `check:get`.
+///
+/// The case rejects a walk that goes on behind the deadline and submits a get for each further object, each refused, which over a start's whole history holds the service and a stop that waits on it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serial_get_starts_no_read_behind_its_deadline() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let shut = gate.stall();
+    let reply = step(&mut service, &handle, "get --seed 7 --limit-ms 200");
+    drop(shut);
+    assert!(reply.starts_with("failed code=check:get get="), "{reply}");
+    let fact = pairs(&reply)["get"];
+    assert!(
+        fact.starts_with("1.7:") && !fact.contains(','),
+        "one get, of the first object: {fact}"
+    );
+    drop(runtime);
+}
+
+/// A word's whole exchange has one bound, its connect included: against a listener whose queue of connections is full, where a connect waits for as long as the system has it, the asking side ends as timed out about its wait of 400 ms behind its call. The queue holds no place beyond the one connection the case put there. Where the word still waits behind five seconds, the case ends it by closing the listener and fails.
+///
+/// The case rejects a connect outside the bound, under which a word waits for as long as its service accepts nothing.
+#[test]
+fn a_word_whose_connect_finds_the_queue_full_ends_at_its_bound() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let listener = listening(&held(&state)).expect("the socket binds");
+    // SAFETY: `listener` keeps the socket's descriptor open through the call, which takes integers alone.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _queued = UnixStream::connect(state.join(SOCKET)).expect("the queue's one place");
+    let (refused, waited) = thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let began = Instant::now();
+            let reply = asked(&state, rule(), "status", Duration::from_millis(400));
+            (reply, began.elapsed())
+        });
+        let began = Instant::now();
+        while !asking.is_finished() && began.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(listener);
+        asking.join().expect("the word ends")
+    });
+    let refused = refused.expect_err("no connection was taken");
+    assert!(
+        refused.contains("requests") && refused.contains("timed out"),
+        "{refused}"
+    );
+    assert!(
+        waited >= Duration::from_millis(400) && waited < Duration::from_secs(2),
+        "the word waited {waited:?}"
+    );
+}
+
+/// The socket's bind removes nothing through a staging name it did not make: where a link to another directory or a regular file stands at the staging name, the bind fails at its staging directory's creation, and the entry of the link's directory and the file stand.
+///
+/// The case rejects a bind that first removes `requests.new/requests` by its path and then the staging name's directory, which through a link unlinks another directory's entry.
+#[test]
+fn the_socket_s_bind_removes_nothing_through_a_staging_name_it_did_not_make() {
+    let scratch = Scratch::new("words");
+    let (state, other) = (scratch.path("state"), scratch.path("other"));
+    for directory in [&state, &other] {
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(directory).unwrap();
+    }
+    let (staging, theirs) = (state.join(STAGING), other.join(SOCKET));
+    std::fs::write(&theirs, b"another's entry").unwrap();
+    std::os::unix::fs::symlink(&other, &staging).unwrap();
+    assert!(
+        listening(&held(&state)).is_err(),
+        "a link at the staging name"
+    );
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"another's entry");
+    assert!(std::fs::symlink_metadata(&staging).unwrap().is_symlink());
+    std::fs::remove_file(&staging).unwrap();
+    std::fs::write(&staging, b"a file").unwrap();
+    assert!(
+        listening(&held(&state)).is_err(),
+        "a file at the staging name"
+    );
+    assert_eq!(std::fs::read(&staging).unwrap(), b"a file");
+    assert!(!state.join(SOCKET).exists(), "no socket was bound");
 }

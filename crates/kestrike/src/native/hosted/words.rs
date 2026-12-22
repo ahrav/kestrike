@@ -2,10 +2,10 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. A frame has one bound for all its reads and one for all its writes: a request's frame from its accept, a reply's from the request's send. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
+//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
-//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to its seed and cycle.
+//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the port's stop stays unproven the start's supervisor holds the polling thread, the stop does not return and no reply is sent: the asking word's bounded wait ends it nonzero.
 
 use std::collections::BTreeMap;
@@ -315,6 +315,10 @@ fn settled(
             return Some(ended);
         }
         std::thread::sleep(AGAIN);
+        // A sleep that ran late gives no leave to submit at or behind the deadline.
+        if handle.now_us() >= deadline_us {
+            return Some(ended);
+        }
     }
 }
 
@@ -459,16 +463,20 @@ impl Service {
             }
             Ask::Get { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
-                let objects = Object::fill(seed)
+                let objects: Vec<Object> = Object::fill(seed)
                     .into_iter()
-                    .chain(self.published.iter().copied());
-                let reads: Vec<_> = objects
-                    .map(|object| read(handle, object, deadline_us))
+                    .chain(self.published.iter().copied())
                     .collect();
+                // A step ends at its deadline: a read at or behind it is not started, and a walk the deadline cut fails the step, whatever the reads it made read.
+                let started = |object: &Object| {
+                    (handle.now_us() < deadline_us).then(|| read(handle, *object, deadline_us))
+                };
+                let reads: Vec<_> = objects.iter().map_while(started).collect();
                 let text = joined(reads.iter().map(|(_, fact, _)| fact.clone()));
                 let us = joined(reads.iter().map(|(.., us)| us.to_string()));
                 self.facts.insert("get", text.clone());
-                let passed = reads.iter().all(|(exact, ..)| *exact);
+                let whole = reads.len() == objects.len();
+                let passed = whole && reads.iter().all(|(exact, ..)| *exact);
                 reply(
                     passed,
                     "get",
@@ -697,20 +705,15 @@ fn graded(
     reply(failed.is_none(), failed.map_or("", |(fact, _)| fact), pairs)
 }
 
-/// Binds the socket of the held state directory `state`, for its owner's use alone, and makes its accepts return at once. The socket is bound inside [`STAGING`], a directory of mode 0700 that this call makes there, takes its mode of 0600 and is then linked at [`SOCKET`], so under no creation mask does it stand where another user could connect to it, and it takes no place an entry holds. Every path runs through the held directory, so the bind follows no second resolution of the directory's path and a path of any length binds. The start removed an earlier start's socket with its records; what an earlier call left of the staging directory goes here.
+/// Binds the socket of the held state directory `state`, for its owner's use alone, and makes its accepts return at once. The socket is bound inside [`STAGING`], a directory of mode 0700 that this call makes there, takes its mode of 0600 and is then linked at [`SOCKET`], so under no creation mask does it stand where another user could connect to it, and it takes no place an entry holds. Every path runs through the held directory, so the bind follows no second resolution of the directory's path and a path of any length binds. The start removed an earlier start's socket with its records, and what an earlier start left of its staging directory ([`unstaged`]); this call makes its staging directory where no entry stands at that name and removes nothing but that directory and the one name it bound there.
 ///
 /// # Errors
 ///
-/// The error of the staging directory's creation, of the bind, of the mode or of the link, as for a socket that stands there already.
+/// The error of the staging directory's creation, as for an entry that stands at its name, of the bind, of the mode or of the link, as for a socket that stands there already.
 pub(crate) fn listening(state: &HeldDirectory) -> std::io::Result<UnixListener> {
     let held = state.anchored();
     let (staging, socket) = (held.join(STAGING), held.join(SOCKET));
     let bound = staging.join(SOCKET);
-    let cleared = || {
-        let _ = std::fs::remove_file(&bound);
-        let _ = std::fs::remove_dir(&staging);
-    };
-    cleared();
     std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
     let placed = UnixListener::bind(&bound).and_then(|listener| {
         std::fs::set_permissions(&bound, std::fs::Permissions::from_mode(0o600))?;
@@ -718,8 +721,39 @@ pub(crate) fn listening(state: &HeldDirectory) -> std::io::Result<UnixListener> 
         listener.set_nonblocking(true)?;
         Ok(listener)
     });
-    cleared();
+    let _ = std::fs::remove_file(&bound);
+    let _ = std::fs::remove_dir(&staging);
     placed
+}
+
+/// Removes what an earlier start left of its staging directory in the state directory `state`: a directory at [`STAGING`] that an owner `trusted` admits owns, that neither its group nor others can write, and that holds nothing or one socket named [`SOCKET`]. Any other entry at that name is not a start's: it is read with no link followed, and the start is refused with the entry and what it holds as they stand.
+///
+/// # Errors
+///
+/// The refusal of an entry that is no such directory, as a line for the error stream, or the error of the read or the removal.
+pub(super) fn unstaged(state: &HeldDirectory, trusted: Trusted) -> Result<(), String> {
+    let (name, socket) = (OsStr::new(STAGING), OsStr::new(SOCKET));
+    let unread = |error: std::io::Error| format!("the {STAGING} entry: {error}");
+    let entry = match state.link_metadata(name) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        found => found.map_err(unread)?,
+    };
+    let refused =
+        || format!("the state directory: its entry {STAGING} is no staging directory a start left");
+    if !entry.is_dir() || !owned(&entry, trusted) {
+        return Err(refused());
+    }
+    let staging = state.subdirectory(name).map_err(unread)?;
+    let bound = |name: &OsString| {
+        let entry = staging.link_metadata(name);
+        name == socket && entry.is_ok_and(|entry| entry.file_type().is_socket())
+    };
+    match staging.names().map_err(unread)?.as_slice() {
+        [] => {}
+        [one] if bound(one) => staging.unlink(socket).map_err(unread)?,
+        _ => return Err(refused()),
+    }
+    std::fs::remove_dir(state.anchored().join(name)).map_err(unread)
 }
 
 /// The reads and the writes of one frame on a stream, all inside one bound: each waits for what is left of the bound and fails as timed out once nothing is left. A socket's own timeout bounds one call, so a frame that arrives or leaves in parts, each inside that timeout, would otherwise take any time; a call a signal interrupted comes back here and waits for what is left, not for the whole bound again.
@@ -836,13 +870,30 @@ fn pinned(held: &HeldDirectory, trusted: Trusted) -> std::io::Result<File> {
     Ok(pinned)
 }
 
-/// A connection to the socket `pinned` holds, through that descriptor: the socket reached is the entry that was read, whatever stands at its name by then.
-fn dialed(pinned: &File) -> std::io::Result<UnixStream> {
+/// A connection to the socket `pinned` holds, through that descriptor, made by `until`: the socket reached is the entry that was read, whatever stands at its name by then. A stream socket's connect has no bound of its own and waits where the listener's queue is full, so it runs on a thread of its own, which holds the pin for it, and this call waits for what is left of the bound. A connect that comes behind the bound is dropped with its thread.
+///
+/// # Errors
+///
+/// The connect's error, the error of a thread the system refused, or a timeout where the bound passed first.
+fn dialed(pinned: File, until: Instant) -> std::io::Result<UnixStream> {
     let through = Path::new("/proc/thread-self/fd").join(pinned.as_raw_fd().to_string());
-    UnixStream::connect(through)
+    let (made, awaited) = std::sync::mpsc::channel();
+    let connect = move || {
+        let connected = UnixStream::connect(through);
+        drop(pinned);
+        let _ = made.send(connected);
+    };
+    // A thread the system refuses fails the word, with a line that names the thread.
+    let unstarted = |error| std::io::Error::other(format!("the connect's thread: {error}"));
+    std::thread::Builder::new()
+        .spawn(connect)
+        .map_err(unstarted)?;
+    let left = until.saturating_duration_since(Instant::now());
+    let timed_out = |_| Err(std::io::ErrorKind::TimedOut.into());
+    awaited.recv_timeout(left).unwrap_or_else(timed_out)
 }
 
-/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The connect waits as the system has it, where the service's queue of connections is full; behind it the request's line goes out within [`TOLD`] and the whole reply is read within `wait`, however its bytes arrive.
+/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The whole exchange has one bound, `wait` from this call: the connect, the request's line and the reply each take what is left of it, so a service that accepts nothing, takes no line or sends no whole reply ends the call as timed out. A connect that comes behind the bound is dropped with its thread and writes nothing to the entry.
 ///
 /// # Errors
 ///
@@ -855,12 +906,15 @@ pub(crate) fn asked(
 ) -> Result<String, String> {
     let socket = state.join(SOCKET);
     let unreached = |error: std::io::Error| format!("{socket:?}: {error}");
+    let until = Instant::now() + wait;
     let held = HeldDirectory::open(state).map_err(|error| format!("{state:?}: {error}"))?;
     let pinned = pinned(&held, trusted).map_err(unreached)?;
-    let stream = dialed(&pinned).map_err(unreached)?;
-    told(&stream, line).map_err(|error| format!("the request: {error}"))?;
+    let stream = dialed(pinned, until).map_err(unreached)?;
+    let line = format!("{line}\n");
+    let sent = Within(&stream, until).write_all(line.as_bytes());
+    sent.map_err(|error| format!("the request: {error}"))?;
     let mut frame = Vec::new();
-    let within = Within(&stream, Instant::now() + wait);
+    let within = Within(&stream, until);
     if !read_frame(&mut BufReader::new(within), &mut frame) {
         return Err("the service sent no whole reply in time".to_owned());
     }
@@ -874,9 +928,9 @@ pub(crate) fn passed(reply: &str) -> Option<&str> {
     (pairs.is_empty() || pairs.starts_with(' ')).then_some(pairs)
 }
 
-/// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to this seed and cycle, and asks a read of each.
+/// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key given once; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object a `put` of this seed and cycle names; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key given once; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,

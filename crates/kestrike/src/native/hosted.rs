@@ -113,7 +113,9 @@
 //!   has, or that it cannot take, leaves the records as they are. An entry
 //!   `requests` that is no socket is not the start's own: the start refuses
 //!   it under its locks, ahead of the removal, and leaves it and the records
-//!   as they are. A start
+//!   as they are. So it is with the socket's staging name, `requests.new`:
+//!   what an earlier start left of its bind there goes, and any other entry
+//!   under that name refuses the start, unchanged. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -2019,6 +2021,8 @@ pub(crate) fn admitted_on(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("the {} entry: {error}", words::SOCKET)),
     }
+    // RECORDS: the socket's staging name is the start's own only as what an earlier start left of its bind. That goes here; any other entry under the name refuses the start, ahead of the removal of the records, with the entry and them as they stand.
+    words::unstaged(state, trusted)?;
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended. The socket of an earlier start's requests goes with them.
     for name in [END, READY, words::SOCKET] {
         Mappings::remove_in(state, OsStr::new(name))

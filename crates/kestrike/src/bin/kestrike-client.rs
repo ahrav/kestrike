@@ -33,7 +33,9 @@
 //! other file under those names. A start refuses an entry `requests` that
 //! is no socket, with exit 1, and leaves it and the records as they
 //! stand. While it binds its socket a served start makes and removes the
-//! directory `requests.new` there. The lock file of `<dir>`, and of
+//! directory `requests.new` there. A start removes what an earlier start
+//! left of that directory, one that holds nothing or its socket alone, and
+//! refuses any other entry `requests.new`, with exit 1, as it stands. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with
@@ -287,11 +289,12 @@
 //! one minute, or standard output refuses the line. A word reads the entry
 //! through the state directory as it holds it, follows no link there, and
 //! connects only to a socket that root or this user owns and that neither
-//! its group nor others can write. Its bound for the reply starts behind
-//! its connect, which waits as the system has it where the service's queue
-//! of connections is full; behind the connect the request's line leaves
-//! within two seconds and the whole reply is read within the step's limit
-//! and one minute, however its bytes arrive. The service gives a
+//! its group nor others can write. A word's whole exchange has one bound,
+//! the step's limit and one minute, and `check requests` one of two
+//! seconds: the connect, the request's line and the reply each take what
+//! is left of it, so a service that accepts no connection, takes no line
+//! or sends no whole reply ends the word inside that bound, however the
+//! bytes arrive. The service gives a
 //! connection two seconds from its accept for its whole line, and takes a
 //! stop that came meanwhile ahead of that line's step. It runs each
 //! step but `status` through its runtime's public
@@ -317,7 +320,8 @@
 //!   passes where it ended `Published`.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
-//!   with the object's exact bytes.
+//!   with the object's exact bytes. It starts no read at or behind the
+//!   step's deadline, and a walk the deadline cut fails the step.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -342,8 +346,10 @@
 //!   runtime by the one stop a SIGTERM takes. A `loaded-stop` the reader
 //!   admits always stops the start, also where the first put or a submit
 //!   failed; the reply then grades the load. The put and the gets share the
-//!   session's slot cap, the smaller of `--slots` and the owner's share for
-//!   one peer: a load that passes it leaves a request unadmitted and fails
+//!   session's slot cap, the smaller of `--slots` and the cap the owner
+//!   advertises: a request above it waits unadmitted. The owner's share for
+//!   one peer is a limit of the owner's own: a request above it is admitted
+//!   here and refused there under pressure. A load that passes either fails
 //!   its reply. Its reply goes out behind the
 //!   release and the attempt at the `end` record, ahead of the start's
 //!   exit: `prepared`, how the first put ended;
@@ -372,13 +378,15 @@
 //! own `--seed` and `--cycle`, and prints the same one line as `check`,
 //! `RESULT` with `ok`,
 //! `open` null and `reason_code`. Which puts the start made it takes from
-//! the status: it holds each put of the put fact to that seed and cycle and
+//! the status: it holds each put of the put fact to the generation that
+//! seed and cycle give and
 //! asks a read of each, and no word gives it the places an order expects.
 //! A status is read only where its first word is `ok`, whole, and every
 //! other word is a pair of a key given once. `ok` is true only where the
 //! fill set's
 //! four puts read `Published`, the start's put fact holds one put or more
-//! and each of its puts is of that seed and cycle and reads
+//! and each of its puts is of the generation that seed and cycle give,
+//! their sum, and reads
 //! `Published`, the gets of all of them read `Complete` with the digest of
 //! the bytes the seed gives, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
