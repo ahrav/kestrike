@@ -2537,3 +2537,72 @@ fn a_back_edge_of_a_case_that_declares_no_lasso_names_a_state_of_its_trace() {
     let long = "9".repeat(crate::json::MAX_INTEGER_DIGITS + 1);
     assert!(matches!(closed(&long), Err(Refused::Value(_))));
 }
+
+#[test]
+fn a_refusal_quotes_the_first_200_characters_of_a_long_line() {
+    let cut = |line: &str| {
+        let head: String = line.chars().take(200).collect();
+        let more = line.chars().count() - 200;
+        format!("{} and {more} more characters", shown(&head))
+    };
+    let refused = |sentence: String| {
+        assert!(sentence.len() < 1024, "{}", sentence.len());
+        Err(Refused::Mismatch(format!("stray: {sentence}")))
+    };
+    let long = "\u{e9}".repeat(1 << 16);
+    let depth = format!("The depth of the complete state graph search is {long}");
+    assert_eq!(
+        searched(&format!("{COMPLETED}{WHOLE}\n{depth}\n")).map(|_| ()),
+        refused(format!(
+            "the log's depth line is {}, not one of the form 'The depth of the complete state graph \
+             search is <depth>'",
+            cut(&depth)
+        ))
+    );
+    let counts = format!("9 states generated, {long}");
+    assert_eq!(
+        searched(&format!("{COMPLETED}{WHOLE}\n{DEEP}\n{counts}\n")).map(|_| ()),
+        refused(format!(
+            "the log's last state-count summary is {}, not one of the form '<count> states generated, \
+             <count> distinct states found, <count> states left on queue'",
+            cut(&counts)
+        ))
+    );
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let temporal = stray(false);
+    let judged = |line: &str| traced(&temporal, &format!("{FIRST}{second}{line}\n{COUNTS}"));
+    let edge = format!("Back to state {long}");
+    assert_eq!(
+        judged(&edge).map(|_| ()),
+        refused(format!(
+            "the violation's trace holds the back edge {}, not one of the form 'Back to state <state>'",
+            cut(&edge)
+        ))
+    );
+    let joined = format!("State {long}:x");
+    assert_eq!(
+        judged(&joined).map(|_| ()),
+        refused(format!(
+            "the violation's trace holds the state header {}, not one of the form 'State <label>: '",
+            cut(&joined)
+        ))
+    );
+    let labelled = format!("State {long}: ");
+    assert_eq!(
+        judged(&format!("{labelled}<step>\n/\\ x = 2\n")).map(|_| ()),
+        refused(format!(
+            "the violation's trace holds the state header {}, whose label is no state number",
+            cut(&labelled)
+        ))
+    );
+    let short = "The depth of the complete state graph search is 5 or more.";
+    assert_eq!(short.chars().count(), 58);
+    let exact = format!("{short}{}", "x".repeat(142));
+    assert_eq!(
+        searched(&format!("{COMPLETED}{WHOLE}\n{exact}\n")).map(|_| ()),
+        refused(format!(
+            "the log's depth line is '{exact}', not one of the form 'The depth of the complete state \
+             graph search is <depth>'"
+        ))
+    );
+}

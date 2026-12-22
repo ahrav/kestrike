@@ -27,6 +27,9 @@ pub const REPLAY_TRACES: u64 = 60;
 /// A [`SessionModel`] holds an owned copy of each listed name, and the cap limits the count of those copies.
 const LISTED: usize = 1 << 12;
 
+/// A refusal quotes at most `QUOTED` characters of a log line.
+const QUOTED: usize = 200;
+
 /// The Quint judge reads `Mismatch` and `Incomplete` as an outcome mismatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refused {
@@ -198,6 +201,16 @@ fn first<'h>(found: regex::Captures<'h>) -> &'h str {
     found.get(1).map_or("", |group| group.as_str())
 }
 
+fn quoted(line: &str) -> String {
+    let cut = line.char_indices().nth(QUOTED);
+    let (shown, rest) = line.split_at(cut.map_or(line.len(), |(at, _)| at));
+    let shown = python::repr(&Value::String(shown.into()));
+    match rest.chars().count() {
+        0 => shown,
+        more => format!("{shown} and {more} more characters"),
+    }
+}
+
 fn bare(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || c.is_control())
 }
@@ -285,7 +298,7 @@ fn blocks<'l>(
     }
     let damaged = |line: &&Line<'l>| EDGE.is_match(line.text) && !BACK.is_match(line.text);
     if let Some(edge) = lines.iter().find(damaged) {
-        let edge = python::repr(&Value::String(edge.text.into()));
+        let edge = quoted(edge.text);
         refuse! { Mismatch, name, "the violation's trace holds the back edge {edge}, not one of the form 'Back to state <state>'" }
     }
     if invariant && lines.iter().any(|line| EDGE.is_match(line.text)) {
@@ -720,7 +733,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         Ok(Some(found)) => found,
         Ok(None) => refuse! { Mismatch, name, "TLC reports no explored state" },
         Err(line) => {
-            let line = python::repr(&Value::String(line.into()));
+            let line = quoted(line);
             refuse! { Mismatch, name, "the log's last state-count summary is {line}, not one of the form '<count> states generated, <count> distinct states found, <count> states left on queue'" }
         }
     };
@@ -735,7 +748,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let below = lines.get(at + 1).map_or("", |line| line.text);
     let depth = DEPTH.captures(below);
     if depth.is_none() && SEARCHED.is_match(below) {
-        let line = python::repr(&Value::String(below.into()));
+        let line = quoted(below);
         refuse! { Mismatch, name, "the log's depth line is {line}, not one of the form 'The depth of the complete state graph search is <depth>'" }
     }
     let depth = depth.map(|found| number(&found[1])).transpose()?;
@@ -756,7 +769,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let mut trace = None;
     if !ok {
         if let Some(header) = stray_header(&lines) {
-            let header = python::repr(&Value::String(header.into()));
+            let header = quoted(header);
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
         }
         let read = blocks(log, &lines, name, invariant)?;
@@ -764,7 +777,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         facts.insert("trace", Value::Integer(Integer::from(states)));
         violated(case, &lines, states, bound)?;
         if let Some(header) = read.unnumbered {
-            let header = python::repr(&Value::String(header.into()));
+            let header = quoted(header);
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
         }
         if read.states.contains_key(&Integer::from(0u64)) {
