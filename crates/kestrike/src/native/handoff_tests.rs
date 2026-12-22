@@ -137,6 +137,15 @@ fn an_empty_line_and_a_line_past_the_bound_are_refused_whole() {
     assert_eq!(kept.text(), "1234567\n");
 }
 
+/// A name that holds a NUL byte, which the standard library's thread builder panics on, is refused as an
+/// invalid input ahead of the thread's start.
+#[test]
+fn a_drain_thread_s_name_with_a_nul_byte_is_refused_as_an_invalid_input() {
+    let refused = Handoff::over(Kept::default(), "handoff\0case", 4, 64).err();
+    let refused = refused.expect("the name is refused");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+}
+
 /// A line the sink refuses is counted as failed and offered to it no second time, and the line behind it is
 /// written.
 #[test]

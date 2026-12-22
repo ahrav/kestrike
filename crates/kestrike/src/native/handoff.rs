@@ -104,13 +104,23 @@ impl Handoff {
     ///
     /// # Errors
     ///
-    /// The error of a thread that could not start; `sink` is dropped then.
+    /// `InvalidInput` for a `name` that holds a NUL byte, ahead of the queue and the thread, and the error
+    /// of a thread that could not start; `sink` is dropped in both.
+    ///
+    /// # Panics
+    ///
+    /// Where the queue's `lines` slots cannot be allocated: the standard library's bounded channel
+    /// allocates them at once.
     pub fn over<W: Write + Send + 'static>(
         sink: W,
         name: &str,
         lines: usize,
         line_bytes: usize,
     ) -> io::Result<Self> {
+        if name.as_bytes().contains(&0) {
+            let refused = "a drain thread's name holds no NUL byte";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
+        }
         let (sender, queued) = mpsc::sync_channel::<Box<[u8]>>(lines);
         let (ending, ended) = mpsc::sync_channel::<()>(0);
         let counts = Arc::new(Counts::default());
