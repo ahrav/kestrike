@@ -1294,6 +1294,175 @@ fn a_status_without_counts_lists_none_of_its_lines() {
 }
 
 #[test]
+fn a_root_prints_its_confirmed_count_and_the_lines_it_has_not_confirmed() {
+    let one = build('1');
+    let (a, b) = (name('a', "a"), name('b', "b"));
+    let lines = |campaign: &str| -> String {
+        (1..=3)
+            .map(|run| line(campaign, &one, "p", run, "k"))
+            .collect()
+    };
+    let counted = |letter: char, confirmed: Option<Value>| {
+        let mut status = status(letter, &letter.to_string(), &one, 10, 9);
+        status["sweep_status"]["profiles"]["p"]["suspect_keys"] = json!({"k": 3});
+        if let Some(confirmed) = confirmed {
+            status["confirmed"] = confirmed;
+        }
+        status
+    };
+    let read = |confirmed: Option<Value>, list: &str| {
+        let (code, report) = fold([&root(counted('a', confirmed), list)], None, NOW);
+        let row = &report["roots"][&a];
+        (
+            code,
+            row["confirmed"].clone(),
+            row["unconfirmed"].clone(),
+            report["builds"][&one]["unconfirmed"].clone(),
+            flags(&report),
+        )
+    };
+    let unflagged = Vec::new();
+    for (confirmed, shown, left) in [
+        (Some(json!(0)), json!(0), json!(3)),
+        (Some(json!(2)), json!(2), json!(1)),
+        (Some(json!(3)), json!(3), json!(0)),
+        (Some(json!(4)), json!(4), json!("unknown")),
+        (None, json!("unknown"), json!("unknown")),
+        (Some(Value::Null), json!("unknown"), json!("unknown")),
+    ] {
+        assert_eq!(
+            read(confirmed.clone(), &lines(&a)),
+            (0, shown, left.clone(), left, unflagged.clone()),
+            "confirmed {confirmed:?} beside three complete lines raises no flag"
+        );
+    }
+    for mistyped in [json!("2"), json!(-1), json!(1.5)] {
+        let (code, shown, left, _, raised) = read(Some(mistyped.clone()), &lines(&a));
+        assert_eq!(
+            (code, shown, left, raised),
+            (
+                1,
+                json!("unknown"),
+                json!("unknown"),
+                vec![on(&a, "missing")]
+            ),
+            "{mistyped}"
+        );
+    }
+    let torn = lines(&a) + "{\"torn\":";
+    let (_, _, left, _, _) = read(Some(json!(1)), &torn);
+    assert_eq!(left, 2, "a record without its newline is no complete line");
+    let (_, _, left, _, _) = read(Some(json!(0)), "x\ny\n");
+    assert_eq!(left, 2, "a line that does not parse is a complete line");
+    let mut bare = counted('a', Some(json!(1)));
+    bare["sweep_status"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("counts");
+    let (_, report) = fold([&root(bare, &lines(&a))], None, NOW);
+    assert_eq!(
+        report["roots"][&a]["unconfirmed"], 2,
+        "a status without counts lists no line and still counts them"
+    );
+    let mut unlisted = root(counted('a', Some(json!(0))), "");
+    unlisted.payload = Some(Payload {
+        suspects: Object::Absent,
+        findings: parse(&Object::Read(crate::snapshot::NO_FINDINGS.into())),
+    });
+    let (_, report) = fold([&unlisted], None, NOW);
+    assert_eq!(report["roots"][&a]["unconfirmed"], "unknown");
+    let roots = [
+        root(counted('a', Some(json!(0))), &lines(&a)),
+        root(counted('b', Some(json!(2))), &lines(&b)),
+    ];
+    let (code, report) = fold(&roots, None, NOW);
+    assert_eq!(
+        (code, &report["builds"][&one]["unconfirmed"]),
+        (0, &json!(4)),
+        "the build sums its roots"
+    );
+    let roots = [
+        root(counted('a', None), &lines(&a)),
+        root(counted('b', Some(json!(2))), &lines(&b)),
+    ];
+    let (code, report) = fold(&roots, None, NOW);
+    assert_eq!(
+        (code, &report["builds"][&one]["unconfirmed"]),
+        (0, &json!(1)),
+        "a root of the earlier envelope adds nothing and raises no flag"
+    );
+}
+
+#[test]
+fn a_build_prints_the_one_commit_its_roots_name() {
+    let one = build('1');
+    let (a, b) = (name('a', "a"), name('b', "b"));
+    let (short, long) = ("c".repeat(40), "d".repeat(64));
+    let named = |letter: char, commit: Option<Value>| {
+        let mut status = status(letter, &letter.to_string(), &one, 10, 9);
+        if let Some(commit) = commit {
+            status["commit"] = commit;
+        }
+        root(status, "")
+    };
+    let read = |first: Option<Value>, second: Option<Value>| {
+        let roots = [named('a', first), named('b', second)];
+        let forward = fold(&roots, None, NOW);
+        let backward = fold(roots.iter().rev(), None, NOW);
+        assert_eq!(forward, backward, "under either order of the roots");
+        let (code, report) = forward;
+        (
+            code,
+            report["builds"][&one]["commit"].clone(),
+            report["flags"].clone(),
+        )
+    };
+    for commit in [&short, &long] {
+        assert_eq!(
+            read(Some(json!(commit)), Some(json!(commit))),
+            (0, json!(commit), json!([]))
+        );
+    }
+    assert_eq!(
+        read(Some(json!(short)), None),
+        (0, json!(short), json!([])),
+        "a root of the earlier envelope names none"
+    );
+    assert_eq!(
+        read(None, Some(Value::Null)),
+        (0, json!("unknown"), json!([])),
+        "no root names a commit, and none raises a flag"
+    );
+    assert_eq!(
+        read(Some(json!(short)), Some(json!(long))),
+        (
+            1,
+            json!("unknown"),
+            json!([{"root": null, "flag": "missing",
+                    "detail": {"build": one, "field": "commit",
+                               "error": "its roots name different commits"}}])
+        )
+    );
+    for refused in [
+        json!("C".repeat(40)),
+        json!("c".repeat(39)),
+        json!("main"),
+        json!(7),
+    ] {
+        assert_eq!(
+            read(Some(json!(short)), Some(refused.clone())),
+            (
+                1,
+                json!("unknown"),
+                json!([{"root": b, "flag": "missing",
+                        "detail": {"field": "commit", "error": "is no commit id"}}])
+            ),
+            "{refused} beside a commit id: {a}"
+        );
+    }
+}
+
+#[test]
 fn an_envelope_that_contradicts_its_root_adds_nothing() {
     let one = build('1');
     let a = name('a', "a");

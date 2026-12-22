@@ -3750,9 +3750,27 @@ fn every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after(
     assert_eq!(status["sweep_status"]["runs"], runs);
     assert!(status["sweep_status"]["runs"].as_u64().is_some());
     assert_eq!(status["stint_seconds"], 1, "the assigned stint length");
+    let counted: u64 = fs::read_to_string(dir.join("confirm/confirmed"))
+        .expect("the root's confirmed count")
+        .trim()
+        .parse()
+        .expect("a count");
+    let stored_lines = list[..complete]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count() as u64;
+    assert_eq!(status["confirmed"], counted, "the count the last pass read");
+    assert_eq!(
+        status["commit"],
+        commit(&build)["commit"],
+        "the commit of the build's record"
+    );
     let (_, _, output, stderr) = report(&case, &[]);
     let row = &output["roots"][&root];
     assert_eq!(row["build"], build.as_str(), "{stderr}{output:#}");
+    assert_eq!(row["confirmed"], counted);
+    assert_eq!(row["unconfirmed"], stored_lines - counted, "{row:#}");
+    assert_eq!(output["builds"][&build]["commit"], commit(&build)["commit"]);
     assert_eq!(row["stint_seconds"], 1);
     assert_eq!(row["host"], "i-0000000a");
     assert!(row["stint"].is_u64(), "{row:#}");
@@ -5303,6 +5321,8 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     );
     first["cpu_usec"] = json!(300);
     first["capacity_usec"] = json!(1_000);
+    first["confirmed"] = json!(0);
+    first["commit"] = json!("c".repeat(40));
     stored_root(
         &case,
         &first,
@@ -5428,12 +5448,29 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     assert_eq!(totals["runs_per_s"], 0.375, "150 runs over 400 seconds");
     assert_eq!(totals["findings"][0]["disposition"], "product");
     assert_eq!(
+        (&totals["unconfirmed"], &totals["commit"]),
+        (&json!(1), &json!("c".repeat(40))),
+        "the one root that stores a count and a commit holds one line past its count"
+    );
+    let row = &output["roots"]["sim.i-0000000a.aa"];
+    assert_eq!(
+        (&row["confirmed"], &row["unconfirmed"]),
+        (&json!(0), &json!(1))
+    );
+    let row = &output["roots"]["sim.i-0000000b.bb"];
+    assert_eq!(
+        (&row["confirmed"], &row["unconfirmed"]),
+        (&json!("unknown"), &json!("unknown")),
+        "an envelope that stores no count"
+    );
+    assert_eq!(
         output["builds"][&two],
         json!({
             "roots": 1, "hosts": 1, "runs": 7, "uncredited": 3, "suspects": 5, "replays": 2,
             "missed_controls": 0, "missed_histories": 0, "elapsed_s": 100.0, "pass": 0,
             "unproven": 7, "runs_per_s": 0.07, "cpu_usec": 1, "capacity_usec": 4,
             "cpu_share": 0.25, "failures": [], "unkeyed": [], "findings": [],
+            "unconfirmed": "unknown", "commit": "unknown",
         })
     );
     let before = case.events("aws", "call").len();

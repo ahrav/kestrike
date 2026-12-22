@@ -78,6 +78,8 @@ struct Envelope {
     written: Lenient<u64>,
     cpu_usec: Lenient<u64>,
     capacity_usec: Lenient<u64>,
+    confirmed: Lenient<u64>,
+    commit: Lenient<String>,
     sweep_status: Lenient<Swept>,
 }
 
@@ -659,6 +661,9 @@ struct Build {
     unproven: Count,
     cpu: Count,
     capacity: Count,
+    unconfirmed: Count,
+    commits: BTreeSet<String>,
+    commit_refused: bool,
     failures: BTreeMap<(String, String), Failure>,
     unkeyed: BTreeMap<(String, String, u64), Rc<Counts>>,
     findings: Vec<((String, String), Value)>,
@@ -807,6 +812,7 @@ impl<'a> Report<'a> {
             envelope.capacity_usec.get().copied(),
         );
         let (profiles, counts) = sweep(&mut seen, entry, envelope);
+        confirmation(&mut seen, entry, envelope, &payload.suspects);
         suspects(&mut seen, entry, build, profiles, counts, &payload.suspects);
         findings(&mut seen, entry, &payload.findings);
         let row = seen.row;
@@ -1187,6 +1193,47 @@ fn printable(text: &str) -> bool {
     text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
+fn confirmation(
+    seen: &mut Seen<'_>,
+    entry: &mut Build,
+    envelope: &Envelope,
+    list: &Object<Vec<u8>>,
+) {
+    let confirmed = match &envelope.confirmed {
+        Lenient::Typed(count) => Some(*count),
+        Lenient::Other => {
+            seen.flag(Flag::Missing, json!("confirmed"));
+            None
+        }
+        Lenient::Absent | Lenient::Null => None,
+    };
+    let lines = list
+        .read()
+        .ok()
+        .map(|bytes| bytes.iter().filter(|byte| **byte == b'\n').count() as u64);
+    let unconfirmed = confirmed
+        .zip(lines)
+        .and_then(|(confirmed, lines)| lines.checked_sub(confirmed));
+    entry.unconfirmed.add(unconfirmed);
+    for (name, value) in [("confirmed", confirmed), ("unconfirmed", unconfirmed)] {
+        seen.row
+            .insert(name.into(), value.map_or_else(unknown, Value::from));
+    }
+    match &envelope.commit {
+        Lenient::Typed(commit) if crate::build::is_commit(commit) => {
+            entry.commits.insert(commit.clone());
+        }
+        Lenient::Typed(_) | Lenient::Other => {
+            seen.flag(
+                Flag::Missing,
+                json!({"field": "commit", "error": "is no commit id"}),
+            );
+            entry.commit_refused = true;
+        }
+        Lenient::Absent | Lenient::Null => {}
+    }
+}
+
 /// Folds the lines of a root's list that carry the root's campaign, build
 /// and `counts`. One root adds at most [`ELEMENTS`] keys to the build's
 /// failures and [`ELEMENTS`] keyless lines.
@@ -1480,6 +1527,7 @@ impl Build {
                 ("unproven", &self.unproven),
                 ("cpu_usec", &self.cpu),
                 ("capacity_usec", &self.capacity),
+                ("unconfirmed", &self.unconfirmed),
             ]);
         for (name, count) in named {
             if count.overflowed {
@@ -1504,6 +1552,19 @@ impl Build {
             status::share(self.cpu.whole(), self.capacity.whole())
                 .map_or_else(unknown, Value::from),
         );
+        if self.commits.len() > 1 {
+            flags.raise(
+                None,
+                Flag::Missing,
+                json!({"build": build, "field": "commit",
+                       "error": "its roots name different commits"}),
+            );
+        }
+        let commit = match self.commits.first() {
+            Some(commit) if self.commits.len() == 1 && !self.commit_refused => json!(commit),
+            _ => unknown(),
+        };
+        out.insert("commit".into(), commit);
         let mut failures = Vec::new();
         for ((profile, key), failure) in self.failures {
             if failure.count.overflowed {

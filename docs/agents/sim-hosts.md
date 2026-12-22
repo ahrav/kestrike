@@ -69,7 +69,14 @@ The `status.json` envelope holds `format`, `build`, `host` (the instance
 id), `campaign`, `stint`, `stint_seconds` (the assigned stint length,
 `null` when the runner holds no assignment), `written` (Unix seconds),
 `cpu_usec` and `capacity_usec` (the root's summed sweep CPU and CPU
-capacity), and `sweep_status`, the output of `campaign sweep-status`. A
+capacity), `confirmed` (the count in the root's `confirm/confirmed` as
+the snapshot read it, 0 for a root no `confirm` has counted), `commit`
+(the commit id of the build's commit record), and `sweep_status`, the
+output of `campaign sweep-status`. A runner of an earlier binary stored
+an envelope without `confirmed` and `commit`; `report` prints `unknown`
+for both and raises no flag for it. The snapshot's digest covers
+`confirmed`, so a runner that stores the count uploads each of its
+roots' three objects once more at its first pass. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
 `sweep-status` or `findings` fails, or a root's count, list or binary
@@ -841,8 +848,12 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `sweep-status`), `missed_histories` (`histories.missed`), `elapsed_s`,
   `cpu_usec` and `capacity_usec`; `pass`, the passes of unalarmed roots,
   and `unproven`, the passes of alarmed roots; `runs_per_s`, summed runs
-  over summed `elapsed_s`; and `cpu_share`, summed `cpu_usec` over summed
-  `capacity_usec`. Each root contributes its own sweep time, so
+  over summed `elapsed_s`; `cpu_share`, summed `cpu_usec` over summed
+  `capacity_usec`; `unconfirmed`, the sum of its roots' `unconfirmed`;
+  and `commit`, the commit id its roots' envelopes name. `commit` prints
+  `unknown` with no flag when no root names one, and `unknown` with
+  `missing` when its roots name different commits or one names a value
+  that is no commit id of 40 or 64 lowercase hex digits. Each root contributes its own sweep time, so
   `runs_per_s` is the rate of one root-second of sweeping, weighted by
   each root's `elapsed_s`. Aggregate host-set throughput needs a shared
   wall-clock interval, which this figure does not measure.
@@ -929,7 +940,17 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `hosts/<instance-id>/health.json` after `systemctl stop` and before the
   older binary starts.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
-  `written`, `stint_seconds`, each summed value, `pass` and `alarmed`. A
+  `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
+  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
+  `unconfirmed` is the number of complete lines of the stored suspect
+  list past that count, lines the report cannot parse included. The
+  runner stores the list before the status, so the list a report reads
+  can be one upload newer than the count: `unconfirmed` can overstate by
+  that upload's lines and never understates. It prints `unknown` for an
+  envelope without `confirmed`, for a list that cannot be read, and for
+  a count above the lines read, which a listing older than the status
+  gives. `unconfirmed` is a count: it raises no flag and sets no exit
+  code. A
   root whose `status.json` cannot be read has no row and appears only
   under `flags`.
 - `flags` lists each distinct flag once with its `root`, `flag` and a
@@ -1013,7 +1034,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
-    decision; and, with a `root` of `null`, for a build sum past 2^64 - 1.
+    decision; for a `confirmed` that is no whole number and a `commit`
+    that is no commit id; and, with a `root` of `null`, for a build sum
+    past 2^64 - 1 and for a build whose roots name different commits.
 
 A sum with values from some of its roots prints their sum, a sum with no
 value from any root prints `unknown`, and `pass` or `unproven` of a build
@@ -1278,7 +1301,8 @@ name the alarm.
 ### The daily summary
 
 `events/digest-<yyyy-mm-dd>.json` holds `format`, `day`, `written`,
-`host_counts`, `builds` (each build's totals from the document, without
+`host_counts`, `builds` (each build's totals from the document,
+`unconfirmed` and `commit` among them, without
 its `failures`, `findings` and `unkeyed` lists), `failure_identities` (the
 count of known identities) and `flags` (the document's flag count by
 kind, `blocker` and `unresolved` among the kinds). Every UTC day with a successful cycle has one summary; a restart

@@ -365,7 +365,7 @@ pub fn take(
     halt: Halt,
 ) -> Result<Snapshot, String> {
     let root = &observed.root;
-    build::verify_recorded(state, &root.build)?;
+    let commit = build::verify_recorded(state, &root.build)?.commit;
     let campaign = root.campaign();
     let dir = state::roots(state).join(&campaign);
     let program = build::campaign(state, &root.build);
@@ -401,7 +401,7 @@ pub fn take(
     };
     let sweep_status = &observed.sweep_status;
     let measured = format!(
-        "{} {} {} {stint_seconds:?}",
+        "{} {} {} {stint_seconds:?} {confirmed}",
         root.stints, root.cpu_usec, root.capacity_usec
     );
     let inner = file::sha256(
@@ -424,6 +424,8 @@ pub fn take(
         "written": host::now_s(),
         "cpu_usec": root.cpu_usec,
         "capacity_usec": root.capacity_usec,
+        "confirmed": confirmed,
+        "commit": commit,
         "sweep_status": sweep_status,
     });
     let status = serde_json::to_vec_pretty(&envelope).map_err(|error| error.to_string())?;
@@ -618,6 +620,76 @@ mod tests {
         ] {
             assert!(!super::resolved(&listing), "{listing}");
         }
+    }
+
+    #[test]
+    fn a_snapshot_stores_the_confirmed_count_and_the_builds_commit_and_its_digest_follows_the_count()
+     {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("take-confirmed");
+        let record = "the build record";
+        let build = crate::file::sha256(record.as_bytes());
+        let script = "#!/bin/sh\necho '{\"findings\":[],\"release_blockers\":[]}'\n";
+        let dir = crate::build::dir(&state, &build);
+        std::fs::create_dir_all(dir.join("archive")).expect("the build's directory");
+        std::fs::write(dir.join("archive/build"), record).expect("the build record");
+        let program = crate::build::campaign(&state, &build);
+        std::fs::write(&program, script).expect("the stand-in campaign");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("its mode");
+        let commit = "c".repeat(40);
+        let recorded = json!({"format": 1, "commit": commit, "build": build,
+                              "campaign": crate::file::sha256(script.as_bytes())});
+        std::fs::write(crate::build::record(&state, &build), recorded.to_string())
+            .expect("the commit record");
+        let root = crate::state::Root {
+            name: "sim".into(),
+            instance: "i-0123abcd".into(),
+            nonce: "0".repeat(32),
+            build,
+            counts: std::collections::BTreeMap::new(),
+            confirm_slots: 1,
+            stints: 4,
+            failures: 0,
+            cpu_usec: 5,
+            capacity_usec: 6,
+            alarm: false,
+            confirmation: crate::state::Confirmation::Idle,
+            pending: false,
+            retry: None,
+            deleting: false,
+        };
+        let root_dir = crate::state::roots(&state).join(root.campaign());
+        std::fs::create_dir_all(root_dir.join("confirm/state")).expect("the confirm state");
+        std::fs::write(root_dir.join("suspects.jsonl"), "a\nb\nc\n").expect("three lines");
+        let observed = super::Observation {
+            stamp: super::stamp(&root_dir),
+            root,
+            sweep_status: json!({"runs": 7}),
+            list_length: 6,
+        };
+        let taken = |confirmed: Option<u64>| {
+            let path = root_dir.join("confirm/confirmed");
+            match confirmed {
+                Some(count) => std::fs::write(&path, count.to_string()).expect("a count"),
+                None => assert!(!path.exists(), "no count is stored yet"),
+            }
+            let snapshot = super::take(&state, "i-0123abcd", &observed, Some(600), Halt::OnStop)
+                .expect("a snapshot");
+            let envelope: serde_json::Value =
+                serde_json::from_slice(&snapshot.status).expect("an envelope");
+            (snapshot.inner, envelope)
+        };
+        let (absent, envelope) = taken(None);
+        assert_eq!(envelope["confirmed"], 0, "no count reads 0");
+        assert_eq!(envelope["commit"], commit.as_str());
+        let (none, _) = taken(Some(0));
+        assert_eq!(none, absent, "equal inputs give one digest");
+        let (two, envelope) = taken(Some(2));
+        assert_eq!(envelope["confirmed"], 2);
+        assert_eq!(envelope["commit"], commit.as_str());
+        assert_ne!(two, none, "a new count alone is a new snapshot to upload");
+        std::fs::remove_dir_all(&state).expect("cleanup");
     }
 
     #[test]
