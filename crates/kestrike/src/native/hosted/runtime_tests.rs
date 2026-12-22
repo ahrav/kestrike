@@ -871,6 +871,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("{stage:?} refuses the start: {refused:?}");
         };
+        let (unproven, line) = (refusal.held_unproven(), refusal.to_string());
         let StageRefusal {
             stage: named,
             cause,
@@ -882,6 +883,11 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             panic!("{stage:?} refuses with the bring-up's own error: {cause:?}");
         };
         assert_eq!(error.stage(), Some(stage));
+        // The refusal the start returned reads as its line: the stage, the bring-up's own error and a release that ran to its end, which binds the process to nothing.
+        let whole = format!(
+            "the stage Dataplane({stage:?}) refused: {error:?}; the release ran to its end"
+        );
+        assert_eq!((unproven, line), (false, whole));
         let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
         assert_eq!(completed, bringup_tests::UP[..at], "{stage:?}");
         let release = release.expect("the release ran to its end").stages;
@@ -909,6 +915,14 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
     let Some(StartError::Stage(refusal)) = refused else {
         panic!("the driver's stage refuses the start: {refused:?}");
     };
+    // The line of the refusal the start returned words the engine client's own refusal under the driver's stage.
+    assert_eq!(
+        (refusal.held_unproven(), refusal.to_string()),
+        (
+            false,
+            "the stage Driver refused: the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it; the release ran to its end".to_owned()
+        )
+    );
     let StageRefusal {
         stage,
         cause,
@@ -1098,6 +1112,14 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
         panic!("the bring-up's own error: {:?}", refusal.cause);
     };
     assert_eq!(error.stage(), Some(bringup::Stage::Arena));
+    // The refusal the start returned reads as its line, behind an arena whose rollback ran to its end.
+    assert_eq!(
+        (refusal.held_unproven(), refusal.to_string()),
+        (
+            false,
+            format!("the stage Dataplane(Arena) refused: {error:?}; the release ran to its end")
+        )
+    );
     assert!(refusal.times.is_empty(), "no stage completed");
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
@@ -1533,6 +1555,14 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
         "no proof of the port's stop was accepted"
     );
     assert_eq!(read, Outcome::Expired, "the stop wrote the get no outcome");
+    // The report the stop returned reads as held with the port's stop unproven, and its line binds the process to stay alive.
+    assert_eq!(
+        (report.held_unproven(), report.to_string()),
+        (
+            true,
+            format!("the stop's release is held at {:?} {UNPROVEN}", held.stage)
+        )
+    );
 
     let (report, read) = stopped_over(bringup_tests::Plant::Refuse(ReleaseStage::PortClose));
     let held = (report.release.as_ref()).expect_err("the port's close refuses");
@@ -1543,6 +1573,14 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     );
     assert_eq!(report.outcome, Some(Outcome::Stopped));
     assert_eq!(read, Outcome::Stopped);
+    // The report the stop returned stands behind the port's stop and the registration's undo, and its line lets the process end.
+    assert_eq!(
+        (report.held_unproven(), report.to_string()),
+        (
+            false,
+            format!("the stop's release is held at PortClose {OUT_OF_REACH}")
+        )
+    );
 }
 
 /// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.
@@ -3427,13 +3465,17 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     };
     let absent = bound.root.join("absent");
     let empty = bound.root.join("empty");
-    std::fs::create_dir(&empty).expect("the case's own directory");
+    // The rule of owner judges the directory's mode and the file's ahead of the file's text, so the case sets both and takes neither from the process's umask.
+    let private = std::fs::DirBuilder::new().mode(0o700).create(&empty);
+    private.expect("the case's own directory");
     let file = empty.join("mappings");
     // The system's own words for a file that is not there, read by the case's own open of it.
     let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
     let mut read = vec![said(&absent.join("mappings")), said(&file)];
     for text in ["", "no inventory\n"] {
         std::fs::write(&file, text).expect("the case's own file");
+        let closed = std::fs::set_permissions(&file, Permissions::from_mode(0o600));
+        closed.expect("the case's own file");
         read.push(said(&file));
     }
     let other_format = format!(
@@ -3526,7 +3568,7 @@ const NO_STOP: &str = "with no device leased and no stop of a port made: this do
 
 /// A refused stage's line names its stage and its cause and ends by what the process owes, and `held_unproven` answers the same reading: a release that ran to its end; a release held with the port's stop unproven behind an attempted attach, where the process is to stay alive; a release held behind the port's stop and the registration's undo, with no leased device left to reach its memory, where the process may end; and a release held that shows no stop of a port, where the line says what that does not show and gives no leave to end. The rows are refusals formed here, so each reading is the case's own: the port's stop stage among the stages that ran is a proof given and none accepted, the registration's undo among them is the proof accepted, the attach counts as attempted by the stage that refused and not by the stages' times, and a hold behind a start refused ahead of the attach leased no device.
 ///
-/// The case rejects a reading that takes the port's stop stage among the stages that ran for the proof, one that reads every hold with no undo as the device's, one that reads the attach from the stages' times, which a caller may take, a line that lets the process end behind a hold that shows no stop of a port, whether the start refused ahead of the attach or the attach took no lease and the undo ran, and a line that leaves out the stage's cause.
+/// The case rejects a reading that takes the port's stop stage among the stages that ran for the proof, one that reads every hold with no undo as the device's, one that reads the attach from the stages' times, which a caller may take, a line that lets the process end behind a hold that shows no stop of a port, whether the start refused ahead of the attach or the attach took no lease and the undo ran, a line that leaves out the stage's cause, and a start that names the stage's refusal as its source, which a printer of the chain would print twice.
 #[test]
 fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process_owes() {
     let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
@@ -3597,7 +3639,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
             StageRefusal {
                 stage: Stage::Dataplane(attach),
                 cause: Failure::Dataplane(no_interface),
-                release: held_at(ReleaseStage::Undo, &[]),
+                release: held_at(ReleaseStage::Undo, &[ReleaseStage::CallerStop]),
                 times: came_up()[..4].to_vec(),
             },
             true,
@@ -3640,12 +3682,12 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
             StageRefusal {
                 stage: Stage::Dataplane(bringup::Stage::Environment),
                 cause: Failure::Dataplane(initialization),
-                release: held_at(ReleaseStage::EnvironmentFinish, &[]),
+                release: held_at(ReleaseStage::ArenaRelease, &[]),
                 times: came_up()[..1].to_vec(),
             },
             false,
             format!(
-                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at EnvironmentFinish {NO_STOP}"
+                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at ArenaRelease {NO_STOP}"
             ),
         ),
         (
@@ -3684,6 +3726,10 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
             let handed: Box<dyn std::error::Error> = Box::new(refusal.clone());
             assert_eq!(handed.to_string(), read.1, "the refusal is an error");
             let start: Box<dyn std::error::Error> = Box::new(StartError::Stage(Box::new(refusal)));
+            assert!(
+                start.source().is_none(),
+                "a start prints the stage's line as its own and names no source"
+            );
             assert_eq!(
                 start.to_string(),
                 read.1,
@@ -3695,9 +3741,9 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
     assert_eq!(read, held);
 }
 
-/// A stop's report reads the endings a refused stage's line has behind an attach, and answers `held_unproven` by the same reading: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, and one held behind the undo.
+/// A stop's report reads the endings a refused stage's line has behind an attach, and answers `held_unproven` by the same reading: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, one held behind the undo, and a release that ran to its end under a report that holds no outcome.
 ///
-/// The case rejects a report that takes the port's stop stage among the stages that ran for the proof, one that reads a hold at the port's own stop as one the process may end behind, one that reads a hold behind the port's proven stop as the device's, and one whose line of an unproven stop lets the process end.
+/// The case rejects a report that takes the port's stop stage among the stages that ran for the proof, one that reads a hold at the port's own stop as one the process may end behind, one that reads a hold behind the port's proven stop as the device's, one whose line of an unproven stop lets the process end, and one that reads an absent outcome for the hold: the reading is of the release.
 #[test]
 fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
     let report = |outcome, release| StopReport { outcome, release };
@@ -3728,6 +3774,11 @@ fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
             false,
             format!("the stop's release is held at ArenaRelease {OUT_OF_REACH}"),
         ),
+        (
+            report(None, Ok(ReleaseReport::default())),
+            false,
+            "the stop's release ran to its end".to_owned(),
+        ),
     ];
     for (report, unproven, line) in rows {
         assert_eq!(report.held_unproven(), unproven, "{line}");
@@ -3737,7 +3788,7 @@ fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
 
 /// The already-started line says which earlier starts leave a process so, and a refused configuration's line under a start is the configuration's own, which opens with its field.
 ///
-/// The case rejects an already-started line that names a runtime that ran alone, and a start's line that puts words ahead of a refused configuration's field.
+/// The case rejects an already-started line that names a runtime that ran alone, a start's line that puts words ahead of a refused configuration's field, and a start that names the configuration's refusal as its source, which a printer of the chain would print twice.
 #[test]
 fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configuration_keeps_its_own_line()
  {
@@ -3749,6 +3800,10 @@ fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configur
     assert_eq!(
         refused.to_string(),
         "dataplane.recovery: the deadline of an in-place recovery of the port is zero, and a watched deadline is above zero"
+    );
+    assert!(
+        std::error::Error::source(&refused).is_none(),
+        "a start prints the configuration's line as its own and names no source"
     );
 }
 
