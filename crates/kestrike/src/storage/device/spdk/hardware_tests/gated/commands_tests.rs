@@ -3326,6 +3326,96 @@ fn a_workload_at_a_concurrency_of_thirty_two_reaches_its_tenure_at_that_width_th
     );
 }
 
+/// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
+/// the exercise shape's concurrency would run it at the least PUT cap. A workload file whose
+/// `rates.concurrency` reads 15 goes through `carried` into [`super::commands::handed`], by which the command's
+/// tenure pairs its shape with what `carried` returned. The figures are worked by hand. The serial exercise
+/// shape places 8 response buffers and 16 receive-write buffers, and 2 read operations over 8 response buffers
+/// at two a read back 2 slots. A width of 15 is a PUT cap of 15, so the endpoint is 15 PUTs beside 2 read-backed
+/// slots, a table of 17, and the storage's 15 fill records and one need 16 receive-write buffers. Over the
+/// placed arena a simulated tenure of the handoff opens fresh on 16 of 16, and over 15 receive-write buffers it
+/// is refused `bounds` with both figures. A handoff of the shape's concurrency, 1, would give the least PUT cap,
+/// 2, and a tenure that opens over the 15. The text of the command's own tenure, which runs on hardware alone,
+/// is held to that one pairing.
+#[test]
+fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let wide = stated.replace("\"concurrency\": 2,", "\"concurrency\": 15,");
+    assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+    std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+    let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+    let workload = std::fs::read(&exercise.workload).unwrap();
+    let digest = super::super::cell::tools::sha256_of(&workload);
+    let crash = super::instants::Given::default();
+    let carried = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+    let (_, shape) = exercise.shaped(&workload, None).unwrap();
+    assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+    let (handed, pattern) = super::commands::handed(&shape, carried);
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    let config = super::owner::endpoint(&handed, &placed);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (15, 2, 17),
+        "the endpoint a tenure of the handoff starts"
+    );
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: handed.shape.clone(),
+            width: Some(handed.width),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let tenured = tenured_over(&placed);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let short = super::owner_tests::arena_of((8, bytes), (15, bytes), 1);
+    let tenured = tenured_over(&short);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    // The command's tenure binds a device, so no case without hardware runs it: its text is read for the one
+    // pairing, through `handed`, and for no wide shape built beside it.
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";
+    assert_eq!(body.matches(paired).count(), 1, "{paired}");
+    assert!(
+        !body.contains("Wide {"),
+        "the tenure builds no wide shape of its own"
+    );
+}
+
 #[test]
 fn a_gated_start_given_the_event_successor_exits_2_ahead_of_its_launch() {
     let host = super::super::cell::binding::Host::system();
