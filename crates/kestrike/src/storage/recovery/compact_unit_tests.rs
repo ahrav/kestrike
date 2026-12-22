@@ -1371,6 +1371,41 @@ fn a_compact_slot_at_its_charge_loads_warm_and_one_row_past_it_loads_cold() {
 }
 
 #[test]
+fn a_compact_slot_whose_decoded_rows_pass_its_charge_keeps_no_entry_of_a_window_joined_past_it() {
+    use super::checkpoint::split_reads;
+    use super::checkpoint_tests::loaded;
+    for write in BOTH {
+        let one = one_tenure(CHARGED + 1, sized);
+        let slot = Slot::whole(write, &one, &[(SHAPE, one.len())]);
+        assert_eq!(slot.units.len(), 2, "{write:?}");
+        let (_, load) = damaged(slot.load());
+        assert!(cold(&load), "{write:?}: {load:?}");
+        assert_eq!(
+            loaded(load),
+            [],
+            "{write:?}: the one data unit's 42 rows pass the 41 charged"
+        );
+        let least = capacity(write, 0);
+        let two = one_tenure(2 * CHARGED + 1, sized);
+        let plan = [(SHAPE, least), (SHAPE, two.len() - least)];
+        let slot = Slot::whole(write, &two, &plan);
+        assert_eq!(slot.units.len(), 3, "{write:?}");
+        assert_eq!(
+            split_reads(3, units_of_rows(&two), 2),
+            1,
+            "{write:?}: the count of three named units leaves the slot within its charge"
+        );
+        let (_, load) = damaged(slot.load());
+        assert!(cold(&load), "{write:?}: {load:?}");
+        assert_eq!(
+            loaded(load),
+            slot.outside(2),
+            "{write:?}: the first data unit's windows keep their entries, and the second takes the rows to 83, past the 82 charged"
+        );
+    }
+}
+
+#[test]
 fn an_empty_compact_slot_loads_warm_with_no_entry() {
     for write in BOTH {
         let slot = Slot::whole(write, &[], &[]);

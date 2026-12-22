@@ -2618,6 +2618,20 @@ fn split_compact(
         slot.complete(range, &bytes[start..start + range.byte_len() as usize]);
     }
     let estimate = slot.bytes();
+    let lanes = storage.recovery.helpers.max(1) as usize;
+    let payload_units = storage.pool().descriptor().geometry.payload_units();
+    let shared = index.geometry.inventory().geometry_bytes + source.coverage.heap_bytes();
+    let groups = super::groups_of(&index.geometry).1;
+    let warm = super::warm_estimate(
+        (layout.entries as usize, 68, destinations),
+        payload_units,
+        (lanes, groups, shared),
+    );
+    assert_eq!(
+        planned.envelope,
+        estimate + warm.unwrap(),
+        "the plan holds 68 chunks: the slot's 7 units touch 8 windows and 5 of their reads split, and 13 windows hold (13 + 1) * 4 + 12 chunks"
+    );
     let wide = slot_layout(1000);
     let at = |units: u32| {
         let named = NamedCheckpoint { units, ..named };
