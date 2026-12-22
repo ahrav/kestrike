@@ -246,7 +246,7 @@ pub(super) struct Side<'p> {
 }
 
 /// What a hardware run shows and what it does not, written into every record's header.
-const LIMITS: [&str; 4] = [
+pub(super) const LIMITS: [&str; 4] = [
     "a change ahead of a block's first read is never seen",
     "a late completion alone shows nothing",
     "a submit proves host custody alone; neither depth nor a withheld completion proves the provider held a write",

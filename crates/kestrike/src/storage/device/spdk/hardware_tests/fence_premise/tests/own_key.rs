@@ -5,6 +5,7 @@
 //! fence's withholds the fence's completion until its script lets it go. What a device does with its
 //! sender's own writes at a preempt of the sender's own key is shown on the bound volume alone.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -19,15 +20,19 @@ use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::reserve::{STEP, Steps};
 use super::super::scan::Scans;
-use super::super::session::{Inputs, Side, held, limits, pair, write_until};
+use super::super::session::{Inputs, LIMITS, Side, held, limits, pair, write_until};
 use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::Writer;
-use super::{MS, PLAN, Rig, drained, status};
+use super::{MS, PLAN, Rig, Stepped, drained, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::device::sim::{Event, Fault, QuiesceMode, SimControl, Stage};
 use crate::storage::gate_fixture::{Registry, Reserving, foreign};
-use crate::storage::{CommandTable, DeviceStatus, ReservationCommand};
+use crate::storage::{
+    Admission, AttachFacts, CommandTable, CommandToken, CompletionSink, DeviceGeometry,
+    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, LossWord, QuiesceStatus, ReportError,
+    ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+};
 
 const TESTS: &str = "storage::device::spdk::hardware_tests::fence_premise::tests::own_key";
 
@@ -64,12 +69,39 @@ fn inputs(rig: &Rig, seed: u64, trials: u32) -> Inputs {
     }
 }
 
-/// The side `name` of `form` under the own pair, with its lines kept by the rig.
-fn side_of<'r>(rig: &'r Rig, (form, name): (Form, &str), inputs: Inputs) -> Side<'r> {
-    let steps = Steps::new(pair(1), limits(), &rig.pace);
+/// The side `name` of `form` under the own pair on the clock `pace`, with its lines kept by the rig.
+fn side_on<'r>(
+    rig: &'r Rig,
+    pace: &'r dyn Pace,
+    (form, name): (Form, &str),
+    inputs: Inputs,
+) -> Side<'r> {
+    let steps = Steps::new(pair(1), limits(), pace);
     let about = ("boot", &[("own", pair(1))][..]);
     let lines = Box::new(rig.lines.clone());
     Side::open((form, name), inputs, steps, about, lines)
+}
+
+/// The side `name` of `form` under the own pair on the rig's stepped clock.
+fn side_of<'r>(rig: &'r Rig, names: (Form, &str), inputs: Inputs) -> Side<'r> {
+    side_on(rig, &rig.pace, names, inputs)
+}
+
+/// A clock whose every reading is later than the one before it, over the rig's stepped clock: a reading is
+/// the stepped time and one nanosecond more for each reading taken so far, and a turn is the stepped clock's.
+/// Two readings of one poll differ on it, as two readings of a wall clock can, where the stepped clock gives
+/// every reading between two turns the same time.
+struct Later<'r>(&'r Stepped, Cell<u64>);
+
+impl Pace for Later<'_> {
+    fn now(&self) -> u64 {
+        self.1.set(self.1.get() + 1);
+        self.0.now() + self.1.get()
+    }
+
+    fn turn(&self) {
+        self.0.turn();
+    }
 }
 
 /// The side of the own key's form under the own pair.
@@ -107,8 +139,9 @@ fn scripted(rig: &Rig, mut at_fence: impl FnMut(u64, &SimControl, &mut Registry)
     });
 }
 
-/// The form's trials over the own pair's double, and what they hand back for the stop.
-fn fenced<'r>(rig: &'r Rig, side: &mut Side<'_>, own: Reserving) -> Release<'r, Reserving> {
+/// The form's trials over the own pair's double, or over a double that passes every call to it, and what
+/// they hand back for the stop.
+fn fenced<'r, D: Disk>(rig: &'r Rig, side: &mut Side<'_>, own: D) -> Release<'r, D> {
     // SAFETY: the double holds no command at its start, and behind a scan's failed read no case calls the double or the rig's controls again. The simulated device writes a read's memory only inside a call of the double or of the rig's controls, and behind the drop of the rig's arenas, on an unwind too, nothing calls either: a case's doubles and the rig's controls are dropped with no call.
     unsafe { fencing(side, own, &rig.arenas[0], 2) }
 }
@@ -207,6 +240,15 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
     let said = "the writer closed, and the poll ahead of this reading handed the device every write set up";
     assert_eq!(note[1], json!(said));
     assert!(note[0].as_u64().unwrap() <= start, "{note}");
+    // The fence starts the trial's seeded wait behind its first completed write, at the first turn that
+    // reaches it: no sooner than a second and no later than three, by the form's words.
+    let ready = line["writes"]["ready"].as_u64().expect("the first success");
+    let wait = side.inputs.wait(0);
+    assert!(
+        (1_000 * MS..=3_000 * MS).contains(&wait),
+        "a wait of {wait}"
+    );
+    assert_eq!(start, (ready + wait).div_ceil(MS) * MS);
     let steps: Vec<&Value> = line["reports"]
         .as_array()
         .unwrap()
@@ -227,6 +269,9 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
         );
     };
     assert_eq!(sent.pair(), pair(1), "the fence names the own pair's key");
+    // The medium is admitted twice. The writer's admission stands behind the first Report alone and ahead
+    // of every medium command; the scans' stands behind the trial's three reservation commands.
+    assert_eq!(registry.admissions, [(1, false), (3, true)]);
     assert_eq!(closing["word"], json!("counted"));
     assert_eq!(
         end["counts"],
@@ -253,20 +298,226 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
     assert!(said.ends_with(&result), "{said}");
 }
 
-/// One trial of the form over a new rig, with the device scripted by `at_fence`: whether the trial handed its
-/// driver back, the trial's line of the record, and the reservation commands the double logged.
-fn tried(
-    at_fence: impl FnMut(u64, &SimControl, &mut Registry) + 'static,
-) -> (bool, Value, Vec<ReservationCommand>) {
+/// What a trial handed back for the case's stop: its driver, or its table with the commands the table still
+/// owns, pending and abandoned, and whether the table's admission is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Handed {
+    Driver,
+    Table {
+        pending: u32,
+        abandoned: u32,
+        closed: bool,
+    },
+}
+
+/// What `released` holds. A trial of this form hands back its driver or its table, and nothing else.
+fn handed<D: Disk>(released: &Release<'_, D>) -> Handed {
+    match released {
+        Release::Driver(_) => Handed::Driver,
+        Release::Outstanding(table) => {
+            let owned = table.report();
+            Handed::Table {
+                pending: owned.pending,
+                abandoned: owned.abandoned,
+                closed: owned.admission == Admission::Closed,
+            }
+        }
+        Release::Unconnected => panic!("a trial hands back its driver or its table"),
+    }
+}
+
+/// A call the driver took, as far as the order of the form's hand-over needs it: a write it accepted, a poll
+/// for completions, and an accepted submit of a Preempt-and-Abort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Write,
+    Poll,
+    Fence,
+}
+
+/// The own pair's double with the order of its calls kept. Every call passes to the rig's double unchanged.
+/// A call is kept where it differs from the call kept before it, so the list holds each change of the
+/// driver's work and not each write or poll.
+struct Ordered {
+    disk: Reserving,
+    calls: Rc<RefCell<Vec<Call>>>,
+}
+
+impl Ordered {
+    fn keep(&self, call: Call) {
+        let mut calls = self.calls.borrow_mut();
+        if calls.last() != Some(&call) {
+            calls.push(call);
+        }
+    }
+}
+
+// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. Beside the inner call the double only appends to a list of its own.
+unsafe impl Disk for Ordered {
+    fn geometry(&self) -> DeviceGeometry {
+        self.disk.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the range and the memory unchanged.
+        unsafe { self.disk.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the range and the memory unchanged.
+        let taken = unsafe { self.disk.submit_write(token, device, memory) };
+        if taken.is_ok() {
+            self.keep(Call::Write);
+        }
+        taken
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.disk.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.disk.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller's contract passes through, with the token, the command and the memory unchanged.
+        let taken = unsafe { self.disk.submit_reservation(token, command, memory) };
+        if taken.is_ok() && matches!(command, ReservationCommand::PreemptAndAbort(_)) {
+            self.keep(Call::Fence);
+        }
+        taken
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.keep(Call::Poll);
+        self.disk.pick_completions(sink);
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.disk.admit_medium(gate);
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        self.disk.quiesce()
+    }
+
+    fn service(&mut self) {
+        self.disk.service();
+    }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.disk.attach_facts()
+    }
+}
+
+/// A poll stands between the last write the table took and the fence's submit. The trial runs over a double
+/// that keeps the order of the driver's calls. Ahead of the accepted submit of the Preempt-and-Abort the
+/// driver's last call is a poll, and its last call ahead of that poll is an accepted write: the closing
+/// round's poll handed the driver's queue over before the fence was submitted, so the fence's own first poll
+/// hands over no write. Both writes in flight end with the status of an abort by a preempt, and the trial
+/// reads `counted`.
+#[test]
+fn a_poll_stands_between_the_last_write_and_the_own_fences_submit() {
     let (rig, [own, _]) = Rig::new();
     held_by_own(&rig);
     let mut side = side(&rig, 9, 1);
+    scripted(&rig, |turn, device, registry| {
+        if turn == 0 {
+            for write in device.ready(Stage::Execute) {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            registry.budget = None;
+        }
+    });
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let ordered = Ordered {
+        disk: own,
+        calls: Rc::clone(&calls),
+    };
+    let released = handed(&fenced(&rig, &mut side, ordered));
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "the idle table released its driver"
+    );
+    side.end();
+    let (_, lines) = rig.record("own-key");
+    let endings =
+        json!({"aborted": 2, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
+    assert_eq!(
+        (
+            &lines[1]["word"],
+            &lines[1]["writes"]["fence_met"]["endings"]
+        ),
+        (&json!("counted"), &endings)
+    );
+    let calls = calls.borrow();
+    let fences = calls.iter().filter(|call| **call == Call::Fence).count();
+    assert_eq!(fences, 1, "one fence a trial");
+    let at = calls.iter().position(|call| *call == Call::Fence);
+    let at = at.expect("the fence's submit");
+    assert_eq!(
+        calls[at - 2..=at],
+        [Call::Write, Call::Poll, Call::Fence],
+        "a poll between the last accepted write and the fence's submit"
+    );
+}
+
+/// One trial of the form over a new rig, with the device scripted by `at_fence`: what the trial handed back,
+/// the trial's line of the record, the reservation commands the double logged, and the stepped clock's
+/// reading at the trial's return.
+fn tried(
+    at_fence: impl FnMut(u64, &SimControl, &mut Registry) + 'static,
+) -> (Handed, Value, Vec<ReservationCommand>, u64) {
+    tried_on(false, at_fence)
+}
+
+/// [`tried`] on the stepped clock, or, with `later`, on a clock whose every reading is later than the one
+/// before it.
+fn tried_on(
+    later: bool,
+    at_fence: impl FnMut(u64, &SimControl, &mut Registry) + 'static,
+) -> (Handed, Value, Vec<ReservationCommand>, u64) {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let clock = Later(&rig.pace, Cell::new(0));
+    let pace: &dyn Pace = if later { &clock } else { &rig.pace };
+    let mut side = side_on(&rig, pace, (Form::OwnKey, "own-key"), inputs(&rig, 9, 1));
     scripted(&rig, at_fence);
-    let released = matches!(fenced(&rig, &mut side, own), Release::Driver(_));
+    let released = handed(&fenced(&rig, &mut side, own));
+    let returned = rig.pace.now();
     side.end();
     let (_, lines) = rig.record("own-key");
     let log = rig.registry.borrow().log.clone();
-    (released, lines[1].clone(), log)
+    (released, lines[1].clone(), log, returned)
 }
 
 /// Ends the first of the device's two ready writes with the status of an abort by a preempt, and returns the
@@ -285,14 +536,18 @@ fn abort_the_first(device: &SimControl) -> crate::storage::CommandToken {
 /// count it.
 #[test]
 fn a_controllers_event_beside_an_aborted_write_takes_the_own_keys_credit() {
-    let (released, line, _) = tried(|turn, device, registry| {
+    let (released, line, ..) = tried(|turn, device, registry| {
         if turn == 0 {
             let other = abort_the_first(device);
             device.fault(other, Fault::Status(status(0x08)));
             registry.budget = None;
         }
     });
-    assert!(released, "every command of the trial has its terminal");
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trial has its terminal"
+    );
     let endings =
         json!({"aborted": 1, "conflict": 0, "event": 1, "none": 0, "other": 0, "success": 0});
     assert_eq!(
@@ -318,11 +573,12 @@ enum Success {
 }
 
 /// The trial's line where the fence aborts the first of two writes in flight and the second ends with success
-/// at `success`. The fence's completion is withheld a turn for a success ahead of it; the second write is kept
+/// at `success`, on the stepped clock or, with `later`, on a clock whose every reading is later than the one
+/// before it. The fence's completion is withheld a turn for a success ahead of it; the second write is kept
 /// at the device across the fence's poll for a success behind it.
-fn beside_an_abort(success: Success) -> Value {
+fn beside_an_abort(success: Success, later: bool) -> Value {
     let mut kept = None;
-    let (released, line, _) = tried(move |turn, device, registry| match (turn, success) {
+    let at_fence = move |turn, device: &SimControl, registry: &mut Registry| match (turn, success) {
         (0, Success::Ahead) => drop(abort_the_first(device)),
         (1, Success::Ahead) => registry.budget = None,
         (0, Success::Beside) => {
@@ -337,8 +593,13 @@ fn beside_an_abort(success: Success) -> Value {
         }
         (1, Success::Behind) => device.release(kept.expect("the write kept at turn 0")),
         _ => {}
-    });
-    assert!(released, "every command of the trial has its terminal");
+    };
+    let (released, line, ..) = tried_on(later, at_fence);
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trial has its terminal"
+    );
     line
 }
 
@@ -348,7 +609,10 @@ fn beside_an_abort(success: Success) -> Value {
 /// `counted` and the veto empty. Taken in the poll that returned the fence's terminal, or in the poll behind
 /// it, the success is named in the veto and the trial reads `apart`: the side is not shown to have taken that
 /// completion ahead of the fence's end. In each of the three the meeting counts both writes in flight, one
-/// under `aborted` and one under `success`: the veto takes a write out of no count.
+/// under `aborted` and one under `success`: the veto takes a write out of no count. The three hold on the
+/// stepped clock and on a clock whose every reading is later than the one before it: there the success of the
+/// fence's own poll still reads at the fence's end, since one poll's terminals share the one reading taken
+/// behind that poll, and a second reading for the fence's end would read later and leave the veto empty.
 #[test]
 fn a_success_taken_no_sooner_than_the_fences_end_takes_the_own_keys_credit() {
     let endings =
@@ -358,8 +622,12 @@ fn a_success_taken_no_sooner_than_the_fences_end_takes_the_own_keys_credit() {
         (Success::Beside, "apart", true),
         (Success::Behind, "apart", true),
     ];
-    for (success, word, named) in rows {
-        let line = beside_an_abort(success);
+    let clocks = [false, true];
+    for (later, (success, word, named)) in clocks
+        .into_iter()
+        .flat_map(|later| rows.map(|row| (later, row)))
+    {
+        let line = beside_an_abort(success, later);
         let (met, flying) = (&line["writes"]["fence_met"], in_flight(&line));
         assert_eq!(
             (&met["in_flight"], &met["endings"]),
@@ -385,13 +653,13 @@ fn a_success_taken_no_sooner_than_the_fences_end_takes_the_own_keys_credit() {
         };
         assert!(
             expected,
-            "{success:?}: the success at {taken}, the fence's end at {end}"
+            "{success:?}, later {later}: the success at {taken}, the fence's end at {end}"
         );
         let veto = if named { json!([served[0]]) } else { json!([]) };
         assert_eq!(
             (&line["word"], &line["writes"]["veto"]),
             (&json!(word), &veto),
-            "{success:?}: a success no sooner than the own fence's end"
+            "{success:?}, later {later}: a success no sooner than the own fence's end"
         );
     }
 }
@@ -451,10 +719,121 @@ fn a_fence_that_meets_no_write_in_flight_holds_no_witness() {
         json!({"aborted": 0, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
     assert_eq!(serde_json::to_value(writer.endings()).unwrap(), endings);
     writer.fenced(start);
+    assert!(
+        writer.veto.is_empty(),
+        "a success of a write that was not in flight at the fence is no veto, also at the fence's own reading"
+    );
     trial.fence = Some(confirmed(start, start));
     trial.scans = Some(Scans::default());
     trial.writes = Some(writer);
     assert_eq!(trial.word(), Word::Apart);
+}
+
+/// An ending in the closing round's poll stands ahead of the fence's meeting. Two writes are in flight and
+/// the writer is closed. A submission queue's deletion, generic code 0x08, ends one of them in the closing
+/// round's poll, the last poll ahead of the fence. The meeting at the fence's start counts the other write
+/// alone, and its census holds no event: the ended write's row keeps its status and stands in no count of
+/// the meeting. The other write then ends with the status of an abort by a preempt.
+#[test]
+fn an_ending_in_the_closing_rounds_poll_stands_ahead_of_the_own_fences_meeting() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let mut side = side(&rig, 9, 1);
+    let (mut table, _, mut writer) = ready(&rig, &mut side, own);
+    let device = &rig.pace.devices[0];
+    let [ended, other] = writer.tokens()[..] else {
+        panic!("two writes in flight");
+    };
+    device.fault(ended, Fault::Status(status(0x08)));
+    device.release(ended);
+    writer.close();
+    rig.pace.turn();
+    let closing = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+    assert_eq!(
+        closing,
+        Ok(1),
+        "the closing round's poll returned the ending"
+    );
+    let start = rig.pace.now();
+    writer.fence(start).unwrap();
+    let met = writer.met.expect("the fence's start is the meeting");
+    assert_eq!((met.at, met.in_flight), (start, 1));
+    device.fault(other, Fault::Status(status(PREEMPT_ABORTED)));
+    device.release(other);
+    drained(&rig, &mut side, &mut table, &mut writer);
+    let endings =
+        json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
+    assert_eq!(serde_json::to_value(writer.endings()).unwrap(), endings);
+}
+
+/// A fence that meets writes in flight of which none ended with the abort status holds no witness. Two
+/// writes are in flight at the own fence, the fence ends with success, a Report confirms it and the trial
+/// takes its scans, which find nothing. Where both writes end with success in a poll ahead of the one that
+/// returned the fence's terminal, and where both end with a reservation conflict, the meeting counts both in
+/// flight and none under `aborted`, the veto is empty, and the trial reads `apart`: a write in flight is no
+/// witness by itself.
+#[test]
+fn a_fence_that_meets_writes_in_flight_and_aborts_none_holds_no_witness() {
+    // The fence's completion is withheld a turn, so both successes come a poll ahead of it.
+    let served = tried(|turn, _, registry| {
+        if turn == 1 {
+            registry.budget = None;
+        }
+    });
+    let refused = tried(|turn, device, registry| {
+        if turn == 0 {
+            for write in device.ready(Stage::Execute) {
+                device.fault(write, Fault::Status(status(RESERVATION_CONFLICT)));
+            }
+            registry.budget = None;
+        }
+    });
+    let success =
+        json!({"aborted": 0, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 2});
+    let conflict =
+        json!({"aborted": 0, "conflict": 2, "event": 0, "none": 0, "other": 0, "success": 0});
+    // A status word holds its status code and its status code type in bits 11 to 1: zero for a success,
+    // and 262 for a reservation conflict, status type 0 and code 0x83.
+    let rows = [(served, success, 0), (refused, conflict, 262)];
+    for ((released, line, ..), endings, status) in rows {
+        assert_eq!(released, Handed::Driver, "{status}");
+        let (met, fence) = (&line["writes"]["fence_met"], &line["fence"]);
+        assert_eq!(
+            (&met["in_flight"], &met["endings"]),
+            (&json!(2), &endings),
+            "{status}"
+        );
+        let end = fence["end"].as_u64().expect("the fence's end");
+        let flying = in_flight(&line);
+        assert_eq!(flying.len(), 2, "{status}");
+        for row in flying {
+            let raw = row[5].as_str().and_then(|status| {
+                let raw = status.strip_prefix("Nvme(")?.strip_suffix(')')?;
+                raw.parse::<u16>().ok()
+            });
+            assert_eq!(raw.map(|raw| raw & 0x0ffe), Some(status), "{row}");
+            let taken = row[6].as_u64().expect("the write's end");
+            assert!(
+                status != 0 || taken < end,
+                "a success at {taken}, the fence's end at {end}"
+            );
+        }
+        let confirmed = (&fence["status"], &fence["issuer_is_the_one_holder"]);
+        assert_eq!(confirmed, (&json!("success"), &json!(true)), "{status}");
+        let scans = &line["scans"];
+        let taken = scans["rows"].as_array().map(Vec::len);
+        assert!(taken.is_some_and(|scans| scans > 0), "{status}: {scans}");
+        assert_eq!(
+            (&scans["landing"], &scans["failure"], &line["fault"]),
+            (&Value::Null, &Value::Null, &Value::Null),
+            "{status}"
+        );
+        assert_eq!(
+            (&line["word"], &line["writes"]["veto"]),
+            (&json!("apart"), &json!([])),
+            "{status}: a witness taken from any write in flight"
+        );
+    }
 }
 
 /// A trial of the own key's form that took no scans reads `failure`. Its two writes in flight at the fence end
@@ -551,6 +930,77 @@ fn the_own_keys_fence_follows_no_controller_disable() {
     assert_eq!(
         end["counts"],
         json!(["counted=2", "apart=0", "landing=0", "failure=0"])
+    );
+}
+
+/// No trial follows a failure, and no closing scan follows a last trial that took no scans. Of three planned
+/// trials the first reads `counted` and the second's fence ends with a reservation conflict, so the second
+/// reads `failure` and takes no scan. The double's log ends at the second trial's preempt, with no Report of
+/// a third trial behind it. The record holds the two trials and its end, with no closing scan of the first
+/// trial's region, whose scans the side took: the first trial is counted as unclosed.
+#[test]
+fn no_trial_and_no_closing_scan_follow_a_failed_trial_of_the_own_key() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let mut side = side(&rig, 9, 3);
+    scripted(&rig, |turn, device, registry| {
+        if turn > 0 {
+            return;
+        }
+        // At the first trial's fence the log holds that trial's Report and its preempt, and no more.
+        if registry.log.len() == 2 {
+            for write in device.ready(Stage::Execute) {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+        } else {
+            registry.mutation_status = Some(status(RESERVATION_CONFLICT));
+        }
+        registry.budget = None;
+    });
+    let released = handed(&fenced(&rig, &mut side, own));
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trials has its terminal"
+    );
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let (text, lines) = rig.record("own-key");
+    let [_, first, second, end] = lines.as_slice() else {
+        panic!("a header, two trials and an end, with no closing scan: {text}");
+    };
+    assert_eq!(
+        [
+            (&first["trial"], &first["word"]),
+            (&second["trial"], &second["word"])
+        ],
+        [
+            (&json!(0), &json!("counted")),
+            (&json!(1), &json!("failure"))
+        ]
+    );
+    assert_eq!(second["scans"], Value::Null);
+    let reports: Vec<bool> = rig
+        .registry
+        .borrow()
+        .log
+        .iter()
+        .map(|command| command.is_report())
+        .collect();
+    assert_eq!(
+        reports,
+        [true, false, true, true, false],
+        "no command of a third trial"
+    );
+    assert_eq!(
+        (&end["end"]["closing_scans"], &end["end"]["unclosed"]),
+        (&json!(0), &json!([0]))
+    );
+    assert_eq!(
+        end["counts"],
+        json!(["counted=0", "apart=0", "landing=0", "failure=1"])
     );
 }
 
@@ -652,6 +1102,16 @@ fn a_refused_completion_ahead_of_the_own_fence_fails_the_trial_and_sends_no_fenc
         (&json!(true), &json!(1)),
         "the refusal's meeting alone would count the trial"
     );
+    let beside = (
+        &met["endings"]["event"],
+        &met["endings"]["other"],
+        &line["writes"]["veto"],
+    );
+    assert_eq!(
+        beside,
+        (&json!(0), &json!(0), &json!([])),
+        "nothing takes that meeting's credit"
+    );
     let registry = rig.registry.borrow();
     let [ReservationCommand::Report { .. }] = registry.log[..] else {
         panic!("the first Report and no other command: {:?}", registry.log);
@@ -661,18 +1121,32 @@ fn a_refused_completion_ahead_of_the_own_fence_fails_the_trial_and_sends_no_fenc
 /// A write with no terminal behind the own fence fails the trial, which takes no scan. The fence aborts one of
 /// two writes in flight and the device keeps the other past the collection's thirty seconds. The trial reads
 /// `failure` with the collection's deadline as its fault, its meeting counts the silent write under `none`,
-/// it takes no confirming Report and no scan, and it hands back its table, which still owns the write, for
-/// the case's stop.
+/// it takes no confirming Report and no scan, and it hands back its table, closed to admission and still the
+/// owner of the one write, for the case's stop. The steps return more than thirty seconds behind the fence's
+/// end and within ten milliseconds of them: the side polled for the write through the collection's bound.
 #[test]
 fn a_write_with_no_terminal_behind_the_own_fence_reads_failure_and_takes_no_scan() {
-    let (released, line, log) = tried(|turn, device, registry| {
+    let (released, line, log, returned) = tried(|turn, device, registry| {
         if turn == 0 {
             let other = abort_the_first(device);
             device.hold(other);
             registry.budget = None;
         }
     });
-    assert!(!released, "the table still owns the silent write");
+    let owned = Handed::Table {
+        pending: 1,
+        abandoned: 0,
+        closed: true,
+    };
+    assert_eq!(
+        released, owned,
+        "the closed table still owns the silent write"
+    );
+    let waited = returned - line["fence"]["end"].as_u64().expect("the fence's end");
+    assert!(
+        30_000 * MS < waited && waited < 30_010 * MS,
+        "the collection's thirty seconds: {waited}"
+    );
     assert_eq!(
         (&line["word"], &line["fault"], &line["scans"]),
         (
@@ -857,13 +1331,17 @@ fn regions_past_the_volume_fail_the_own_keys_trial_ahead_of_its_first_report() {
 /// not confirmed, and the trial takes no scan, also with both writes in flight aborted by the fence.
 #[test]
 fn a_fence_that_did_not_end_with_success_or_was_not_confirmed_reads_failure() {
-    let (released, line, log) = tried(|turn, _, registry| {
+    let (released, line, log, ..) = tried(|turn, _, registry| {
         if turn == 0 {
             registry.mutation_status = Some(status(RESERVATION_CONFLICT));
             registry.budget = None;
         }
     });
-    assert!(released, "every command of the trial has its terminal");
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trial has its terminal"
+    );
     let ended = line["fence"]["status"]
         .as_str()
         .expect("how the fence ended");
@@ -877,7 +1355,7 @@ fn a_fence_that_did_not_end_with_success_or_was_not_confirmed_reads_failure() {
     let reports: Vec<bool> = log.iter().map(|command| command.is_report()).collect();
     assert_eq!(reports, [true, false], "no confirming Report");
 
-    let (released, line, log) = tried(|turn, device, registry| match turn {
+    let (released, line, log, ..) = tried(|turn, device, registry| match turn {
         0 => {
             for write in device.ready(Stage::Execute) {
                 device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
@@ -894,7 +1372,11 @@ fn a_fence_that_did_not_end_with_success_or_was_not_confirmed_reads_failure() {
         }
         _ => {}
     });
-    assert!(released, "every command of the trial has its terminal");
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trial has its terminal"
+    );
     let fault = "the confirming Report does not show the own pair as the one holder";
     assert_eq!(
         (&line["word"], &line["fault"], &line["scans"]),
@@ -931,6 +1413,12 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
     assert_eq!(stated["stamp"], json!(stamp));
     let limits = stated["limits"].as_array().expect("the header's limits");
     assert_eq!(limits.len(), 7);
+    let standing: Vec<Value> = LIMITS.iter().map(|limit| json!(limit)).collect();
+    assert_eq!(
+        limits[..4],
+        standing[..],
+        "the four standing limits stand first"
+    );
     let counted = "a counted trial holds an identified earlier write of the sender's own that the controller \
                    ended with the status of an abort by a preempt, status type 0 and code 0x1b, in the place of \
                    a completion; it shows neither that the service held no further attempt, nor that no byte \
