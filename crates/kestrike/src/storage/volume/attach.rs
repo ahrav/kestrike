@@ -1683,7 +1683,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         self.fail_open_runs();
         let progress = Self::with_arm(&mut *self, |volume| {
-            let volume = &mut **volume;
             volume.table.quiesce(&mut volume.scratch)
         });
         self.observe_recorded_loss();

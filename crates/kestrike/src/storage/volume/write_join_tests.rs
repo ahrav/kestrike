@@ -10,6 +10,7 @@ use super::super::device::{
     DeviceStatus, Disk, IO_UNIT, Operation, PoolKind, Refusal, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
+use super::super::readiness::State as Readiness;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::device_byte;
 use super::authority::ServingClock;
@@ -2333,6 +2334,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             1,
             "premise: the two members join, direct {direct}"
         );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Live,
+            "premise: the volume is ready ahead of the unwind, direct {direct}"
+        );
         control.clear_capture();
         let queries = control.loss_queries();
         control.refuse_next(super::volume_tests::queue_full());
@@ -2356,6 +2362,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             ),
             (1, 1),
             "premise: the query that unwound is the one behind the refused submit, direct {direct}"
+        );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Withheld,
+            "the unwound query withdraws the readiness ahead of any later loss read, direct {direct}"
         );
         assert!(
             volume.armed.get() && volume.is_lost(),

@@ -2059,7 +2059,11 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
 
 #[test]
 fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_table() {
-    for room in [4usize, 1] {
+    for (at, room) in [
+        (Unwind::Pushed, 4usize),
+        (Unwind::Pushed, 1),
+        (Unwind::Drained, 4),
+    ] {
         let (arena, _log) = arena();
         let (mut table, control) = table(&arena, 48);
         let tokens: Vec<CommandToken> = (0..2)
@@ -2071,7 +2075,7 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
         for token in &tokens {
             control.post(*token);
         }
-        control.unwind_next(Some(Unwind::Pushed));
+        control.unwind_next(Some(at));
         let mut first = Vec::with_capacity(room);
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             table.poll(&mut first);
@@ -2092,12 +2096,12 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
         let (pushed, kept) = tokens.split_at(room.min(tokens.len()));
         assert!(
             picked.is_err(),
-            "room {room}: the pick's unwind reaches the caller"
+            "{at:?}, room {room}: the unwind of the pick or of its drained read reaches the caller"
         );
         assert_eq!(
             (read(&first), table.report().stale),
             (done(pushed), 0),
-            "room {room}: the poll delivers each completion the unwound pick pushed, by its own terminal, ahead of the unwind"
+            "{at:?}, room {room}: the poll delivers each completion the pick pushed, by its own terminal, ahead of the unwind"
         );
         assert_eq!(
             (
@@ -2106,37 +2110,37 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
                 table.report().pending as usize
             ),
             (Admission::Lost, true, kept.len()),
-            "room {room}: a pick that unwinds loses the table, which keeps each command the pick did not push outstanding"
+            "{at:?}, room {room}: a pick or a drained read that unwinds loses the table, which keeps each command the pick did not push outstanding"
         );
         let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         let (buffer, refusal) = refused(table.submit_read(buffer, block(2)));
-        assert_eq!(refusal, Refusal::DeviceLost, "room {room}");
+        assert_eq!(refusal, Refusal::DeviceLost, "{at:?}, room {room}");
         drop(buffer);
         let mut second = Vec::with_capacity(4);
         let report = table.poll(&mut second);
         assert_eq!(
             (read(&second), report.delivered, report.stale),
             (done(kept), kept.len(), 0),
-            "room {room}: a later pick of the lost table delivers each completion the unwound pick kept, once, and repeats none it delivered"
+            "{at:?}, room {room}: a later pick of the lost table delivers each completion the first pick kept, once, and repeats none it delivered"
         );
         let mut third = Vec::with_capacity(4);
         let report = table.poll(&mut third);
         assert_eq!(
             (report.delivered, report.stale, third.len()),
             (0, 0, 0),
-            "room {room}: a further poll repeats no delivered completion"
+            "{at:?}, room {room}: a further poll repeats no delivered completion"
         );
         let report = table.report();
         assert_eq!(
             (report.pending, report.free_slots, report.stale),
             (0, u32::from(DEPTH), 0),
-            "room {room}"
+            "{at:?}, room {room}"
         );
         conserved(&table, &arena);
         drop((first, second, third, table));
         assert!(
             arena.release().is_ok(),
-            "room {room}: every buffer came back with its terminal"
+            "{at:?}, room {room}: every buffer came back with its terminal"
         );
     }
 }
@@ -2216,6 +2220,14 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
             ),
             (false, second.is_none()),
             "{second:?}: the table hands out the bytes of a Report its check passed alone"
+        );
+        assert_eq!(
+            (
+                table.refused_report(unchecked).is_some(),
+                table.refused_report(checked).is_some()
+            ),
+            (true, second.is_some()),
+            "{second:?}: the table keeps the bytes of a Report whose check unwound or refused it for the caller's own parser"
         );
         assert_eq!(
             (table.report().admission, table.recorded_loss()),

@@ -850,10 +850,10 @@ read the process held; the refusal, its cause and its retention account stay wit
 refusal before any request, a write the store denies, a hold behind the verdict), the held final status comes back
 in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
-attempt itself unwinds, `settle` (`host/incarnation.rs`) ends the incarnation `Rerun(Unwound)` and puts no held status
-out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; a next incarnation
-that passes its restart's own checks opens cold where the clear committed, and one that reads the checkpoint still
-named refuses the same load and decides again. The entry
+attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
+status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
+records no drop, also where its clear committed. A next incarnation that passes its restart's own checks takes the
+cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
 `entries.load_refusal` and `entries.load_cause` beside its cold open while the volume's recovery status holds the
@@ -1209,8 +1209,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
-  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query,
-  a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
+  call or in its loss query, leaves the volume lost and its readiness withdrawn, or closed where the close had
+  closed it, and so does a shared query, a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
   fallback's loss check, a naming read's renewal, a replay step's, a format's and a joined write's flush) that
   unwinds in the driver's loss query. A loss
   the driver has not
