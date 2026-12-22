@@ -349,6 +349,7 @@ mod tests {
     const UNCOUNTED_OVER_A_TAP: [Step; 8] = judging::<1>(NO_RESULT_LOST);
     const UNKNOWN_OVER_A_TAP: [Step; 8] = judging::<2>(NO_RESULT_LOST);
 
+    #[unit_fixture]
     /// The end of history `name` under `root` with `script` in place of its own and, when given,
     /// `witnesses` in place of its declared ones.
     fn ended_under(

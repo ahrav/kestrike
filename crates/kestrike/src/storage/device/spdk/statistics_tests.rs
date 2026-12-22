@@ -5,6 +5,7 @@ use super::statistics::{
     parse,
 };
 
+#[unit_fixture]
 /// A page with the EBS magic, counters `1..=11` times `base`, and `bins` in both histograms.
 pub(super) fn page(base: u64, bins: &[(u64, u64, u32)]) -> [u8; PAGE_LEN] {
     let mut page = [0u8; PAGE_LEN];
@@ -81,6 +82,7 @@ fn readings_are_numbered_from_one_in_publication_order() {
     assert_eq!(latest.outcome, Err(StatisticsFailure::Status(0x0002)));
 }
 
+#[unit_fixture]
 /// A page of noise from `seed` with the EBS magic, a read histogram naming
 /// `counts.0` bins and a write histogram naming `counts.1` bins. Counters
 /// and bin contents stay noise.

@@ -45,6 +45,7 @@ fn loaded(bytes: &[u8]) -> Loaded {
     load(bytes, u64::MAX).unwrap()
 }
 
+#[unit_fixture]
 /// Replays `bytes` in process and says whether it reproduced.
 fn reproduced(bytes: &[u8], _: &Identity) -> Result<bool, String> {
     Ok(matches!(replay(bytes), Ok((Replayed::Reproduced, _))))
@@ -56,6 +57,7 @@ fn input_of(bytes: &[u8]) -> Vec<u8> {
     draws.iter().flat_map(|draw| &draw.bytes).copied().collect()
 }
 
+#[unit_fixture]
 /// A fed run of `bytes`' recorded manifest from `input` padded to [`PAD`].
 fn fed_from(bytes: &[u8], mut input: Vec<u8>) -> (Vec<u8>, bool) {
     let manifest = super::super::replay::manifest_of(&loaded(bytes)).unwrap();
@@ -63,6 +65,7 @@ fn fed_from(bytes: &[u8], mut input: Vec<u8>) -> (Vec<u8>, bool) {
     fed(admit(&manifest).unwrap(), input)
 }
 
+#[unit_fixture]
 fn verdicts(reduced: &Reduced) -> Vec<Verdict> {
     reduced
         .attempts
@@ -71,11 +74,13 @@ fn verdicts(reduced: &Reduced) -> Vec<Verdict> {
         .collect()
 }
 
+#[unit_fixture]
 /// `bytes` with each SCRIPT turn of step `step` given the outcome STAY.
 fn stayed(bytes: &[u8], step: u32) -> Vec<u8> {
     resealed(bytes, |records| outcomes(records, step, STAY))
 }
 
+#[unit_fixture]
 /// `records` with each SCRIPT turn of step `step` given the outcome
 /// `outcome`.
 fn outcomes(records: &mut [[u8; RECORD]], step: u32, outcome: u64) {
@@ -88,6 +93,7 @@ fn outcomes(records: &mut [[u8; RECORD]], step: u32, outcome: u64) {
     }
 }
 
+#[unit_fixture]
 /// `bytes` with payload byte `at` of its identity event flipped.
 fn reidentified(bytes: &[u8], at: usize) -> Vec<u8> {
     resealed(bytes, |records| {
@@ -99,6 +105,7 @@ fn reidentified(bytes: &[u8], at: usize) -> Vec<u8> {
     })
 }
 
+#[unit_fixture]
 /// The index of step `name` in `profile`'s script.
 fn step_of(profile: &str, name: &str) -> u32 {
     let (_, plan, _) = super::super::bundle::named(profile, 1).unwrap();
@@ -382,6 +389,7 @@ fn the_control_reduces_under_its_identity_and_premise() {
     assert!(changed, "no candidate ended without the violation");
 }
 
+#[unit_fixture]
 /// The reduction of `original` whose every candidate run is `candidate`,
 /// the conversion run returning `original`, within three candidates.
 fn against(original: &[u8], candidate: &[u8]) -> Reduced {
@@ -402,6 +410,7 @@ fn against(original: &[u8], candidate: &[u8]) -> Reduced {
     reduce_with(original, &mut |_, _| Ok(true), &mut run, budget).unwrap()
 }
 
+#[unit_fixture]
 /// `bytes` with its semantic records edited by `edit`.
 fn resealed(bytes: &[u8], edit: impl FnOnce(&mut Vec<[u8; RECORD]>)) -> Vec<u8> {
     let capacity = super::super::replay::manifest_of(&loaded(bytes))
@@ -410,6 +419,7 @@ fn resealed(bytes: &[u8], edit: impl FnOnce(&mut Vec<[u8; RECORD]>)) -> Vec<u8> 
     reseal(bytes, capacity, edit)
 }
 
+#[unit_fixture]
 /// `bytes` with the first `count` tape selections that `pick` accepts,
 /// as (value, bound), rewritten by `change`.
 fn reselected(
@@ -437,6 +447,7 @@ fn reselected(
     })
 }
 
+#[unit_fixture]
 /// `bytes` with a bounded-value decision of each (value, bound) in
 /// `selections` appended after its last choice record.
 fn appended(bytes: &[u8], selections: &[(u64, u64)]) -> Vec<u8> {
@@ -910,6 +921,7 @@ fn ineligible_originals_refuse_reduction() {
     }
 }
 
+#[unit_fixture]
 /// `records` with the first completed SCRIPT turn of step `step` given
 /// `outcome`, 0 as a failing check returns, and a violation record after
 /// it.
@@ -929,6 +941,7 @@ fn raise(records: &mut Vec<[u8; RECORD]>, step: u32, outcome: u64) {
     records.insert(at + 1, violation);
 }
 
+#[unit_fixture]
 /// `bytes` edited by `edit`, then raised at step `step` of `profile`.
 fn raised(
     bytes: &[u8],
@@ -1060,6 +1073,7 @@ fn history_predicates_read_the_records_before_the_first_violation() {
     assert!(Enabling::of("i3-put-hole", &identity).is_none());
 }
 
+#[unit_fixture]
 /// The control's one-pass reduction whose `nth` candidate run returns
 /// `kept`, a smaller run of its failure, and every other one a passing
 /// run, with the input of each candidate run; with `nth` 0 every candidate

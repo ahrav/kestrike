@@ -59,6 +59,7 @@ impl Setup {
         self.lock
             .prepare_verified(&self.host.host, &Placement, assignment())
     }
+    #[unit_fixture]
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
     fn relock(&mut self) {
@@ -600,6 +601,7 @@ impl Setup {
     }
 }
 
+#[unit_fixture]
 /// Removes the mount table of a setup's host and asserts the premise of a case on such a host: both identifier
 /// files read the values the mappings file records, so `instance_and_boot` gives the recorded pair, and the
 /// binder's read, which reads no table, gives none.
@@ -640,6 +642,7 @@ fn a_restart_authority_refuses_instance_where_a_mount_covers_the_host_s_instance
     );
 }
 
+#[unit_fixture]
 /// The result and the record steps of a path that runs no compare-and-swap.
 fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
     let (admitted, steps) = scripted(vec![], || run().map(drop));
@@ -1099,6 +1102,7 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     );
 }
 
+#[unit_fixture]
 pub(crate) fn marker_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
     setup.state.join(super::authority::refusal_name(
         record.binding(),
@@ -1671,6 +1675,7 @@ fn refusal_marker_keeps_same_identity_blocked_and_allows_replacement_identity() 
     }
 }
 
+#[unit_fixture]
 /// A state directory whose local record is `stored`, with the signed assignment and the host key removed, so no
 /// refusal of a restart over it rests on a read of either. Where `marked`, the directory also holds the refusal
 /// marker that `stored`'s own attachment retained.
@@ -1691,6 +1696,7 @@ fn state_of(stored: &LocalRecord, marked: bool) -> Setup {
     setup
 }
 
+#[unit_fixture]
 /// The shard records the cases of a retained refusal's attachment run a restart over, each at `E = 2`: a record the
 /// restart completes on, a record whose page cap lies one byte below the empty coverage page, and a record whose
 /// named checkpoint lies at the layout's slot count.
@@ -1714,6 +1720,7 @@ fn records_at_e_2() -> [(&'static str, crate::failover::records::ShardRecord); 3
     ]
 }
 
+#[unit_fixture]
 /// The refusal of the sample holder's restart over `shard`, `volume` and the host-local source `local` of `setup`.
 /// The run sends the store no write request and the device no command, and leaves each entry of the state
 /// directory, a refusal marker among them, with the bytes it held.
@@ -1970,6 +1977,7 @@ pub(crate) fn prepared() -> AttachAuthority {
     Setup::new().prepare().unwrap()
 }
 
+#[unit_fixture]
 /// The steps a scripted run reached, in order.
 fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
     scripted(vec![], run).1
@@ -1994,6 +2002,7 @@ const EXCLUSIVE: [RecordStep; 5] = [
     RecordStep::DirectorySync,
 ];
 
+#[unit_fixture]
 fn local(setup: &Setup) -> Result<LocalRecord, RecordError> {
     LocalRecord::decode(&fs::read(setup.state.join("authority")).unwrap())
 }
@@ -2012,6 +2021,7 @@ fn earlier_record() -> LocalRecord {
     LocalRecord::fresh(binding, record().pair().key, || Some([4; 16])).unwrap()
 }
 
+#[unit_fixture]
 /// A record the fresh path drew for the sample assignment: its binding and key, and a host ID other than the seeded `[9; 16]` and `[4; 16]`.
 fn drawn(seen: &LocalRecord) -> bool {
     seen.binding() == record().binding()
@@ -2028,11 +2038,13 @@ type Fresh = (
 );
 
 impl Setup {
+    #[unit_fixture]
     /// Runs the fresh path at attempt counter `attempt` with a compare-and-swap that succeeds, and returns its result, the order of its record write, logged as `record` at the directory sync, and its compare-and-swap, logged as `cas`, and the filesystem steps it reached.
     fn fresh(&mut self, attempt: u32) -> Fresh {
         self.fresh_under(&assignment(), attempt)
     }
 
+    #[unit_fixture]
     fn fresh_under(&mut self, assignment: &AuthenticatedAssignment, attempt: u32) -> Fresh {
         let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (log, observed) = (std::rc::Rc::clone(&order), std::rc::Rc::clone(&order));
@@ -3227,6 +3239,7 @@ fn entry(kind: super::DeviceKind, pci: (u16, u16)) -> super::NvmeBinding {
     }
 }
 
+#[unit_fixture]
 fn mapped(nvme: super::NvmeBinding) -> Setup {
     let setup = Setup::new();
     let written = Mappings {
@@ -3373,6 +3386,7 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
     }
 }
 
+#[unit_fixture]
 fn writers_that_admit(mapped: impl Fn() -> Setup) -> Vec<String> {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
@@ -3506,6 +3520,7 @@ fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_an
     }
 }
 
+#[unit_fixture]
 pub(crate) fn hold_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
     setup.state.join(super::authority::unconfirmed_name(
         record.binding(),
@@ -4954,6 +4969,7 @@ fn scripted<T>(
     (result, reached)
 }
 
+#[unit_fixture]
 /// Matching by device and inode keeps the sync `EIO` tied to `directory` across renames.
 fn sync_failure_of(directory: &Path) -> Scripted {
     let meta = fs::metadata(directory).unwrap();
@@ -4964,6 +4980,7 @@ fn sync_failure_of(directory: &Path) -> Scripted {
     }
 }
 
+#[unit_fixture]
 /// State directory mode 0750 triggers refusal cleanup by failing the directory check.
 fn refused_check(
     setup: &Setup,
@@ -4985,6 +5002,7 @@ type CleanupRun = (
     usize,
 );
 
+#[unit_fixture]
 fn cleanup_run(
     setup: &Setup,
     locked_record: &Path,
@@ -5008,6 +5026,7 @@ fn cleanup_run(
     (stood, refused, reached, untaken.len())
 }
 
+#[unit_fixture]
 fn removed_then_failed_at_the_locked_sync() -> [CleanupRun; 3] {
     [
         (
@@ -5263,6 +5282,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[unit_fixture]
 fn held_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
     use std::os::fd::AsRawFd;
     match HELD_TYPE.get() {
@@ -5366,6 +5386,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[unit_fixture]
 fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
     let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
     match DIRECTORY_TYPE.get() {
@@ -5609,6 +5630,7 @@ struct Detour {
     swaps: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
+#[unit_fixture]
 fn detour(parent: &Path, aside: &Path, target: &Path) -> Detour {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -6322,6 +6344,7 @@ impl StandIn {
         }
     }
 
+    #[unit_fixture]
     fn re_point(&self) {
         fs::rename(&self.state, &self.aside).unwrap();
         if self.link {
@@ -6331,12 +6354,14 @@ impl StandIn {
         }
     }
 
+    #[unit_fixture]
     /// Registers the re-point for the moment the lock's directory check has passed.
     fn behind_the_check(&self) -> super::replay_control::Ahead {
         let stand_in = self.clone();
         super::replay_control::ahead_of("directoryChecked", move || stand_in.re_point())
     }
 
+    #[unit_fixture]
     /// Registers the re-point for the moment the second directory check from now has passed: the act behind the
     /// first check registers the re-point behind the next one.
     fn behind_the_second_check(&self) -> impl Sized {
@@ -6353,6 +6378,7 @@ impl StandIn {
         names_in(&self.state)
     }
 
+    #[unit_fixture]
     fn restore(&self) {
         if self.link {
             fs::remove_file(&self.state).unwrap();
@@ -6679,6 +6705,7 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
     assert_eq!(entry_names(&fresh), standing);
 }
 
+#[unit_fixture]
 /// The names of the state directory's entries, in name order: a file a read left behind is a new name.
 fn entry_names(setup: &Setup) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = fs::read_dir(&setup.state)

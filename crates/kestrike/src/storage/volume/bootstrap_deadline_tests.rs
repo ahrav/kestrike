@@ -49,6 +49,7 @@ struct Submitted {
     start: u64,
 }
 
+#[unit_fixture]
 fn submissions(control: &SimControl) -> Vec<Submitted> {
     (control.capture().events.iter())
         .filter_map(|event| match *event {
@@ -91,18 +92,21 @@ fn ended<D: Disk>(storage: &Storage<TestPlatform>, volume: &Tested<'_, '_, D>) -
     }
 }
 
+#[unit_fixture]
 fn outstanding<D: Disk>(volume: &Tested<'_, '_, D>) -> usize {
     (volume.metadata.commands.iter().flatten())
         .filter(|command| command.buffer.is_none())
         .count()
 }
 
+#[unit_fixture]
 fn ticks<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl, count: usize) {
     for _ in 0..count {
         tick(volume, control);
     }
 }
 
+#[unit_fixture]
 fn hold_first<D: Disk>(
     volume: &mut Tested<'_, '_, D>,
     control: &SimControl,
@@ -133,16 +137,19 @@ fn hold_first<D: Disk>(
     );
 }
 
+#[unit_fixture]
 fn root_reads(before: &[Submitted]) -> usize {
     (before.iter())
         .filter(|submitted| submitted.reads && submitted.start < ROOT_BYTES)
         .count()
 }
 
+#[unit_fixture]
 fn mapped<D: Disk>(volume: &Tested<'_, '_, D>, token: CommandToken) -> bool {
     (volume.tokens.iter().flatten()).any(|mapped| mapped.token == token)
 }
 
+#[unit_fixture]
 fn held_past<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut Tested<'_, '_, D>,
@@ -193,6 +200,7 @@ fn held_past<D: Disk>(
     [at_bound, expired, ended(storage, volume)]
 }
 
+#[unit_fixture]
 fn held_as_it_stood(row: &str, [at_bound, expired, released]: [Ended; 3]) {
     assert_eq!(
         (at_bound.outcome, at_bound.readiness, at_bound.closed),
@@ -236,6 +244,7 @@ fn cold<R>(
     body(&storage, &mut volume, &control)
 }
 
+#[unit_fixture]
 fn unformatted(
     volume: &mut super::super::volume_fixture::TestVolume<'_, '_>,
     control: &SimControl,
@@ -279,6 +288,7 @@ pub(crate) fn removal_tenure(
     (a.media, records)
 }
 
+#[unit_fixture]
 fn warm<R>(
     area: BlockWrite,
     other_encoding: bool,
@@ -292,6 +302,7 @@ fn warm<R>(
     seen
 }
 
+#[unit_fixture]
 fn warm_on<R>(
     area: BlockWrite,
     other_encoding: bool,
@@ -342,6 +353,7 @@ fn warm_on<R>(
     )
 }
 
+#[unit_fixture]
 fn fallback_drops(
     volume: &Successor<'_, '_>,
     record: &crate::failover::records::ShardRecord,
@@ -361,12 +373,14 @@ fn fallback_drops(
     decide(&account) == Verdict::Drop
 }
 
+#[unit_fixture]
 fn slot_read(submitted: Submitted) -> bool {
     submitted.reads
         && submitted.start >= ROOT_BYTES
         && submitted.start < u64::from(block_unit(0)) * IO_UNIT as u64
 }
 
+#[unit_fixture]
 fn suffix_read(submitted: Submitted) -> bool {
     submitted.reads && submitted.start == u64::from(block_unit(0)) * IO_UNIT as u64
 }
@@ -381,6 +395,7 @@ fn facts(area: BlockWrite) -> Option<OneBlock> {
 
 const LATE: [Option<Fault>; 2] = [None, Some(Fault::Status(DeviceStatus::Kernel(-5)))];
 
+#[unit_fixture]
 fn wider_piece<D: Disk>(
     volume: &Tested<'_, '_, D>,
     before: &[Submitted],
@@ -392,6 +407,7 @@ fn wider_piece<D: Disk>(
         && matches!(volume.metadata.phase, Phase::ProbeA)
 }
 
+#[unit_fixture]
 fn later_write(before: &[Submitted], submitted: Submitted) -> bool {
     !submitted.reads && before.iter().any(|earlier| !earlier.reads)
 }
@@ -516,12 +532,14 @@ fn the_phase_tables_control_row_a_completion_inside_the_bound_proceeds() {
     );
 }
 
+#[unit_fixture]
 fn root_starts(control: &SimControl) -> Vec<u64> {
     (read_starts(control).into_iter())
         .filter(|start| *start < ROOT_BYTES)
         .collect()
 }
 
+#[unit_fixture]
 fn stepped<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut Tested<'_, '_, D>,
@@ -559,6 +577,7 @@ fn stepped<D: Disk>(
     panic!("premise: the open never ended\n{}", control.describe());
 }
 
+#[unit_fixture]
 fn opened_across_bounds(case: &str, (seen, spent, checked): (Ended, u64, usize)) {
     assert_eq!(
         (seen.outcome, seen.closed),
@@ -610,6 +629,7 @@ fn an_open_several_bounds_long_whose_commands_each_complete_inside_the_bound_ope
     }
 }
 
+#[unit_fixture]
 fn probe_held<R>(
     body: impl for<'s, 'a> FnOnce(
         &'s Storage<TestPlatform>,
@@ -624,6 +644,7 @@ fn probe_held<R>(
     })
 }
 
+#[unit_fixture]
 fn settled<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut Tested<'_, '_, D>,
@@ -732,6 +753,7 @@ fn a_command_whose_completion_never_arrives_ends_the_open_held_and_stays_in_the_
     );
 }
 
+#[unit_fixture]
 fn checks<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl, count: usize) {
     for _ in 0..count {
         tick(volume, control);
@@ -839,6 +861,7 @@ fn a_successful_reset_write_delivered_at_the_boundary_opens() {
     }
 }
 
+#[unit_fixture]
 fn waits_a_bound_from(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::volume_fixture::TestVolume<'_, '_>,
@@ -951,6 +974,7 @@ enum Act {
     Withdrawal,
 }
 
+#[unit_fixture]
 fn acted(act: Act, sample: u64) -> (Ended, bool, Option<Phase>) {
     probe_held(|storage, volume, control, _token| {
         at(storage, Some(sample));
@@ -1572,6 +1596,7 @@ fn a_deferred_expiry_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
     assert!(kept, "the record keeps its checkpoint named");
 }
 
+#[unit_fixture]
 fn two_held_reads(volume: &mut Successor<'_, '_>, control: &SimControl) -> [CommandToken; 2] {
     let other = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
     let wanted = hold_first(volume, control, |_, before, submitted| {
@@ -1684,6 +1709,7 @@ const SKIPPED: Pick = Pick {
     eligible: false,
 };
 
+#[unit_fixture]
 fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
     use super::gate_fixture::{PickEvent, pick_events};
     let mut events = Vec::with_capacity(out);
@@ -1724,6 +1750,7 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
     pick
 }
 
+#[unit_fixture]
 fn applied_tick<D: Disk>(volume: &mut Tested<'_, '_, D>, out: usize) -> (u64, bool) {
     let mut events = Vec::with_capacity(out);
     let done = volume.report().metadata_done;
@@ -1734,14 +1761,17 @@ fn applied_tick<D: Disk>(volume: &mut Tested<'_, '_, D>, out: usize) -> (u64, bo
     )
 }
 
+#[unit_fixture]
 fn spend_picks(count: usize) {
     super::gate_fixture::SPENT_PICKS.with(|picks| picks.set(count));
 }
 
+#[unit_fixture]
 fn cap_picks(cap: Option<usize>) {
     super::gate_fixture::PICK_CAP.with(|picks| picks.set(cap));
 }
 
+#[unit_fixture]
 fn verified_warm(case: &str, seen: Ended, roots: &[u64], kept: bool) {
     assert_eq!(
         (seen.outcome, seen.closed),
@@ -2099,6 +2129,7 @@ enum Bracket {
     Staged(Option<u64>, Option<u64>),
 }
 
+#[unit_fixture]
 fn cold_root_read_behind_a_recovery_reading(
     (bracket, floor, submit): (Bracket, u64, u64),
 ) -> ([(MetadataOutcome, State, bool); 3], bool) {

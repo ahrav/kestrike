@@ -244,6 +244,7 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
     Ok(found)
 }
 
+#[unit_fixture]
 /// Each finding of the dependency rule over `files` against `pinned`. The
 /// rule starts at [`GUARDED`] and follows each declared key that names a
 /// workspace member. For each crate it reaches, a declared key outside the
@@ -418,6 +419,7 @@ pub(crate) fn binary_sources(
     (reached, findings)
 }
 
+#[unit_fixture]
 /// Each finding of the adapter rule over `files` with `adapters` as the
 /// listed names: a walk finding from [`binary_sources`], a binary source
 /// that holds a listed name as an identifier, and a listed name that no

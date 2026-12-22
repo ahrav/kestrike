@@ -14,6 +14,7 @@ use crate::host::supervise::State;
 /// H0, the owner of the killed shard.
 const H0: u64 = 1001;
 
+#[unit_fixture]
 /// The entries of the killed shard's log that are its owner's.
 fn killed_log(report: &Report) -> Vec<Supervised> {
     let shard = &report.shards[KILLED];
@@ -145,6 +146,7 @@ fn planted(plant: Plant) -> Report {
     report
 }
 
+#[unit_fixture]
 /// Asserts that `report` fails by `rule` at the killed shard on H0, and by that rule alone: the Starting-order
 /// oracle names the rule, the credit is that failure, every verdict the scenario judges passes, and no verdict
 /// fails ([`Report::failures`]). The credit returns the oracle's failure ahead of a failed verdict, and the kill
@@ -198,6 +200,7 @@ fn control_a_successor_that_starts_inside_its_predecessor_s_hand_over_fails_hand
     assert_eq!(starting_order(&passing(&Config::supervised_kill(1))), None);
 }
 
+#[unit_fixture]
 /// The text of the assertion [`fails_by`] fails `report` with, or `None` where it holds the report to `rule`.
 fn refused_by(report: &Report, rule: &'static str) -> Option<String> {
     let check = std::panic::AssertUnwindSafe(|| fails_by(report, rule));
@@ -1181,6 +1184,7 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
     }));
 }
 
+#[unit_fixture]
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);

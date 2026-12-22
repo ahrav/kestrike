@@ -287,6 +287,7 @@ fn a_fill_counts_every_unit_of_its_object_from_its_reservation() {
     }
 }
 
+#[unit_fixture]
 /// Write commands each extent's record takes, for a payload of `len` bytes.
 fn extent_writes(storage: &Storage<TestPlatform>, len: usize) -> Vec<usize> {
     let (m, b) = (METADATA as u32, (len - METADATA) as u32);
@@ -543,6 +544,7 @@ fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
     );
 }
 
+#[unit_fixture]
 /// Offers `fill` the buffer of `payload` from byte `at`.
 fn next_piece<'s, 'a>(
     dev: &mut Device<'s, 'a>,
@@ -655,6 +657,7 @@ fn pool(storage: &Storage<TestPlatform>) -> (RawPartition, SlotPartition, u64) {
     (ledger.raw, ledger.slots, report.escrow_units)
 }
 
+#[unit_fixture]
 /// Begins a fill under `key(1)` on `storage`, whose tables carry a sequence
 /// arena only when `has_arena`, and admits the two-extent object for it.
 /// The attempt holds the first fill record, and no slot is filling and no
@@ -915,6 +918,7 @@ fn placed(storage: &Storage<TestPlatform>, slot: usize) -> usize {
     tables.blocks().prefix(block, owner, count).unwrap().len()
 }
 
+#[unit_fixture]
 /// Promises a three-extent object for `key(1)` and places it within three
 /// calls, and returns the slot the promise claimed, `Filling` with the
 /// tables passing the conservation judge, and the complete placement.

@@ -84,6 +84,7 @@ impl Os for Table {
     }
 }
 
+#[unit_fixture]
 /// Every process the queue's process lane holds, in ascending order.
 fn queued(queue: &Queue<()>) -> Vec<u32> {
     let mut pids: Vec<u32> = std::iter::from_fn(|| queue.pop(&queue.processes)).collect();

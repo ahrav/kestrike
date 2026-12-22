@@ -171,6 +171,7 @@ const CHOICES: [&str; 8] = [
     "retrack",
 ];
 
+#[unit_fixture]
 /// The admitted nomination and the name [`decline_name`] gives each decline.
 fn result_name(result: Result<(), Decline>) -> &'static str {
     match result {
@@ -191,6 +192,7 @@ fn result_name(result: Result<(), Decline>) -> &'static str {
     }
 }
 
+#[unit_fixture]
 /// Every nomination result the cores return.
 fn results() -> BTreeSet<&'static str> {
     [
@@ -213,6 +215,7 @@ fn results() -> BTreeSet<&'static str> {
     .into()
 }
 
+#[unit_fixture]
 fn witness(name: &str) -> Value {
     let (_, json) = WITNESSES
         .iter()
@@ -221,6 +224,7 @@ fn witness(name: &str) -> Value {
     serde_json::from_str(json).unwrap()
 }
 
+#[unit_fixture]
 fn event(trace: &mut Value, index: usize) -> &mut Value {
     &mut trace["states"][index]["coreCase::detect::ev"]
 }

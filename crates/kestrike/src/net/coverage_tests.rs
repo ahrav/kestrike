@@ -329,6 +329,7 @@ impl Derived {
     }
 }
 
+#[unit_fixture]
 /// Every combination of factor levels, in lexicographic level order.
 fn combinations() -> Vec<Assignment> {
     let mut all = vec![[0; 11]];
@@ -347,11 +348,13 @@ fn combinations() -> Vec<Assignment> {
     all
 }
 
+#[unit_fixture]
 /// The pairs `assignment` holds.
 fn pairs(assignment: &Assignment) -> impl Iterator<Item = Pair> + '_ {
     (0..11).flat_map(move |a| (a + 1..11).map(move |b| (a, assignment[a], b, assignment[b])))
 }
 
+#[unit_fixture]
 /// The pairs some admitted combination holds.
 fn satisfiable_pairs() -> BTreeSet<Pair> {
     combinations()
@@ -361,6 +364,7 @@ fn satisfiable_pairs() -> BTreeSet<Pair> {
         .collect()
 }
 
+#[unit_fixture]
 /// The satisfiable pairs no admitted row of `rows` holds; a row the model
 /// refuses covers nothing.
 fn uncovered(rows: &[Assignment], satisfiable: &BTreeSet<Pair>) -> Vec<Pair> {
@@ -396,6 +400,7 @@ pub(super) fn rows() -> Vec<Assignment> {
         .collect()
 }
 
+#[unit_fixture]
 fn show(pair: Pair) -> String {
     let (a, la, b, lb) = pair;
     format!(
@@ -897,6 +902,7 @@ fn every_row_s_headroom_target_is_the_structural_floor_of_its_put_cap() {
     }
 }
 
+#[unit_fixture]
 /// The first committed row whose owner takes PUTs from every peer, so each
 /// PUT limit it breaks is live.
 fn putting() -> Derived {
@@ -1081,6 +1087,7 @@ fn production_refuses_every_get_reserve_break() {
     every_get_reserve_break_is_refused(|broken| start(broken).err());
 }
 
+#[unit_fixture]
 /// Applies each reserve break to an admitted derivation and asserts that `refusal` names the `GetReserve` cause
 /// for it.
 fn every_get_reserve_break_is_refused(refusal: impl Fn(&Derived) -> Option<String>) {

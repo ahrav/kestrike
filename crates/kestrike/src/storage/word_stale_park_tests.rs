@@ -67,6 +67,7 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 8)
 }
@@ -124,6 +125,7 @@ struct Reused<'s> {
     empty: Partition,
 }
 
+#[unit_fixture]
 /// Reserves a slot's first object, returns it, points the claim cursor back at the slot, reserves it again
 /// and makes the second object resident with no lease left. Asserts the premises of a reused slot: the
 /// second object holds the first object's slot at another incarnation, the word names that incarnation and

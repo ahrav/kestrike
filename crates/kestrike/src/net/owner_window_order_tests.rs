@@ -37,6 +37,7 @@ struct Effects {
     errors: Vec<(u64, Status)>,
 }
 
+#[unit_fixture]
 /// Injects GETs of `gets`, each a request and a key name, from peer 0 into one receive burst of an
 /// owner configured by `config` over a storage whose index admits a window of eight keys, polls the
 /// owner four times, and returns the burst's effects.

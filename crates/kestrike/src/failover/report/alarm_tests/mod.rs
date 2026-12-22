@@ -99,6 +99,7 @@ static CONTRACTS: LazyLock<[(&str, Value, &str, &str); 2]> = LazyLock::new(|| {
     ]
 });
 
+#[unit_fixture]
 /// The host report contract the catalog pins.
 pub(crate) fn report_contract() -> &'static Value {
     &CONTRACTS[0].1
@@ -270,6 +271,7 @@ impl Contract {
         self.labels.get(table_name(field))
     }
 
+    #[unit_fixture]
     /// In a zero-based table, code 0 supplies the label for an unavailable producer value.
     fn unavailable_label(&self, field: &str) -> Option<&str> {
         let name = table_name(field);
@@ -1644,6 +1646,7 @@ pub(crate) fn fired_on_entries(
     fired_in(&record_row(id, "report"), "entries", &steps)
 }
 
+#[unit_fixture]
 /// How many times the shipped status row `id` fires over `parts`, each sealed in order as one status of its own by
 /// one fixture writer, one fixture step apart, and accepted. The row reads a zone signal and `parts` holds at least
 /// one part. The emitter tests beside the deciding code judge with it the zone parts that code built.
@@ -2018,6 +2021,7 @@ fn each_label_of_a_named_table_is_named_by_a_row_or_listed_quiet() {
     }
 }
 
+#[unit_fixture]
 /// The histories that prove each `where` filter and each guard on a hold flag: the row's control with the filter's
 /// field at a value the filter excludes, or with the hold flag set, raises nothing. A filter or hold guard that a
 /// later change adds to a row gains an entry here.
@@ -2959,6 +2963,7 @@ fn an_above_row_fires_once_beside_a_tenure_no_session_activated() {
     }
 }
 
+#[unit_fixture]
 fn unknown_count(count: u64, epoch: u32) -> crate::failover::report::VolumeEntry {
     crate::failover::report::VolumeEntry {
         tenure: Some((
@@ -3829,6 +3834,7 @@ fn a_rate_row_fires_again_after_its_window_expires() {
     }
 }
 
+#[unit_fixture]
 /// The sealed steps of one series of a rate row whose counts read `counts`: host 1's owner entry, or zone 1's
 /// reconciler unknown count at rising ticks.
 fn rate_steps(id: &str, counts: &[u64]) -> Vec<controls::Step> {
@@ -4026,6 +4032,7 @@ fn an_incomplete_tick_fires_on_a_proven_count_and_holds_the_rest() {
     assert_eq!(fired(&guarded, &six).len(), 1);
 }
 
+#[unit_fixture]
 fn record_fed() -> Vec<String> {
     let text = CONTRACTS[1].1["units"]["zones.flags.store"]
         .as_str()

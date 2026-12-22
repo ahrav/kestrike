@@ -10,6 +10,7 @@ use super::*;
 use crate::failover::report::alarm_tests::{Input, at, catalog, window_of};
 use std::collections::BTreeSet;
 
+#[unit_fixture]
 /// The shipped catalog with row `id` removed.
 fn without(id: &str) -> serde_json::Value {
     let mut catalog = catalog();
@@ -268,6 +269,7 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
     assert_eq!(fleet(&[not_judged, failed.clone(), Verdict::Pass]), failed);
 }
 
+#[unit_fixture]
 /// Every scenario's configuration on root 1, by the name its scheduled line prints.
 fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::Unknown;
@@ -407,6 +409,7 @@ fn member(report: &Report) -> Verdict {
     }
 }
 
+#[unit_fixture]
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
 /// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
@@ -671,6 +674,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     );
 }
 
+#[unit_fixture]
 /// The quorum-loss scenario under `LostProbersCounted` (code 99): the zone loop counts the lost H4 among s2's
 /// possible probers, so its status names no `quorum-unreachable` blocker, and the run's records judged against the
 /// scenario's set read that row missing. The plant counts as planted on the run's report, and the run's credit
@@ -706,6 +710,7 @@ fn the_quorum_loss_scenario_fires_its_set_with_quorum_unreachable() {
     assert_eq!(judged, Verdict::Fail(text, at));
 }
 
+#[unit_fixture]
 /// Judges the records of `config` run under `plant` at cell `at` against the unplanted scenario's expected set, and
 /// returns the failure's detail; the plant must change the run.
 fn planted_set(config: Config, plant: Plant, at: usize) -> String {
@@ -726,6 +731,7 @@ fn planted_set(config: Config, plant: Plant, at: usize) -> String {
     at
 }
 
+#[unit_fixture]
 /// Runs `config`, asserts that its alarm set, its credit and its scenario's outcome pass, and that its stated set
 /// holds `row`.
 fn fires_its_set_with(config: Config, row: &str) {
@@ -957,11 +963,13 @@ struct Reading {
 }
 
 impl Reading {
+    #[unit_fixture]
     fn kinds(&self) -> Vec<Defect> {
         self.defects.iter().map(|(kind, _)| *kind).collect()
     }
 }
 
+#[unit_fixture]
 fn cell_reading(report: &Report, inputs: &[Input], refused: u32) -> Reading {
     let Scenario::Replace(cell) = report.config.scenario else {
         panic!("{:?} is a replace cell", report.config.scenario);
@@ -1038,10 +1046,12 @@ fn cell_reading(report: &Report, inputs: &[Input], refused: u32) -> Reading {
     Reading { silent, defects }
 }
 
+#[unit_fixture]
 fn firing_detail(fired: &[u64], due: &[u64]) -> String {
     format!("the row fired at {fired:?}, and the run fills its window at {due:?}")
 }
 
+#[unit_fixture]
 fn legal_replace_cell(name: &str) -> (Report, Vec<Input>) {
     let cells = super::volumes::ReplaceCell::all();
     let cell = cells.into_iter().find(|cell| cell.name() == name);
@@ -1053,6 +1063,7 @@ fn legal_replace_cell(name: &str) -> (Report, Vec<Input>) {
     (report, inputs)
 }
 
+#[unit_fixture]
 fn silent_inputs(report: &Report, inputs: &[Input]) -> (Vec<usize>, Option<usize>) {
     let placed = &report.shards[0].placement;
     let statuses = statuses_outside_warm_up(inputs, placed).expect("one writer's statuses");
@@ -1062,6 +1073,7 @@ fn silent_inputs(report: &Report, inputs: &[Input]) -> (Vec<usize>, Option<usize
     (silent.collect(), behind)
 }
 
+#[unit_fixture]
 fn status_view(inputs: &mut [Input], input: usize) -> &mut serde_json::Value {
     match &mut inputs[input] {
         Input::Record { view, .. } => view,
@@ -1069,6 +1081,7 @@ fn status_view(inputs: &mut [Input], input: usize) -> &mut serde_json::Value {
     }
 }
 
+#[unit_fixture]
 fn inputs_without(inputs: &[Input], removed: &[usize]) -> Vec<Input> {
     let kept = inputs.iter().enumerate();
     let kept = kept.filter(|(input, _)| !removed.contains(input));
@@ -1185,6 +1198,7 @@ fn a_landed_flip_cell_fails_its_reading_with_its_cold_or_its_settled_statuses_re
     }
 }
 
+#[unit_fixture]
 fn toggled(stated: &[&'static str], row: &'static str) -> Expected {
     let mut rows: Vec<&'static str> = stated.to_vec();
     rows.retain(|held| *held != row);
@@ -1194,6 +1208,7 @@ fn toggled(stated: &[&'static str], row: &'static str) -> Expected {
     Expected::Rows(Vec::leak(rows))
 }
 
+#[unit_fixture]
 fn firings(catalog: &serde_json::Value, inputs: &[Input], row: &str) -> Vec<u64> {
     let fired = alarms::fired(catalog, inputs);
     let fired = fired.iter().filter(|fired| fired.row == row);
@@ -1208,6 +1223,7 @@ struct Status<'a> {
     silent_shards: u64,
 }
 
+#[unit_fixture]
 fn statuses_outside_warm_up<'a>(
     inputs: &'a [Input],
     placed: &topology::Placement,
@@ -1262,6 +1278,7 @@ fn statuses_outside_warm_up<'a>(
     Ok(statuses)
 }
 
+#[unit_fixture]
 fn silent_run(statuses: &[Status<'_>]) -> Result<std::ops::Range<usize>, (Defect, String)> {
     let silent = |status: &Status<'_>| status.row_class == Some("silent");
     let Some(first) = statuses.iter().position(silent) else {
@@ -1277,6 +1294,7 @@ fn silent_run(statuses: &[Status<'_>]) -> Result<std::ops::Range<usize>, (Defect
     Ok(span)
 }
 
+#[unit_fixture]
 /// The two figures of a loss run's silent span, from `log`'s sealed statuses in receive order. The first is the
 /// series the row `shard-silent` evaluates: over each writer host and zone, the longest run of that host's statuses
 /// on which the zone's count of silent shards is positive. The second is the longest run, in one writer host's
@@ -1336,12 +1354,14 @@ fn silent_runs(
     longest
 }
 
+#[unit_fixture]
 /// Whether `scenario` loses a volume: the lone loss, the two correlated losses and the replacement crash cells.
 fn loses_a_volume(scenario: Scenario) -> bool {
     let correlated = matches!(scenario, Scenario::Correlated | Scenario::CorrelatedLate);
     correlated || matches!(scenario, Scenario::LostAlone | Scenario::Replace(_))
 }
 
+#[unit_fixture]
 /// Holds the run `report` of the loss scenario `config`, named `name`, to the ground of `shard-silent`. Behind the
 /// flip to the replacement, which waits for the lost volume's detach to settle, the lost volume's shard has no live
 /// owner's entry until its owner's cold start reports. The check counts that span from the run's sealed statuses as
@@ -1396,6 +1416,7 @@ fn holds_shard_silent_to_its_ground(name: &str, config: &Config, report: &Report
     assert!(credited(report), "{name}: {}", report.summary());
 }
 
+#[unit_fixture]
 /// Whether the fast tier of the volume cases runs replacement cell `cell`: one ending of each boundary, the ending
 /// turning with the boundary's place in the table, and the committed and the lost ending of the two boundaries at
 /// the created volume.
@@ -1989,6 +2010,7 @@ const UNJUDGED: [&str; 40] = [
     "metadata-unsupported",
 ];
 
+#[unit_fixture]
 /// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set
 /// joined with the rows of [`alarms::IDLE`] as the oracle joins it. A list in which no scenario states a set judges
 /// no row, the rows of [`alarms::IDLE`] included.
@@ -2035,6 +2057,7 @@ fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
     assert_eq!(widened.len(), UNJUDGED.len() + 1);
 }
 
+#[unit_fixture]
 /// Each statement of `source` that assigns a fault script, `<place>.faults = ..` with the place a path of names at
 /// the start of its line and the value on that line or, where the line breaks behind the `=`, on the lines after it,
 /// by its 1-based line and whether the mark of the same place's alarm log,

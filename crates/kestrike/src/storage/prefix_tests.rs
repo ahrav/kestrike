@@ -17,6 +17,7 @@ use crate::index::IndexConfig;
 const METADATA_UNITS: u64 = 17;
 const PATTERN: u8 = 0xA5;
 
+#[unit_fixture]
 fn prefixed(payload_units: u64, body_cap: usize) -> Storage<TestPlatform> {
     let fill_records = [4];
     let index = IndexConfig {
@@ -32,6 +33,7 @@ fn prefixed(payload_units: u64, body_cap: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn config(payload_units: u64, body_cap: usize) -> StorageConfig {
     let mut volume =
         crate::storage::test_volume_with(payload_units as usize * IO_UNIT, METADATA_UNITS, 8);
@@ -46,6 +48,7 @@ fn config(payload_units: u64, body_cap: usize) -> StorageConfig {
     }
 }
 
+#[unit_fixture]
 fn largest_units(body_cap: usize) -> u64 {
     config(1024, body_cap)
         .validate()
@@ -54,6 +57,7 @@ fn largest_units(body_cap: usize) -> u64 {
         .total_units()
 }
 
+#[unit_fixture]
 fn payload_bytes(payload_units: u64) -> (u64, u64) {
     (
         METADATA_UNITS * IO_UNIT as u64,
@@ -61,11 +65,13 @@ fn payload_bytes(payload_units: u64) -> (u64, u64) {
     )
 }
 
+#[unit_fixture]
 fn seed(control: &SimControl) {
     control.write_device(0, &vec![PATTERN; MEDIA as usize]);
     control.clear_capture();
 }
 
+#[unit_fixture]
 fn untouched(control: &SimControl, payload_units: u64) {
     let (_, end) = payload_bytes(payload_units);
     let outside = |at: u64, len: u64| control.device(at as usize, len as usize);
@@ -77,10 +83,12 @@ fn untouched(control: &SimControl, payload_units: u64) {
     );
 }
 
+#[unit_fixture]
 fn accepted(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
 }
 
+#[unit_fixture]
 /// The payload commands the device accepted since `accepted_before`, each checked to lie inside the payload; a command the volume bound as metadata is skipped by its token, whatever its address.
 fn window(
     dev: &Device<'_, '_>,
@@ -130,6 +138,7 @@ fn window(
     commands
 }
 
+#[unit_fixture]
 fn reclaim(storage: &Storage<TestPlatform>) {
     for _ in 0..4 {
         let _ = storage.certify(&mut WorkBudget::new(1 << 12)).unwrap();

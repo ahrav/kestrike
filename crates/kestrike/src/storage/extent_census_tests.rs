@@ -91,6 +91,7 @@ struct Reading {
     free_units: u64,
 }
 
+#[unit_fixture]
 /// The first breach of the census in `reading`, for a volume of `units` units whose live objects
 /// charge the extent lengths of `expected`: each object's slot beside the list of its lengths.
 fn judge(reading: &Reading, units: u64, expected: &[(usize, Vec<u64>)]) -> Result<(), String> {
@@ -158,6 +159,7 @@ fn judge(reading: &Reading, units: u64, expected: &[(usize, Vec<u64>)]) -> Resul
     Ok(())
 }
 
+#[unit_fixture]
 /// Reads every live extent, the free runs and the free units under the pool gate.
 fn reading(storage: &Storage<TestPlatform>) -> Reading {
     let live = storage.live_pool().unwrap();
@@ -194,6 +196,7 @@ fn reading(storage: &Storage<TestPlatform>) -> Reading {
     reading
 }
 
+#[unit_fixture]
 /// The census of `storage` after the step `after`.
 fn census(
     storage: &Storage<TestPlatform>,
@@ -205,6 +208,7 @@ fn census(
         .map_err(|fault| format!("after {after}: {fault}"))
 }
 
+#[unit_fixture]
 /// The units the record geometry charges each extent of an object of `metadata` and `body` bytes.
 fn charged(storage: &Storage<TestPlatform>, metadata: usize, body: usize) -> Vec<u64> {
     let len = (metadata + body) as u64;
@@ -258,6 +262,7 @@ fn direct(
         .map_err(|error| format!("premise: a direct claim of {units} units refused {error:?}"))
 }
 
+#[unit_fixture]
 /// A promised three-extent object, held without its destructor.
 fn promised(
     storage: &Storage<TestPlatform>,
@@ -268,6 +273,7 @@ fn promised(
         .map_err(|error| format!("premise: the promise refused {error:?}"))
 }
 
+#[unit_fixture]
 /// One funded `place` of `builder`, which must leave `placed` extents placed.
 fn place(
     builder: &mut Builder<'_, TestPlatform>,
@@ -287,6 +293,7 @@ fn place(
     Ok(())
 }
 
+#[unit_fixture]
 /// The builder's script: claims, placements, a removal and returns, with the census after each.
 fn builder_script(storage: &Storage<TestPlatform>) -> Result<(), String> {
     let full = charged(storage, 0, THREE);
@@ -390,6 +397,7 @@ fn builder_script(storage: &Storage<TestPlatform>) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// The fill's script on the indexed storage: a three-extent object reserved through the writable
 /// path, streamed, published and read back, with the census after the reservation, after the
 /// publication and after the lease ended.

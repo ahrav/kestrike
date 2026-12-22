@@ -161,6 +161,7 @@ const fn rollback(name: &'static str, site: Site, disposition: Disposition) -> C
     }
 }
 
+#[unit_fixture]
 /// The cut `name` names in the frozen matrix.
 fn cut_named(name: &str) -> &'static Cut {
     CUTS.iter()
@@ -422,6 +423,7 @@ fn the_binder_child_runs_its_action_to_its_cut() {
     exact_child::report(&format!("result {result:?}"));
 }
 
+#[unit_fixture]
 /// The kernel and the record steps append to one `journal`, in the order
 /// the binder reaches them. Record steps are observed through the
 /// thread-local [`SCRIPT`], so they use the journal from the calling
@@ -466,6 +468,7 @@ fn journaled_binder(root: &Path, journal: &Path, cut: Option<&'static Cut>) -> B
     }
 }
 
+#[unit_fixture]
 /// Appends each record step the calling thread reaches to `log`, as `step
 /// <RecordStep>`, before the step's call, and blocks at the step occurrence
 /// `cut` names.
@@ -631,6 +634,7 @@ impl Episode {
         mappings_path(&self.fixture.state_dir())
     }
 
+    #[unit_fixture]
     /// Spawns a child running `action` to `cut`, or to its end when `cut` is
     /// `None`, and returns it with its journal's path.
     fn spawn(&mut self, action: Action, cut: Option<&Cut>) -> (ExactChild, PathBuf) {
@@ -648,6 +652,7 @@ impl Episode {
         (ExactChild::spawn(CHILD, &env).unwrap(), journal)
     }
 
+    #[unit_fixture]
     /// Runs `action` in a child to its end and returns its reported result
     /// and its journal.
     fn complete(&mut self, action: Action, deadline: Duration) -> (String, Vec<Entry>) {
@@ -665,6 +670,7 @@ impl Episode {
         (result, journal(&path))
     }
 
+    #[unit_fixture]
     /// Runs `action` in a child to `cut`, kills it there and waits for it,
     /// and returns its journal once its death is confirmed.
     fn kill_at(&mut self, cut: &Cut) -> Vec<Entry> {
@@ -697,6 +703,7 @@ impl Episode {
         );
     }
 
+    #[unit_fixture]
     fn drivers(&self) -> Vec<(&'static str, DriverState)> {
         self.snapshot
             .iter()
@@ -704,6 +711,7 @@ impl Episode {
             .collect()
     }
 
+    #[unit_fixture]
     /// Checks that every recorded original value in `bytes` is the pre-bind
     /// snapshot's, and the host and boot are the fixture's, and returns the
     /// addresses the record names.
@@ -760,6 +768,7 @@ impl Episode {
         named
     }
 
+    #[unit_fixture]
     /// Checks that every driver write in `entries` names a recorded device
     /// and was issued with a complete record of the pre-bind snapshot in
     /// place, published: a bind's writes follow the directory sync after
@@ -844,6 +853,7 @@ fn case_log() -> &'static File {
     })
 }
 
+#[unit_fixture]
 fn runs(entries: &[Entry]) -> Vec<&str> {
     entries
         .iter()
@@ -861,12 +871,14 @@ fn writes(entries: &[Entry]) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// Checks the disposition `cut` declares, then a fresh release in a new
 /// process against it.
 fn converge(episode: &mut Episode, cut: &Cut, killed: &[Entry]) {
     converge_by(episode, cut, killed, Action::Release);
 }
 
+#[unit_fixture]
 /// [`converge`], with the fresh child running `release`.
 fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Action) {
     episode.writes_follow_the_record(killed);
@@ -943,12 +955,14 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
     episode.log(cut, survivor, record.as_deref(), &result);
 }
 
+#[unit_fixture]
 /// Kills a child at `name`'s cut and checks that a fresh release converges.
 /// A release cut runs after a child bound the devices to its end.
 fn witness(name: &str) {
     witness_after(name, true);
 }
 
+#[unit_fixture]
 /// The check of [`witness`], with the bind a release cut follows run only
 /// when `bind_first`.
 fn witness_after(name: &str, bind_first: bool) {
@@ -976,6 +990,7 @@ fn the_cut_matrix_is_frozen_and_declares_every_disposition() {
     declares_each_cut_once_and_every_disposition(&CUTS);
 }
 
+#[unit_fixture]
 /// The checks of [`the_cut_matrix_is_frozen_and_declares_every_disposition`],
 /// run against `cuts`.
 fn declares_each_cut_once_and_every_disposition(cuts: &[Cut]) {
@@ -1312,6 +1327,7 @@ fn a_release_killed_after_it_returned_leaves_nothing_a_fresh_release_writes() {
     witness("release/returned");
 }
 
+#[unit_fixture]
 /// A broken binder: it moves the controller to `vfio-pci` through the
 /// override, unbind and bind writes the production move makes, and only
 /// then publishes `mappings`, the record the production bind publishes.

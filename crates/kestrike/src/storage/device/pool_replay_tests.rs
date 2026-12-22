@@ -422,6 +422,7 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
+#[unit_fixture]
 /// Whether a state of the trace holds a buffer in the model's class `Retired`, which only planted incarnations reach.
 ///
 /// # Panics
@@ -515,6 +516,7 @@ fn negative_control_a_wrong_pool_driver_fails_at_the_step_it_changes() {
     );
 }
 
+#[unit_fixture]
 /// In `posting`, `drop(0)` at state 4 leaves buffer 0's sole device reference in the kept hold. The matched `ret` replaces the `unlend(0)` that releases that hold at state 5.
 fn posting_returned(buffer: i64) -> String {
     let mut trace: Value = serde_json::from_str(fixture("posting")).unwrap();

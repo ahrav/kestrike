@@ -110,6 +110,7 @@ fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
     (out, HINT_LOG.with(|log| log.take()).unwrap_or_default())
 }
 
+#[unit_fixture]
 /// The addresses of `hints` that asked for a store, in ascending order.
 fn stores(hints: &[Hinted]) -> Vec<usize> {
     let mut stores: Vec<_> = hints
@@ -139,6 +140,7 @@ struct Claimed {
     cancelled: bool,
 }
 
+#[unit_fixture]
 /// The layout every claim here asks for and the route of [`KEY`] on `storage`.
 fn layout_and_route(storage: &Storage<TestPlatform>) -> (AllocationLayout, KeyRoute) {
     let (_, root) = storage.live().expect("premise: the storage is live");
@@ -156,6 +158,7 @@ fn layout_and_route(storage: &Storage<TestPlatform>) -> (AllocationLayout, KeyRo
     (layout, route)
 }
 
+#[unit_fixture]
 /// One `reserve_layout` on a fresh indexed storage, with the key's fingerprint when `keyed`.
 fn claim(keyed: bool) -> Claimed {
     let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
@@ -188,6 +191,7 @@ fn claim(keyed: bool) -> Claimed {
     }
 }
 
+#[unit_fixture]
 fn premises(claimed: &Claimed) {
     assert!(
         claimed.window,

@@ -59,6 +59,7 @@ impl Sent {
     }
 }
 
+#[unit_fixture]
 /// Delivers `sent` to the owner as an authenticated frame and returns the epoch and the echoed bootstrap sequence
 /// of the CHALLENGE or READY it answers with, or its refusal.
 fn deliver(
@@ -128,6 +129,7 @@ impl Model {
     }
 }
 
+#[unit_fixture]
 /// Runs `script` against a fresh owner and returns every disagreement with the model, and the stale count the
 /// model ends with.
 fn disagreements(script: &[Sent]) -> (Vec<String>, u64) {
@@ -170,10 +172,12 @@ fn disagreements(script: &[Sent]) -> (Vec<String>, u64) {
     (found, model.stale)
 }
 
+#[unit_fixture]
 fn hello(nonce: [u8; 16], sequence: u64) -> Sent {
     Sent::Hello { nonce, sequence }
 }
 
+#[unit_fixture]
 fn confirm(nonce: [u8; 16], epoch: u64, sequence: u64) -> Sent {
     Sent::Confirm {
         nonce,

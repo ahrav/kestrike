@@ -966,6 +966,7 @@ impl<'a> Rig<'a> for Simulated<'a> {
     }
 }
 
+#[unit_fixture]
 /// One cycle over the simulated device under `fault` and `treatment`, with `damage` written over one object's
 /// record on the medium between the tenures when it names one. Tenure one serves under session `(3, 2)`, tenure
 /// two under `(3, 3)`.
@@ -979,6 +980,7 @@ fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Capture
     )
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn cycle_under(
     (first, second): (Session, Session),
@@ -1000,6 +1002,7 @@ fn cycle_under(
     (captured, retained)
 }
 
+#[unit_fixture]
 /// A passing cycle's account: every member of S served, the load's counts of the warm treatment, and disjoint
 /// reservations.
 #[cfg(test)]
@@ -1025,6 +1028,7 @@ fn passing() -> Retained {
     }
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn assert_retained(captured: &Captured, retained: &Retained) {
     assert_eq!(judge(retained), Ok(()), "{}", witness(retained, "sim"));
@@ -1270,6 +1274,7 @@ fn a_damaged_unit_leaves_the_witness_byte_split_unmeasured() {
     );
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn fixture_checkpoint() -> Captured {
     Captured {
@@ -1283,6 +1288,7 @@ fn fixture_checkpoint() -> Captured {
     }
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn fixture_lines() -> [(&'static str, String); 5] {
     let captured = fixture_checkpoint();

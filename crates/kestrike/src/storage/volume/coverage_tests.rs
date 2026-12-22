@@ -53,6 +53,7 @@ fn no_coverage_bytes_on_volume() {
 /// What an advance returned and the applied position read after it.
 type Advanced = (Result<Advance, CoverageError>, u64);
 
+#[unit_fixture]
 /// Advances one storage to each of `open` in order, closes it and advances to `closed`, reading the applied
 /// position from the pool's journal words after every advance.
 fn advances(open: &[u64], closed: u64) -> Vec<Advanced> {

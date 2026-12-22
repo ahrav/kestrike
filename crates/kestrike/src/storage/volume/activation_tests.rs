@@ -84,6 +84,7 @@ const CRC_AT: usize = 48;
 /// last 128-byte chunk, and the last byte.
 const TAIL_EDGES: [usize; 9] = [52, 63, 64, 127, 128, 129, 2048, 3968, RECORD_LEN - 1];
 
+#[unit_fixture]
 fn resealed(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes[CRC_AT..CRC_AT + 4].fill(0);
     let sum = Crc32c::detect().checksum(&bytes);
@@ -91,6 +92,7 @@ fn resealed(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 fn with_tenure(mut record: Vec<u8>, generation: u32, epoch: u32) -> Vec<u8> {
     record[32..36].copy_from_slice(&generation.to_le_bytes());
     record[36..40].copy_from_slice(&epoch.to_le_bytes());
@@ -156,6 +158,7 @@ fn activation_step_writes_once_and_reads_back() {
 /// a read that returned no bytes, the unit one byte short and the unit one byte long.
 const TORN: [&str; 5] = ["flipped", "tail", "lost", "short", "long"];
 
+#[unit_fixture]
 /// The read-back the torn kind `damage` makes of the unit `bytes`, or `None` for a read that returned no bytes.
 fn torn(damage: &str, mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     match damage {
@@ -411,6 +414,7 @@ fn negative_control_a_read_back_that_accepts_a_foreign_record_activates() {
     foreign_records_refuse(|| AcceptsForeign(ActivationStep::new(volume(), &session_at(7, 2))));
 }
 
+#[unit_fixture]
 /// Drives each step `new` returns over a unit 0 that reads back a record of another tenure or volume, and asserts
 /// that the step refuses it as foreign after one write and one read.
 fn foreign_records_refuse<S: Step>(new: impl Fn() -> S) {
@@ -475,6 +479,7 @@ fn a_read_outside_a_read_back_panics() {
     assert_eq!(panic_message(late), "a read-back follows the write");
 }
 
+#[unit_fixture]
 fn panic_message(result: std::thread::Result<()>) -> &'static str {
     let payload = result.expect_err("the read panics");
     payload

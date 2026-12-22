@@ -85,6 +85,7 @@ fn a_conventional_configfs_directory_whose_parent_is_a_file_or_a_link_refuses() 
     );
 }
 
+#[unit_fixture]
 /// The fixture gives `/config` and `/decoy` the same mount ID, so the ID
 /// alone cannot distinguish them.
 fn aliased(alias: &str) -> Fixture {
@@ -122,6 +123,7 @@ pub(crate) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
     if mapped { Ok(()) } else { Err(NO_ID_MAP) }
 }
 
+#[unit_fixture]
 fn checked_under(root: &Path) -> i32 {
     if let Err(refused) = own_user_namespace(0) {
         return refused;
@@ -268,10 +270,12 @@ fn exit_code(status: libc::c_int) -> i32 {
     }
 }
 
+#[unit_fixture]
 fn outcome_under(root: &Path) -> i32 {
     in_a_copy(|| checked_under(root))
 }
 
+#[unit_fixture]
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     match payload.downcast::<String>() {
         Ok(text) => *text,
@@ -425,6 +429,7 @@ fn an_alias_that_reaches_another_directory_than_the_held_one_refuses() {
     );
 }
 
+#[unit_fixture]
 fn live_pins(fixture: &Fixture) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
@@ -537,6 +542,7 @@ pub(crate) fn mount_code(
     }
 }
 
+#[unit_fixture]
 fn checked_with_the_alias(fixture: &Fixture, alias: Alias) -> i32 {
     let initial = fs::File::open("/proc/self/ns/user").unwrap();
     let link = fixture.host.proc.join("self/ns/user");
@@ -591,6 +597,7 @@ fn checked_with_the_alias(fixture: &Fixture, alias: Alias) -> i32 {
     }
 }
 
+#[unit_fixture]
 fn outcome_with_the_alias(exported: bool, alias: Alias) -> i32 {
     let fixture = Fixture::new(4096);
     fixture.mounts(TABLE);
@@ -605,6 +612,7 @@ fn outcome_with_the_alias(exported: bool, alias: Alias) -> i32 {
     in_a_copy(|| checked_with_the_alias(&fixture, alias))
 }
 
+#[unit_fixture]
 fn outcome_with_no_configfs_record(alias: Alias) -> i32 {
     let fixture = Fixture::new(4096);
     fixture.mounts(STOCK);
@@ -661,6 +669,7 @@ fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
     );
 }
 
+#[unit_fixture]
 /// The check reads the swap table after it pins the configfs directories.
 /// With a FIFO as the swap table, `change` runs at that read.
 fn checked_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), IdentityError> {
@@ -680,10 +689,12 @@ fn checked_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), 
     })
 }
 
+#[unit_fixture]
 fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
     checked_with_second_records(&mountinfo(second, "/"))
 }
 
+#[unit_fixture]
 fn checked_with_second_records(records: &str) -> Result<(), IdentityError> {
     let fixture = Fixture::new(4096);
     fixture.mounts(TABLE);
@@ -693,6 +704,7 @@ fn checked_with_second_records(records: &str) -> Result<(), IdentityError> {
     })
 }
 
+#[unit_fixture]
 fn checked_at_counter_read(
     at: usize,
     change: impl FnOnce(&Path) + Send,
@@ -793,6 +805,7 @@ fn watch(path: &Path) -> OwnedFd {
     watch
 }
 
+#[unit_fixture]
 fn events(watch: &OwnedFd) -> usize {
     let mut records = [0u8; 4096];
     let mut count = 0;
@@ -808,6 +821,7 @@ fn events(watch: &OwnedFd) -> usize {
 
 const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
 
+#[unit_fixture]
 fn list_reads(
     first: &str,
     change: impl FnOnce(&Path, &Path) + Send,

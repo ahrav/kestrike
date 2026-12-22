@@ -29,6 +29,7 @@ enum Read {
     Behind,
 }
 
+#[unit_fixture]
 /// The kind and the session epoch of the datagram at the back of the queue toward the driver: the newest one in flight while the link reorders none, as in these scenes.
 fn newest_toward_driver(scene: &Scene<'_, '_>) -> Option<(Kind, u64)> {
     let newest = scene.net.borrow().peek(0)?;
@@ -45,22 +46,26 @@ fn carried(scene: &Scene<'_, '_>, kind: Kind) -> usize {
     chain.captures().iter().filter(wanted).count()
 }
 
+#[unit_fixture]
 /// CONFIRMs the link carried toward the owner since the scene's chain was set ([`carried`]).
 fn confirms(scene: &Scene<'_, '_>) -> usize {
     carried(scene, Kind::Confirm)
 }
 
+#[unit_fixture]
 /// Sets a chain of no rule and one tap on the scene's link: the link delivers as with no chain, and the tap's captures hold each frame it carries from here on.
 fn tap(scene: &Scene<'_, '_>) {
     let chain = Chain::new(Vec::new(), &[0], &MANIFEST).expect("a chain within the manifest");
     scene.net.borrow_mut().set_rules(chain);
 }
 
+#[unit_fixture]
 /// The epochs of the sessions the two ends hold active: the client's, read through the driver's view of its client, and the owner's.
 fn ends(scene: &Scene<'_, '_>) -> (Option<u64>, Option<u64>) {
     (scene.driver.client().session_epoch(), owner_epoch(scene))
 }
 
+#[unit_fixture]
 /// Rounds until operation `id` has its terminal, at most `rounds`, and returns it with the policy's record as the round that wrote it left it. The record is copied behind each round and ahead of the `take` that reads the terminal, which is a call of the driver of its own: what a driver showed its policy only at that `take` is not in the copy. `ended` says, behind each round, whether the engine has ended the request by then, and the first round for which it does must be the one whose `take` returns the terminal.
 fn end_shown(
     scene: &mut Scene<'_, '_>,
@@ -85,6 +90,7 @@ fn end_shown(
     panic!("the operation ends within {rounds} rounds");
 }
 
+#[unit_fixture]
 /// An opening beside a session that serves, abandoned at twice the opening time, whose last HELLO the owner answers two rounds ahead of the abandoning turn with a CHALLENGE that the driver's poll reads in the turn `read` names. Under the session a get's silence opens against a peer that declines every CONFIRM, and the owner takes three more turns behind its third CHALLENGE and none from there until it answers the opening's fourth HELLO, which waits at its address, as in the session cases' abandonment. That answer comes two rounds ahead of the abandoning turn, and from it on the link lets every CONFIRM through, holds the CHALLENGE to the round `read` names, delivers each READY one round late, past the poll of the turn behind its CONFIRM's, and shows a tap each frame it carries.
 ///
 /// Where the CHALLENGE is read in the abandoning turn or ahead of it, that turn's poll sends one CONFIRM and the owner activates the session the CHALLENGE named in the same round, which ends the one that served. The READY reaches the client behind the abandonment: the client refuses it as naming no handshake and holds its first session, with the engine's state `Failed`, through the one opening time the record backs off, while the owner holds the later one. Where the CHALLENGE is read behind the abandoning turn the client refuses it, no CONFIRM leaves, and both ends hold the first session through that backoff. In each case the record stands through that time as the abandonment left it, down under the first generation with one failed opening; the turn at the next-open time opens, which leaves the record with an opening begun there and the engine's state `Opening`, and its poll, which runs ahead of that opening, sends no CONFIRM; the opening's one HELLO leaves in the next round, and that opening brings both ends to one further session, under which a get returns the stored bytes.
@@ -289,6 +295,7 @@ enum Ended {
     WithdrawnRoute,
 }
 
+#[unit_fixture]
 /// One request under a standing session that `ending` ends behind a datagram of the owner that the client accepted: a put of 200,000 bytes where `put`, and else a get of a stored object of that size. The put is in flight when the first datagram since its admission reaches the client, and its ending comes behind that one datagram. The get is in flight once the link has carried an ACK of it, which the engine sends only behind the owner's START. The turn in which the engine ends the request writes its terminal. Hands `behind` the scene behind the turn that wrote the request's terminal, that terminal, and the policy's record as that turn left it ([`end_shown`]).
 fn a_request_its_session_ends_behind_an_accepted_datagram(
     put: bool,
@@ -487,6 +494,7 @@ fn a_get_its_session_ended_behind_an_accepted_datagram_opens_in_the_turn_of_its_
 /// A generation two below the last value: the rows of the generation before admit under it and end under the one above it, the last value under which a request counts, and the control admits and ends under that one.
 const GENERATION: u64 = u64::MAX - 2;
 
+#[unit_fixture]
 /// One request that its session ends with no datagram accepted since its admission, admitted while the record holds generation `admitted` and ended while it holds `standing`: a put where `put`, and else a get, over an empty volume. No reply but the handshake's reaches the driver. The request is submitted under the first generation, and the record's generation is set to `admitted` ahead of the turn that admits it and to `standing` behind that turn, so that, where the two differ, the admitting turn alone runs under the generation of the admission. The request's first frame leaves in the next turn, under the standing generation, and the session then stops serving it as `ending` names, which also sets where the turn reads the ending. Behind a spent send sequence the offer of an invalidate finds no sequence: the engine ends the session there and the request with it, and the turn's second read, behind its offers, writes the terminal, while the invalidate stays unsent and its refusal for no session has not come. Behind a withdrawn route the turn's poll ends the session's gets and puts, and the turn's step writes the terminal. A READY that starts a generation is itself a datagram the client accepts, behind which a put shows no silence whatever its generation, so the rows move the record's generation by the driver's own setter and end the request with no READY. Returns the terminal and the policy's record as the turn that wrote the terminal left it ([`end_shown`]).
 fn a_request_its_session_ends_across_generations(
     put: bool,

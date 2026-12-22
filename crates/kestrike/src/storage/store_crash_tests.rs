@@ -22,17 +22,20 @@ use crate::failover::records::{CoveragePage, ShardRecord};
 #[path = "marklog_replay_tests.rs"]
 mod marklog_replay;
 
+#[unit_fixture]
 /// A new process of the host: a client that starts at the watermark in the host's durable `log`.
 fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
     Client::open(store.clone(), log.clone()).unwrap()
 }
 
+#[unit_fixture]
 /// The source generation of every committed flip, in commit order, so a second flip of one generation appears
 /// twice.
 fn flips(store: &Shared) -> Vec<u64> {
     store.0.borrow().flips.clone()
 }
 
+#[unit_fixture]
 #[track_caller]
 fn nothing_adopted(
     case: &str,

@@ -134,6 +134,7 @@ fn fixture() -> Fixture {
     fixture
 }
 
+#[unit_fixture]
 /// Runs a bind over `fixture` in a child to `cut`, kills it there, and
 /// returns the lines it logged once its death is confirmed.
 fn killed_at(fixture: &Fixture, cut: usize) -> Vec<String> {
@@ -175,6 +176,7 @@ fn killed_at(fixture: &Fixture, cut: usize) -> Vec<String> {
     );
 }
 
+#[unit_fixture]
 /// The `unbind` writes of the `nvme` driver among `binder`'s writes.
 fn unbinds(binder: &Binder<FakeKernel>) -> usize {
     let writes = binder.kernel.writes.borrow();
@@ -184,6 +186,7 @@ fn unbinds(binder: &Binder<FakeKernel>) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// What the killed child left: the calls of `calls` up to its cut and no
 /// driver write in its log, the controller on `nvme` with no override, the
 /// bind's record, and the size `size` on the device.

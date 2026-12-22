@@ -17,6 +17,7 @@ use super::{IO_UNIT, test_volume};
 /// The exclusive bound on the slot count, `2^31 - 1`.
 const LIMIT: usize = (1 << 31) - 1;
 
+#[unit_fixture]
 /// A configuration that differs between calls in its slot count alone.
 fn config(slot_count: usize) -> StorageConfig {
     let mut volume = test_volume(IO_UNIT, slot_count);

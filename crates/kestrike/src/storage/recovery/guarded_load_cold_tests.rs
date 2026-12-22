@@ -22,10 +22,12 @@ use crate::storage::ledger::EngineBudget;
 /// Units the checkpoint's extents total.
 const UNITS: u64 = 7;
 
+#[unit_fixture]
 fn extent(start: u64, len: u32) -> u64 {
     ExtentLocator::new(start, len).unwrap().bits()
 }
 
+#[unit_fixture]
 /// Three entries in slots 0, 3 and 5 with distinct keys. Their extents are `[10, 11)`, `[11, 12)`, and
 /// `[20, 24)` with `[24, 25)`: the second touches the first and the fourth touches the third.
 fn checkpoint() -> Vec<CaptureEntry> {
@@ -34,6 +36,7 @@ fn checkpoint() -> Vec<CaptureEntry> {
     vec![entry(0, 1, 10), entry(3, 1, 11), last]
 }
 
+#[unit_fixture]
 /// The helper's limits with a reserve that leaves `capacity` units for extents.
 fn limits_of(capacity: u64) -> LoadLimits {
     let limits = limits();
@@ -43,6 +46,7 @@ fn limits_of(capacity: u64) -> LoadLimits {
     }
 }
 
+#[unit_fixture]
 /// What a cold load of `entries` refused for `refusal` reports.
 fn cold_events(entries: &[CaptureEntry], refusal: LoadRefusal) -> Vec<LoadEvent> {
     let evictions = entries.iter().map(|e| LoadEvent::Evict {
@@ -52,6 +56,7 @@ fn cold_events(entries: &[CaptureEntry], refusal: LoadRefusal) -> Vec<LoadEvent>
     evictions.chain([LoadEvent::Alarm { refusal }]).collect()
 }
 
+#[unit_fixture]
 /// Asserts that the guard refuses `entries` under `limits` with `refusal` and that the load returns cold
 /// with the events of [`cold_events`].
 #[track_caller]

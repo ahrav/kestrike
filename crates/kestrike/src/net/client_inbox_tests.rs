@@ -10,6 +10,7 @@ use crate::storage::store_tests::seeded_under;
 
 use super::{INVALIDATED_INBOX, Invalidated};
 
+#[unit_fixture]
 /// One INVALIDATE of key `name` from client 0, covered by the owner and acknowledged to the client, which polls for
 /// the INVALIDATED and leaves its inbox untaken. Returns the acknowledgment that INVALIDATE draws: its request
 /// field, key and interval, the value the client's inbox is offered.

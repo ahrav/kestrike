@@ -36,6 +36,7 @@ fn largest() -> usize {
     shape().largest().unwrap()
 }
 
+#[unit_fixture]
 fn largest_class() -> usize {
     (shape().classes.iter())
         .position(|class| class.staged() == largest())
@@ -55,6 +56,7 @@ fn fill(key: u64, version: u64, class: usize) -> Request {
     asked(Op::Fill, key, version, class)
 }
 
+#[unit_fixture]
 fn get(key: u64, class: usize) -> Request {
     asked(Op::Get, key, 0, class)
 }
@@ -70,6 +72,7 @@ fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
 type Log = Rc<RefCell<Vec<Seen>>>;
 type Planted = fn(Rc<Cell<bool>>) -> Plant;
 
+#[unit_fixture]
 fn logged(plant: Plant) -> (Plant, Log) {
     let log = Rc::new(RefCell::new(Vec::new()));
     let seen = Some(Rc::clone(&log));
@@ -116,6 +119,7 @@ fn served(
     (tenured, replies)
 }
 
+#[unit_fixture]
 fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
     (replies.iter())
         .map(|reply| match reply {
@@ -141,6 +145,7 @@ fn hit(replied: &Replied) -> Option<&[u8]> {
     stamped(replied, true)
 }
 
+#[unit_fixture]
 fn faults(loss: u64) -> Faults {
     Faults {
         loss,
@@ -148,6 +153,7 @@ fn faults(loss: u64) -> Faults {
     }
 }
 
+#[unit_fixture]
 fn lossy(op: Op, after: u64) -> Plant {
     let mut from = None;
     let link: Link = Box::new(move |(request, ended), net| {
@@ -164,6 +170,7 @@ fn lossy(op: Op, after: u64) -> Plant {
     }
 }
 
+#[unit_fixture]
 /// The returned clock starts at the boot ticks and advances by at most one millisecond per successful read, even
 /// after a long pause of the thread that reads it.
 fn paced() -> impl Fn() -> Option<u64> {
@@ -180,10 +187,12 @@ fn paced() -> impl Fn() -> Option<u64> {
     }
 }
 
+#[unit_fixture]
 fn invalidates(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::Invalidate as u8))
 }
 
+#[unit_fixture]
 fn first_invalidate(net: &mut Net<'_>) -> Option<Vec<u8>> {
     let mut first = None;
     net.retain(1, |bytes| match invalidates(bytes) && first.is_none() {
@@ -196,6 +205,7 @@ fn first_invalidate(net: &mut Net<'_>) -> Option<Vec<u8>> {
     first
 }
 
+#[unit_fixture]
 /// The link drops the first INVALIDATE. It preserves other traffic and drops later INVALIDATE frames whose bytes
 /// differ from the first resend.
 fn delivering_the_first_resend_alone(acted: Rc<Cell<bool>>) -> Plant {
@@ -220,6 +230,7 @@ fn delivering_the_first_resend_alone(acted: Rc<Cell<bool>>) -> Plant {
     }
 }
 
+#[unit_fixture]
 fn delivering_the_first_send_in_place_of_its_resend(acted: Rc<Cell<bool>>) -> Plant {
     let mut held = None;
     let link: Link = Box::new(move |(request, ended), net| {
@@ -400,6 +411,7 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
     assert_eq!(stamped(&seen[1], false), Some(&bytes(2, 1, class)[..]));
 }
 
+#[unit_fixture]
 fn judged_error(replied: &Replied) -> bool {
     matches!(replied, Replied::Hit { version: 0, bytes, judged_error: true, .. } if bytes.is_empty())
 }
@@ -836,6 +848,7 @@ fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
     }
 }
 
+#[unit_fixture]
 fn holding_delta_writes(
     rig: &mut Sim<'_>,
     region: std::ops::Range<u64>,
@@ -878,6 +891,7 @@ fn holding_delta_writes(
 
 type AtRefill = Rc<Cell<Option<(Option<DomainReport>, usize)>>>;
 
+#[unit_fixture]
 fn holding_removals_until(
     rig: &mut Sim<'_>,
     layout: &Layout,
@@ -917,6 +931,7 @@ fn holding_removals_until(
     (plant, at_refill, held)
 }
 
+#[unit_fixture]
 fn unhooked() {
     super::owner::DOMAIN.with(|domain| domain.borrow_mut().take());
     super::owner::SERVICING.with(|hook| hook.borrow_mut().take());
@@ -1083,6 +1098,7 @@ fn a_warm_tenure_under_other_class_pairs_retires_restored_objects_and_judges_an_
     assert_eq!(hit(&told[4]), Some(&fresh[..]), "{told:?}");
 }
 
+#[unit_fixture]
 fn raising(
     flags: Vec<Arc<AtomicBool>>,
     at: impl Fn(Request, Option<Outcome>) -> bool + 'static,
@@ -1353,6 +1369,7 @@ fn a_failed_link_ends_the_tenure_through_the_operations() {
     );
 }
 
+#[unit_fixture]
 fn blocking(mut blocked: impl FnMut(Option<Request>, Option<Outcome>) -> bool + 'static) -> Link {
     Box::new(move |(request, ended), net| {
         let would_block = if blocked(request, ended) { 100 } else { 0 };
@@ -1372,6 +1389,7 @@ fn of_kind(bytes: &[u8], kind: Kind) -> bool {
     bytes.get(KIND_AT) == Some(&(kind as u8))
 }
 
+#[unit_fixture]
 /// The returned link runs `link` and then sets `noted` once a frame of `kind` is queued toward the owner.
 fn noting(kind: Kind, noted: Rc<Cell<bool>>, mut link: Link) -> Link {
     Box::new(move |turned, net| {
@@ -1383,6 +1401,7 @@ fn noting(kind: Kind, noted: Rc<Cell<bool>>, mut link: Link) -> Link {
     })
 }
 
+#[unit_fixture]
 /// The last value says whether the client sent a PUT CANCEL toward the owner.
 fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>, bool) {
     let setup = owner_setup();
@@ -1437,6 +1456,7 @@ fn a_fill_the_client_decides_inside_the_backstop_reads_the_client_s_end() {
     assert!(!cancelled, "a fill the client decided sends no PUT CANCEL");
 }
 
+#[unit_fixture]
 fn a_get_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1555,6 +1575,7 @@ fn a_fill_cancelled_at_its_backstop_stays_in_flight_until_the_client_decides_it(
     assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
 }
 
+#[unit_fixture]
 fn jumping(jump: Rc<Cell<u64>>, shown: Rc<Cell<u64>>) -> impl Fn() -> Option<u64> {
     let paced = paced();
     let jumped = Cell::new(0_u64);
@@ -1566,6 +1587,7 @@ fn jumping(jump: Rc<Cell<u64>>, shown: Rc<Cell<u64>>) -> impl Fn() -> Option<u64
     }
 }
 
+#[unit_fixture]
 /// The link intercepts the owner's reply for `op` and schedules a forward clock jump before requeuing the reply.
 /// The jump targets `early_us` before the operation's bound: the backstop for a fill or a get, the wait for an
 /// invalidation. The returned flag is true when the link intercepted the reply before that target.
@@ -1676,6 +1698,7 @@ fn a_reply_taken_on_the_first_poll_at_an_operation_s_bound_reads_error_and_one_a
     assert_eq!(seen.iter().filter(unmatched).count(), 1, "{seen:?}");
 }
 
+#[unit_fixture]
 fn holding_get_data(withheld: bool, held_at: Rc<Cell<usize>>, asking: Arc<AtomicBool>) -> Link {
     Box::new(move |(request, ended), net| {
         if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
@@ -1998,6 +2021,7 @@ fn the_drain_window_is_a_quarter_of_the_limit_and_the_close_ends_inside_three_ei
     );
 }
 
+#[unit_fixture]
 fn seen(log: &Log) -> Vec<Seen> {
     log.borrow().clone()
 }
@@ -2067,6 +2091,7 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
     );
 }
 
+#[unit_fixture]
 /// The link holds the first INVALIDATE, passes each resend, and delivers the held frame while the next get is in
 /// flight.
 fn delivering_the_first_send_during_the_next_get(acted: Rc<Cell<bool>>) -> Plant {

@@ -73,6 +73,7 @@ fn root(machine: &Machine, token: Token, now: u64) -> Outcome {
     })
 }
 
+#[unit_fixture]
 fn denied(denial: Denial) -> Outcome {
     Outcome::Rejected(Rejection::AuthorityDenied(denial))
 }
@@ -84,6 +85,7 @@ fn renewed(state: State, until: u64) -> Outcome {
     }
 }
 
+#[unit_fixture]
 fn own_report(submitted_at: u64) -> Event {
     Event::OwnHolder(OwnReport {
         pair: own(),

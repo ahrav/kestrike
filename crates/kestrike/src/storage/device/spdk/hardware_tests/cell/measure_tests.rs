@@ -226,6 +226,7 @@ pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
     std::fs::write(&inputs.top, script).unwrap();
 }
 
+#[unit_fixture]
 /// `invocations` decodes the words log that [`stand_in`] writes: for each call, its argument count and then that many arguments, each ended by a NUL.
 pub(crate) fn invocations(log: &Path) -> Vec<Vec<String>> {
     let bytes = std::fs::read(log).unwrap();
@@ -243,6 +244,7 @@ pub(crate) fn invocations(log: &Path) -> Vec<Vec<String>> {
     calls
 }
 
+#[unit_fixture]
 pub(crate) fn logged(log: &Path) -> String {
     let lines = invocations(log).into_iter();
     lines.map(|call| call.join(" ") + "\n").collect()
@@ -315,6 +317,7 @@ fn digest() -> String {
     Tape::parse(TAPE).unwrap().header().workload_sha256.clone()
 }
 
+#[unit_fixture]
 fn monotonic_us() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -328,6 +331,7 @@ fn monotonic_us() -> u64 {
     now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
 }
 
+#[unit_fixture]
 /// For paths other than `*_tests.rs`, `naming` matches `name` or `crate::host` only in code tokens; it treats comments and string literals as opaque.
 fn naming(tree: &[(String, String)], name: &str) -> Vec<String> {
     use crate::oracle::guard_tests::tokens;
@@ -466,6 +470,7 @@ pub(crate) const GOLDEN_WORKLOAD: &[u8] =
     include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
 pub(crate) const WARM_WORKLOAD: &[u8] = include_bytes!("fixtures/workload.json");
 
+#[unit_fixture]
 fn sized_as(plan: Plan) -> Plan {
     let keys = 8 + 2;
     Plan {
@@ -474,6 +479,7 @@ fn sized_as(plan: Plan) -> Plan {
     }
 }
 
+#[unit_fixture]
 fn frame(samples: &str) -> Vec<(String, Vec<String>)> {
     let framing = samples.lines().filter(|line| line.starts_with('{'));
     let keyed = framing.map(|line| {
@@ -484,6 +490,7 @@ fn frame(samples: &str) -> Vec<(String, Vec<String>)> {
     keyed.collect()
 }
 
+#[unit_fixture]
 fn outcomes(samples: &str, phase: &str, op: &str) -> Vec<String> {
     let begin = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
     let rows = (samples.lines().skip_while(|line| !line.starts_with(&begin))).skip(1);
@@ -774,6 +781,7 @@ fn generator_of(compared_bytes: u64, pattern_us: u64, span_us: u64) -> serde_jso
     })
 }
 
+#[unit_fixture]
 pub(crate) fn unjudged(why: String) -> Unjudged {
     Unjudged { why, late: false }
 }
@@ -1303,6 +1311,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     assert_eq!(named, lines);
 }
 
+#[unit_fixture]
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
     let mut candidate = variables(&state);
@@ -2074,6 +2083,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     assert_eq!(body.matches("shape.cpus").count(), 1);
 }
 
+#[unit_fixture]
 /// The filter that `unread_affinity` installs stays in force on the calling thread for the rest of the thread's life, so each later `sched_getaffinity` call of that thread fails with `EINVAL`.
 pub(crate) fn unread_affinity() -> Option<i32> {
     let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).expect("an errno");
@@ -2786,6 +2796,7 @@ fn a_whole_run_behind_an_unproven_stop_starts_no_judge() {
     assert!(end.record["verdict"].is_null());
 }
 
+#[unit_fixture]
 fn rows_of(ran: &Ran, phase: &str) -> Vec<serde_json::Value> {
     let text = ran.samples.text();
     let begun = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
@@ -3280,6 +3291,7 @@ fn the_generator_states_no_figure_where_a_reading_of_its_compare_is_at_or_past_t
     assert_eq!(run([limit_us + 100, limit_us + 200]), (None, 2));
 }
 
+#[unit_fixture]
 fn thread_cpu() -> std::time::Duration {
     let mut spent = std::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: `spent` is writable for one `timespec` record.
@@ -3603,6 +3615,7 @@ fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_p
 
 const NODE_PAGES: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
 
+#[unit_fixture]
 fn free_pages<'r>(
     (host, node): (Option<u64>, Option<u64>),
     read: &'r std::cell::RefCell<Vec<String>>,

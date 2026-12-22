@@ -28,6 +28,7 @@ const UNREAD: usize = 2;
 /// The unit that fails its check in the mixed cases.
 const TORN: usize = 4;
 
+#[unit_fixture]
 fn slot(capture: u32, entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
     let units = encode(Crc32c::detect(), checkpoint(capture), entries, u32::MAX).unwrap();
     assert_eq!(
@@ -38,6 +39,7 @@ fn slot(capture: u32, entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
     units
 }
 
+#[unit_fixture]
 /// `units` with the last sector of unit `unit` overwritten, as a write torn before its last sector leaves it.
 fn torn(units: &[Box<[u8; UNIT_LEN]>], unit: usize) -> Vec<Box<[u8; UNIT_LEN]>> {
     let mut units = units.to_vec();
@@ -45,6 +47,7 @@ fn torn(units: &[Box<[u8; UNIT_LEN]>], unit: usize) -> Vec<Box<[u8; UNIT_LEN]>> 
     units
 }
 
+#[unit_fixture]
 /// The arrival orders of the seven units: in unit order, in reverse, and two that land the torn unit before and
 /// after the unit whose read fails with other units between them.
 fn orders() -> [[usize; UNITS]; 4] {
@@ -56,6 +59,7 @@ fn orders() -> [[usize; UNITS]; 4] {
     ]
 }
 
+#[unit_fixture]
 /// The decode of `units` landed in `order`, with each unit of `unread` landed as a failed read.
 fn decode(units: &[Box<[u8; UNIT_LEN]>], order: &[usize], unread: &[usize]) -> Fed {
     let mut fed = Fed::new(units.len(), 4);
@@ -70,6 +74,7 @@ fn decode(units: &[Box<[u8; UNIT_LEN]>], order: &[usize], unread: &[usize]) -> F
     fed
 }
 
+#[unit_fixture]
 /// The entries of `entries` with no row on any unit of `lost`.
 fn off(entries: &[CaptureEntry], lost: &[usize]) -> Vec<CaptureEntry> {
     let mut kept = entries.to_vec();
@@ -80,6 +85,7 @@ fn off(entries: &[CaptureEntry], lost: &[usize]) -> Vec<CaptureEntry> {
     kept
 }
 
+#[unit_fixture]
 /// Judges one damaged decode: the load is warm with exactly `kept`, and the damage lists `failed` and `unread`.
 fn judge_loss(
     case: &str,

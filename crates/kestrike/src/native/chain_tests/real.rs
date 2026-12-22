@@ -103,6 +103,7 @@ struct Case {
     episodes: u32,
 }
 
+#[unit_fixture]
 fn cases() -> [Case; 11] {
     let base = Case {
         name: "inline_only",
@@ -612,6 +613,7 @@ fn execute(case: Case, invalid: bool) {
 type BoundaryReport = (usize, usize, Boundary);
 type EpisodeReport = (u32, Ledger, Vec<BoundaryReport>);
 
+#[unit_fixture]
 fn judge_episode(
     case: Case,
     episode: u32,
@@ -698,6 +700,7 @@ fn judge_episode(
     Ok(())
 }
 
+#[unit_fixture]
 fn judge_reports(case: Case, reports: &[String]) -> Result<(), String> {
     let id = format!("{PREFIX}{}", case.name);
     if reports
@@ -992,6 +995,7 @@ fn the_real_case_inventory_is_frozen() {
     );
     assert_eq!(REQUIRED[11], "invalid_contract_double_free");
 }
+#[unit_fixture]
 fn inline_reports() -> Vec<String> {
     let case = cases()[0];
     let mut reports = vec![

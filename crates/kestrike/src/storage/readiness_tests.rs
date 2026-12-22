@@ -282,6 +282,7 @@ fn below_live_and_stops_metadata_hold_in_their_states_only() {
     }
 }
 
+#[unit_fixture]
 fn live(storage: &super::Storage<super::test_platform::TestPlatform>) {
     storage.readiness.apply(Event::LoadComplete).unwrap();
     storage
@@ -360,6 +361,7 @@ fn coverage_advances_only_between_begin_and_withdrawal() {
     assert_eq!(storage.advance_coverage(2), Err(CoverageError::Closed));
 }
 
+#[unit_fixture]
 /// A `Live` storage admits a reservation, which cancels.
 fn admits_a_reservation(storage: &super::Storage<super::test_platform::TestPlatform>) {
     assert_eq!(storage.readiness.state(), State::Live);
@@ -603,6 +605,7 @@ const INACTIVE: [Serving; 2] = [Serving::PreBoundary, Serving::Closed];
 /// take it through `Replaying`.
 const ROWS: [u64; 2] = [0, 3];
 
+#[unit_fixture]
 /// Takes an attached or fresh word to `Live` through Attach, LoadComplete and a matching replay that admits `rows`
 /// bindings.
 fn to_live(word: &Word, rows: u64) {
@@ -620,6 +623,7 @@ fn to_live(word: &Word, rows: u64) {
     }
 }
 
+#[unit_fixture]
 /// A word that reached `Live` through a matching replay of `rows` bindings, with no authority published.
 fn live_word(rows: u64) -> Word {
     let word = Word::default();

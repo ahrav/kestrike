@@ -517,12 +517,14 @@ struct Walked {
 }
 
 impl History {
+    #[unit_fixture]
     /// Runs [`walk_from`](Self::walk_from) over a table that lists the
     /// history's tasks from [`FIRST_PID`] up and names no calling process.
     fn walk(self) -> Walked {
         self.walk_from(FIRST_PID, None)
     }
 
+    #[unit_fixture]
     /// Runs one walk over the history to its end, on a kernel that reports
     /// table sizes and resolves `kcmp`: rounds of one walker, then the
     /// closing passes. The table lists the task the history numbers `n`
@@ -584,6 +586,7 @@ impl History {
 }
 
 impl Walked {
+    #[unit_fixture]
     /// The listings of the process table and of threads, and the changes of
     /// tasks, that precede the first count: those of the rounds.
     fn rounds(&self) -> Vec<&str> {
@@ -605,6 +608,7 @@ impl Walked {
             .collect()
     }
 
+    #[unit_fixture]
     /// Every entry of the trace from the first count on: the counts, the
     /// waits, the listings, the opens of descriptor tables and the changes
     /// of tasks of the closing passes, in order.
@@ -613,6 +617,7 @@ impl Walked {
         trace.skip_while(|entry| *entry != "count").collect()
     }
 
+    #[unit_fixture]
     /// Whether a closing pass opened the table `table` names in the trace.
     fn closing_read(&self, table: &str) -> bool {
         let trace = self.trace.iter().skip_while(|entry| *entry != "count");
@@ -840,12 +845,14 @@ fn a_thread_that_took_its_process_s_id_by_exec_behind_the_last_listing_is_read_a
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
 }
 
+#[unit_fixture]
 /// The ID a table lists a history's task number zero under so that it
 /// lists number 100 under the test process's own ID.
 fn own_at_100() -> u32 {
     std::process::id().wrapping_sub(100)
 }
 
+#[unit_fixture]
 /// The entries of `trace` behind the first count that list the threads of
 /// process `pid`.
 fn closing_listings(trace: &[String], pid: u32) -> usize {
@@ -1095,6 +1102,7 @@ fn a_copy_a_thread_s_unshare_installs_behind_the_last_pass_is_not_in_the_answer(
     );
 }
 
+#[unit_fixture]
 /// The history of
 /// [`a_copy_the_leader_installs_behind_the_rounds_is_read_under_the_process_s_id`],
 /// with the leader's `stat` entry showing no start tick from the rounds'
@@ -1187,6 +1195,7 @@ fn a_process_a_closing_pass_walks_from_its_leader_s_table_is_read_once_where_a_t
     );
 }
 
+#[unit_fixture]
 /// A leader and a thread that started before the walk share a table that
 /// holds the device, which the thread closes as the walk opens the table,
 /// and the host has copied that table for the leader's
@@ -1207,12 +1216,14 @@ fn unshared(last: u32, script: Vec<(Read, usize, Vec<Change>)>, fault: Option<Fa
 }
 
 impl Walked {
+    #[unit_fixture]
     /// Whether a round opened the table `table` names in the trace.
     fn round_read(&self, table: &str) -> bool {
         let trace = self.trace.iter().take_while(|entry| *entry != "count");
         trace.into_iter().any(|entry| entry == table)
     }
 
+    #[unit_fixture]
     /// Every entry of the trace behind the first count and ahead of the
     /// first wait: the listings, the opens of descriptor tables and the
     /// changes of tasks of the first closing pass, in order.
@@ -1404,6 +1415,7 @@ fn a_thread_that_took_the_id_of_a_later_thread_on_the_leader_s_table_does_not_sh
     );
 }
 
+#[unit_fixture]
 /// The history of [`unshared`] with the thread from before the walk under
 /// the ID 105, above the last ID the host gave before the walk, 102: the
 /// host's ID sequence has cycled since that thread started. Behind the
@@ -1959,6 +1971,7 @@ fn an_interrupt_that_reports_nothing_left_fails_the_wait_and_the_reading_as_unre
 /// for no deadline.
 const TURNS: usize = 64;
 
+#[unit_fixture]
 /// Runs `body` on a thread of its own whose two sleep calls a listener
 /// answers in the kernel's place, as a host's system call policy can, and
 /// returns `body`'s value with the span each call asked for, in order.
@@ -2260,6 +2273,7 @@ fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
     );
 }
 
+#[unit_fixture]
 /// The changes of a host that enters a process behind the wait of every
 /// window, where the process it entered behind the window before leaves:
 /// the count of entered tasks moves across each of 300 windows while the
@@ -2309,6 +2323,7 @@ fn a_host_that_enters_a_task_in_every_window_fails_the_walk_as_moving() {
     );
 }
 
+#[unit_fixture]
 /// The closing listings of the process table, the waits and the counts a
 /// walk made, with the cause it has no answer for.
 fn windows(walked: &Walked) -> (Option<Unanswered>, usize, usize, usize) {

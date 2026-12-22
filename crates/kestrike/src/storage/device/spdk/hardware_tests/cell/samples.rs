@@ -216,11 +216,13 @@ impl Samples {
         self.text.capacity()
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(crate) fn staged_bytes(&self) -> usize {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(crate) fn kept_keys_capacity(&self) -> usize {
         self.flushed.capacity()

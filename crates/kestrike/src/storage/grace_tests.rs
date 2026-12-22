@@ -741,6 +741,7 @@ fn a_leaked_guard_keeps_its_pin_and_refuses_the_next_interval() {
     assert_eq!(refs(&storage, slot), 0);
 }
 
+#[unit_fixture]
 /// Runs service over one retired, anchored record whose grace has passed and
 /// whose word is edited to carry the state `encoding`, with `leases` rights
 /// beside the anchor, and returns the word before the call, the word after

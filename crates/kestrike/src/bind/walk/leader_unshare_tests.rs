@@ -49,6 +49,7 @@ use crate::exact_child;
 /// Bounds the fresh child, which forks one copy and walks it once.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
+#[unit_fixture]
 /// A pipe's read end and write end, each closed on exec.
 fn pipe() -> (File, File) {
     let mut ends = [0; 2];
@@ -59,6 +60,7 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
 }
 
+#[unit_fixture]
 /// Runs as the leader of a forked copy and returns its exit code. The
 /// leader starts a thread and reports its ID on `ack`. At the first byte of
 /// `cue` it unshares its descriptor table, opens `target` in the table it
@@ -126,6 +128,7 @@ struct Copy {
 }
 
 impl Copy {
+    #[unit_fixture]
     fn fork(target: &CStr) -> Self {
         let (cue_read, cue) = pipe();
         let (ack, ack_write) = pipe();
@@ -158,6 +161,7 @@ impl Copy {
         Self { pid, cue, ack }
     }
 
+    #[unit_fixture]
     fn id(&self) -> u32 {
         u32::try_from(self.pid).unwrap()
     }

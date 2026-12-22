@@ -36,6 +36,7 @@ fn spare_volume() -> VolumeId {
     shard_record(0).spare.unwrap().0
 }
 
+#[unit_fixture]
 fn spare_host() -> Host {
     Host::new(SPARE).unwrap()
 }
@@ -196,10 +197,12 @@ fn serve_on(
     }
 }
 
+#[unit_fixture]
 fn ordinary(target: Target) -> Retirement {
     Retirement::new(first_volume(), Role::Active, target, Trigger::Activation).unwrap()
 }
 
+#[unit_fixture]
 fn recovering(target: Target) -> Retirement {
     Retirement::recovering(first_volume(), target, Trigger::Activation).unwrap()
 }
@@ -218,6 +221,7 @@ fn bump(store: &Shared) {
     owner.bump(&read).unwrap();
 }
 
+#[unit_fixture]
 /// Names `host` the standby of the tenure the table holds; the write changes no `(g, owner, E)` and no spare.
 fn designate(store: &Shared, host: Host) {
     let mut writer = client(store);
@@ -234,6 +238,7 @@ fn take_over(store: &Shared) {
     successor.take_over(&read, target, standby()).unwrap();
 }
 
+#[unit_fixture]
 /// Another reconciler's flip of the tenure the table holds.
 fn flip(store: &Shared) {
     let target = Target::of(&shard_now(store));
@@ -242,6 +247,7 @@ fn flip(store: &Shared) {
         .unwrap();
 }
 
+#[unit_fixture]
 /// Replaces the spare the shard record names.
 fn name_spare(store: &Shared, spare: Option<(VolumeId, Host)>) {
     let mut writer = client(store);
@@ -253,6 +259,7 @@ fn name_spare(store: &Shared, spare: Option<(VolumeId, Host)>) {
     writer.replace(&read, next).unwrap();
 }
 
+#[unit_fixture]
 /// A rival that runs `write` before the reconciler's shard write of each of the first `rounds` rounds.
 fn rival(rounds: usize, write: impl Fn(&Shared, usize) + 'static) -> Option<Rival> {
     Some(Box::new(move |store, round| {
@@ -262,6 +269,7 @@ fn rival(rounds: usize, write: impl Fn(&Shared, usize) + 'static) -> Option<Riva
     }))
 }
 
+#[unit_fixture]
 /// The shard record after a flip of `record`.
 fn after_flip(record: &ShardRecord) -> ShardRecord {
     flipped(record).unwrap()
@@ -276,6 +284,7 @@ fn named(record: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// The displaced volume's record after a call whose first round reached it: one write on, naming the shard.
 fn displaced(before: &Records) -> (u64, VolumeRecord) {
     (before.first.0 + 1, named(&before.first.1))
@@ -721,11 +730,13 @@ fn a_request_for_the_spare_role_is_a_conflict_before_any_request() {
     );
 }
 
+#[unit_fixture]
 /// The shard after [`shard`].
 fn another_shard() -> Option<Shard> {
     Shard::new(shard().get() + 1)
 }
 
+#[unit_fixture]
 /// Names [`another_shard`] on the record of `volume`, which names none, as another writer of the table.
 fn name_another_shard(store: &Shared, volume: VolumeId) {
     let mut writer = client(store);
@@ -737,6 +748,7 @@ fn name_another_shard(store: &Shared, volume: VolumeId) {
     writer.replace(&read, next).unwrap();
 }
 
+#[unit_fixture]
 /// One `flip_for` call for an ordinary request over a table whose spare's record names `spare`, after `prepare`
 /// wrote on it; `None` where the call refused `ForeignVolume` after `reads` reads and no write with the table as
 /// it was, and the call otherwise.

@@ -11,6 +11,7 @@ use super::super::cell::measure::tagged;
 use super::check::{READING_TAG, Read, Witness, check_by, printed, resulted};
 use super::reading::{UNREAD, UNSTORED};
 
+#[unit_fixture]
 fn cell(ok: bool, reason: &str) -> Value {
     json!({
         "ok": ok, "open": "warm", "reason_code": reason, "format_version": 32772,
@@ -50,6 +51,7 @@ fn the_gated_result_is_the_cell_s_object_with_the_version_as_text_and_the_readin
     assert_eq!(resulted(&unjudged, Some(UNREAD)), None);
 }
 
+#[unit_fixture]
 fn printed_by(result: &[&str], clock: &[&str]) -> Vec<u8> {
     let mut cell = Vec::new();
     for line in result {

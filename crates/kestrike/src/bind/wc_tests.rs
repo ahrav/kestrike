@@ -545,6 +545,7 @@ fn an_assignment_split_across_reads_counts() {
     }
 }
 
+#[unit_fixture]
 /// The manifest text of the fixed kernel fields and one `module=` line per name in `names`.
 fn manifest_naming(names: &[&str]) -> String {
     let modules: String = names

@@ -86,11 +86,13 @@ impl Plant {
         Self
     }
 
+    #[unit_fixture]
     fn short() -> Self {
         SHORT.set(true);
         Self
     }
 
+    #[unit_fixture]
     fn other() -> Self {
         OTHER.set(true);
         Self
@@ -101,6 +103,7 @@ impl Plant {
         Self
     }
 
+    #[unit_fixture]
     fn empty() -> Self {
         EMPTY.set(1);
         Self
@@ -117,6 +120,7 @@ impl Drop for Plant {
     }
 }
 
+#[unit_fixture]
 fn unhooked() {
     drop(SLOT_STEPS.take());
     drop(SLOT_WROTE.take());
@@ -264,6 +268,7 @@ fn open(lock: &mut Held, reach: Reach) -> Result<Opened, String> {
     volume_open(lock, VOLUME, reach)
 }
 
+#[unit_fixture]
 fn life(lock: &mut Held, reach: Reach) -> Result<(), String> {
     let Opened {
         session,
@@ -292,6 +297,7 @@ const LIVES: [(Reach, std::ops::RangeInclusive<u64>); 3] = [
     (Reach::Shared, 2..=4),
 ];
 
+#[unit_fixture]
 fn relabel(record: &Path, version: u64) {
     let file = fs::OpenOptions::new()
         .read(true)
@@ -313,6 +319,7 @@ fn relabel(record: &Path, version: u64) {
     }
 }
 
+#[unit_fixture]
 /// `unheld` fails the data sync of the slot write of `version` in a [`life`] on `reach` and runs the next open. It
 /// returns one line for each cut of that open whose watermark marks a version above the device image's, or whose
 /// store the following open refuses, or whose device image holds at `version` another item than the record file
@@ -412,6 +419,7 @@ enum Altered {
     Empty,
 }
 
+#[unit_fixture]
 /// `bumps` holds when `opened` stands one version above `read` and equals `read`'s shard record with `E` raised by
 /// one. The expected record keeps `read`'s binding, as the plain bump of the open does.
 fn bumps(opened: &crate::storage::store::Read<ShardRecord>, read: &Item) -> bool {
@@ -635,6 +643,7 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
 
 const LONG: usize = 2 * PAGE as usize;
 
+#[unit_fixture]
 fn long_value(seed: usize) -> Vec<u8> {
     (0..LONG).map(|at| ((at * 7 + seed) % 251) as u8).collect()
 }
@@ -644,6 +653,7 @@ type Imaged = (Option<Item>, bool);
 
 type Stepped = (Result<Option<Item>, Unavailable>, Vec<SlotStep>);
 
+#[unit_fixture]
 /// `long_slot` writes version 3 into a slot of three pages with its data sync failed and reads the record. It
 /// returns the pre-read `Imaged` snapshot, the read result and its slot steps, and the post-read `Imaged`
 /// snapshot. With `short`, the read runs under [`Plant::short`].

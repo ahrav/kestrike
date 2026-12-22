@@ -48,19 +48,23 @@ enum Slot {
     Refused(LookupError),
 }
 
+#[unit_fixture]
 fn body(n: u8) -> Vec<u8> {
     vec![n; 20 + usize::from(n % 7)]
 }
 
+#[unit_fixture]
 /// Room for a whole batch of hits.
 fn generous() -> WorkBudget {
     WorkBudget::new(1024)
 }
 
+#[unit_fixture]
 fn empty<'s>(n: usize) -> Vec<BatchSlot<'s, TestPlatform>> {
     std::iter::repeat_with(|| None).take(n).collect()
 }
 
+#[unit_fixture]
 fn slots(outputs: &[BatchSlot<'_, TestPlatform>]) -> Vec<Slot> {
     outputs
         .iter()
@@ -76,6 +80,7 @@ fn reserved(storage: &Storage<TestPlatform>) -> usize {
     storage.lease_report().unwrap().reserved
 }
 
+#[unit_fixture]
 /// Runs the batch of [`KEYS`] on `reader`, paused before its second element while `action` runs to its end
 /// on another thread, and returns what the call returned.
 fn batch_paused_before_second<'s>(
@@ -93,6 +98,7 @@ fn batch_paused_before_second<'s>(
     )
 }
 
+#[unit_fixture]
 /// The outcome of a scalar lookup of each of [`KEYS`] on `reader` in its storage's present state; a hit's
 /// lease is dropped at once.
 fn scalar(reader: &mut Registration<'_, TestPlatform>) -> Vec<Slot> {
@@ -180,6 +186,7 @@ struct Paused {
     scalar: Vec<Slot>,
 }
 
+#[unit_fixture]
 /// Publishes [`KEYS`], runs their batch paused before the second element while `action` runs, and reads
 /// what the batch left.
 fn paused_batch(action: impl FnOnce(&Storage<TestPlatform>) + Send) -> Paused {

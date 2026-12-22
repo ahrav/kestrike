@@ -90,6 +90,7 @@ pub(crate) fn launch_data(vars: &mut HashMap<String, String>, workload: &[u8]) {
     vars.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), chosen);
 }
 
+#[unit_fixture]
 fn vars(state: &std::path::Path) -> HashMap<String, String> {
     let pairs = [
         ("RUN", "made-run-1"),
@@ -160,6 +161,7 @@ fn a_unit_that_outlives_the_cleanup_window_is_reported() {
     assert!(ceased.is_err_and(|why| why.contains("made-run-1-4-3")));
 }
 
+#[unit_fixture]
 fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
     let own = base(scratch.path());
     let mut peer_base = own.clone();
@@ -458,10 +460,12 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
     }
 }
 
+#[unit_fixture]
 fn unheld(_: &Path) {
     panic!("a proven stop or a written mark holds no process");
 }
 
+#[unit_fixture]
 fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
     started(&bound.held(), 1);
     let lock = locked(&bound.state);
@@ -471,12 +475,14 @@ fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
     (base, admitted.unwrap())
 }
 
+#[unit_fixture]
 fn parting_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
     let (mut base, admitted) = admitted_on(bound);
     base.limit_s = 8;
     (base, admitted)
 }
 
+#[unit_fixture]
 fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
     now.set(now.get() + 1_000_000);
     Some(now.get())
@@ -484,6 +490,7 @@ fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
 
 const PARTING_END: Option<u64> = Some(3_600_000_000);
 
+#[unit_fixture]
 /// `whole_node` stands in for a read of a released record's block node that answers `WHOLE_READ` at once.
 fn whole_node(
     _: &dyn super::measure::Reads,
@@ -1346,6 +1353,7 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
     }
 }
 
+#[unit_fixture]
 fn planted_ebs_block(binder: &super::binding::Binder, binding: &Recorded) -> u64 {
     use super::measure::node_entry;
     let sys = binder.host().sys();
@@ -1813,6 +1821,7 @@ fn stop_asks_a_release_only_inside_a_window_the_clock_gives_and_exits_1_without_
     }
 }
 
+#[unit_fixture]
 fn counting() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -1821,6 +1830,7 @@ fn counting() -> impl FnMut() -> Option<u64> {
     }
 }
 
+#[unit_fixture]
 fn stopped_with_no_unit(base: &super::inputs::Base) -> (i32, Option<String>) {
     let mut units = Fake {
         live: Vec::new(),
@@ -3406,6 +3416,7 @@ fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directo
     on_low_cpus(the_owner_s_input_check_on_low_cpus)
 }
 
+#[unit_fixture]
 fn the_owner_s_input_check_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
@@ -3499,6 +3510,7 @@ fn the_owner_enters_the_state_directory_its_start_holds_and_states_its_launch_in
     on_low_cpus(the_owner_s_launch_on_low_cpus)
 }
 
+#[unit_fixture]
 fn the_owner_s_launch_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
@@ -3620,6 +3632,7 @@ fn the_owner_refuses_a_workload_whose_parent_changes_between_its_check_and_its_r
     on_low_cpus(a_parent_change_on_low_cpus)
 }
 
+#[unit_fixture]
 fn a_parent_change_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
@@ -3704,6 +3717,7 @@ fn the_owner_refuses_a_workload_under_its_state_directory_that_a_parent_swap_hid
     on_low_cpus(a_parent_swap_on_low_cpus)
 }
 
+#[unit_fixture]
 fn a_parent_swap_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
@@ -4041,6 +4055,7 @@ fn the_owner_s_digest_check_names_its_variable_for_an_unset_a_malformed_and_anot
     assert_eq!(held(Some(other.as_bytes())), Err(another));
 }
 
+#[unit_fixture]
 /// The fixture workload and a second valid one of its kind and capacity. The second's larger class gives its shape
 /// a longer metadata prefix, so an open for it finds the first's owner file misplaced and removes the file ahead of
 /// its cold attach.
@@ -4082,6 +4097,7 @@ fn the_owner_refuses_another_workload_than_start_chose_it_by_ahead_of_its_entry_
     on_low_cpus(the_owner_s_digest_check_on_low_cpus)
 }
 
+#[unit_fixture]
 fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by, start_by};
@@ -4264,6 +4280,7 @@ fn identified(dir: &Path) {
     state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 fn stepping(step: u64) -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -5257,11 +5274,13 @@ const TREE_BYTES: u64 = 8 << 20;
 /// Each entry under a walked directory: its path, its mode, a link's target and a regular file's bytes.
 type Tree = Vec<(std::path::PathBuf, u32, Option<std::path::PathBuf>, Vec<u8>)>;
 
+#[unit_fixture]
 /// `tree` opens `dir` as a directory, with a final symbolic link refused, and snapshots it through `tree_held`.
 fn tree(dir: &Path) -> Tree {
     tree_held(&directory_held(dir), dir)
 }
 
+#[unit_fixture]
 fn held_id(dir: &Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let meta = directory_held(dir).metadata().unwrap();
@@ -5382,6 +5401,7 @@ struct HeldTree {
     before: Tree,
 }
 
+#[unit_fixture]
 fn held_tree(dir: &Path) -> HeldTree {
     let held = directory_held(dir);
     let before = tree_held(&held, dir);
@@ -5523,6 +5543,7 @@ impl std::io::Read for Unread {
     }
 }
 
+#[unit_fixture]
 /// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
 fn guarded(
     vars: &HashMap<String, String>,
@@ -5842,6 +5863,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     assert_eq!(tree(root), before, "the guard writes nothing");
 }
 
+#[unit_fixture]
 fn state_guard_alias(run: &Path, scratch: &Scratch) -> std::path::PathBuf {
     run.join(scratch.path().file_name().unwrap())
 }
@@ -5860,6 +5882,7 @@ fn state_guard_aliases_have_distinct_names_in_one_process() {
 struct Unlinked(std::path::PathBuf);
 
 impl Unlinked {
+    #[unit_fixture]
     /// `removed` attempts to unlink the path exactly once, even on error.
     fn removed(self) -> std::io::Result<()> {
         let mut held = std::mem::ManuallyDrop::new(self);
@@ -5876,6 +5899,7 @@ impl Drop for Unlinked {
 const NOT_ROOT_WHY: &str = "the command runs as root";
 const NOT_HOST_PID_WHY: &str = "the command runs in the host's PID namespace";
 
+#[unit_fixture]
 pub(crate) fn identity_premise() -> Result<(), String> {
     match euid() {
         0 => Err("the test process runs as root, so the caller rule admits it".to_owned()),
@@ -5998,6 +6022,7 @@ fn a_failed_removal_of_the_custody_mark_is_reported() {
     assert!(!mark_cleared(dir, 1, None), "an unknown boot id");
 }
 
+#[unit_fixture]
 fn bindable(base: &super::inputs::Base) -> Device {
     Device {
         serial: "vol0abc".to_owned(),
@@ -6270,6 +6295,7 @@ fn a_node_that_never_returns_reads_unopened_with_no_mappings_file() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
+#[unit_fixture]
 fn stopped_behind_a_stale_mapping(read: &str) -> (Result<i32, String>, String) {
     let (step, exit, out) = stopped_behind(|dir| Record::sample().write(dir), read);
     assert_eq!(
@@ -6280,6 +6306,7 @@ fn stopped_behind_a_stale_mapping(read: &str) -> (Result<i32, String>, String) {
     (exit, out)
 }
 
+#[unit_fixture]
 fn stopped_behind(
     place: fn(&std::path::Path),
     read: &str,
@@ -6339,6 +6366,7 @@ fn stop_behind_a_stale_mapping_settles_any_read_of_the_verified_node_and_prints_
     assert!(kept.is_err_and(|why| why.contains("another volume")));
 }
 
+#[unit_fixture]
 fn sample_serial() -> String {
     let (recorded, _) = Record::sample().standing(Check::Boot).unwrap();
     recorded.serial().to_owned()
@@ -6824,6 +6852,7 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
 struct Opens(std::fs::File);
 
 impl Opens {
+    #[unit_fixture]
     fn watching(file: &Path) -> Self {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::ffi::OsStrExt;
@@ -7144,6 +7173,7 @@ fn an_owner_that_held_dir_refuses_reports_its_text_and_one_whose_lock_is_refused
     }
 }
 
+#[unit_fixture]
 fn owner_refusal_child(root: &Path) {
     let given = match root.file_name() == Some("link".as_ref()) {
         true => root.join("given"),
@@ -7189,15 +7219,18 @@ impl TwoDirectories {
         &self.bound.state
     }
 
+    #[unit_fixture]
     fn boot(&self) -> String {
         self.bound.mappings.pair().1.to_owned()
     }
 
+    #[unit_fixture]
     fn moved(&self) {
         std::fs::remove_file(&self.link).unwrap();
         std::os::unix::fs::symlink(self.second.parent().unwrap(), &self.link).unwrap();
     }
 
+    #[unit_fixture]
     fn handed_back(&self, row: &str) {
         assert_eq!(
             self.bound.record(),
@@ -7215,6 +7248,7 @@ impl TwoDirectories {
     }
 }
 
+#[unit_fixture]
 fn ended_in(dir: &Path, ended: Ended) {
     let base = base(dir);
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
@@ -7666,6 +7700,7 @@ fn the_owner_hands_back_the_directory_its_start_held_behind_a_moved_link_of_its_
     }
 }
 
+#[unit_fixture]
 fn the_owner_s_hand_back_behind_a_moved_link_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, owner_by};
@@ -7965,6 +8000,7 @@ fn a_start_input_through_a_link_that_crosses_an_owned_entry_is_refused_and_stand
     assert!(staged.is_symlink());
 }
 
+#[unit_fixture]
 fn marked_by_start(took: bool) -> Scratch {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -8192,6 +8228,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     }
 }
 
+#[unit_fixture]
 /// With character device 1:7 as stderr, the child's diagnostic writes fail with `ENOSPC`.
 pub(crate) fn full_device() -> std::fs::File {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -8205,6 +8242,7 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
+#[unit_fixture]
 pub(super) fn ran_as_a_child(
     name: &str,
     child: std::process::Command,
@@ -8214,6 +8252,7 @@ pub(super) fn ran_as_a_child(
     ran_as_a_child_within(name, child, listing, (base, CHILD_LIMIT_S))
 }
 
+#[unit_fixture]
 fn ran_as_a_child_within(
     name: &str,
     child: std::process::Command,
@@ -8224,6 +8263,7 @@ fn ran_as_a_child_within(
     super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
 }
 
+#[unit_fixture]
 pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -8231,6 +8271,7 @@ pub(crate) fn child_of(
     child_read(case, set, false).0
 }
 
+#[unit_fixture]
 fn child_read(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -8245,6 +8286,7 @@ fn child_read(
     )
 }
 
+#[unit_fixture]
 fn child_read_by(
     program: &Path,
     case: &str,
@@ -8260,6 +8302,7 @@ fn child_read_by(
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
 }
 
+#[unit_fixture]
 /// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
 ///
 /// # Panics
@@ -8364,6 +8407,7 @@ fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microseco
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+#[unit_fixture]
 fn stalled_child_reaped(
     limit: std::time::Duration,
     mut try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
@@ -8387,6 +8431,7 @@ fn stalled_child_reaped(
 
 const STALLED_CHILD_MARK: &str = "stalled-child";
 
+#[unit_fixture]
 fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::PathBuf::from(std::env::var_os(name)?);
@@ -8426,6 +8471,7 @@ pub(crate) fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
     wrote
 }
 
+#[unit_fixture]
 fn stalled<L>(
     case: &str,
     env: (&str, &Path),
@@ -8434,6 +8480,7 @@ fn stalled<L>(
     stalled_with(case, env, std::process::Stdio::null(), take)
 }
 
+#[unit_fixture]
 fn stalled_with<L>(
     case: &str,
     env: (&str, &Path),
@@ -8443,6 +8490,7 @@ fn stalled_with<L>(
     stalled_by(case, env, printed, false, None, take)
 }
 
+#[unit_fixture]
 fn stalled_by<L>(
     case: &str,
     (name, root): (&str, &Path),
@@ -8606,6 +8654,7 @@ fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
     );
 }
 
+#[unit_fixture]
 fn stalled_writing_child(root: &Path, blocks: u64) {
     use std::io::Write;
     super::owner_tests::put(&root.join("held"), b"").unwrap();
@@ -8639,12 +8688,14 @@ fn a_stalled_child_s_error_stream_at_its_limit_is_read_whole_behind_the_filler()
     assert!(scratch.path().join("ended").exists());
 }
 
+#[unit_fixture]
 fn counted(dir: &Path) -> usize {
     let lock = |name: std::ffi::OsString| name == super::exercise::OWNER_LOCK || name == LIFECYCLE;
     let entries = std::fs::read_dir(dir).unwrap();
     (entries.filter(|entry| !lock(entry.as_ref().unwrap().file_name()))).count()
 }
 
+#[unit_fixture]
 fn filled_to(dir: &Path, entries: usize) {
     for entry in counted(dir)..entries {
         std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
@@ -8660,6 +8711,7 @@ fn written(dir: &Path) -> Vec<String> {
     names
 }
 
+#[unit_fixture]
 fn launch_vars(root: &Path) -> HashMap<String, String> {
     let mut vars = vars(&root.join("state"));
     for (short, name) in [("WORKLOAD", "workload.json"), ("WC_MANIFEST", "wc")] {
@@ -9371,6 +9423,7 @@ impl Cell {
         self._scratch.held_at(path)
     }
 
+    #[unit_fixture]
     fn unannounced(self) -> Self {
         for kind in ["open", "ready"] {
             std::fs::remove_file(self.held().join(record_name(kind, 1))).unwrap();
@@ -9378,6 +9431,7 @@ impl Cell {
         self
     }
 
+    #[unit_fixture]
     fn pattern_published(&self) -> String {
         let snapshot = self.exercise.snapshot().unwrap();
         let (pattern, _) = patterned(&self.exercise, &snapshot).unwrap();
@@ -9431,6 +9485,7 @@ impl Cell {
     }
 }
 
+#[unit_fixture]
 fn seen(boot: &str, host_time: bool) -> Seen {
     Seen {
         boot: Some(boot.to_owned()),
@@ -9438,6 +9493,7 @@ fn seen(boot: &str, host_time: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 fn tagged(out: &str, tag: &str) -> Option<Value> {
     let prefix = format!("{tag} ");
     let line = out.lines().find_map(|line| line.strip_prefix(&prefix))?;
@@ -9543,6 +9599,7 @@ fn fill_and_check_take_a_punctuated_identity_serial_with_no_mappings_record() {
     }
 }
 
+#[unit_fixture]
 fn torn_ledger(cell: &Cell) {
     let header = serde_json::to_string(&cell.exercise.header()).unwrap();
     let torn = format!("{header}\n{{\"seq\":0");
@@ -11518,6 +11575,7 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
     }
 }
 
+#[unit_fixture]
 fn rewritten(path: &Path) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -11563,6 +11621,7 @@ fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_ahead_of_its_pe
     assert_eq!(refused, Err(told), "the refusal's words");
 }
 
+#[unit_fixture]
 fn opened_to(dir: &Path) -> usize {
     let dir = std::fs::canonicalize(dir).unwrap();
     let fds = std::fs::read_dir("/proc/thread-self/fd").unwrap();
@@ -11843,6 +11902,7 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
     }
 }
 
+#[unit_fixture]
 pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     other: &Path,
     act: impl FnOnce(libc::c_int) -> T + Send + 'static,
@@ -12213,6 +12273,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     assert!(places.is_sorted(), "{places:?}");
 }
 
+#[unit_fixture]
 fn all_sleeping(pid: u32) -> std::io::Result<bool> {
     let mut tasks = 0;
     for task in std::fs::read_dir(format!("/proc/{pid}/task"))? {
@@ -12259,6 +12320,7 @@ fn sent(status: &str, signal: libc::c_int) -> Option<Sent> {
     })
 }
 
+#[unit_fixture]
 fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: usize) -> usize {
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -12332,6 +12394,7 @@ const MALFORMED_OPENSSL_CONF: &[u8] = b".include /proc/self/kestrike-absent.cnf\
 /// The failed `stat` detail identifies the include error in OpenSSL's queue.
 const ABSENT_INCLUDE: &str = "calling stat(/proc/self/kestrike-absent.cnf)";
 
+#[unit_fixture]
 fn stalled_native_child(root: &Path) {
     use super::binding::HeldLog;
     use super::measure::Stopped;
@@ -13405,6 +13468,7 @@ fn a_refused_open_has_no_failure_reason_and_start_exits_1() {
     assert_eq!(exit_told(Ok(())), 0);
 }
 
+#[unit_fixture]
 fn submit_open_for_case(
     open: Opened,
     out: &mut impl std::io::Write,
@@ -13468,6 +13532,7 @@ fn a_failed_open_write_unwinds_before_reporting_the_failure() {
     assert_eq!(std::fs::read_to_string(root.join("ended")).unwrap(), "1");
 }
 
+#[unit_fixture]
 fn failed_open_write_child(root: &Path) {
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let mut full: &mut [u8] = &mut [];
@@ -13662,12 +13727,14 @@ fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
     base.join("r".repeat(width))
 }
 
+#[unit_fixture]
 /// Every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket path over the 107-byte
 /// limit.
 fn deep(base: &Path) -> std::path::PathBuf {
     padded(base, DEEP)
 }
 
+#[unit_fixture]
 /// `padded` appends a nonempty name. The result is the longer of `length` bytes and the byte length of
 /// `base.join("t")`.
 fn padded(base: &Path, length: usize) -> std::path::PathBuf {
@@ -13692,6 +13759,7 @@ fn deep_adds_the_bytes_the_state_socket_s_limit_needs_and_one_at_least() {
     }
 }
 
+#[unit_fixture]
 /// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
 /// The head form pads the process ID to seven digits, so every name is `WIDEST` bytes long. The start form writes
 /// the ID unpadded, so a child's root name can be longer or shorter than the name of a root its parent made.
@@ -13720,6 +13788,7 @@ impl std::fmt::Display for ByWidth {
     }
 }
 
+#[unit_fixture]
 /// `by_width` classifies a base from `chain`, the verdict of the path rule on a root made there, and from the matrix
 /// socket's room at the narrowest and the widest root. A refusal of the rule holds for every width. Where the rule
 /// passes, it returns `Every` when the socket fits at the widest root, `Refused` when it exceeds the room at the
@@ -13736,6 +13805,7 @@ fn by_width(base: &Path, chain: Result<(), String>, widths: (usize, usize)) -> B
     }
 }
 
+#[unit_fixture]
 fn probed(base: &Path) -> ByWidth {
     let candidate = Scratch::under(base);
     let root = candidate.path().to_owned();
@@ -14053,10 +14123,12 @@ fn private_scratch_applies_state_path_admission_to_its_candidate() {
     }
 }
 
+#[unit_fixture]
 fn launchable() -> (Scratch, HashMap<String, String>) {
     launchable_in(state_scratch())
 }
 
+#[unit_fixture]
 fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
     let (state, inputs) = (scratch.path().join("state"), scratch.path().join("inputs"));
     for dir in [&state, &inputs] {
@@ -14081,6 +14153,7 @@ fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
     (scratch, vars)
 }
 
+#[unit_fixture]
 fn started_as<U: Units>(
     vars: &HashMap<String, String>,
     host: &super::binding::Host,
@@ -14911,6 +14984,7 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
     );
 }
 
+#[unit_fixture]
 fn releasable_stop_fixture(
     scratch: &Scratch,
     base: &super::inputs::Base,
@@ -14948,6 +15022,7 @@ fn stop_recovers_noncharacter_state_paths_that_start_refuses() {
     }
 }
 
+#[unit_fixture]
 fn stop_recovers_a_state_path_that_start_refuses(leaf: &str) {
     use super::binding::{Binder, Host, mappings_path};
     use super::commands::{Owner, stop_by};
@@ -15220,6 +15295,7 @@ const PAIRED_CASE: &str = "storage::paired::owner";
 const EXECUTABLE: &str = "/opt/cell/cell-tests";
 const LAUNCHED: &str = "made-run-1-4-1";
 
+#[unit_fixture]
 fn paired<'h>(
     bound: &Bound,
     steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
@@ -15234,6 +15310,7 @@ fn paired<'h>(
 
 type Steps = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
 
+#[unit_fixture]
 fn launched_on<'h>(
     bound: &Bound,
     steps: &Steps,
@@ -15244,6 +15321,7 @@ fn launched_on<'h>(
     (exit_told(unopened), units)
 }
 
+#[unit_fixture]
 /// `launched_under` submits the bound's unit under the base that `rebased` makes of the bound's own, and returns what `submit_bound` returned.
 fn launched_under<'h>(
     bound: &Bound,
@@ -15255,6 +15333,7 @@ fn launched_under<'h>(
     launched_shown(bound, steps, launch, clock, rebased, None)
 }
 
+#[unit_fixture]
 /// `launched_shown` submits as [`launched_under`] does, over units whose shown unit states `environment`.
 fn launched_shown<'h>(
     bound: &Bound,
@@ -15564,10 +15643,12 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
     }
 }
 
+#[unit_fixture]
 fn options(units: &Recording<'_>) -> Vec<String> {
     lane(&units.ran, PAIRED_CASE)
 }
 
+#[unit_fixture]
 fn lane(ran: &[Vec<String>], case: &str) -> Vec<String> {
     let [words] = ran else {
         panic!("one run: {ran:?}")
@@ -15747,6 +15828,7 @@ fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
     }
 }
 
+#[unit_fixture]
 fn owner_confirmed(
     bound: &Bound,
     steps: &Steps,
@@ -15757,6 +15839,7 @@ fn owner_confirmed(
     owner_confirmed_on(bound, steps, loaded, &|| stepped(&now))
 }
 
+#[unit_fixture]
 fn owner_confirmed_on(
     bound: &Bound,
     steps: &Steps,
@@ -15814,14 +15897,17 @@ enum Planted {
     DecoysBehindASubstitute,
 }
 
+#[unit_fixture]
 fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
     confirmed_in_child_beside(case, loaded, Planted::Nothing)
 }
 
+#[unit_fixture]
 fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
     digest_child_beside(loaded, released).0
 }
 
+#[unit_fixture]
 /// The result line of a digest child, with the device and inode of the directory its bound fixture's scratch
 /// stands in, read while the fixture stands.
 fn digest_child_beside(loaded: &str, released: &dyn Fn()) -> (String, (u64, u64)) {
@@ -15857,6 +15943,7 @@ fn the_digest_child_marks_the_unwind_once_and_accepts_a_match_without_a_mark() {
     }
 }
 
+#[unit_fixture]
 fn read_kept_stream(mut kept: &std::fs::File) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read, Seek};
 
@@ -15899,6 +15986,7 @@ fn digest_capture_reads_at_most_one_byte_past_its_limit() {
     );
 }
 
+#[unit_fixture]
 /// One `Held` descriptor anchors the creation of `err` and the decoys' installation, so both reach the held directory after its name moves. The case reads `ENDED` from the child's captured output and the error stream from `kept`, which refers to the created file after a decoy replaces `err`.
 fn confirmed_in_child_beside(
     case: &str,
@@ -15982,16 +16070,19 @@ fn confirmed_in_child_beside(
     Some((ended.to_owned(), out, err))
 }
 
+#[unit_fixture]
 pub(crate) fn lines_of<'o>(out: &'o str, tag: &str) -> Vec<&'o str> {
     let prefix = format!("{tag} ");
     let lines = out.lines().filter_map(|line| line.strip_prefix(&prefix));
     lines.collect()
 }
 
+#[unit_fixture]
 fn open_lines(out: &str) -> Vec<&str> {
     lines_of(out, "OPEN")
 }
 
+#[unit_fixture]
 fn unwound_with_no_open_line((ended, out, err): &(String, String, String)) {
     let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release_under whole\"] false");
     assert_eq!(*ended, unwound, "{err}");
@@ -16000,6 +16091,7 @@ fn unwound_with_no_open_line((ended, out, err): &(String, String, String)) {
     assert_eq!(err.matches(named).count(), 1, "{err}");
 }
 
+#[unit_fixture]
 fn changed_digest() -> String {
     let changed = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
     let loaded = super::tools::sha256_of(changed.as_bytes());
@@ -16076,6 +16168,7 @@ fn a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_th
     );
 }
 
+#[unit_fixture]
 fn full_out_child(case: &str, name: &str) -> (String, String) {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
@@ -16539,6 +16632,7 @@ fn a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descr
 
 const RELEASED: &str = "RELEASED";
 
+#[unit_fixture]
 /// The child of `case` runs with a full pipe as stderr and a file this process created as stdout. The call returns the
 /// child's stdout and stderr after the child exits successfully. A `RELEASED` line in that file marks the release while
 /// the full pipe still blocks the diagnostic's write.
@@ -16604,6 +16698,7 @@ fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diag
     assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
 }
 
+#[unit_fixture]
 fn stalled_mismatch_child(root: &Path) {
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let printed = |tag: &str, text: &str| {
@@ -16677,6 +16772,7 @@ fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnost
     assert!(!super::binding::mappings_path(&state).exists());
 }
 
+#[unit_fixture]
 fn prelaunch_bind_refusal_child(root: &Path) {
     use super::binding::{Binder, INSTANCE, Manifest};
     let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
@@ -16913,6 +17009,7 @@ fn a_refused_start_s_unwind_stops_the_shown_unit_of_its_own_launch_and_no_other_
     }
 }
 
+#[unit_fixture]
 fn released_steps(steps: &std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>) -> Vec<&'static str> {
     let steps = steps.borrow();
     let released = steps
@@ -16946,6 +17043,7 @@ fn a_failed_launch_refuses_a_record_replaced_behind_its_admission() {
     replacement_stands(&bound, swapped.take().unwrap());
 }
 
+#[unit_fixture]
 pub(crate) fn replacement_stands(
     bound: &Bound,
     (replacement, moved): (Vec<u8>, std::path::PathBuf),
@@ -17038,6 +17136,7 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
     );
 }
 
+#[unit_fixture]
 pub(crate) fn owner_cleanup_premise() -> Result<(), String> {
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -17080,6 +17179,7 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
     assert!(ended.success(), "{ended}");
 }
 
+#[unit_fixture]
 fn owner_cleanup(blocked_end: bool) -> String {
     const MARK: &str = "cell-unstopped";
     let host = super::binding::Host::system();
@@ -17353,6 +17453,7 @@ fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     }
 }
 
+#[unit_fixture]
 fn the_owner_s_read_through_its_kind_on_low_cpus() {
     use super::binding::{Binder, Host};
     use super::commands::{Kind, Owner, owner_by};
@@ -17598,6 +17699,7 @@ fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
 const STALLED_LOCKED: &str = "KESTRIKE_CELL_CASE_STALLED_LOCKED";
 const OCCUPANT: &str = "occupant-1-1.service";
 
+#[unit_fixture]
 fn occupant() -> Vec<Live> {
     vec![Live {
         unit: OCCUPANT.to_owned(),
@@ -17797,6 +17899,7 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
     }
 }
 
+#[unit_fixture]
 fn locked_refusal_child(root: &Path) {
     use super::binding::{Binder, INSTANCE, Manifest, Unbound};
     let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
@@ -18629,6 +18732,7 @@ type Plant = Box<dyn Fn(&Path)>;
 
 type Edit = Box<dyn Fn(&str) -> String>;
 
+#[unit_fixture]
 fn identified_as(base: &super::inputs::Base, serial: &'static str) -> Plant {
     let base = base.clone();
     Box::new(move |state| {
@@ -18657,6 +18761,7 @@ fn set(key: &'static str, value: Option<&'static str>) -> Edit {
     Box::new(move |text| lined(text, key, value))
 }
 
+#[unit_fixture]
 fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Edit) -> Plant {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let another = identified_as(base, "vol0123456789abcdef9");
@@ -18674,6 +18779,7 @@ fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Ed
     })
 }
 
+#[unit_fixture]
 fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)> {
     let wrote = |record: Record| -> Plant { Box::new(move |state| record.write(state)) };
     let identified = |serial: &'static str| identified_as(base, serial);
@@ -18808,6 +18914,7 @@ impl Beside {
         self.cycle.is_none() && second == Err(std::io::ErrorKind::WouldBlock)
     }
 
+    #[unit_fixture]
     fn admit(&mut self) {
         self.read |= self.locked_by_stop();
     }
@@ -18861,6 +18968,7 @@ struct BesideRow {
     ended: bool,
 }
 
+#[unit_fixture]
 fn beside_rows(first_read: bool) -> Vec<BesideRow> {
     let other = Record::sample().of_another_kind();
     let kept = u64::MAX;
@@ -18898,6 +19006,7 @@ fn beside_rows(first_read: bool) -> Vec<BesideRow> {
     rows
 }
 
+#[unit_fixture]
 fn stopped_beside(
     state: &Path,
     unit: &str,
@@ -20514,6 +20623,7 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
     assert_eq!(body.matches(" checked(").count(), 0, "{body}");
 }
 
+#[unit_fixture]
 /// `gated_cell` is a `Cell` whose start 1 the cache's own owner opened: the open record carries the words `gated`
 /// and `store` with the cache's open code, and the owner it returns answers each hit with version 0 and the bytes.
 fn gated_cell(open: Opened) -> (Cell, Mem) {
@@ -20540,6 +20650,7 @@ fn gated_cell(open: Opened) -> (Cell, Mem) {
     (cell, mem)
 }
 
+#[unit_fixture]
 /// The gated start's record of start 1, whole, with its first Publish committed.
 fn gated_start(cell: &Cell, named: bool) -> Value {
     serde_json::json!({
@@ -20558,16 +20669,19 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
     })
 }
 
+#[unit_fixture]
 fn gated_noted(cell: &Cell, record: &Value) {
     let line = format!("{record}\n");
     state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 fn check_reported(cell: &Cell) -> Value {
     let text = state::read(cell.dir(), &record_name("check", 1));
     serde_json::from_str(text.unwrap().unwrap().trim_end()).unwrap()
 }
 
+#[unit_fixture]
 fn ledger_lines(cell: &Cell) -> usize {
     let held = Book::open(cell.dir(), &cell.exercise.header()).unwrap();
     held.map_or(0, |(ledger, _)| ledger.lines.len())
@@ -21776,6 +21890,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
     }
 }
 
+#[unit_fixture]
 fn gated_former(cell: &mut Cell) {
     use super::exercise::composing;
     use super::rules::{Composition, OPENED_WARM};

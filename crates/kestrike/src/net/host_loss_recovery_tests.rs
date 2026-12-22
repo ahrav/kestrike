@@ -18,6 +18,7 @@ const SEEDS: [u64; 3] = [27, 1, 5];
 
 const CYCLES: u32 = 6;
 
+#[unit_fixture]
 /// The failures of `report` against the recovery rule, each as one line; empty when the run upholds it.
 ///
 /// Each `report.cycles` entry represents a recovery that reached `Live`; `cycle.eligible` counts the entries the

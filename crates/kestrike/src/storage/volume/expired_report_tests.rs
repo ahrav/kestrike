@@ -173,6 +173,7 @@ fn history(condition: Condition, collected: bool) -> Result<Seen, String> {
     Ok(Seen { expired, applied })
 }
 
+#[unit_fixture]
 /// The Report expired while its terminal waited: nothing withdrew yet and no further Report went out.
 fn waiting(held: usize) -> Shown {
     Shown {

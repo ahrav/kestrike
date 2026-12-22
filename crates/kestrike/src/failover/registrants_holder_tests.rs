@@ -52,6 +52,7 @@ fn recorded(n: u8) -> Pair {
     pair(10 + n, 4)
 }
 
+#[unit_fixture]
 /// A pair no volume record of the scenario holds.
 fn unrecorded() -> Pair {
     pair(200, 4)
@@ -65,6 +66,7 @@ fn holds(pair: Pair) -> Registrant {
     }
 }
 
+#[unit_fixture]
 fn registered(pair: Pair) -> Registrant {
     Registrant {
         cntlid: 0,
@@ -73,6 +75,7 @@ fn registered(pair: Pair) -> Registrant {
     }
 }
 
+#[unit_fixture]
 /// The entries with controller IDs in entry order, as one controller per entry.
 fn numbered(entries: &[Registrant]) -> Vec<Registrant> {
     (1u16..)
@@ -94,6 +97,7 @@ struct Case {
 }
 
 impl Case {
+    #[unit_fixture]
     /// A type-2 Report whose header count equals its entries, under `N_reg` = `MAX_REGISTRANTS`.
     fn counted(
         name: &'static str,
@@ -112,6 +116,7 @@ impl Case {
         }
     }
 
+    #[unit_fixture]
     fn with_count(mut self, regctl: u32) -> Self {
         self.regctl = regctl;
         self
@@ -122,6 +127,7 @@ impl Case {
         self
     }
 
+    #[unit_fixture]
     fn of_type(mut self, rtype: ReservationType) -> Self {
         self.rtype = rtype;
         self
@@ -154,6 +160,7 @@ fn judged(cases: &[Case]) -> Vec<String> {
     refused
 }
 
+#[unit_fixture]
 /// The premises the cases rest on: the pairs are distinct, and the bounds mean what the cases take them to mean.
 fn premises() {
     let named = [

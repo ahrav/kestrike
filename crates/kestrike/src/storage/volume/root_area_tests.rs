@@ -35,6 +35,7 @@ const LAYOUT: Layout = Layout {
     entries: UNIT_ENTRIES as u32,
 };
 
+#[unit_fixture]
 fn two_checkpoints(unit: u32) -> (Media, u64) {
     let store = media(MEDIA);
     let session = session_at(1, 2);
@@ -84,6 +85,7 @@ fn two_checkpoints(unit: u32) -> (Media, u64) {
     (store, held)
 }
 
+#[unit_fixture]
 fn probe_below(unit: u32) {
     let _unit = Unit::hold(unit);
     let (store, held) = two_checkpoints(unit);
@@ -116,6 +118,7 @@ fn two_checkpoints_on_a_4096_byte_unit_leave_both_roots_and_a_lower_session_refu
     probe_below(4096);
 }
 
+#[unit_fixture]
 /// The attach facts of a device whose namespace writes `unit` bytes atomically and whose command limit is twice that.
 fn facts_at(unit: u32) -> super::super::device::AttachFacts {
     let fields = Fields {
@@ -135,6 +138,7 @@ fn facts_at(unit: u32) -> super::super::device::AttachFacts {
     facts_sized(fields, MEDIA / 512)
 }
 
+#[unit_fixture]
 /// Attaches the fixture's volume over `store` on a device reporting [`facts_at`] `unit`, and returns attach's refusal,
 /// or `None` for an attach that succeeded, beside the commands and medium admissions the device's driver received.
 fn attach_at(unit: u32, store: &Media) -> (Option<AttachError>, usize) {
@@ -193,6 +197,7 @@ const PREVIOUS: [&[u8]; 2] = [
     include_bytes!("../../sim/fixtures/root-one-block-range.block"),
 ];
 
+#[unit_fixture]
 /// Media holding the `0x8003` roots at `unit` bytes: each slot's block opens with its golden root, the rest of the
 /// block reads `tail[slot]`, and every other byte of the media reads `0xC3`. A `None` tail leaves the whole block of
 /// that slot at `0x5A`, as the checkpoint units of that layout left root B at 16384 bytes.
@@ -214,6 +219,7 @@ fn previous_volume(unit: usize, tails: [Option<u8>; 2]) -> Media {
     store
 }
 
+#[unit_fixture]
 /// Slot `slot`'s root block as the `0x8003` encoding sealed it at `unit` bytes: the golden root's head with the
 /// recorded block length `unit`, zeros, the golden root's trailer in the block's last 8 bytes, and the crc32c of the
 /// whole block at bytes 64..68 with those four bytes read as zero. At 4096 bytes it is the golden root.
@@ -232,6 +238,7 @@ fn sealed_previous(unit: usize, slot: usize) -> Vec<u8> {
     block
 }
 
+#[unit_fixture]
 /// Media holding the two whole `0x8003` roots at `unit` bytes, as that layout's format left a volume before its
 /// checkpoint units reached the root blocks; every other byte of the media reads `0xC3`.
 fn formatted_volume(unit: usize) -> Media {
@@ -244,6 +251,7 @@ fn formatted_volume(unit: usize) -> Media {
     store
 }
 
+#[unit_fixture]
 /// Probes `store` at `unit` bytes under a session above the golden roots' generation: the bootstrap ends `refused`,
 /// which names slot A and version `0x8003`, a format request is refused with that outcome, the device accepts no
 /// write command over the probe and the refused format, and every byte of the media is as it was.

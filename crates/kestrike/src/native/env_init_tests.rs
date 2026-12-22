@@ -200,6 +200,7 @@ struct Case {
 
 const THROUGH_CORE: &[Step] = &[Step::PreInit, Step::Init, Step::Timers, Step::Core];
 
+#[unit_fixture]
 fn cases() -> Vec<Case> {
     let with = |change: fn(&mut Script)| {
         let mut script = Script::healthy(CORE);
@@ -269,6 +270,7 @@ enum Mismatch {
     Options(Box<Option<Options>>),
 }
 
+#[unit_fixture]
 fn judge(case: &Case, observed: &Observed, allowed: &[PciAddress]) -> Result<(), Mismatch> {
     if observed.result != case.result {
         return Err(Mismatch::Result(observed.result));
@@ -286,6 +288,7 @@ fn judge(case: &Case, observed: &Observed, allowed: &[PciAddress]) -> Result<(),
     Ok(())
 }
 
+#[unit_fixture]
 /// A valid attempt after a latched outcome refuses, calls no step and
 /// leaves the latch set.
 fn judge_retry(observed: &Observed) -> Result<(), Mismatch> {
@@ -301,6 +304,7 @@ fn judge_retry(observed: &Observed) -> Result<(), Mismatch> {
     Ok(())
 }
 
+#[unit_fixture]
 fn options(allowed: &[PciAddress]) -> Options {
     Options {
         name: "kestrike".into(),

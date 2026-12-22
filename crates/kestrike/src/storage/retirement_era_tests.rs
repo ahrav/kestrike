@@ -46,11 +46,13 @@ fn word(storage: &Storage<TestPlatform>, id: AllocationId) -> u64 {
     storage.live_pool().unwrap().records()[id.slot_index()].fingerprint()
 }
 
+#[unit_fixture]
 /// All 64 bits of the key's hash.
 fn hash(storage: &Storage<TestPlatform>, key: &Key) -> u64 {
     storage.route(key).unwrap().fingerprint()
 }
 
+#[unit_fixture]
 fn era(storage: &Storage<TestPlatform>) -> u64 {
     storage.era_report().unwrap().era
 }
@@ -59,6 +61,7 @@ fn state(storage: &Storage<TestPlatform>, id: AllocationId) -> SlotState {
     storage.slot_state(SlotIndex(id.slot_index())).unwrap().0
 }
 
+#[unit_fixture]
 fn refs(storage: &Storage<TestPlatform>, id: AllocationId) -> usize {
     storage.live_pool().unwrap().refs(id.slot_index())
 }
@@ -69,6 +72,7 @@ fn round(storage: &Storage<TestPlatform>) {
     storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
 }
 
+#[unit_fixture]
 /// Publishes key `n` and returns its identity, the key's hash and the era counter, after checking that
 /// the word holds the hash while the object is mapped.
 fn mapped(storage: &Storage<TestPlatform>, n: u8) -> (AllocationId, u64, u64) {
@@ -88,6 +92,7 @@ fn mapped(storage: &Storage<TestPlatform>, n: u8) -> (AllocationId, u64, u64) {
     (id, hash, stamp)
 }
 
+#[unit_fixture]
 /// What a retirement of `id` at era `stamp` must leave in the word, and what service must then do.
 fn assert_stamped_then_released(
     storage: &Storage<TestPlatform>,

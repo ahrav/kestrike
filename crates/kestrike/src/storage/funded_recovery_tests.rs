@@ -258,6 +258,7 @@ fn history(invalidated: bool) -> Result<Run, String> {
     })
 }
 
+#[unit_fixture]
 /// The episode's premise: before the checkpoint, the rows hold the acknowledged invalidation and, after
 /// it, the grace end of the retired slot.
 fn grace_ended_inside(rows: &[Row]) -> bool {
@@ -291,6 +292,7 @@ struct Judged {
     read: Option<(ReadStatus, bool)>,
 }
 
+#[unit_fixture]
 fn judge(run: &Run) -> Judged {
     Judged {
         verdict: match judged(&run.rows) {

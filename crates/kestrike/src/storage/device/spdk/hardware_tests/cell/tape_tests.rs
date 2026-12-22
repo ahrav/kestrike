@@ -96,6 +96,7 @@ fn a_malformed_tape_is_refused() {
     }
 }
 
+#[unit_fixture]
 fn refusal(text: &str) -> String {
     Tape::parse(text).unwrap_err()
 }

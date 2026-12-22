@@ -1815,6 +1815,7 @@ const READ: [&str; 2] = [
     "ip -4 -o neigh show dev ens6 nud all",
 ];
 
+#[unit_fixture]
 /// The fixture, its kernel and its ENI, with the neighbor file of `ens6`
 /// replaced by `entries`.
 fn resolving(entries: &str) -> (Fixture, FakeKernel, super::eni::Eni) {
@@ -2111,6 +2112,7 @@ impl super::metadata::Metadata for Concurrent {
     }
 }
 
+#[unit_fixture]
 /// The fixture metadata with `extra` more interfaces listed after the two
 /// it holds, each with its own ID.
 fn listing_with(extra: usize) -> FakeMetadata {
@@ -2571,6 +2573,7 @@ fn a_second_device_carrying_the_mac_refuses_whatever_its_name() {
     );
 }
 
+#[unit_fixture]
 /// The judgment of a next hop read from the one neighbor line `entry`, whose `lladdr` is `mac`. The bind
 /// records a next hop's MAC only from an entry the kernel reports `REACHABLE`, or from a `PERMANENT` entry the
 /// deployment trusts as configuration (`bind/mod.rs`); `Host::next_hops`: "The MAC of the next hop toward each of `peers`, from the
@@ -2657,6 +2660,7 @@ fn negative_control_a_mac_taken_from_a_protocol_name_fails_the_judgment() {
 /// Entries between the two devices of a listing that the wait falls inside: enough that no directory read returns both devices in one batch.
 const LISTING_FILLERS: usize = 8192;
 
+#[unit_fixture]
 /// Whether one listing of a directory under `base` returns a directory that is renamed while the listing runs under neither name. The directory has the shape `resolve_beside_a_second_device` gives `class/net`: two directories with `fillers` files between them in the listing, and the later-listed one is renamed once the listing has returned the earlier one.
 fn a_listing_misses_a_rename_inside_it(base: &Path, fillers: usize) -> bool {
     let dir = crate::scratch::own_dir(base, "listing-probe", 0o700);
@@ -2697,6 +2701,7 @@ enum Meanwhile {
     Removed,
 }
 
+#[unit_fixture]
 /// Resolves the ENI once beside a second network device that carries the ENI's MAC until `meanwhile` says otherwise, and returns the result with what a resolution of the tree as the first one left it finds.
 /// `class/net` lists a third device, of another MAC, ahead of the second. The read of that device's `address` waits in a FIFO, and the second device does `meanwhile` during the wait.
 /// `fillers` entries that are no directories lie between the two in the listing, so with enough of them the wait falls inside the listing: the listing has returned the third device and has not yet read the entries that hold the second.
@@ -2871,6 +2876,7 @@ fn a_listed_name_with_no_address_in_successive_listings_is_no_device() {
     assert_eq!(fixture.host.resolve_eni(&metadata, ENI), resolved);
 }
 
+#[unit_fixture]
 /// One line of `proc/net/ipv6_route` for a route to `destination/prefix` through `device`.
 fn v6_route_line(destination: &str, prefix: &str, device: &str) -> String {
     let zero = "0".repeat(32);
@@ -2883,6 +2889,7 @@ fn v6_route_line(destination: &str, prefix: &str, device: &str) -> String {
 /// they should give.
 type Listings<'a, T> = (&'a [&'a str], &'a [(u32, u32)], T);
 
+#[unit_fixture]
 /// The census reads of listings in turn, each given as the deletions before and after it, over two routes: a
 /// deletion and re-add between the reads leave the route count as it was.
 fn censuses(listings: &[(u32, u32)]) -> Vec<String> {
@@ -2895,6 +2902,7 @@ fn censuses(listings: &[(u32, u32)]) -> Vec<String> {
 /// Six listings, each across a deletion.
 const EVERY_LISTING_MOVED: [(u32, u32); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)];
 
+#[unit_fixture]
 /// Makes `relative` hand each open for reading the next of `reads`, whole, then end of file: the file as the
 /// kernel returned it to successive listings. Each read is its own pipe, renamed over the path once the reader
 /// holds the pipe before it, so no read sees another's bytes. A read past the last finds a file of one unparsable
@@ -2937,6 +2945,7 @@ struct TableReads {
 }
 
 impl TableReads {
+    #[unit_fixture]
     /// Ends the reads and asserts the code under test took each of them and none past the last.
     fn all_taken(self) {
         let mut left = 0;
@@ -2951,6 +2960,7 @@ impl TableReads {
 /// What a read past the last of [`table_reads`] returns.
 const PAST_THE_LAST: &str = "read past the last\n";
 
+#[unit_fixture]
 /// `proc/net/rt6_stats` holding `entries` routes after `discarded` deletions.
 fn rt6_stats(entries: u32, discarded: u32) -> String {
     format!("0003 0002 0000 {entries:04x} 0000 0000 {discarded:04x}\n")
@@ -3124,6 +3134,7 @@ fn a_host_without_a_device_listing_refuses_the_resolution() {
     );
 }
 
+#[unit_fixture]
 /// Resolves the ENI, which carries the main IPv4 table's default route, once while the read of `proc/net/route` waits in a FIFO, and returns the result with what a resolution of the tree as the first one left it finds.
 /// With `renamed`, the ENI's device takes the name `ens9` during the wait, as `ip link set ens6 name ens9` makes it, and the table the read then returns lists its routes under that name, as the kernel prints them.
 fn resolve_a_managing_eni_beside_the_route_read(renamed: bool) -> [Result<(), EniError>; 2] {
@@ -3221,6 +3232,7 @@ fn an_eni_that_keeps_its_name_before_the_route_read_refuses_its_default_route() 
     );
 }
 
+#[unit_fixture]
 /// Reads the ENI's network state, the device holding a global IPv6 address beside its link-local one, once while the read of `proc/net/if_inet6` waits in a FIFO, and returns the result with what a read of the tree as the first one left it finds.
 /// The read settles the table by two listings that agree, so each of its first two listings is its own FIFO and the wait is in the second.
 /// With `renamed`, the device takes the name `ens9` during the first listing and takes `ens6` back before the second ends, as `ip link set ens6 name ens9` and its reverse make it, and both listings show its addresses under `ens9`, as the kernel prints them while the device holds that name. The fake `ip` prints the device's link line and no IPv6 route, so the address table alone shows the global address.
@@ -3338,6 +3350,7 @@ fn a_device_that_keeps_its_name_during_the_address_read_refuses_its_global_addre
     );
 }
 
+#[unit_fixture]
 /// Resolves the ENI once while `during`, the work the resolution runs on the located device before it reads that
 /// device's function, finds the names as the case leaves them, and returns the device and function the resolution
 /// gave with what a resolution of the tree after it gives. A second ENA function, `0000:00:07.0`, carries another
@@ -3521,6 +3534,7 @@ fn path(field: &str) -> String {
     format!("network/interfaces/macs/0a:11:22:33:44:55/{field}")
 }
 
+#[unit_fixture]
 /// The fixture's metadata with the dataplane interface at device number
 /// `device` and its `network-card` entry absent, or holding `card`.
 fn metadata(device: u32, card: Option<u32>) -> FakeMetadata {
@@ -3536,6 +3550,7 @@ fn metadata(device: u32, card: Option<u32>) -> FakeMetadata {
     metadata
 }
 
+#[unit_fixture]
 /// What the fixture's unchanged metadata lets a resolution see, for a
 /// prefetched resolution of the same interface.
 fn sighting(fixture: &Fixture) -> Sighting {
@@ -3546,6 +3561,7 @@ fn sighting(fixture: &Fixture) -> Sighting {
     seen
 }
 
+#[unit_fixture]
 /// The dataplane interface resolved through `metadata`, ordinarily and then
 /// with every request prefetched.
 fn both(metadata: &FakeMetadata) -> [Result<Eni, EniError>; 2] {
@@ -3613,6 +3629,7 @@ fn device_zero_on_an_explicit_card_one_resolves() {
 /// A MAC other than the ENI's.
 const OTHER_MAC: &str = "0a:11:22:33:44:99";
 
+#[unit_fixture]
 /// The fixture host with a second network device `other` at interface index 9 under [`OTHER_MAC`], holding the
 /// address 10.9.0.2/24 and its prefix route, which the host's complete route listing prints. With `stacked`, the
 /// device is stacked on `ens6`: sysfs links the two as the kernel links an upper device and its lower one.
@@ -3643,6 +3660,7 @@ fn host_with(other: &str, stacked: bool) -> (Fixture, FakeKernel) {
     (fixture, kernel)
 }
 
+#[unit_fixture]
 /// The capture of `ens6` on [`host_with`].
 fn captured_with(other: &str, stacked: bool) -> Result<NetState, EniError> {
     let (fixture, kernel) = host_with(other, stacked);
@@ -3697,6 +3715,7 @@ const ADDRESS_METRIC_7: &str = "3: ens6    inet 10.0.1.5/24 metric 7 brd 10.0.1.
 /// An address of `ens6` whose network holds no gateway other than itself.
 const ADDRESS_APART: &str = "3: ens6    inet 10.0.9.5/24 brd 10.0.9.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
 
+#[unit_fixture]
 /// The routes captured for `ens6` when `ip` lists `addresses` and, by device,
 /// `routes`.
 fn captured_routes(addresses: &str, routes: &str) -> Result<Vec<String>, EniError> {
@@ -3912,6 +3931,7 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
     }
 }
 
+#[unit_fixture]
 /// The state captured for `ens6` when `ip -4 -o` prints each of `listings`,
 /// a command's words and its output. Behind the output of the complete
 /// route listing stands the local-table entry of the ENI's address, as a
@@ -4527,6 +4547,7 @@ fn a_route_through_a_gateway_that_is_no_address_refuses_the_capture() {
 const THROUGH_PREFIX: &str =
     "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n10.0.2.0/24 via 10.0.1.1\n";
 
+#[unit_fixture]
 /// The routes captured for `ens6` when `ip` lists `addresses`, by device
 /// `routes`, and in the complete listing `host`.
 fn captured_beside(addresses: &str, routes: &str, host: &str) -> Result<Vec<String>, EniError> {
@@ -4741,6 +4762,7 @@ fn the_capture_admits_a_gateway_beside_the_broadcast_addresses_of_the_device() {
     }
 }
 
+#[unit_fixture]
 /// The routes captured for `ens6` with [`ADDRESS`] when `ip` lists by
 /// device `routes`, in the complete listing `host`, and the rules `rules`,
 /// one per line in the kernel's order.

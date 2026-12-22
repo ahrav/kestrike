@@ -220,6 +220,7 @@ impl<'a> Mux<'a> {
         }
     }
 
+    #[unit_fixture]
     /// Adds `end` as a link whose datagrams `receive` reports with no peer, as it does for a source outside the configured peer list.
     pub(super) fn with_stranger(mut self, end: LinkEnd<'a>) -> Self {
         self.strangers.push(end);
@@ -246,6 +247,7 @@ impl<'a> Mux<'a> {
         self.swallow == Swallow::Unset
     }
 
+    #[unit_fixture]
     pub(super) fn rejoin(&self, at: usize) -> LinkEnd<'a> {
         self.ends[at].rejoin()
     }
@@ -975,6 +977,7 @@ pub(super) fn read_custody(buffers: &BufferArena<TestPlatform>) -> u32 {
     report.count - report.free - report.retired
 }
 
+#[unit_fixture]
 /// Drives the scene from `turn`, for at most 2,000 turns, until the owner holds no live request, no read-response buffer is out of the free stack and the device holds no command, and requires all three. Returns the turn it reached. A scene calls it before its owner closes: `Owner::close` ends every live request and the volume's close ends its waiting reads, so a drain after the close cannot show what a request left held.
 fn settled_with_nothing_held<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -1229,6 +1232,7 @@ struct Transfer {
     mismatched: u64,
 }
 
+#[unit_fixture]
 /// Two GETs, one after the other, of `objects` over a link with `release` and `faults` in both directions, each GET waiting for the previous request to drain; checks at every turn that no read holds more than two buffers and, at the end, that every buffer returned to its free stack.
 fn transfer_twice(
     seed: u64,
@@ -1345,6 +1349,7 @@ struct ReadErrorRun {
     read_custody: u32,
 }
 
+#[unit_fixture]
 /// Drives the scene for `turns` turns from `turn` and reads the checkpoint the wait reached.
 fn read_error_checkpoint<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -1372,6 +1377,7 @@ fn read_error_checkpoint<'m>(
     }
 }
 
+#[unit_fixture]
 /// Serves the first chunk of a multi-chunk object under `release`, fails the read's next command with `Kernel(-EIO)` while both link directions block, and reads the three checkpoints, each after 400 turns. The second wait runs its rounds itself until the client holds its ending: the client's action reads the read buffers out of the free stack right after the poll in which the client first holds it, before any later action of that round, the owner's poll among them, can return one. The run drops every fixture before it returns, so a test asserts with none alive.
 fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     let object = payload(45_000, 52);
@@ -1452,6 +1458,7 @@ fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     }
 }
 
+#[unit_fixture]
 /// The census of one draining request and the peer share it holds, or with `draining` 0 the census of no live request and a free share.
 fn read_error_census(
     draining: u32,
@@ -1469,6 +1476,7 @@ fn read_error_census(
     )
 }
 
+#[unit_fixture]
 /// Whether a GET ended with the device error, after the first chunk's bytes or before any.
 fn ended_device_error(outcome: Option<Outcome>) -> bool {
     matches!(
@@ -1560,6 +1568,7 @@ fn an_errored_read_whose_data_returned_drains_once_its_error_is_sent() {
     assert_eq!(seen.read_custody, 0, "no read buffer is held at the end");
 }
 
+#[unit_fixture]
 /// One controller round at `turn`: the link, the client, the device and the owner, in that order. Returns the kinds of the frames queued toward the owner after the client's poll, which the owner's poll receives later in the same round, and the read the owner's poll submitted, if any; holding that read before the device's next tick keeps it outstanding.
 fn observed_turn<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -2031,6 +2040,7 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
     assert!(shutdown.transport.egress_reads >= 4);
 }
 
+#[unit_fixture]
 /// Runs the drain scenario, ending the ERROR send (0), the read (1) or the device returns (2) last.
 fn drain_with_last(last: usize) {
     use super::link::TxRelease;
@@ -2322,6 +2332,7 @@ fn a_slow_peer_holding_its_window_delays_no_other_peer() {
     slow_peer_delays_no_other_peer(&reading_ahead, &arena(12));
 }
 
+#[unit_fixture]
 fn slow_peer_delays_no_other_peer(
     storage: &Storage<TestPlatform>,
     buffers: &BufferArena<TestPlatform>,
@@ -3038,6 +3049,7 @@ enum KeyRead {
 /// What one GET of a key read showed: its outcome, the bytes the client was handed, and the owner's false-positive and defect counts once it ended.
 type KeyGet = (Option<Outcome>, Vec<u8>, (u64, u64));
 
+#[unit_fixture]
 /// [`key_reads`] for one GET: its outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
 fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
     let (mut gets, object) = key_reads(read, 1);
@@ -3045,6 +3057,7 @@ fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
     (outcome, bytes, object, counted)
 }
 
+#[unit_fixture]
 /// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves `gets` GETs of the whole object, one after the other, each retired once it ended. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command. Returns what each GET showed and the object on the device, after the owner closed, drained and shut down.
 ///
 /// `publish_sequence` seals every extent under `SESSION`, the session of the first fixture authority a thread draws, so the thread's session sequence restarts before the volume attaches.
@@ -3722,6 +3735,7 @@ fn the_hit_path_allocates_nothing_under_composed_rules() {
     hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap());
 }
 
+#[unit_fixture]
 fn hit_path_allocates_nothing(rules: super::rules::Chain) {
     let object = payload(30_000, 11);
     let storage = storage(8);
@@ -4242,6 +4256,7 @@ fn a_retired_receive_buffer_leaves_the_batch_reserve_unchanged() {
     );
 }
 
+#[unit_fixture]
 /// Starts an owner over a fresh stack with a budget one byte short of `charge`, returning its refusal after checking the budget stayed unchanged.
 fn storage_and_bundle_charge(charge: usize) -> OwnerError {
     let receive = pool();
@@ -4338,6 +4353,7 @@ fn a_chunk_mismatch_after_exposure_ends_incomplete() {
     assert_eq!(bytes, object[..bytes.len()], "a prefix of the one version");
 }
 
+#[unit_fixture]
 /// Streams `payload` into a local fill of `key` through `owner` while every client and the owner keep turning and `each` runs after every turn, then publishes it; returns the turn reached.
 #[allow(clippy::too_many_arguments)]
 fn fill_through<'s, 'm>(
@@ -4719,6 +4735,7 @@ fn an_invalidated_and_republished_key_serves_each_version_whole() {
     );
 }
 
+#[unit_fixture]
 /// Polls the owner, its device and every client until the owner can shut down, then shuts it down; returns its report if it did within the turns.
 fn shut_down<'m>(
     mut owner: TestOwner<'_, '_, '_>,
@@ -4865,6 +4882,7 @@ struct ShutdownSeen {
     held_after: usize,
 }
 
+#[unit_fixture]
 /// Starts an owner over a simulated device, opens one session, sends one GET and holds the GET's device read at the device; the object and the link draw from `seed`.
 /// The run then sets the device's quiesce mode to `mode`, closes the owner, turns the link, the client, the device and the owner for `rounds` rounds and calls `Owner::shutdown`; `returns` releases the held read after the close, so the device completes it.
 /// Each run reduces what it saw to a `ShutdownSeen` value and lets its fixtures go before any assertion runs.
@@ -4912,6 +4930,7 @@ fn shutdown_with_a_held_get(
     read_shutdown(owner, &control)
 }
 
+#[unit_fixture]
 /// Runs the close and `SHUTDOWN_ROUNDS` rounds under `mode` on an owner that has no request: the owner opens no session, a local fill streams through it and the fill's first write is held at the device.
 fn shutdown_without_a_request(mode: QuiesceMode) -> ShutdownSeen {
     let filled = payload(9_000, 43);
@@ -4957,6 +4976,7 @@ fn shutdown_without_a_request(mode: QuiesceMode) -> ShutdownSeen {
     seen
 }
 
+#[unit_fixture]
 /// Reads the owner's blockers and the device, calls `Owner::shutdown` and reads the device again.
 fn read_shutdown(owner: TestOwner<'_, '_, '_>, control: &SimControl) -> ShutdownSeen {
     let blocked = owner.blockers();
@@ -4981,6 +5001,7 @@ fn read_shutdown(owner: TestOwner<'_, '_, '_>, control: &SimControl) -> Shutdown
     }
 }
 
+#[unit_fixture]
 /// Checks a run whose device kept the held read and never proved its stop: `Owner::shutdown` must return `Err` with the owner whole, the request still counted live, a progress short of `Quiesced`, and the command still at the device.
 /// The held read keeps its request live, and a live request refuses the shutdown whatever the device answered; the mode decides the progress the owner records, which the caller names as `progress`.
 fn a_held_get_refuses_the_driver(
@@ -5050,6 +5071,7 @@ fn an_unproven_quiesce_never_returns_the_driver_while_the_device_holds_a_command
     );
 }
 
+#[unit_fixture]
 /// Checks a run with no request whose device kept the held write and never proved its stop: the quiesce refuses with nothing else in its way.
 /// `Owner::blockers` must still name the owner blocked, with no request live and the progress `progress`, and `Owner::shutdown` must return `Err` with the owner whole and the write still at the device.
 fn the_quiesce_alone_refuses_the_driver(mode: QuiesceMode, progress: QuiesceProgress) {
@@ -5346,6 +5368,7 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
     }
 }
 
+#[unit_fixture]
 /// One turn of the link, `client`, the device and `owner` at `turn`, as one controller round.
 fn turn_once<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -5357,6 +5380,7 @@ fn turn_once<'m>(
     turn_then(client, owner, net, control, turn, || {});
 }
 
+#[unit_fixture]
 /// [`turn_once`], running `after` in the owner's action right after its
 /// poll, so `after` sees what that poll did before a later action of the
 /// round changes it.
@@ -5412,6 +5436,7 @@ struct Unwound {
     poisoned_closed: bool,
 }
 
+#[unit_fixture]
 /// Runs one owner and one client over the link and the device. A GET of key 1 is admitted and its read held at the device. With `plant`, the owner's next send, a missing key's ERROR, panics inside `Owner::poll` and the run catches the unwind; right after it, before any poll, the owner refuses `extract` and a re-key. Complete polls follow, then a GET of key 2, a PUT BEGIN of key 3 and a re-key. With `close_held` the owner closes while the device holds the first read and the device returns the read to the closed owner; otherwise the device returns it to the open owner, which closes once the request drained.
 fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let first = payload(30_000, 28);
@@ -5597,6 +5622,7 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     }
 }
 
+#[unit_fixture]
 /// Requires what every run with the fault shows up to the re-key: the turn unwound, the owner is poisoned at once and after complete polls, a later GET and a later PUT BEGIN are refused `OwnerUnavailable` with no lookup, read command or fill authority, the re-key is refused `Poisoned`, and the admitted read's request stays in the census.
 fn admission_ended(seen: &Unwound) {
     assert!(seen.unwound, "a send unwound the turn: {seen:?}");
@@ -6536,6 +6562,7 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
     }
 }
 
+#[unit_fixture]
 /// Makes a CHALLENGE wait in the owner's bootstrap reply slot behind a link that would block toward the client, retires the peer with `retire`, and requires the reply and the count the reply round stops on to be gone at once and after one more poll, with nothing queued toward the client.
 /// With `unblocked` the link takes frames again before that poll, so a reply the retirement kept would reach the link's queue.
 /// The client does not poll after its HELLO and the link is not advanced, so the owner receives nothing new: a datagram toward the client after the retirement can only be the reply of the retired handshake.
@@ -6748,6 +6775,7 @@ const EDGE_OBJECTS: [(usize, usize); 8] = [
     (EDGE_METADATA_CAP, EDGE_BODY_CAP),
 ];
 
+#[unit_fixture]
 /// Publishes `object` under `key(1)` with its first `metadata` bytes as metadata in a world of its own, on a link
 /// seeded `seed`, and runs `gets` in one client session, in order. Each entry is a GET's caps and whether it
 /// completes. A GET that completes delivers the object's exact bytes, and every fragment it takes names the
@@ -6907,6 +6935,7 @@ fn served_data_body_crcs_are_payload_only() {
 /// What [`edge_get`] returns: the GET's outcome, the bytes of the fragments the client took in offset order, the `(metadata_len, body_len)` each fragment's manifest names, and the turn reached.
 type EdgeGet = (Option<Outcome>, Vec<u8>, Vec<(u32, u32)>, u64);
 
+#[unit_fixture]
 /// Runs one GET of `key` under the caps `(metadata, body)` to its end.
 fn edge_get<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -6991,6 +7020,7 @@ fn window_caps_start_at_n_minus_one_and_n_and_refuse_n_plus_one() {
     }
 }
 
+#[unit_fixture]
 /// Starts an owner under `config` over a fresh windowed storage whose index
 /// admits batches of `batch_max` keys, with exactly `budget` bytes, and
 /// returns the bytes it charged, or its refusal with the budget checked
@@ -7560,6 +7590,7 @@ fn withdrawn_close_effects_keep_custody() {
     }
 }
 
+#[unit_fixture]
 fn withdrawn_close_effects_keep_custody_with(disk_held: bool) {
     use super::link::TxRelease;
     use crate::failover::serving::{Cause, Effect, Event, State};
@@ -8016,6 +8047,7 @@ struct ReusedGets {
     live_after: u32,
 }
 
+#[unit_fixture]
 /// Issues `OWNER.peer_requests + 1` GETs of one object from client 0, each retired before the next is issued, so each takes the wire slot the one before it used under a higher generation, over a link whose device returns follow `release`; then has the link return what it withholds.
 /// The run reads what the scene did into a value and lets the scene go before its caller asserts, so a failure ends in the test's own result line.
 fn reuse_one_wire_slot(release: super::link::TxRelease) -> ReusedGets {
@@ -8098,6 +8130,7 @@ fn reuse_one_wire_slot(release: super::link::TxRelease) -> ReusedGets {
     }
 }
 
+#[unit_fixture]
 /// The premise of both tests: every GET was issued, and each after the first carried the first one's wire
 /// slot under a higher generation than the GET before it.
 fn assert_one_slot_reused(observed: &ReusedGets) {
@@ -8441,11 +8474,13 @@ struct Reused {
     live_after_release: u32,
 }
 
+#[unit_fixture]
 fn wire_of(wire: Option<u64>) -> Option<(u16, u64)> {
     wire.map(RequestId::from_wire)
         .map(|wire| (wire.slot(), wire.generation()))
 }
 
+#[unit_fixture]
 /// On an owner whose `serve.max_wait_us` is short and that holds one object: issues a GET whose read the device holds, ends it as `first_end` says, retires it, issues at once a second GET of the same object, which takes the same wire slot under a higher generation, and releases the held read after the second GET's outcome. The scene is dropped before its caller asserts.
 fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     let object = payload(900, 37);
@@ -8576,6 +8611,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     }
 }
 
+#[unit_fixture]
 /// The premise of both tests: the first GET was retired while the owner's record of it still drained, and
 /// the second GET carried the first one's wire slot under a higher generation.
 fn assert_the_slot_was_reused_under_a_draining_record(observed: &Reused) {
@@ -8676,6 +8712,7 @@ fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
     );
 }
 
+#[unit_fixture]
 /// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
 /// version. This mismatch makes the next conditional page write fail and triggers a reread.
 fn held_entry_under_a_later_page_version(

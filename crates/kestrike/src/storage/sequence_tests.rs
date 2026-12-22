@@ -197,6 +197,7 @@ pub(super) fn built_for(
     }
 }
 
+#[unit_fixture]
 /// Each returned sequence has separated extents, so returning the
 /// sequence takes one allocator run per extent.
 fn interleaved(

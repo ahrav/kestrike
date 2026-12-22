@@ -29,6 +29,7 @@ struct Meddled<'p, 'a, A, B> {
     behind: B,
 }
 
+#[unit_fixture]
 fn meddled<'p, 'a, A, B>(sim: &'p mut Sim<'a>, ahead: A, behind: B) -> Meddled<'p, 'a, A, B>
 where
     A: FnMut(&mut RigVolume<'_, 'a, Disk<'a>>),
@@ -168,6 +169,7 @@ fn loaded<'s, 'a>(
 /// The microseconds that [`stepped`] puts between a step's reading and the clock's first reading behind that step, where the owner's loop reads its clock behind the device's poll. Less than [`STEP_US`], so the first reading behind a step is told from the next step's reading.
 const POLLED_US: u64 = 100;
 
+#[unit_fixture]
 /// Steps the owner's loop over the paced `rig` until `until` reads true of the pass, and returns each turn the pass came to with the reading of the step that brought it there, and the count of steps. Each step takes a reading [`STEP_US`] behind the step before it, and the first reading behind that earlier step is [`POLLED_US`] behind it.
 fn stepped<'s, 'a, R: Rig<'a, Disk = Disk<'a>>>(
     rig: &mut R,

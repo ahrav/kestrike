@@ -100,10 +100,12 @@ impl Record {
     }
 }
 
+#[unit_fixture]
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 
+#[unit_fixture]
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
 }
@@ -119,6 +121,7 @@ fn record_config_refuses_each_invalid_field_distinctly() {
     assert_eq!(refuse(4096), None);
 }
 
+#[unit_fixture]
 /// The reference model: a header of the fixed fields plus
 /// `ceil(L / chunk_len) + 1` table entries, the payload directly after it,
 /// and chunk `i` the payload bytes of the `i`-th record-aligned window that
@@ -351,6 +354,7 @@ fn a_flipped_byte_anywhere_in_the_encoded_header_is_refused() {
     }
 }
 
+#[unit_fixture]
 /// Reseals `bytes` with the crc over the header its own lengths derive.
 fn reseal(bytes: &mut [u8]) {
     let crc = Crc32c::detect();
@@ -522,6 +526,7 @@ fn each_forged_field_yields_its_own_mismatch_in_order() {
     );
 }
 
+#[unit_fixture]
 /// Writes `body_len` into a copy of `header` with the verified length the
 /// whole lengths then give the one extent, as a forger consistent with the
 /// verified-length check would.
@@ -806,6 +811,7 @@ const WRONG_OFFSET: ExtentPosition = ExtentPosition {
     offset: 253_952,
 };
 
+#[unit_fixture]
 /// Reads back the published extent with its header encoded again under
 /// the identity `change` makes and at `position`, both crcs sealed over
 /// the new fields.

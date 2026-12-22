@@ -140,6 +140,7 @@ fn leaked() -> &'static Link {
     Box::leak(Box::default())
 }
 
+#[unit_fixture]
 /// Whether `entry` reads `part` unavailable.
 fn unavailable(entry: &VolumeEntry, part: Zeroed) -> bool {
     match part {
@@ -151,6 +152,7 @@ fn unavailable(entry: &VolumeEntry, part: Zeroed) -> bool {
 
 const PARTS: [Zeroed; 3] = [Zeroed::Store, Zeroed::Alarm, Zeroed::Enumeration];
 
+#[unit_fixture]
 /// The entries of a tenure whose owner observed a shard view before its first turn, so the first status carries an
 /// entry before the duties adopted a lane completion, served until a status carries a judged listing. With `zeroed`,
 /// the duties publish that part as zero or clear while they hold none.

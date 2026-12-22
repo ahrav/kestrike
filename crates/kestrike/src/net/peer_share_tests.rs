@@ -112,6 +112,7 @@ impl Paired {
         }
     }
 
+    #[unit_fixture]
     /// What the model says an admission for `peer` meets.
     fn pressure(&self, peer: u16) -> Option<RequestPressure> {
         let share = self.expected(peer);
@@ -124,6 +125,7 @@ impl Paired {
         }
     }
 
+    #[unit_fixture]
     /// One admission for `peer`, required to end as the model says. Returns the refusal, if any.
     fn admit(&mut self, peer: u16) -> Option<RequestPressure> {
         let state = self.next_state;
@@ -162,6 +164,7 @@ impl Paired {
         refused
     }
 
+    #[unit_fixture]
     /// Moves the model's request `at` to draining.
     fn drain(&mut self, at: usize) {
         let was_active = !self.held[at].draining;
@@ -174,6 +177,7 @@ impl Paired {
         self.check(&format!("begin_drain of request {at}"));
     }
 
+    #[unit_fixture]
     /// Releases the model's request `at`, by `release` or by `discard`.
     fn release(&mut self, at: usize, discard: bool) {
         let held = self.held.remove(at);
@@ -194,6 +198,7 @@ impl Paired {
         self.check(&format!("release of request {at}"));
     }
 
+    #[unit_fixture]
     /// The model's index of a request of `peer` that is draining, or active.
     fn one_of(&self, peer: u16, draining: bool) -> usize {
         self.held

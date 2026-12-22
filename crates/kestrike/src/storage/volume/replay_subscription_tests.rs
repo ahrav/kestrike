@@ -34,6 +34,7 @@ const OTHER_FEED: FeedContract = FeedContract {
     contract: 9,
 };
 
+#[unit_fixture]
 /// A volume attached to fresh media, not yet polled.
 fn attach_fresh<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -90,6 +91,7 @@ struct Seen {
     again: Result<State, ReadinessError>,
 }
 
+#[unit_fixture]
 /// Runs one RESET attach to `Loaded`, begins replay under `subscription`, given the storage's own feed, and
 /// returns what the volume showed. The volume, the arena and the storage are gone when it returns.
 fn subscribe(subscription: impl FnOnce(FeedContract) -> (FeedContract, u64)) -> Seen {
@@ -122,6 +124,7 @@ fn subscribe(subscription: impl FnOnce(FeedContract) -> (FeedContract, u64)) -> 
     }
 }
 
+#[unit_fixture]
 /// The premises every case shares: the load ended `Open` and `Loaded`, fills refused `Bootstrapping` before
 /// any subscription, and the storage's own feed is not `OTHER_FEED`.
 fn assert_loaded(seen: &Seen) {
@@ -141,6 +144,7 @@ fn assert_loaded(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// For one mismatched subscription: the call withholds the attempt, no replay phase starts, a fill
 /// then refuses `Closed`, and a later matching subscription is refused `Ended(Withheld)`.
 fn assert_withheld(seen: &Seen) {

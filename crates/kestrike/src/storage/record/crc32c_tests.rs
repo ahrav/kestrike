@@ -368,6 +368,7 @@ fn hardware_and_table_agree_across_every_pass_length_and_split() {
     }
 }
 
+#[unit_fixture]
 fn agree_across_pass_lengths_and_splits(name: &str, hardware: Crc32c) {
     let bytes = seeded(20_008, 13);
     let boundaries = [2720, 2728, 4080, 6800, 8160, 12_240];
@@ -469,6 +470,7 @@ fn compose_matrices(outer: &[u32; 32], inner: &[u32; 32]) -> [u32; 32] {
     std::array::from_fn(|column| apply_matrix(outer, inner[column]))
 }
 
+#[unit_fixture]
 /// The matrix that carries a register past `len` zero bytes, by square-and-multiply
 /// of the byte-step matrix over all 64 bits of `len`. It is independent of the
 /// mechanisms' run constants, shift tables and word counts, and every value it
@@ -504,6 +506,7 @@ pub(super) fn oracle_advance(mut register: u32, len: u64) -> u32 {
     register
 }
 
+#[unit_fixture]
 /// The lengths the zero-run contract is checked at: every length through 70,
 /// 16,376 through 16,400 around the word-shift table's end, where 16,392 bytes
 /// is the first length past it, both sides of `2^32`, `2^61` and `2^62`, and `u64::MAX - 1` and
@@ -770,6 +773,7 @@ fn combine_chunks_joins_a_first_chunk_windows_and_a_last_chunk_in_order() {
     }
 }
 
+#[unit_fixture]
 /// `update_words` over `N` words from a seeded register folds what `update` folds over the same bytes, and `checksum_words` is their checksum.
 fn word_folds_agree<const N: usize>(name: &str, crc: Crc32c, bytes: &[u8]) {
     let (prefix, rest) = bytes.split_at(13);
@@ -787,6 +791,7 @@ fn word_folds_agree<const N: usize>(name: &str, crc: Crc32c, bytes: &[u8]) {
     );
 }
 
+#[unit_fixture]
 /// `update_words_masked` reads word `AT` under the mask: it folds what `update` folds over the bytes with that word masked.
 fn masked_word_fold_agrees<const N: usize, const AT: usize>(name: &str, crc: Crc32c, bytes: &[u8]) {
     let words: &[[u8; 8]; N] = bytes.as_chunks::<8>().0.first_chunk().unwrap();
@@ -842,11 +847,13 @@ thread_local! {
     static BYTE_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[unit_fixture]
 fn counted_update(register: u32, bytes: &[u8]) -> u32 {
     BYTE_FOLDS.with(|folds| folds.set(folds.get() + 1));
     update_table(register, bytes)
 }
 
+#[unit_fixture]
 /// The byte-fold calls and the checksum of `update_words_masked::<22, AT>` under the table mechanism, whose word folds run through its byte fold as the AArch64 mechanisms' do.
 fn masked_header_folds<const AT: usize>(words: &[[u8; 8]; 22]) -> (usize, u32) {
     let crc = Crc32c::over_update(counted_update);
@@ -983,6 +990,7 @@ fn zero_runs_at_every_reachable_digit_constant_match_the_byte_step_oracle() {
     }
 }
 
+#[unit_fixture]
 /// Holds `crc` to the table at every shape its kernels divide on: empty and short inputs, every length from 0 to 64, the lengths around the aarch64 fold's 240-byte step and the x86_64 chain, stream and AVX-512 thresholds, long and odd inputs, each at every start within a 16-byte line; every input also folds and copies in two pieces at several splits, and copies whole into a target between guard bytes at a start that varies within a line, so a lane's contribution, a tail, a copied byte or a byte past the copy that differs fails.
 fn mechanism_matches_the_table(name: &str, crc: Crc32c) {
     // 258 whole AVX-512 groups of 256 bytes and 275 aarch64 fold steps of 240 bytes, past 64 KiB, and odd, so the longest input ends on a tail.

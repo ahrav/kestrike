@@ -65,6 +65,7 @@ const SMALL: usize = 24;
 /// the root summary, the one indexed run and the only chunk's bitmap word.
 const WORK: usize = 3;
 
+#[unit_fixture]
 /// The extent work limit a reservation preflights on `storage`.
 fn search(storage: &Storage<TestPlatform>) -> usize {
     storage.reserve_minimum() - 4
@@ -140,6 +141,7 @@ fn slot_incarnation(storage: &Storage<TestPlatform>, slot: usize) -> u32 {
     storage.slot_state(SlotIndex(slot)).unwrap().1
 }
 
+#[unit_fixture]
 fn drain_pool(storage: &Storage<TestPlatform>) {
     storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
 }
@@ -174,6 +176,7 @@ pub(super) fn returned_claim(storage: &Storage<TestPlatform>, (slot, claimed): (
     conserved_at(storage, slot, FREE);
 }
 
+#[unit_fixture]
 /// Exhausts the incarnation of the first `count` slots a claim for `key(1)`
 /// visits and returns the slot it then takes.
 fn plant_exhausted(storage: &Storage<TestPlatform>, count: usize) -> usize {
@@ -273,6 +276,7 @@ fn input_refusals_and_forged_decisions_consume_the_attempt_and_spend_nothing() {
 /// The body of the two-extent object [`two_extents`] admits beside four metadata bytes.
 const TWO_EXTENT_BODY: usize = super::geometry::EXTENT_PAYLOAD as usize + 1000;
 
+#[unit_fixture]
 /// A storage with one sequence arena root and one fill record whose caps admit [`TWO_EXTENT_BODY`], under a record format of `chunk_len`-byte windows.
 fn two_extents(chunk_len: u32) -> Storage<TestPlatform> {
     let fills = [1];
@@ -601,6 +605,7 @@ thread_local! {
     static RAISED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[unit_fixture]
 /// Moves `counter` one step off the value its next compare-exchange
 /// expects, alternately up and down, and arms itself for the exchange after
 /// that one, so every exchange of a bounded credit update on this thread
@@ -614,6 +619,7 @@ fn lose(counter: &std::sync::atomic::AtomicUsize) {
     super::lease::INTERPOSE_BEFORE_CAS.with(|hook| hook.set(Some(lose)));
 }
 
+#[unit_fixture]
 /// Clears [`lose`]'s hook and lowers `counter` again when its last move
 /// raised it, so the counter holds the value no hook moved.
 fn stop_losing(counter: &std::sync::atomic::AtomicUsize) {
@@ -813,6 +819,7 @@ fn a_panicking_claim_keeps_the_attempts_record_occupied() {
     assert_eq!(records(&storage), [live(1), Record::Free]);
 }
 
+#[unit_fixture]
 /// The hook runs once after the next reservation claims `head` and before
 /// its record's revalidation, oring `bits` into `head`'s word.
 fn plant_before_revalidation(live_pool: &Pool, head: usize, bits: u64) {
@@ -1259,6 +1266,7 @@ fn a_forgotten_fill_blocks_finalization_and_stays_charged() {
     assert_eq!(partition(&storage).0.reserved, SMALL);
 }
 
+#[unit_fixture]
 fn observe_takes(
     storage: &Storage<TestPlatform>,
     admitted: Admitted,
@@ -1503,6 +1511,7 @@ fn bytes_repeat_the_first_line_under_later_line_words_and_keep_prefixes() {
     assert_eq!(bytes(300, 7), payload[..300]);
 }
 
+#[unit_fixture]
 /// The extent `fill` holds.
 fn locator_of(
     storage: &Storage<TestPlatform>,
@@ -1511,6 +1520,7 @@ fn locator_of(
     storage.live_pool().unwrap().records()[fill.id().slot_index()].locator()
 }
 
+#[unit_fixture]
 fn refs(storage: &Storage<TestPlatform>, slot: usize) -> usize {
     storage.live_pool().unwrap().refs(slot)
 }
@@ -1542,6 +1552,7 @@ fn landed(
         .collect()
 }
 
+#[unit_fixture]
 fn queue_full() -> SubmitRefusal {
     SubmitRefusal {
         reason: RefusalReason::QueueFull,
@@ -1549,6 +1560,7 @@ fn queue_full() -> SubmitRefusal {
     }
 }
 
+#[unit_fixture]
 /// Retires what the tests left and returns every extent: invalidation of
 /// `keys`, grace and service, then the fill records.
 fn retire_all(storage: &Storage<TestPlatform>, keys: &[Key]) {
@@ -1623,6 +1635,7 @@ fn received_records_read_back_equal_at_unit_window_and_buffer_boundaries() {
     }
 }
 
+#[unit_fixture]
 /// The payload offset where the first chunk of a `len`-byte payload ends: the first record window less the header.
 /// Later chunks end at that offset plus `n * CHUNK`, up to the payload's length. A segment holds two windows, so the chunk ends at odd `n` are segment ends.
 fn first_chunk_end(len: usize) -> usize {
@@ -1652,6 +1665,7 @@ pub(super) fn receive_plain<'s, 'a>(
     panic!("the fill took {taken} of {} bytes", bytes.len());
 }
 
+#[unit_fixture]
 /// Streams `payload` into `fill` and drives every write to its terminal.
 /// The bytes from each `(start, end)` of `verified`, in order, go to `receive_verified` in one call under their crc32c, and every other byte goes through `receive`.
 /// The device is idle at each verified call, so the volume has a buffer and a command for every segment the input completes and takes the input whole.
@@ -1684,6 +1698,7 @@ fn fill_verified<'s, 'a>(
     settle(&mut dev.volume, &dev.control);
 }
 
+#[unit_fixture]
 /// The offset of the first byte at which the extent `fill` holds on the device differs from the record the header encoder builds for `payload`, a body with no metadata, or `None` when the device holds exactly that record.
 /// The encoder computes each chunk's crc32c over that chunk's bytes alone.
 fn first_difference_from_the_encoded_record(
@@ -2099,6 +2114,7 @@ fn a_refused_submit_stays_staged_and_copies_nothing_further() {
 /// commands the volume has submitted.
 type Received = (Result<usize, ReceiveError>, (usize, usize), u32, u64);
 
+#[unit_fixture]
 /// One `receive` of `input` under a fresh budget no command exhausts.
 fn metered<'s, 'a>(
     dev: &mut Device<'s, 'a>,
@@ -2115,6 +2131,7 @@ fn metered<'s, 'a>(
     )
 }
 
+#[unit_fixture]
 /// Stages the one segment of a fill whose record is one I/O unit, then
 /// makes three [`metered`] calls: the call that takes the last byte and
 /// submits the segment, and two empty calls. With `refuse` the device
@@ -2428,6 +2445,7 @@ fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
 /// The fixture's configuration is refused on a smaller volume.
 const ABANDONED_UNITS: usize = 9 + 2 * 2 + 1;
 
+#[unit_fixture]
 /// A fill abandoned with its header write held, once with the abort taking
 /// the pool gate and once parked behind it. With `header_released_early` the
 /// header's hold ends, and the volume settles, between the payload
@@ -2574,6 +2592,7 @@ fn negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_ri
     abandoned_with_two_in_flight(true);
 }
 
+#[unit_fixture]
 /// A fill of three write commands abandoned while the device holds its
 /// second payload write and its header write. The payload write's hold ends
 /// behind the abandonment; with `header_released_early` the header's ends
@@ -3283,6 +3302,7 @@ fn a_dropped_placement_over_a_malformed_slot_keeps_its_record() {
     }
 }
 
+#[unit_fixture]
 /// Retires one receive-write buffer of `arena`, which holds `count`: every
 /// buffer starts at its last incarnation, one is taken and dropped, and the
 /// others return to incarnation one. Premise: the pool then reports one
@@ -3350,6 +3370,7 @@ fn a_retired_receive_buffer_counts_against_the_fill_bound_at_attach() {
     }
 }
 
+#[unit_fixture]
 /// The hook runs once after the next reservation claims `head` and before its record's revalidation: it ors
 /// `bits` into `head`'s word and takes the pool gate, which [`release_gate_held_before_revalidation`] releases.
 fn hold_gate_before_revalidation(live_pool: &Pool, head: usize, bits: u64) {
@@ -3366,6 +3387,7 @@ fn hold_gate_before_revalidation(live_pool: &Pool, head: usize, bits: u64) {
     });
 }
 
+#[unit_fixture]
 /// Releases the pool gate the hook of [`hold_gate_before_revalidation`] took, and returns whether it held one.
 fn release_gate_held_before_revalidation() -> bool {
     GATE_HELD.with(|held| held.take()).is_some()
@@ -3645,6 +3667,7 @@ thread_local! {
     static MOVE_WORD: Cell<u64> = const { Cell::new(0) };
 }
 
+#[unit_fixture]
 /// Adds one to the incarnation half of `slot`'s word when `moved`, records the word, and takes the pool gate when `busy`.
 fn move_incarnation(pool: &'static Pool, slot: usize, moved: bool, busy: bool) {
     if moved {
@@ -3656,6 +3679,7 @@ fn move_incarnation(pool: &'static Pool, slot: usize, moved: bool, busy: bool) {
     }
 }
 
+#[unit_fixture]
 /// The hook runs once after the next reservation claims `head` and before its record's revalidation, as [`move_incarnation`].
 fn move_incarnation_before_revalidation(live_pool: &Pool, head: usize, moved: bool, busy: bool) {
     // SAFETY: the pool lives in the storage, which outlives the hook's one run inside the reservation the caller makes next and the hold the caller releases before the storage ends.
@@ -3669,6 +3693,7 @@ fn move_incarnation_before_revalidation(live_pool: &Pool, head: usize, moved: bo
     });
 }
 
+#[unit_fixture]
 /// Releases the pool gate a hook took, and returns whether it held one.
 fn release_moved_gate() -> bool {
     MOVE_HELD.with(|held| held.take()).is_some()

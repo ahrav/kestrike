@@ -46,6 +46,7 @@ fn of(loaded: &Loaded, kind: u8) -> Vec<Event> {
         .collect()
 }
 
+#[unit_fixture]
 /// The upload actions' kind codes and payloads.
 fn puts(loaded: &Loaded) -> Vec<(ActionKind, [u8; PAYLOAD])> {
     of(loaded, PUT)
@@ -144,6 +145,7 @@ fn an_upload_run_records_its_put_observations_and_counts() {
     );
 }
 
+#[unit_fixture]
 /// Upload actions among the turns the controller recorded: turns whose
 /// event names domain `domain`.
 fn turns_in(loaded: &Loaded, domain: u8) -> usize {
@@ -331,6 +333,7 @@ fn each_result_plant_fails_its_rule_and_its_scenario_ends_without_a_violation() 
     }
 }
 
+#[unit_fixture]
 fn control_fails_on_three_roots(name: &str, plant: super::super::Plant, expected: Failure) {
     assert!(super::named(name, 1).unwrap().1.control(), "{name}");
     assert_eq!(
@@ -1705,6 +1708,7 @@ fn the_stop_event_takes_a_record_of_the_maximum() {
     }
 }
 
+#[unit_fixture]
 /// The bytes a turn record holds after its outcome: its observation.
 fn observation(record: &[u8]) -> [u8; crate::sim::trace::TURN_OBSERVATION] {
     record[36..48].try_into().expect("an observation")
@@ -2083,6 +2087,7 @@ fn the_chaos_point_record_cites_the_control_mark_s_three_tests() {
     }
 }
 
+#[unit_fixture]
 /// Counts the needle's reversal and the control assertion in the code
 /// tokens of `scan`, and requires one of each. The loop over `scanned`
 /// is the whole of `body`: it reads each binary whole as an ELF file and

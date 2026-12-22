@@ -36,6 +36,7 @@ struct Seen {
     remaining: usize,
 }
 
+#[unit_fixture]
 fn scene() -> (Storage<TestPlatform>, [Key; WIDTH]) {
     assert_eq!(
         WIDTH, BATCH_MAX,
@@ -50,6 +51,7 @@ fn scene() -> (Storage<TestPlatform>, [Key; WIDTH]) {
     (storage, keys)
 }
 
+#[unit_fixture]
 fn intervals(storage: &Storage<TestPlatform>, reader: &Registration<'_, TestPlatform>) -> u64 {
     storage
         .registration_report(reader.index())
@@ -57,6 +59,7 @@ fn intervals(storage: &Storage<TestPlatform>, reader: &Registration<'_, TestPlat
         .intervals
 }
 
+#[unit_fixture]
 /// The steps one hit costs: a scalar lookup of `key` on a generous budget, its lease dropped.
 fn hit_cost(reader: &mut Registration<'_, TestPlatform>, key: &Key) -> usize {
     let mut budget = WorkBudget::new(GENEROUS);
@@ -89,6 +92,7 @@ fn read(outputs: &[BatchSlot<'_, TestPlatform>]) -> Vec<Option<Result<Key, Looku
         .collect()
 }
 
+#[unit_fixture]
 /// One batch over `keys` on a budget of `steps`, with `close` deciding whether admission closes while element 0 is
 /// in its final bracket. The batch must complete: `Ok(())` is a premise of every judgment below.
 fn batch(
@@ -130,6 +134,7 @@ fn batch(
     }
 }
 
+#[unit_fixture]
 /// The judgment on one completed batch: every key has a result; the first `hits` are leases on their
 /// keys; every later one is `refusal`; and the elements past the spent budget charged no hash and pinned no
 /// interval, so the batch's hash passes and pins are those of the `ran` elements that reached the lookup.

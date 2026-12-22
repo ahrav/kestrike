@@ -186,6 +186,7 @@ const WIDE_KEY: u8 = 62;
 /// The units of the one extent the wide fill holds: its body of one unit less, with its header.
 const WIDE: u32 = 16;
 
+#[unit_fixture]
 /// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, under a body
 /// cap of [`WIDE`] units, which admits the wide fill as one extent.
 fn capacity_storage() -> Storage<TestPlatform> {
@@ -201,6 +202,7 @@ struct Located {
 }
 
 impl Located {
+    #[unit_fixture]
     /// Whether the two placements hold one slot or a common unit.
     fn shares(&self, other: &Self) -> bool {
         let apart = self.units.end <= other.units.start || other.units.end <= self.units.start;
@@ -208,6 +210,7 @@ impl Located {
     }
 }
 
+#[unit_fixture]
 /// Where `storage`'s pool holds `key(n)`, read from the pool's slot records: `None` when no resident slot stores
 /// the key's fingerprint.
 fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
@@ -223,6 +226,7 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
     })
 }
 
+#[unit_fixture]
 /// Where the stored record `record` of the tenure that ran over `storage` places `key(n)`, decoded from the media:
 /// the entry of that full key among the rows of the checkpoint `record` names and the entries that the records of
 /// the tenure's suffix insert over the range a replay reads. [`landed_suffix`] gives those records: the ones of
@@ -265,6 +269,7 @@ fn stored(
     Some(place_of(storage, &entry))
 }
 
+#[unit_fixture]
 /// The records that a replay of `record`, one version of the store's record, reads from the suffix of the tenure
 /// that ran over `storage`, decoded from the media. A replay reads the record's last suffix, the tenure's own, over
 /// the range of [`lsns`](crate::storage::recovery::delta_replay::lsns): from the record's cut, where it lies past
@@ -331,6 +336,7 @@ fn landed_suffix(
     range_records(&media, own.session, replayed.start.min(durable)..durable)
 }
 
+#[unit_fixture]
 /// The slot and the device units of the one extent that `entry`, an entry of a stored record, names under
 /// `storage`'s geometry.
 fn place_of(storage: &Storage<TestPlatform>, entry: &crate::storage::CaptureEntry) -> Located {
@@ -770,11 +776,13 @@ struct Tenure {
     published: bool,
 }
 
+#[unit_fixture]
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
 fn first_block() -> u32 {
     crate::failover::records::FIRST_SLOT_UNIT as u32 + layout().slots * layout().slot_units
 }
 
+#[unit_fixture]
 /// A warm tenure whose fenced coverage holds version 0 of each key of `covered`. `e` is the attempt count ahead of
 /// the tenure's bump of `E`, and the tenure's session is that of the bump from `e` to `e + 1` at generation 3. The
 /// tenure bumps `E` and attaches a fresh storage over `medium` with the warm source of the stored record, under
@@ -808,6 +816,7 @@ fn warm_tenure(
     warm_tenure_on(&storage, (records, medium), (e, covered), keys, plan)
 }
 
+#[unit_fixture]
 /// [`warm_tenure`] over `storage`, a fresh storage whose pool the caller reads once the tenure is lost. The caller
 /// chose the storage, so `plan` names none by its `slots` or its `arena`. The helper holds the coverage it hands
 /// the load to `covered` itself: of every key the fixture can name, the coverage holds version 0 alone where
@@ -1005,6 +1014,7 @@ fn warm_tenure_on(
     tenure
 }
 
+#[unit_fixture]
 /// The history of an omitted entry: a first tenure that publishes a checkpoint of `before` fills, a second tenure
 /// whose coverage holds key 1 and which runs `plan`, and a third tenure under the same coverage. Returns the entry
 /// cap, the keys the two tenures acknowledged and the coverage does not hold, and the third tenure.
@@ -1027,6 +1037,7 @@ fn covered_successor(before: u8, plan: Warm) -> (u8, Vec<u8>, Tenure) {
     (cap, kept, third)
 }
 
+#[unit_fixture]
 /// The history of a misread suffix: a first tenure that publishes a checkpoint of `before` fills, opens its suffix,
 /// invalidates the key of `removed` and fills one more key, one record in each block of its suffix; a second tenure
 /// whose load misreads each of those blocks and which runs `plan`; and a third tenure whose load meets no fault. Returns the keys judged, which are the keys the first tenure's checkpoint holds and did not remove and
@@ -1562,6 +1573,7 @@ fn routed(storage: &Storage<TestPlatform>, keys: &[u8]) -> [usize; 2] {
     shards
 }
 
+#[unit_fixture]
 /// A first tenure over a pool of 64 slots: it fills the checkpoint keys of `keys`, publishes a checkpoint of them
 /// and opens its suffix, then acknowledges through the suffix the fill of the tail key while a fill of the held key
 /// is reserved and never published, so the tail takes a slot of its window and the unit above the lowest free one.
@@ -1658,6 +1670,7 @@ struct Narrowed {
     third: Tenure,
 }
 
+#[unit_fixture]
 /// Tenures of one volume over pools of 64, `narrow` and 64 slots under an entry cap of `narrow`. The first tenure
 /// publishes a checkpoint of `narrow - 1` members in slots below `narrow - 1`, opens its suffix and acknowledges the
 /// fill of the tail key, which takes a slot at or past `narrow`. The second tenure misreads the suffix block that
@@ -1747,6 +1760,7 @@ fn a_successor_bounded_by_its_own_slot_count_acknowledges_a_fill_the_next_load_r
     );
 }
 
+#[unit_fixture]
 /// A body one byte past one extent's payload, which a storage with a sequence arena admits as an object of two
 /// extents.
 fn two_extents(n: u8) -> Vec<u8> {
@@ -1779,6 +1793,7 @@ fn membership(storage: &Storage<TestPlatform>) -> (usize, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// A tenure over the sequence-arena storage, under the layout's entry cap of 3, outside any capturing tenure: it
 /// fills key 1 with two extents, publishes a checkpoint of that member, two rows, opens its suffix and attempts the
 /// fill of key 2 with two extents, which leaves two members of four rows. A fill it acknowledges is followed by a
@@ -1953,6 +1968,7 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
     listed
 }
 
+#[unit_fixture]
 /// The units of the allocator's free set, read under one pool hold.
 fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> {
     (crate::storage::boundary_tests::free_runs(storage).into_iter())
@@ -1960,6 +1976,7 @@ fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> 
         .collect()
 }
 
+#[unit_fixture]
 /// The placement history, on the storage with a sequence arena. Its property is the closed case of
 /// EXCLUSION-BEFORE-REUSE of the `storage` module, for the one claim that the close does not refuse under the pool
 /// gate: after a pool-gate holder observes the close, service returns held slots, and no write of the tenure
@@ -2195,6 +2212,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     }
 }
 
+#[unit_fixture]
 /// Judges one placement history in the order of its steps 4 to 8. Behind the suffix's landing the history calls
 /// nothing on the volume but the reads of its readiness word and of its durable prefix word, which stage and
 /// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
@@ -2272,6 +2290,7 @@ fn negative_control_a_record_of_the_promised_key_on_the_returned_extent_fails_th
     judge_placement(&placement_behind_a_close(true));
 }
 
+#[unit_fixture]
 /// A writer of 64 slots under an entry cap of 82 records a key in a slot at or past 41, in its checkpoint or through
 /// its suffix, with no fault; a successor of 41 slots loads the record.
 fn narrower_reader(tail: Tail) -> (usize, Tenure) {
@@ -2437,6 +2456,7 @@ impl Plant {
     }
 }
 
+#[unit_fixture]
 /// A history of the unit capacity, three tenures over [`capacity_storage`] under an entry cap of 82, which covers
 /// the pool's 64 slots, so no bound on entries refuses a fill. The first tenure publishes a checkpoint of `before`
 /// fills of one unit each and runs `first`. The second loads under a coverage that holds `covered`, misreads
@@ -2576,6 +2596,7 @@ fn capacity_history(
     }
 }
 
+#[unit_fixture]
 /// Judges that the second tenure of a history of the unit capacity acknowledged the wide fill: the tenure
 /// appended one record to its suffix, and the landed blocks of that suffix, decoded from the media apart from
 /// every checkpoint row, hold one record, the insert of the fill's full key, one the first tenure never filled, in
@@ -2612,6 +2633,7 @@ fn judge_acknowledged(seen: &Capacity) {
     );
 }
 
+#[unit_fixture]
 /// Judges a history of the unit capacity that registers the defect, in the order of its steps. The second tenure
 /// acknowledged the wide fill, its one record ([`judge_acknowledged`]). The third tenure's load refused the record
 /// `Units` for a limit. A host that then restarts over the same record fences the store's coverage pages, refuses
@@ -2694,6 +2716,7 @@ fn judge_registered(seen: &Capacity) {
     );
 }
 
+#[unit_fixture]
 /// Judges a history of the unit capacity that ends within it: the second tenure acknowledged the wide fill
 /// ([`judge_acknowledged`]), and the third tenure's load ended `Open`, installed `installed` entries and omitted
 /// `omitted`, so it counted the absent entry's unit beside the wide fill's, and the tenure serves every judged
@@ -2850,6 +2873,7 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
     judge_served(&seen, (49, 0));
 }
 
+#[unit_fixture]
 /// The tenure of the histories of two checkpoints, over the fixture's storage under an entry cap of 82: it
 /// publishes a checkpoint of three fills, fills key 4 through its suffix, starts a second pass, fills key 5 while
 /// the pass is in flight and publishes the pass. Returns the tenure's storage, the store's records and the media.

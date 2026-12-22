@@ -407,6 +407,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 /// The line of the model's `step`: the eight choices that `committed_reclaim_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {someEnter, someExit, lease, unlease, retire, certify, service, republish}";
 
+#[unit_fixture]
 /// Requires the model's `step` line to match the choices the replay drives.
 ///
 /// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration. The count reads no comment as one: a live declaration whose two words a comment parts is not counted, so a text that holds such a declaration beside a copy of [`STEP`] on a comment's line of its own passes.

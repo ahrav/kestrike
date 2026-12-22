@@ -61,6 +61,7 @@ fn payload(tag: u8, index: u32) -> Vec<u8> {
     vec![tag | index as u8; FRAGMENT]
 }
 
+#[unit_fixture]
 /// Delivers DATA fragment `index` of `start`'s manifest, carrying [`payload`]`(tag, index)`, in a box of `pool`.
 fn deliver<'p>(
     client: &mut Fetcher<'p>,
@@ -99,6 +100,7 @@ fn manifest(allocation: u64) -> Manifest {
     }
 }
 
+#[unit_fixture]
 /// Closes a completed GET with `taken` of its four fragments, at least one, handed out, then serves a second request on the same wire slot.
 ///
 /// The first GET (key 7, allocation 9) receives its four fragments; the application takes `taken` of them in order, the COMPLETE arrives and the request is closed. After the close the slot's window holds no fragment, the pool's free count shows the box of every untaken fragment returned, and each lease taken reads its own fragment. The application then keeps its lease of fragment 0 and drops the others, which leaves the pool, whose data share is six of its eight boxes, room for the second request. A second GET (key 8, allocation 10) on the slot receives DATA 0 and 2: it is handed its own fragment 0 and then nothing, after DATA 1 its own fragments 1 and 2, and nothing for fragment 3, which is never sent. The lease kept from the first request still reads its own fragment at the end.

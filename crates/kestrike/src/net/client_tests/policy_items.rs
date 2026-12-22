@@ -5,6 +5,7 @@
 use super::*;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 
+#[unit_fixture]
 /// The first GET frames a send call took over the client's life.
 fn first_sends<'m, D: Datagrams<'m>>(client: &Client<'m, D>) -> u64 {
     client.fetch_report().first_sends.iter().sum()

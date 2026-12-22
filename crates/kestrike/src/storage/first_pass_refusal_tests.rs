@@ -63,6 +63,7 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// The free runs, read under the gate.
 fn free_runs(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
     let live = storage.live_pool().unwrap();
@@ -118,6 +119,7 @@ struct Seen {
     calls: Vec<Placed>,
 }
 
+#[unit_fixture]
 /// Builds the two short runs, optionally returns the pinned unit, promises a two-extent object and
 /// calls `place` on it `calls` times with a funded budget.
 fn placing(storage: &Storage<TestPlatform>, return_pin: bool, calls: usize) -> Seen {
@@ -159,6 +161,7 @@ fn placing(storage: &Storage<TestPlatform>, return_pin: bool, calls: usize) -> S
     seen
 }
 
+#[unit_fixture]
 /// Runs `placing` on a fresh storage and ends the storage before the test judges.
 fn case(return_pin: bool, calls: usize) -> Seen {
     let storage = storage();
@@ -167,6 +170,7 @@ fn case(return_pin: bool, calls: usize) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises both tests share: the two short runs formed and the promise succeeded.
 fn premises(seen: &Seen) -> &(String, bool) {
     assert_eq!(

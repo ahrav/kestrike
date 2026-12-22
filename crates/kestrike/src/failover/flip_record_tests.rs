@@ -31,6 +31,7 @@ fn generation(value: u64) -> ShardGeneration {
     ShardGeneration::new(value).unwrap()
 }
 
+#[unit_fixture]
 /// The fixture record at generation `g` with a value in every field a flip clears: `E = 1`, a standby, a named
 /// checkpoint, a nonzero cut and one ancestry suffix. The checkpoint and the suffix carry the session of `g`'s
 /// first attempt, as the record's decode requires of a suffix.
@@ -58,6 +59,7 @@ fn populated_at(g: u64) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 /// The populated record at the fixture's generation.
 fn populated() -> ShardRecord {
     populated_at(record().generation.get())

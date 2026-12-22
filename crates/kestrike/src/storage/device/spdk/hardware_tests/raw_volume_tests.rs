@@ -77,6 +77,7 @@ fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
 }
 
+#[unit_fixture]
 fn tape() -> Tape {
     Tape::of(TAPE_TEXT, &plan()).unwrap()
 }
@@ -1084,12 +1085,14 @@ fn the_rows_storage_holds_the_open_rows_and_a_rate_part_s_reserve_up_to_a_part_s
     drop(taken);
 }
 
+#[unit_fixture]
 /// A clock that reads one millisecond further at each read.
 fn stepped() -> impl Fn() -> u64 {
     let now = Cell::new(0);
     move || now.replace(now.get() + 1000)
 }
 
+#[unit_fixture]
 /// A [`stepped`] clock that notes in `seen`, at each read, how many submits the scripted driver has taken and how
 /// many callbacks it has run: read `n` returns `n` milliseconds, so entry `n` is what stood at that stamp.
 fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
@@ -1101,6 +1104,7 @@ fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
     }
 }
 
+#[unit_fixture]
 /// A [`stepped`] clock that notes in `seen`, at each read, the length of the scripted driver's call log: read
 /// `n` returns `n` milliseconds, so entry `n` is the log's length at that stamp, and the calls the driver had
 /// taken by then are the log's first entries of that count. A tick copies and scans no log.
@@ -1175,6 +1179,7 @@ fn numbered_page(sequence: u64) -> [u8; 4096] {
     page_bytes(counters, &[(0, 128, 5), (128, 256, 7)], &[(256, 512, 9)])
 }
 
+#[unit_fixture]
 /// `clock` as a clock that has the scripted volume answer each page command with a page of its reading's own:
 /// at each read it scripts [`numbered_page`] of the number the driver publishes next through `handle`, its
 /// statistics handle. The made pages so differ between a part's open and its close, and a reading written
@@ -1237,6 +1242,7 @@ fn scripted_queued(
     (arena, disk)
 }
 
+#[unit_fixture]
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
 /// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
 /// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
@@ -1258,6 +1264,7 @@ fn scratch_below(base: &std::path::Path, prefix: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&checked, prefix, 0o700)
 }
 
+#[unit_fixture]
 /// [`scratch_below`] the crate's scratch base, which [`crate::scratch::temp_base`] selects for the running user.
 fn scratch(prefix: &str) -> std::path::PathBuf {
     scratch_below(&crate::bind::fixture::temp_base(), prefix)
@@ -1291,6 +1298,7 @@ fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made(
     cleared(&[], &[&taken, &shared, &dir]).unwrap();
 }
 
+#[unit_fixture]
 /// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
 /// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
 /// An entry the case did not make stays, with whatever it holds.
@@ -1334,6 +1342,7 @@ fn a_case_removes_the_entries_it_made_and_leaves_any_other() {
     assert!(dir.symlink_metadata().is_err());
 }
 
+#[unit_fixture]
 /// Each submit the scripted driver took: its direction, first block and block count.
 fn submitted() -> Vec<(bool, u64, u32)> {
     SCRIPT.with_borrow(|script| {
@@ -1349,6 +1358,7 @@ fn idle() -> bool {
     SCRIPT.with_borrow(|script| script.queued.is_empty())
 }
 
+#[unit_fixture]
 /// A rig over the scripted driver, with the fixture's shape on the driver's geometry and a storage of `rows` rows.
 fn rigged<'d, 'a>(
     disk: &'d mut ScriptedDisk,
@@ -1410,17 +1420,20 @@ fn ran_arm(
     unsafe { run((disk, &pages), arena, shape, inputs, rows, clock, out) }
 }
 
+#[unit_fixture]
 /// Runs the case over the [`scripted`] volume and returns the samples text with each submit: the default run.
 fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
     arm_run("parts", max_transfer, Arm::default())
 }
 
+#[unit_fixture]
 /// Runs the case in `arm` over the [`scripted`] volume named for `case` and returns the samples text with each
 /// submit. A run that writes nothing takes the tape as the case cuts it for that arm ahead of its attach.
 fn arm_run(case: &str, max_transfer: u32, arm: Arm) -> (String, Vec<(bool, u64, u32)>) {
     arm_run_by(case, max_transfer, arm, |_| stepped())
 }
 
+#[unit_fixture]
 /// [`arm_run`] on the clock that `clock` makes of the driver's statistics handle.
 fn arm_run_by<C: Fn() -> u64>(
     case: &str,
@@ -2392,6 +2405,7 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
     }
 }
 
+#[unit_fixture]
 /// Gives the scripted volume the facts [`identified`] with no volatile write cache, and scripts SPDK's cache
 /// with the same two Identify pages, so the driver's read of that cache behind a page command's poll finds
 /// the pages its facts hold.
@@ -2699,12 +2713,14 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+#[unit_fixture]
 /// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
 /// the clock's read, with no submit recorded, no row opened and no queue entry taken.
 fn refused_range(rig: &mut Rig<'_, '_, ScriptedDisk>, class: usize, len: u32) -> String {
     refused_at(rig, (false, class), 0, len)
 }
 
+#[unit_fixture]
 /// [`refused_range`] for the read, or the write where `write` is set, of the range at `start`.
 fn refused_at(
     rig: &mut Rig<'_, '_, ScriptedDisk>,
@@ -2947,6 +2963,7 @@ fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
     );
 }
 
+#[unit_fixture]
 /// [`admitted`] for texts a case holds, in the default run: each loader hands over a copy of its text.
 fn admitted_of(
     plan: &str,
@@ -3136,6 +3153,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
 
+#[unit_fixture]
 /// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
 /// one steady second keeps the first eight: a text of many bytes that reads into few rows.
 fn long_tape(rows: u64) -> String {
@@ -3479,6 +3497,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
+#[unit_fixture]
 /// The `use` items of `text` that reach outside `std`, at any depth, each with its whitespace dropped.
 fn outer_uses(text: &str) -> Vec<String> {
     let (mut items, mut item) = (Vec::new(), String::new());
@@ -3551,6 +3570,7 @@ const READS: Arm = Arm {
     reads_only: true,
 };
 
+#[unit_fixture]
 /// The driver's submits as lines of `write lba count`, the text a digest of a run's commands is taken of.
 fn commands(submits: &[(bool, u64, u32)]) -> String {
     let line = |(write, lba, count): &(bool, u64, u32)| format!("{write} {lba} {count}\n");
@@ -3786,6 +3806,7 @@ fn a_row_that_does_not_complete_ends_the_case_while_the_held_read_completes() {
     rig.open(4, &[row(0, 3, 0)], &clock).unwrap();
 }
 
+#[unit_fixture]
 /// `text` without its line `at`, counted from 0, and that line.
 fn without_line(text: &str, at: usize) -> (String, &str) {
     let kept = text.lines().enumerate().filter(|(index, _)| *index != at);
@@ -3793,6 +3814,7 @@ fn without_line(text: &str, at: usize) -> (String, &str) {
     (kept, text.lines().nth(at).unwrap())
 }
 
+#[unit_fixture]
 /// `text` without the lines of its readings of the statistics page: the header, the parts' own lines and the
 /// line of a held read's counts.
 fn own_lines(text: &str) -> String {
@@ -3800,6 +3822,7 @@ fn own_lines(text: &str) -> String {
     own.map(|line| format!("{line}\n")).collect()
 }
 
+#[unit_fixture]
 /// The first line of each reading of the statistics page in `text`, in the file's order: the line that names
 /// the reading's place, with its counters or its reason.
 fn readings(text: &str) -> Vec<serde_json::Value> {
@@ -3809,6 +3832,7 @@ fn readings(text: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+#[unit_fixture]
 /// Holds the pair of readings around each part of `text`, the samples text of a run whose clock was
 /// [`numbering`], and returns each part's six stamps: its open reading's request and return, its begin and
 /// end, and its close reading's request and return. In the file's order reading `n` is three lines under the
@@ -4193,6 +4217,7 @@ fn a_run_that_writes_nothing_takes_the_open_section_s_reads_alone() {
     assert_eq!(held, tape());
 }
 
+#[unit_fixture]
 /// The sentence by which [`Rig::command`] refuses the command of one block at `at` under the row `row`, with no
 /// submit recorded and no queue entry taken.
 fn refused_command(rig: &mut Rig<'_, '_, ScriptedDisk>, row: u64, write: bool, at: u64) -> String {
@@ -4278,6 +4303,7 @@ fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
     assert!(Shape::of(&plan, &cut, geometry(256 << 10, 8)).is_ok());
 }
 
+#[unit_fixture]
 /// The calls of `log` that reach the driver's admin queue: its submit of a page command, its submit of its
 /// own read of the Changed Namespace List, which it makes behind each page command that ended, and each poll
 /// of the queue.
@@ -4352,6 +4378,7 @@ fn a_run_reads_the_statistics_page_around_each_part_with_no_command_outstanding(
     assert!(idle());
 }
 
+#[unit_fixture]
 /// A rig over the scripted driver with the handle of the driver's statistics page, which no reading has left
 /// unanswered.
 fn paged_rig<'d, 'a>(
@@ -4758,6 +4785,7 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
     }
 }
 
+#[unit_fixture]
 /// The sentence by which the rig refuses a page asked at a part's open while a command is outstanding. The
 /// refusal stands ahead of the clock's read and of every call of the driver: the driver's call log is as
 /// long behind it as ahead of it.

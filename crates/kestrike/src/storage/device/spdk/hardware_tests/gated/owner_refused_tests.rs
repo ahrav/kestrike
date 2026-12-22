@@ -10,6 +10,7 @@ use crate::host::link::Status;
 use crate::storage::store_tests::shard;
 use crate::storage::{AttachError, LoadCause, LoadRefusal, OpenReason};
 
+#[unit_fixture]
 /// The ending [`refused`] makes of a bring-up that ended short with `exit` and `cause`, behind a fallback that
 /// kept the checkpoint and a clean stop.
 fn short(exit: Exit, cause: Cause) -> Ending {

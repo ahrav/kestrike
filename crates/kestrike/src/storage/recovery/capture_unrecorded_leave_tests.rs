@@ -44,6 +44,7 @@ fn answer(capture: &Capture) -> Answer {
     capture.intact(tenure, EPOCH)
 }
 
+#[unit_fixture]
 /// Starts a pass at `T0` with two snapshot members and completes its walk, returning the pass counter.
 fn walked(capture: &mut Capture) -> Result<u32, CaptureError> {
     let cap = SideCap {
@@ -55,6 +56,7 @@ fn walked(capture: &mut Capture) -> Result<u32, CaptureError> {
     Ok(counter)
 }
 
+#[unit_fixture]
 /// Each leave in order on the pass in flight, with what `intact` returned after it.
 fn leaves(capture: &mut Capture, leaves: &[(u64, bool)]) -> Vec<((u64, bool), Answer)> {
     leaves
@@ -66,6 +68,7 @@ fn leaves(capture: &mut Capture, leaves: &[(u64, bool)]) -> Vec<((u64, bool), An
         .collect()
 }
 
+#[unit_fixture]
 /// `leaves`, each paired with `expected`.
 fn each(leaves: &[(u64, bool)], expected: Answer) -> Vec<((u64, bool), Answer)> {
     leaves.iter().map(|&leave| (leave, expected)).collect()

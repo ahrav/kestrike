@@ -57,6 +57,7 @@ fn budget() -> WorkBudget {
     WorkBudget::new(1 << 10)
 }
 
+#[unit_fixture]
 /// The one-unit admission, the class of the retired objects.
 fn narrow(storage: &Storage<TestPlatform>) -> Result<Owner<'_>, ReserveError> {
     storage.reserve(Some(8), Some(100), &mut budget())
@@ -67,6 +68,7 @@ fn wide(storage: &Storage<TestPlatform>) -> Result<Owner<'_>, ReserveError> {
     storage.reserve(Some(16), Some(2 * IO_UNIT - 200), &mut budget())
 }
 
+#[unit_fixture]
 /// The refusal of an admission, or the unit it was placed at.
 fn refusal(claim: Result<Owner<'_>, ReserveError>) -> Result<ReserveError, String> {
     match claim {
@@ -151,6 +153,7 @@ fn census(storage: &Storage<TestPlatform>, step: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// One-unit filling objects at units 0 to 3, each claimed at the slot of its unit.
 fn four_objects(storage: &Storage<TestPlatform>) -> Result<[Option<Owner<'_>>; 4], String> {
     let mut owners = [None, None, None, None];
@@ -195,6 +198,7 @@ fn retire(
     Ok(retired)
 }
 
+#[unit_fixture]
 /// Before the return the one free unit is the clean reserve: the two-unit and the one-unit admission are
 /// each refused `CleanReserve` and move no term.
 fn refused_before_the_return(
@@ -225,6 +229,7 @@ fn refused_before_the_return(
     census(storage, "one-unit refusal before the return")
 }
 
+#[unit_fixture]
 /// `certify` and one service call return both retired units. Returns the terms after the return.
 fn return_both(storage: &Storage<TestPlatform>, retired: &Terms) -> Result<Terms, String> {
     let certified = storage
@@ -251,6 +256,7 @@ fn return_both(storage: &Storage<TestPlatform>, retired: &Terms) -> Result<Terms
     Ok(returned)
 }
 
+#[unit_fixture]
 /// Units 0 and 2 retired: the refusals before the return, the fragmentation refusal after it, the reuse
 /// of a returned address by the one-unit class, and the reserve refusal that ends it.
 fn fragmented_history() -> Result<(), String> {
@@ -312,6 +318,7 @@ fn fragmented_history() -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// Units 2 and 3 retired: the same steps, and after the return units 2 to 4 are one free run, so the
 /// two-unit admission is placed at unit 2 and the ledger moves by that claim alone.
 fn contiguous_history() -> Result<(), String> {

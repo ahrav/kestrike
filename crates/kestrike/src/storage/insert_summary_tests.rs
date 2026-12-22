@@ -32,6 +32,7 @@ use crate::index::{Key, Seam, ShardIndex, excludes, summary_bits};
 /// The tags of the test's keys, in the order the keys are first published.
 const TAGS: [u8; 4] = [8, 16, 24, 32];
 
+#[unit_fixture]
 /// The key of the test that carries `tag` under either seam, in base bucket `bucket` under [`by_third_byte`].
 fn tagged(tag: u8, bucket: u8) -> Key {
     let mut key = key(0x20);
@@ -40,6 +41,7 @@ fn tagged(tag: u8, bucket: u8) -> Key {
     key
 }
 
+#[unit_fixture]
 /// [`tag_by_second_byte`] with the base bucket, the word's low bit, taken from the key's third byte.
 fn by_third_byte(key: &Key) -> u64 {
     u64::from(key[1]) << 1 | u64::from(key[2] & 1)
@@ -55,6 +57,7 @@ struct Seen {
     lookups: Vec<(u8, Option<LookupError>)>,
 }
 
+#[unit_fixture]
 fn storage_under(seam: Seam) -> Storage<TestPlatform> {
     let limits = [8usize];
     let config = index_config(&limits, (1, 1), 1);
@@ -69,6 +72,7 @@ fn storage_under(seam: Seam) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// Reads the two summary words and looks up `keys`, each through the same registration.
 fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Seen {
     let index = storage.index.as_ref().unwrap();
@@ -92,12 +96,14 @@ fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Se
     }
 }
 
+#[unit_fixture]
 /// The union of `summary_bits` over `tags`.
 fn union(tags: &[u8]) -> u64 {
     tags.iter()
         .fold(0, |word, &tag| word | summary_bits(u16::from(tag)))
 }
 
+#[unit_fixture]
 /// The lookups a chain holding exactly `present` answers for the test's keys.
 fn lookups(present: &[u8]) -> Vec<(u8, Option<LookupError>)> {
     TAGS.iter()

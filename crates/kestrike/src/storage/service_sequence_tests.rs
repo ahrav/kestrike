@@ -39,6 +39,7 @@ struct Sighting {
     ledger: RawPartition,
 }
 
+#[unit_fixture]
 fn sight(storage: &Storage<TestPlatform>, slot: usize) -> Sighting {
     let live = storage.live_pool().unwrap();
     let bit = |word: u64| word >> (slot % 64) & 1 == 1;
@@ -71,6 +72,7 @@ fn visit(storage: &Storage<TestPlatform>) -> Result<(ServiceReport, Vec<Event>),
     Ok((report, log.events))
 }
 
+#[unit_fixture]
 fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
     if got == want {
         Ok(())
@@ -79,6 +81,7 @@ fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(
     }
 }
 
+#[unit_fixture]
 /// The ledger `before` with `bytes` of one extent moved to free: `payload` out of `phase`, the rest out of
 /// waste.
 fn moved(before: RawPartition, phase: HeldPhase, bytes: usize, payload: usize) -> RawPartition {
@@ -93,6 +96,7 @@ fn moved(before: RawPartition, phase: HeldPhase, bytes: usize, payload: usize) -
     after
 }
 
+#[unit_fixture]
 /// Visits `object`'s slot, whose payload sits in `phase`, once for each extent it holds, and judges each
 /// visit. A visit that finds two or more extents returns the last one alone and leaves the slot pending; the
 /// visit that finds one returns it with the block and the slot. Returns the visits taken.
@@ -211,6 +215,7 @@ fn walk(
     Err("the slot outlived one visit for each extent".into())
 }
 
+#[unit_fixture]
 /// A reservation whose sequence holds `count` extents, ended with the gate free, which retires it, or with
 /// the gate held, which parks it; then the walk.
 fn abandoned(count: u32, parked: bool) -> Result<usize, String> {
@@ -252,6 +257,7 @@ fn a_parked_sequence_returns_its_last_extent_each_visit_and_the_slot_at_the_last
     }
 }
 
+#[unit_fixture]
 /// A published object of `count` extents, retired with its anchor and a lease's right. Grace certifies the
 /// retirement, one visit releases the anchor while the right holds every extent, the lease ends, and the walk
 /// starts from a word no later visit has cause to change.

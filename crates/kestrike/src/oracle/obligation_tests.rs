@@ -114,6 +114,7 @@ fn checker_location_and_evidence_label_follow_the_obligation() {
     }
 }
 
+#[unit_fixture]
 fn is_slug(text: &str) -> bool {
     !text.is_empty()
         && text

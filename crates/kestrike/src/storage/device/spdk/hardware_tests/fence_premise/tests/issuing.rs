@@ -26,6 +26,7 @@ struct Looped {
     said: String,
 }
 
+#[unit_fixture]
 /// The issuer's loop over two trials on a table in which the holder holds, after `script` set what the trials
 /// meet. Where `between` holds rows, the script puts them into the table two milliseconds ahead of the end of
 /// trial 0's window, as the holder's steps between two trials would leave it: the window's scans read no table,
@@ -71,6 +72,7 @@ fn looped(between: Option<Vec<Registrant>>, script: impl FnOnce(&Rig)) -> Looped
     }
 }
 
+#[unit_fixture]
 /// The lines of `record` that hold the member `name`, each as that member.
 fn lines<'r>(record: &'r [Value], name: &str) -> Vec<&'r Value> {
     let held = record.iter().map(|line| &line[name]);
@@ -85,6 +87,7 @@ fn row(pair: crate::failover::evidence::Pair, holder: bool) -> Registrant {
     }
 }
 
+#[unit_fixture]
 /// One block of trial 0's region stamped for that trial by the run of nonce 0x5eed, so that the issuer's last
 /// image of the region names a holder's run and the issuer hands its word on the trial.
 fn stamp_trial_0(rig: &Rig) {

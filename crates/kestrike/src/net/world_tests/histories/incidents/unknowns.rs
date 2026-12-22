@@ -450,6 +450,7 @@ mod tests {
     /// 64-bit range.
     const ROOTS: [u64; 3] = [11, 2_868_431_904_716_533_207, 13_407_166_382_559_114_071];
 
+    #[unit_fixture]
     /// History `name` recorded under `root`: its ending, its violation
     /// record and whether the bundle replayed to an equal digest.
     fn ran_at(name: &str, root: u64) -> (Outcome, Option<[u8; PAYLOAD]>, bool) {

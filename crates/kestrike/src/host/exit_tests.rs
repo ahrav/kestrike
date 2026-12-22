@@ -92,6 +92,7 @@ fn the_failover_runbooks_quote_the_duties_and_serve_fault_texts_as_the_code_writ
     }
 }
 
+#[unit_fixture]
 /// `runbooks` pairs each `.md` filename with its UTF-8 contents. Errors identify the affected path.
 fn runbooks(dir: &std::path::Path) -> Result<Vec<(String, String)>, String> {
     use std::io::Read as _;
@@ -318,6 +319,7 @@ fn one(text: &str) -> Vec<(String, String)> {
     vec![("RB-control.md".to_owned(), text.to_owned())]
 }
 
+#[unit_fixture]
 fn both() -> String {
     format!("`{}` and `{}`\n", FAULT_TEXTS[0], FAULT_TEXTS[1])
 }

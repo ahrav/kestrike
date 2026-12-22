@@ -22,6 +22,7 @@ use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 
 impl Patch {
+    #[unit_fixture]
     /// The fate of the checkpoint entry `entry`.
     pub(crate) fn fate_of(&self, entry: &CaptureEntry) -> Fate {
         self.fate(&mut Seek::default(), &identity_of(entry), &entry.extents)
@@ -92,6 +93,7 @@ pub(crate) fn limits() -> LoadLimits {
 }
 
 impl Medium {
+    #[unit_fixture]
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
     fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
         let layout = Layout {
@@ -124,6 +126,7 @@ fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
     }
 }
 
+#[unit_fixture]
 fn ids(entries: &[CaptureEntry]) -> Vec<Identity> {
     entries.iter().map(identity_of).collect()
 }
@@ -1535,6 +1538,7 @@ fn an_empty_patch_keeps_every_entry() {
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
 
+#[unit_fixture]
 fn hole(lsn: u64) -> Vec<Hole> {
     vec![Hole {
         lsn,
@@ -2086,6 +2090,7 @@ fn each_failed_read_inside_a_suffix_past_its_region_is_counted_missed() {
     assert_eq!((report.overlong, report.missed), (1, 2));
 }
 
+#[unit_fixture]
 fn written_by(session: u64, lsn: u64, slot: usize) -> (Suffix, Vec<Box<[u8; UNIT_LEN]>>) {
     let mut insert = wide(slot, 0, 1);
     insert.session = session;

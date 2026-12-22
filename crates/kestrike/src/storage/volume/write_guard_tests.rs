@@ -30,14 +30,17 @@ fn held(storage: &Storage<TestPlatform>) -> (Vec<HeldExtent>, u64) {
     (held, skipped)
 }
 
+#[unit_fixture]
 fn id(slot: usize, incarnation: u32) -> AllocationId {
     AllocationId::new(SlotIndex(slot), incarnation)
 }
 
+#[unit_fixture]
 fn range(start: u64, len: u32) -> DeviceRange {
     DeviceRange::new(start, len).expect("an aligned range")
 }
 
+#[unit_fixture]
 fn extent(holder: AllocationId, bytes: std::ops::Range<u64>) -> HeldExtent {
     HeldExtent { holder, bytes }
 }
@@ -92,6 +95,7 @@ fn write<'s, 'a>(
     written.then(|| submitted.expect("the accepted write reached the device"))
 }
 
+#[unit_fixture]
 /// The locator of the slot of `extent`.
 fn locator_of(storage: &Storage<TestPlatform>, extent: &HeldExtent) -> ExtentLocator {
     storage.live_pool().expect("live").records()[extent.holder.slot_index()].locator()

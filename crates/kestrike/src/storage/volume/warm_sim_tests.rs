@@ -292,6 +292,7 @@ const KEYS: u8 = 50;
 /// writer's publication and the successor's restored publication fit the shards' visible limits on every run.
 const PAIR: (u64, u64) = (0x5eed_0001, 0x5eed_0002);
 
+#[unit_fixture]
 /// Tenure A over fresh media: `count` published objects, captured and written as checkpoint 9 through A's unit
 /// commands. Returns the media, the entries, the named checkpoint and A's free and placeable units; A's volume drops
 /// without quiesce, the host loss.
@@ -798,6 +799,7 @@ pub(crate) fn suffix_block_on(
     blocks[0].to_vec()
 }
 
+#[unit_fixture]
 pub(crate) fn sealed_suffix_block(
     session: u64,
     lsn: u64,
@@ -913,6 +915,7 @@ fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
     assert_eq!(range_records(&media, session, 0..2), records);
 }
 
+#[unit_fixture]
 fn spanning() -> (Vec<u8>, Vec<super::super::super::recovery::delta::Record>) {
     use super::super::super::recovery::delta::{Block, Cause, Record, identity_of};
     let session = predecessor_session().get();
@@ -1405,6 +1408,7 @@ pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
         .is_ok_and(|mut capture| capture.forget_join())
 }
 
+#[unit_fixture]
 /// The keys of `entries` that serve at `Live`, with every other key missing.
 fn hits<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -1432,6 +1436,7 @@ fn hits<'s>(
     hits
 }
 
+#[unit_fixture]
 /// The payload units of `store` that hold a written record: the units of S.
 fn units_of(store: &Media) -> usize {
     let media = store.borrow();
@@ -1465,6 +1470,7 @@ pub(crate) fn stale_landing(
     store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&units[unit as usize][..]);
 }
 
+#[unit_fixture]
 /// The entries of `entries` with their row on data unit `unit` of the slot: a slot of one-extent entries holds one row
 /// per entry, [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) rows a data unit, in capture order.
 fn on_unit(entries: &[CaptureEntry], unit: usize) -> Vec<[u8; 32]> {
@@ -1929,6 +1935,7 @@ pub(crate) fn fill_beside<'s, 'a, D: crate::storage::device::Disk>(
     (looked, filled)
 }
 
+#[unit_fixture]
 fn unrecorded_fill<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut Successor<'s, '_>,
@@ -1946,6 +1953,7 @@ fn unrecorded_fill<'s>(
     looked
 }
 
+#[unit_fixture]
 /// The judgment after the second restart, whose load ended `Open`: the load restored key 5 alive, and at `Live` its
 /// read delivers the object's exact bytes.
 fn serves_exact_bytes<'s>(
@@ -2048,6 +2056,7 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     (records, media, deadline)
 }
 
+#[unit_fixture]
 /// The owner restarts on its own record under the physical clock `clock`, its monotonic clock reading `mono`, and
 /// loads warm. After a load that ends `Open` it reaches Live and runs `body`; any other load's outcome is the
 /// error, and that tenure writes nothing.
@@ -2176,6 +2185,7 @@ fn an_entry_read_expired_under_a_reading_whose_width_reaches_past_its_deadline_s
     );
 }
 
+#[unit_fixture]
 /// Runs `body` at the transfer target C, `Live` on `media`: the owner A transfers the shard to its standby C over
 /// the record its own bump committed, where `named` is the checkpoint the record names; C's restart takes the
 /// lineage arm, preempts A's key, passes Report #2 and fences every coverage page, then attaches and loads warm to
@@ -2294,6 +2304,7 @@ const TARGETS: u8 = 60;
 /// The object A replaced with a write it never acknowledged.
 const REPLACED: u8 = 3;
 
+#[unit_fixture]
 /// A write the outgoing owner A issued before its withdrawal that the device holds and lands after the target's
 /// fencing boundary: A publishes twelve objects and captures them, then issues the write of a replacement of
 /// one object, which no record of the certified cut names. The write is held: the unit keeps its earlier bytes

@@ -52,6 +52,7 @@ fn ended(result: &Result<(), BindError>) -> String {
     }
 }
 
+#[unit_fixture]
 fn left(fixture: &Fixture, result: &Result<(), BindError>, written: &[u8]) -> Left {
     let path = mappings_path(&fixture.state_dir());
     Left {
@@ -63,6 +64,7 @@ fn left(fixture: &Fixture, result: &Result<(), BindError>, written: &[u8]) -> Le
     }
 }
 
+#[unit_fixture]
 /// Binds the ENI alone, releases under `fault`, then releases again with nothing failing. Returns what the bind
 /// recorded as a premise, what the first release left, and what the second left.
 fn release_under(fault: Fault) -> (bool, Left, Left) {
@@ -107,10 +109,12 @@ fn release_under(fault: Fault) -> (bool, Left, Left) {
 /// The record a failed release must leave: present, the bind's bytes, readable.
 const KEPT: Option<(bool, bool)> = Some((true, true));
 
+#[unit_fixture]
 fn on_ena() -> (Option<String>, Option<String>) {
     (Some("ena".into()), None)
 }
 
+#[unit_fixture]
 /// What the release after the failed one must leave: the ENI on `ena` and no record.
 fn restored_and_removed() -> Left {
     Left {

@@ -105,20 +105,24 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 8)
 }
 
+#[unit_fixture]
 /// Enough for one whole service pass over the pool.
 fn maintenance() -> WorkBudget {
     WorkBudget::new(1 << 10)
 }
 
+#[unit_fixture]
 fn ledger(storage: &Storage<TestPlatform>) -> Ledger {
     let ledger = storage.pool_report().unwrap().ledger.unwrap();
     (ledger.raw, ledger.slots)
 }
 
+#[unit_fixture]
 /// Reserves one object on each of two storages, releases the first storage's owner into a transfer, hands
 /// the transfer to `receiver`, and reads what both storages show.
 fn scene(receiver: Receiver) -> Observed {
@@ -185,6 +189,7 @@ fn scene(receiver: Receiver) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The premise of both tests: two storages of one configuration, each with one live owner, in the same
 /// slot under the same incarnation.
 fn premise(observed: &Observed) {
@@ -217,6 +222,7 @@ fn premise(observed: &Observed) {
     );
 }
 
+#[unit_fixture]
 /// The second storage's owner kept its eligibility: its own transfer returned the slot to its storage.
 fn the_second_owner_returns_to_its_own_storage(observed: &Observed) {
     assert_eq!(

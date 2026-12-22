@@ -18,6 +18,7 @@ fn fenced(tenure: Tenure) -> Step {
     }
 }
 
+#[unit_fixture]
 fn commands(tenure: Tenure, accepted: u64, succeeded: &[u64]) -> Step {
     Step::Commands {
         tenure,
@@ -26,10 +27,12 @@ fn commands(tenure: Tenure, accepted: u64, succeeded: &[u64]) -> Step {
     }
 }
 
+#[unit_fixture]
 fn recovered(tenure: Tenure, cut: Option<CutId>) -> Step {
     Step::Recovered { tenure, cut }
 }
 
+#[unit_fixture]
 fn rule(steps: &[Step]) -> &'static str {
     match judge(steps) {
         Err(verdict) => match verdict.violated() {
@@ -40,6 +43,7 @@ fn rule(steps: &[Step]) -> &'static str {
     }
 }
 
+#[unit_fixture]
 fn malformed_at(steps: &[Step]) -> OpId {
     match judge(steps) {
         Err(Verdict::Inconclusive(Inconclusive::Malformed {

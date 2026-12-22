@@ -56,6 +56,7 @@ struct Reached {
     losses: Vec<Loss>,
 }
 
+#[unit_fixture]
 /// Grants `op` one command, with the driver's next call set to unwind when `unwinds`; a grant that submitted at once may meet a fault or a hold on its command, as a tick's submit may.
 fn grant(
     dev: &mut Device<'_, '_>,

@@ -90,6 +90,7 @@ fn fill() {
     std::io::stderr().write_all(&line).unwrap();
 }
 
+#[unit_fixture]
 /// `lead` makes its process the leader of a new process group, reports, and
 /// exits once its parent has joined that group.
 fn lead() {
@@ -109,12 +110,14 @@ fn lead() {
     );
 }
 
+#[unit_fixture]
 fn group() -> libc::pid_t {
     // SAFETY: `getpgid` takes one integer and touches no memory. Zero names
     // the calling process.
     unsafe { libc::getpgid(0) }
 }
 
+#[unit_fixture]
 /// The kernel keeps a process ID allocated while a process group of that
 /// number has a member.
 fn join(group: libc::pid_t) -> bool {
@@ -127,6 +130,7 @@ fn control(scenario: &str) -> ExactChild {
     ExactChild::spawn(CONTROL, &[(SCENARIO, scenario)]).unwrap()
 }
 
+#[unit_fixture]
 /// A process keeps its `/proc` entry, as a zombie, until its parent collects
 /// its exit status.
 fn reaped(pid: u32) -> bool {
@@ -135,6 +139,7 @@ fn reaped(pid: u32) -> bool {
         .unwrap_or_else(|error| panic!("look up /proc/{pid}: {error}"))
 }
 
+#[unit_fixture]
 /// Once the kernel releases a child's process ID, another process can take
 /// that number. `released` returns `true` when `/proc/<pid>/stat` is absent
 /// or vanishes during the read, or when its fourth field, the parent's
@@ -145,6 +150,7 @@ fn released(pid: u32) -> bool {
     released_in(pid, fs::read(format!("/proc/{pid}/stat")))
 }
 
+#[unit_fixture]
 fn released_in(pid: u32, read: std::io::Result<Vec<u8>>) -> bool {
     let stat = match read {
         Ok(stat) => stat,
@@ -165,6 +171,7 @@ fn released_in(pid: u32, read: std::io::Result<Vec<u8>>) -> bool {
     parent != std::process::id()
 }
 
+#[unit_fixture]
 /// The command name in `/proc/<pid>/stat` can contain non-UTF-8 bytes,
 /// spaces and `)`, so the final `)` marks the end of the name.
 fn parent_in(stat: &[u8]) -> Option<u32> {
@@ -173,6 +180,7 @@ fn parent_in(stat: &[u8]) -> Option<u32> {
     fields.split_ascii_whitespace().nth(1)?.parse().ok()
 }
 
+#[unit_fixture]
 fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     loop {
         let done = done();
@@ -184,6 +192,7 @@ fn within(until: Instant, done: impl Fn() -> bool) -> bool {
     }
 }
 
+#[unit_fixture]
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
     payload
         .downcast_ref::<String>()
@@ -192,6 +201,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or_default()
 }
 
+#[unit_fixture]
 /// The control child runs only this case, with `SIGCHLD` ignored, so the
 /// kernel reaps each supervised child that ends. It releases the child's
 /// process ID unless a process group of that number still has a member.
@@ -342,6 +352,7 @@ fn signals_behind_a_failed_wait() {
     );
 }
 
+#[unit_fixture]
 /// The count includes the `SIGKILL` attempts of a drop during the unwind.
 fn attempts<T>(run: impl FnOnce() -> T) -> (std::thread::Result<T>, u64) {
     let before = exact_child::signals_sent();
@@ -349,6 +360,7 @@ fn attempts<T>(run: impl FnOnce() -> T) -> (std::thread::Result<T>, u64) {
     (result, exact_child::signals_sent().saturating_sub(before))
 }
 
+#[unit_fixture]
 /// Bit `n - 1` of the `SigIgn` mask in a process's `/proc` status is set
 /// while the process ignores signal `n`.
 fn ignores_sigchld() -> bool {
@@ -361,6 +373,7 @@ fn ignores_sigchld() -> bool {
     mask & (1 << (libc::SIGCHLD - 1)) != 0
 }
 
+#[unit_fixture]
 /// On a report mismatch, `stalling` calls `finish` before panicking so
 /// `Drop` runs after the wait attempt.
 fn stalling(scenario: &str, until: Instant) -> ExactChild {
@@ -385,6 +398,7 @@ const BY_PROCESS_ID: [libc::c_long; 6] = [
     libc::SYS_pidfd_open,
 ];
 
+#[unit_fixture]
 /// `answered` installs a seccomp filter on the calling thread. The filter
 /// returns `verdict` for each system call in `calls` and allows every other
 /// system call.
@@ -411,6 +425,7 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
     crate::seccomp::install(&filter, 0);
 }
 
+#[unit_fixture]
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
     let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
@@ -419,6 +434,7 @@ fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
     (error.kind(), error.to_string(), signals)
 }
 
+#[unit_fixture]
 /// The state field of a process's `/proc` stat follows the command name's
 /// closing parenthesis and reads `Z` from the process's end until its
 /// parent collects its exit status.
@@ -429,6 +445,7 @@ fn zombie(pid: u32) -> bool {
     })
 }
 
+#[unit_fixture]
 fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
     // legs.

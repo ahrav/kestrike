@@ -49,6 +49,7 @@ enum Tap {
     Hold,
 }
 
+#[unit_fixture]
 /// Uploads `label` at [`NAME`] through the scene's uploading client as
 /// witnessed operation `op` with `effect`, within at most `turns` turns
 /// and a PUT deadline `wait_us` away. A tap after each owner poll records
@@ -114,12 +115,14 @@ fn witnessed(
     (None, rec.rows().to_vec(), tuple)
 }
 
+#[unit_fixture]
 /// The identity word of the index binding that holds `name`'s record: the
 /// tag, the incarnation's low bits and the slot, in the pair word's order.
 fn frozen(scene: &Scene<'_, '_>, name: u8) -> Option<u64> {
     super::adapters::binding(scene, name).map(|binding| binding.identity.pack())
 }
 
+#[unit_fixture]
 /// A's admission and every fact a recovered acquisition needs, under the
 /// fixtures' hypothesis.
 fn admitted_a(rows: &mut Script) {
@@ -137,6 +140,7 @@ fn admitted_a(rows: &mut Script) {
     rows.admission(HYPOTHESIS, KeyId(NAME), A);
 }
 
+#[unit_fixture]
 /// The rows of A admitted, then the witness's feed with A served at
 /// `replayed`, then a recovered lookup of A answering `outcome`.
 fn recovered(view: View<'_>, replayed: u64, outcome: Outcome) -> Verdict {
@@ -150,6 +154,7 @@ fn recovered(view: View<'_>, replayed: u64, outcome: Outcome) -> Verdict {
     check(&rows.finish())
 }
 
+#[unit_fixture]
 /// The rule a verdict violated, if any.
 fn violated(verdict: &Verdict) -> Option<&'static str> {
     match verdict {
@@ -158,6 +163,7 @@ fn violated(verdict: &Verdict) -> Option<&'static str> {
     }
 }
 
+#[unit_fixture]
 /// Uploads A with a live acknowledgment, then B whose acknowledgment
 /// excludes A, recovery-safe when `safe`; then kills the owner, drains and
 /// releases its bundle and relaunches, checking the witness digest after
@@ -425,6 +431,7 @@ fn an_unknown_resolved_by_a_delayed_publication_applies_its_effect_once_across_a
     );
 }
 
+#[unit_fixture]
 /// `events` recorded into a bundle among turns and events of other kinds,
 /// as a run records them, then loaded back from the bundle's bytes, the
 /// form a rebuild reads after the recording process is gone.
@@ -520,6 +527,7 @@ fn only_the_exact_tuple_observes_an_acknowledgment() {
     assert_eq!((tuple.slot, tuple.generation), (3, 9));
 }
 
+#[unit_fixture]
 /// Whether the witness's class for `op` agrees with the outcome its client
 /// consumed.
 fn agrees(view: View<'_>, op: u32, consumed: UploadOutcome) -> Result<(), &'static str> {
@@ -531,6 +539,7 @@ fn agrees(view: View<'_>, op: u32, consumed: UploadOutcome) -> Result<(), &'stat
     }
 }
 
+#[unit_fixture]
 /// A witness whose observed acknowledgments cover the invalidation feed
 /// through each of `observed`, with one more acknowledgment of `unobserved`
 /// its client never consumed as acknowledged; `caller` marks the cursors as

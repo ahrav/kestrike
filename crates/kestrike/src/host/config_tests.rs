@@ -38,6 +38,7 @@ impl Scratch {
         self.0.join(name)
     }
 
+    #[unit_fixture]
     /// A new file `name` of exactly `mode`, whatever the umask, holding `bytes`.
     pub(crate) fn file(&self, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
         let path = self.path(name);
@@ -53,6 +54,7 @@ impl Scratch {
         path
     }
 
+    #[unit_fixture]
     /// Each entry's name, mode and bytes, in name order.
     pub(crate) fn entries(&self) -> Vec<(OsString, u32, Vec<u8>)> {
         let mut entries: Vec<_> = fs::read_dir(&self.0)
@@ -437,6 +439,7 @@ fn rows() -> Vec<Row> {
     rows
 }
 
+#[unit_fixture]
 /// Loads each row's text through `load` from a private file and requires the row's refusal, a refusal that holds
 /// none of the row's planted text, and a directory that holds the file alone, as written.
 fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
@@ -974,6 +977,7 @@ fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
 /// an open waiting for a lease's holder.
 const LEASE_DEADLINE: Duration = Duration::from_secs(30);
 
+#[unit_fixture]
 /// Runs `body`, the case `id`, in a supervised child of its own that must pass that one case inside
 /// [`LEASE_DEADLINE`]: a reader that waits for a lease's holder fails the case at the deadline, and the
 /// signal of a lease's break reaches no process that runs another case. A line the child wrote on what it
@@ -995,6 +999,7 @@ fn within_the_deadline(id: &str, body: impl FnOnce()) {
 /// `F_SETSIG` as Linux's `fcntl.h` defines it; the `libc` crate has no constant for it.
 const F_SETSIG: libc::c_int = 10;
 
+#[unit_fixture]
 /// A write lease on `file`, the one open of its file. A lease names its taker for the signal of its break,
 /// `SIGIO` unless another is set, whose default action ends the process: the helper sets `SIGURG`, which a
 /// process ignores by default, ahead of the lease, and names no process for it behind the lease. A child
@@ -1023,6 +1028,7 @@ fn leased(file: &fs::File) -> bool {
     true
 }
 
+#[unit_fixture]
 /// The lease `file` holds: `F_WRLCK` for a write lease that no open has asked its holder for.
 fn lease_on(file: &fs::File) -> libc::c_int {
     // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
@@ -1120,6 +1126,7 @@ fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     assert_eq!(user(), Ok(own));
 }
 
+#[unit_fixture]
 /// How many lines of `source` hold `text` in their code, the part of a line ahead of a line comment.
 fn code_lines(source: &str, text: &str) -> usize {
     let code = |line: &str| {

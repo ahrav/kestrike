@@ -48,6 +48,7 @@ fn observe(key: Key, incarnation: u32) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// What the property requires of the attachment key of `incarnation`.
 fn required(incarnation: u32) -> Seen {
     Seen {

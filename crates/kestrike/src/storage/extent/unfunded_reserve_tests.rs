@@ -32,6 +32,7 @@ const METADATA_UNITS: u64 = 3;
 /// the ledger's reserved term and its waste.
 const PAYLOAD: usize = 100;
 
+#[unit_fixture]
 /// The free units of `runs`, one entry per unit.
 fn units_of(runs: &[(u64, u64)]) -> BTreeSet<u64> {
     runs.iter()

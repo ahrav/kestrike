@@ -36,6 +36,7 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
+#[unit_fixture]
 /// A store holding the shard created with no spare, its active volume provisioned and attached to the owner,
 /// and [`displaced`] provisioned with no attach event and with the shard named on its record.
 fn world() -> Shared {
@@ -57,6 +58,7 @@ fn world() -> Shared {
     store
 }
 
+#[unit_fixture]
 /// [`world`] with [`displaced`] attached to the spare host, the state `retire` finds a volume in that no flip
 /// names any more.
 fn attached_world() -> Shared {
@@ -67,6 +69,7 @@ fn attached_world() -> Shared {
     store
 }
 
+#[unit_fixture]
 /// Queues `requests` passing requests and then `arm`, so `arm` meets the step's request of that index.
 fn park(store: &Shared, requests: usize, arm: Arm) {
     for _ in 0..requests {
@@ -95,6 +98,7 @@ fn held(store: &Shared) -> Held {
 /// retry returned a witness, and what the store held after the retry.
 type Ran = (Result<(), ReconcileError>, Held, bool, Held);
 
+#[unit_fixture]
 /// Runs `step` with `arm` on its request of index `requests`, then runs it again with nothing scheduled.
 fn unknown_then_retry<T>(
     store: &Shared,
@@ -111,6 +115,7 @@ fn unknown_then_retry<T>(
 
 const UNKNOWN_OUTCOME: Result<(), ReconcileError> = Err(ReconcileError::Store(StoreError::Unknown));
 
+#[unit_fixture]
 /// The one attach event `record_attach` writes for [`displaced`] here.
 fn attach_event() -> AttachmentEvent {
     AttachmentEvent {

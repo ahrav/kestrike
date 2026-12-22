@@ -166,6 +166,7 @@ impl World {
         self.frame(header, body).1
     }
 
+    #[unit_fixture]
     /// Offers DATA fragment `index` of the started manifest, full of [`fill`]`(index)`, as the client does: asked of `wants`, then given to `data`.
     fn offer(&mut self, index: u32) -> Offer {
         assert!(
@@ -223,6 +224,7 @@ impl World {
         lease
     }
 
+    #[unit_fixture]
     /// Data boxes of the pool the request's fragments hold, received or handed out and not yet released.
     fn boxes(&self) -> u32 {
         self.pool.report().data

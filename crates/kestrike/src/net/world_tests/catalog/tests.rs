@@ -30,6 +30,7 @@ fn every_listed_profile_admits() {
     }
 }
 
+#[unit_fixture]
 /// `settled` and every `settled-` name joining a nonempty subset of
 /// [`SETTLED`] in its order.
 fn settled_names() -> impl Iterator<Item = String> {

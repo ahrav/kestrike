@@ -48,6 +48,7 @@ impl<'a> Volume<'a, '_> {
         }
     }
 
+    #[unit_fixture]
     /// Whether a rig or the bench of this stand left a registration or an unproven driver stop behind. Once it reads true it reads true to the stand's end.
     pub(crate) fn unstopped(&self) -> bool {
         self.unstopped

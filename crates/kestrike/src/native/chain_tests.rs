@@ -50,6 +50,7 @@ struct Ledger {
 }
 
 impl Ledger {
+    #[unit_fixture]
     fn judge(
         &self,
         held: &BTreeSet<usize>,
@@ -299,6 +300,7 @@ fn the_ledger_requires_last_holder_return_and_distinct_reuse_episodes() {
     assert!(ledger.judge(&BTreeSet::new(), false, &seen).is_err());
 }
 
+#[unit_fixture]
 fn sanitizer_control(id: &str, outcome: &crate::exact_child::Outcome, stderr: &[String]) -> bool {
     use crate::exact_child::Outcome;
     let stdout = match outcome {

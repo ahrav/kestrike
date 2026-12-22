@@ -11,6 +11,7 @@ use super::volumes::Restarted;
 use super::*;
 use crate::net::client::SessionState;
 
+#[unit_fixture]
 /// `config`'s seeded fleet with its hosts started, and its recording draws.
 fn hosted(config: &Config) -> (Fleet<'_>, Draws) {
     let mut draws = Draws::record(config.root);
@@ -28,6 +29,7 @@ fn take(member: usize) -> Then {
     }
 }
 
+#[unit_fixture]
 fn restart(member: usize) -> Then {
     Then::Restart {
         member,
@@ -125,6 +127,7 @@ fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_t
     assert_eq!(recovered(&fleet), before.map(|rows| rows + 1));
 }
 
+#[unit_fixture]
 /// The endings a restart cell's log holds once H3's restart of s3, logged unopened while its tenure's bring-up is in
 /// progress, has opened its session, with that restart's ending as the log holds it for a served tenure. Before the
 /// bring-up's first pass, cell s3 ends one more bring-up at once with no tenure, as `Fleet::queue_rise` ends one
@@ -207,6 +210,7 @@ fn a_bring_up_ends_the_incarnation_that_returned_its_tenure_and_no_other_of_its_
     assert_eq!(endings, [served, Ending::Unopened]);
 }
 
+#[unit_fixture]
 /// One restart of cell `at` by its owner on `fleet`, by hand: the owner's incarnation, its rise, and the host loop's
 /// looks at the rises, one fleet turn apart, until the rise is accounted. Returns the sweep of its recovery.
 fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {

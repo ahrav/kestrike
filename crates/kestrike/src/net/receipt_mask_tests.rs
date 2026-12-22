@@ -9,12 +9,14 @@ use super::datagram::HEADER_LEN;
 use super::frame::{Field, FrameError, Kind, encode, parse};
 use super::frame_tests::{Raw, crc, header_of};
 
+#[unit_fixture]
 /// Whether bit `bit` of a receipt mask may be set over `base` and `bound`:
 /// it names fragment `base + 1 + bit`, which must lie below `bound`.
 fn allowed(bit: u32, base: u32, bound: u32) -> bool {
     i128::from(base) + 1 + i128::from(bit) < i128::from(bound)
 }
 
+#[unit_fixture]
 /// Whether every set bit of `mask` is [`allowed`] over `base` and `bound`.
 fn within(mask: u64, base: u32, bound: u32) -> bool {
     (0..u64::BITS)
@@ -39,6 +41,7 @@ fn masks() -> Vec<u64> {
     masks
 }
 
+#[unit_fixture]
 /// A GET ACK of a `count`-fragment object at receipt `base` carrying `mask`.
 fn get_ack_of(count: u32, base: u32, mask: u64) -> Raw {
     let mut ack = Raw::manifest(8, 0, count * 8192);
@@ -48,11 +51,13 @@ fn get_ack_of(count: u32, base: u32, mask: u64) -> Raw {
     ack
 }
 
+#[unit_fixture]
 /// A GET ACK of a 100-fragment object at receipt `base` carrying `mask`.
 fn get_ack(base: u32, mask: u64) -> Raw {
     get_ack_of(100, base, mask)
 }
 
+#[unit_fixture]
 /// A PUT ACK of a 5000-fragment object at receipt `base` and `grant`
 /// carrying `mask`.
 fn put_ack(base: u32, grant: u32, mask: u64) -> Raw {

@@ -55,6 +55,7 @@ fn history(report: &Report, shard: u32) -> &[ShardRecord] {
     &report.evidence.histories[shard as usize - 1].1
 }
 
+#[unit_fixture]
 /// The owner changes of `shard`'s record inside one generation.
 fn moves(report: &Report, shard: u32) -> usize {
     let changed = history(report, shard)
@@ -79,6 +80,7 @@ pub(super) fn provisions_nothing(report: &Report) {
     }
 }
 
+#[unit_fixture]
 /// Every shard other than `faulted` keeps its boot tenure and its owner.
 fn others_keep_serving(report: &Report, faulted: &[u32]) {
     for shard in &report.shards {
@@ -98,6 +100,7 @@ fn with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider() {
     with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider_on(root: u64) {
     for config in [Config::settle(root), Config::tiny_settle(root)] {
@@ -125,6 +128,7 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
     );
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_successor_s_restart_on(
     root: u64,
@@ -167,6 +171,7 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nominatio
     );
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale_on(
     root: u64,
@@ -465,6 +470,7 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
     a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(1);
 }
 
+#[unit_fixture]
 fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(root: u64) {
     use crate::failover::retire::Target;
     let report = passing(&Config::impaired_reread(root));
@@ -576,6 +582,7 @@ fn the_volume_log_closes_an_impairment_s_span_at_its_heal_and_names_the_shard_a_
     assert_eq!(fleet.volumes.impaired, spans);
 }
 
+#[unit_fixture]
 /// The faulted shard's recoveries after a stall that outlasted one takeover: its seeded owner's, then the successor
 /// H0's restart once the stall cleared, which served warm through the restart's lineage arm at a later `E` and
 /// received every object of its sweep. Returns the round of that restart, counted as a designation's round is.
@@ -598,6 +605,7 @@ fn recovered_by_the_arm(report: &Report) -> u64 {
     round
 }
 
+#[unit_fixture]
 /// No standby is designated for the faulted shard before the successor's restart recovered it at round `recovered`,
 /// so the guard held for the whole hold.
 fn no_standby_while_held(report: &Report, recovered: u64) {
@@ -607,6 +615,7 @@ fn no_standby_while_held(report: &Report, recovered: u64) {
     assert!(early.is_empty(), "{early:?}");
 }
 
+#[unit_fixture]
 /// The latest round at which the status rows first name a blocker whose cause the loop reads from round `cause` on:
 /// one tick after the later of `cause` and the end of the loop's warm-up. The warm-up lasts two report periods from
 /// the loop's first tick, at the hosts' start, and its rows enter no run.
@@ -614,6 +623,7 @@ fn first_row_by(cause: u64) -> u64 {
     cause.max(2 * hosts::REPORT_ROUNDS) + super::reconcile::TICK_ROUNDS
 }
 
+#[unit_fixture]
 /// `shard`'s runs of one blocker in the loop's status rows: the blocker, the round of its first row and the round of
 /// the first row that named another or none.
 fn runs(report: &Report, shard: u32) -> Vec<(Blocker, u64, Option<u64>)> {
@@ -623,6 +633,7 @@ fn runs(report: &Report, shard: u32) -> Vec<(Blocker, u64, Option<u64>)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The faulted shard's two holds as the hosts report them: each of H3, the first owner, and H0, its successor, begins
 /// to carry s3's entry in phase `Held` (the harness's `volumes::Held`) once, H3 in a report sealed no later than H0's.
 /// Both first appear in the reports of one seal, since H0's takeover holds within the report period of H3's hold, so
@@ -652,6 +663,7 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(root: u64) {
     let report = passing(&Config::stall(root));
@@ -716,6 +728,7 @@ fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twic
     control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(1, rule);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(
     root: u64,
@@ -747,6 +760,7 @@ fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_s
     a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(
     root: u64,
@@ -835,12 +849,14 @@ fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_t
     );
 }
 
+#[unit_fixture]
 fn receipt(report: &Report, shard: u32) -> Receipt {
     report.evidence.receipts[shard as usize - 1]
         .clone()
         .expect("the shard's receipt")
 }
 
+#[unit_fixture]
 /// The lost shard's generation rose by one onto the one volume the provider made, its receipt records that volume,
 /// its owner activated at `E = 1` by the fresh path, attached cold and counts no retained object, the flip's version
 /// of the record names no checkpoint and the last names one that tenure's duties published, and no other shard
@@ -895,6 +911,7 @@ fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold()
     a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_on(root: u64) {
     let report = passing(&Config::lost_alone(root));
@@ -917,6 +934,7 @@ fn a_loss_beside_an_impaired_volume_holds_until_the_operator_release() {
     a_loss_beside_an_impaired_volume_holds_until_the_operator_release_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn a_loss_beside_an_impaired_volume_holds_until_the_operator_release_on(root: u64) {
     let report = passing(&Config::correlated(root));
@@ -928,6 +946,7 @@ fn a_loss_beside_an_impaired_volume_holds_until_the_operator_release_on(root: u6
     held_until_the_release(&report);
 }
 
+#[unit_fixture]
 /// The hold of s3's replacement refused its create step `Held` with no provider call until the operator's one
 /// release, the replacement then ran as for a lone loss, and s4 kept serving under `VolumeImpaired`.
 fn held_until_the_release(report: &Report) {
@@ -960,6 +979,7 @@ fn a_volume_that_turns_impaired_after_the_receipt_holds_the_create_until_the_ope
     );
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn a_volume_that_turns_impaired_after_the_receipt_holds_the_create_until_the_operator_release_on(
     root: u64,
@@ -978,6 +998,7 @@ fn a_volume_that_turns_impaired_after_the_receipt_holds_the_create_until_the_ope
     }
 }
 
+#[unit_fixture]
 /// What a cell's step leaves at its crash. The step commits the writes that precede the cell's write: the issue
 /// write before the volume-record create, both before the created-volume write, and the spare record's rewrite before
 /// the flip. It commits the cell's own write unless the cell names it lost, and the loop dies right after that write,
@@ -1005,6 +1026,7 @@ fn crash_point(cell: ReplaceCell, created: VolumeId) -> CrashPoint {
     }
 }
 
+#[unit_fixture]
 /// One cell of the replacement crash table on `tiny`: the reconciler crashed once in the cell's step, after the
 /// commits and provider calls the cell names, and restarted once, the restarted reconciler converged on one volume
 /// for the receipt and one flip, fleet oracles F1 and F4 pass, and the run replays to an equal report. A crash after
@@ -1037,6 +1059,7 @@ fn replace_cell_converges(cell: ReplaceCell) -> String {
     name
 }
 
+#[unit_fixture]
 /// Runs the crash cells of `boundaries`: every ending of each when `every` is set, and otherwise one ending of each,
 /// the ending turning with the boundary's place in the table so the fast cells reach all three endings. Returns the
 /// name of each cell it ran.
@@ -1120,6 +1143,7 @@ fn control_a_host_loss_reported_as_volume_loss_fails_host_loss_keeps_volume() {
     control_a_host_loss_reported_as_volume_loss_fails_host_loss_keeps_volume_on(1, rule);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn control_a_host_loss_reported_as_volume_loss_fails_host_loss_keeps_volume_on(
     root: u64,
@@ -1203,6 +1227,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&host_beside).rule(), Some(oracles::HOST_LOSS));
 }
 
+#[unit_fixture]
 /// `report` judged by its scenario's required outcomes and witnesses after `edit` altered a copy of it.
 fn altered(report: &Report, edit: impl FnOnce(&mut Report)) -> Verdict {
     let mut report = report.clone();
@@ -1645,6 +1670,7 @@ fn a_volume_run_s_tape_one_byte_short_is_refused() {
     refuses_a_short_tape(&config, passing(&config).recording());
 }
 
+#[unit_fixture]
 /// `short`, a recording of `config`'s run, is refused as `Short` once its tape lacks its last byte.
 fn refuses_a_short_tape(config: &Config, mut short: Recording) {
     short.tape.truncate(short.tape.len() - 1);
@@ -1656,6 +1682,7 @@ fn refuses_a_short_tape(config: &Config, mut short: Recording) {
     );
 }
 
+#[unit_fixture]
 /// `config`'s run replays its tape to an equal report, and a tape one byte short is refused.
 pub(super) fn replays_and_refuses_a_short_tape(config: &Config) {
     let report = passing(config);
@@ -2026,6 +2053,7 @@ fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
     );
 }
 
+#[unit_fixture]
 /// Whether a witness for s3 waits in the fleet's queue for its standby process.
 fn s3_nominated(fleet: &Fleet<'_>) -> bool {
     let shard = fleet.cells[FAULTED].placement.shard;
@@ -2054,6 +2082,7 @@ fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_to_one_winner_in_either_
     a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
 }
 
+#[unit_fixture]
 /// The one-owner verdict over `report`'s histories with s3's last version repeated under `loser` as owner.
 fn loser_beside_winner(report: &Report, loser: u64) -> Verdict {
     let mut histories = report.evidence.histories.clone();
@@ -2069,6 +2098,7 @@ fn loser_beside_winner(report: &Report, loser: u64) -> Verdict {
     oracles::one_owner(&histories, &report.evidence.activations)
 }
 
+#[unit_fixture]
 /// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second, and the
 /// order's control.
 pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) {
@@ -2352,6 +2382,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     assert_eq!(situations, [(false, retired), (false, served)]);
 }
 
+#[unit_fixture]
 /// The generation changes of `shard`'s record history.
 fn flips(report: &Report, shard: u32) -> usize {
     let windows = history(report, shard).windows(2);

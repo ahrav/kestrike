@@ -176,6 +176,7 @@ impl Fake {
         })))
     }
 
+    #[unit_fixture]
     fn no_iommu() -> Self {
         let fake = Self::iommu();
         {
@@ -204,6 +205,7 @@ impl Fake {
         self.0.borrow_mut().ranges.push((call, va, len));
     }
 
+    #[unit_fixture]
     /// Sets whether DPDK mistranslates the first page; while it does, a verify or a recheck of the registration fails.
     pub(super) fn mistranslate(&self, wrong: bool) {
         self.0.borrow_mut().wrong_page = wrong.then_some(0);
@@ -454,6 +456,7 @@ pub(crate) fn registered<'a>(
     register(env, arena, &Fake::iommu(), IOMMU).unwrap()
 }
 
+#[unit_fixture]
 /// `memlock` sets the fake's locked-memory limit in bytes.
 pub(crate) fn registered_within<'a>(
     env: &'a Environment,
@@ -474,6 +477,7 @@ pub(crate) fn registered_counted<'a>(
     (registration, move || fake.0.borrow().maps.len())
 }
 
+#[unit_fixture]
 /// A registration of `arena` over an IOMMU fake whose DPDK translation of
 /// the first page is wrong, so its [`verify`](ArenaRegistration::verify)
 /// fails; it is registered and unmapped.
@@ -506,6 +510,7 @@ pub(crate) fn refused(
     register(env, arena, &fake, IOMMU).unwrap_err()
 }
 
+#[unit_fixture]
 /// When `SpdkUnregister` returns `libc::EIO`, `arena` remains registered, so `finish_with` returns `Registered`.
 pub(crate) fn unregister_refused<'a>(
     env: &'a Environment,
@@ -514,6 +519,7 @@ pub(crate) fn unregister_refused<'a>(
     unregister_refused_behind(env, arena, Box::new(|| {}))
 }
 
+#[unit_fixture]
 /// The refused `SpdkUnregister` call invokes `inside` before returning `libc::EIO`.
 pub(crate) fn unregister_refused_behind<'a>(
     env: &'a Environment,
@@ -563,6 +569,7 @@ pub(crate) fn undoing_behind<'a>(
     (registration, undone)
 }
 
+#[unit_fixture]
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
 fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)
@@ -590,6 +597,7 @@ impl Supervisor for Recorder {
     }
 }
 
+#[unit_fixture]
 /// Arms a watchdog over `supervisor` on a scripted clock that stands still
 /// until `call` of `fake` runs. That call moves the clock to the deadline,
 /// wakes the worker and goes on once `supervisor` was asked to contain, which
@@ -614,6 +622,7 @@ fn expiring_during(fake: &Fake, call: Call, supervisor: &Arc<Recorder>) -> Watch
     watchdog
 }
 
+#[unit_fixture]
 /// The address-translation witness a verified registration's report earns:
 /// every backing page verified, every byte translated in whole pages, and
 /// the mode's mapping proof, the container mapping in IOMMU mode or a
@@ -1083,6 +1092,7 @@ fn a_failed_recheck_revokes_readiness() {
     );
 }
 
+#[unit_fixture]
 fn wide_arena(pages: usize) -> BufferArena<TestPlatform> {
     let pools = [PoolSpec {
         kind: PoolKind::ReceiveWrite,
@@ -1151,6 +1161,7 @@ impl Answers {
         }
     }
 
+    #[unit_fixture]
     /// Whether the registration and any lease are ready, every lookup answers, and the report counts verified
     /// pages and translated bytes.
     fn granted(&self) -> bool {
@@ -1903,10 +1914,12 @@ struct Undo {
     released: Result<Released, u32>,
 }
 
+#[unit_fixture]
 fn expired_watchdog() -> Watchdog {
     expired_over(Arc::new(Recorder::new()))
 }
 
+#[unit_fixture]
 /// A watchdog over `supervisor` that expired before this returns.
 fn expired_over(supervisor: Arc<Recorder>) -> Watchdog {
     let expired = Watchdog::arm(Duration::ZERO, supervisor).unwrap();
@@ -1916,6 +1929,7 @@ fn expired_over(supervisor: Arc<Recorder>) -> Watchdog {
     expired
 }
 
+#[unit_fixture]
 /// Registers, maps and verifies a fresh arena in `mode`, cuts its undo at
 /// `cut`, and reports what the undo left. An expiry during a call runs on a
 /// scripted clock that the stalled call moves to the deadline, so it lands
@@ -2151,6 +2165,7 @@ fn only_a_complete_undo_releases_and_every_cut_retains_the_hold_and_count() {
     }
 }
 
+#[unit_fixture]
 /// Registers an arena of `pages` backing pages in IOMMU mode, maps it, and checks the one container mapping the fake recorded against the arena's own base and extent, then that a second map leaves the record unchanged and the undo removes the same range, with each SPDK call and the external memory's unregister naming the arena's base and extent.
 fn mapping_covers(pages: usize) {
     let (env, arena) = (Environment::detached(), wide_arena(pages));

@@ -28,12 +28,14 @@ const SEEDS: [u64; 3] = [27, 1, 5];
 /// The cycles of each run.
 const CYCLES: u32 = 6;
 
+#[unit_fixture]
 /// Whether `cycle` recovered from a host loss: every class but the owner's process death, which the same host
 /// recovers by its own restart.
 fn host_loss(cycle: &Cycle) -> bool {
     cycle.class != Class::ProcessDeath
 }
 
+#[unit_fixture]
 /// The failures of `report` against the property, each as one line; empty when the run upholds it.
 ///
 /// The run must compose `cycles` tenures, so every recovery reached `Live` and served. Retention must pass and

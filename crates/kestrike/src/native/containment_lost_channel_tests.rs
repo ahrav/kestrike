@@ -48,6 +48,7 @@ struct Wire {
 }
 
 impl Wire {
+    #[unit_fixture]
     /// The whole lines written so far, each without its line break.
     fn lines(&self) -> Vec<String> {
         let bytes = self.bytes.lock().unwrap();
@@ -108,6 +109,7 @@ impl Read for Stream {
 
 type Supervised = Arc<ControllerSupervisor<Wire, BufReader<Stream>>>;
 
+#[unit_fixture]
 /// A supervisor of [`ENDPOINT`] over a channel the test drives, whose writer refuses when `broken`.
 fn supervised(broken: bool) -> (Supervised, Wire, Feed) {
     let wire = Wire {
@@ -124,6 +126,7 @@ fn supervised(broken: bool) -> (Supervised, Wire, Feed) {
     (Arc::new(supervisor.unwrap()), wire, feed)
 }
 
+#[unit_fixture]
 /// A thread that calls `contain` and then reports `name` on `returned`.
 fn caller(
     supervisor: &Supervised,
@@ -199,6 +202,7 @@ enum Loss {
     Write,
 }
 
+#[unit_fixture]
 /// Two callers of `contain` over a channel lost by `loss`: through [`OBSERVED`] of unparks neither
 /// returns and nothing is acknowledged, and the channel holds at most the one request.
 fn both_callers_stay_parked_over_a_channel_lost_by(loss: Loss) {

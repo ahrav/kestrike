@@ -146,6 +146,7 @@ fn run(stale: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The oracle passes Custody and Resources over the rows of `run`.
 fn judge(run: &Run) {
     assert_eq!(
@@ -163,6 +164,7 @@ fn judge(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// What both runs see once the true return is made: it matches, and the pool then hands out every buffer,
 /// the returned one under its next incarnation.
 fn returned_whole(run: &Run) {

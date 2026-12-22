@@ -204,6 +204,7 @@ pub(super) fn get(epoch: u64, sequence: u64, client_nonce: [u8; 16]) -> Header {
     }
 }
 
+#[unit_fixture]
 /// Runs a whole bootstrap between `client` and `owner` for the client's peer 0 and the owner's peer 0, returning the owner's activation epoch.
 fn handshake(owner: &mut Sessions, client: &mut Sessions, rings: &(KeyRing, KeyRing)) -> u64 {
     let (owner_ring, client_ring) = rings;
@@ -233,6 +234,7 @@ fn handshake(owner: &mut Sessions, client: &mut Sessions, rings: &(KeyRing, KeyR
     admitted.epoch
 }
 
+#[unit_fixture]
 /// RFC 4231 test cases 1 to 7 for HMAC-SHA256: the key, the data and the published MAC, of which case 5 publishes the leftmost 16 bytes.
 pub(super) fn rfc_4231_cases() -> [(Vec<u8>, Vec<u8>, Vec<u8>); 7] {
     [
@@ -680,6 +682,7 @@ fn every_tamper_and_foreign_key_fails_authentication() {
     );
 }
 
+#[unit_fixture]
 fn client_ring_hello() -> Bootstrap {
     Bootstrap {
         tenure: None,
@@ -1269,6 +1272,7 @@ struct Bootstrapped {
     refusals: Vec<SessionReject>,
 }
 
+#[unit_fixture]
 /// Runs `client`'s bootstrap toward `owner` under the client endpoint's resend rule, which repeats the CONFIRM while `confirm` allows it and otherwise sends a fresh HELLO, and delivers every frame. Each of the `stale` older-boot HELLOs reaches the owner after one of its CHALLENGEs and before the CONFIRM answering it.
 /// Returns the client's frames through the activating CONFIRM and the refusals from `client.confirm`. Returns `None` if none of the first `budget` client frames activates the session.
 fn bootstrap_past(
@@ -2844,6 +2848,7 @@ fn put_data_groups_authenticate_as_singles() {
     }
 }
 
+#[unit_fixture]
 /// The POLYVAL of `body` under `key`, zero-padded to whole blocks, by the reference crate alone.
 fn reference_polyval(key: [u8; 16], body: &[u8]) -> [u8; 16] {
     use polyval::universal_hash::UniversalHash;
@@ -2852,11 +2857,13 @@ fn reference_polyval(key: [u8; 16], body: &[u8]) -> [u8; 16] {
     hash.finalize().into()
 }
 
+#[unit_fixture]
 /// A session's data key by its definition: the leftmost 16 bytes of HMAC-SHA256 under `key` over the owner-to-client domain block and a 176-byte block of the label, the owner nonce, the client nonce and zeros.
 fn reference_data_key(key: &[u8], owner: [u8; 16], client: [u8; 16]) -> [u8; 16] {
     reference_data_key_for(ENDPOINT, key, owner, client)
 }
 
+#[unit_fixture]
 /// [`reference_data_key`] for owner `endpoint`, whose identifier opens the domain block.
 fn reference_data_key_for(
     endpoint: u32,
@@ -2967,6 +2974,7 @@ fn owner_and_client_derive_the_same_data_key_per_session() {
     assert_ne!(elsewhere, Some(digests[0]));
 }
 
+#[unit_fixture]
 /// A DATA header of the session whose owner boot nonce is `owner`, its 20-byte body declared.
 fn data_of(owner: [u8; 16]) -> Header {
     Header {
@@ -3477,6 +3485,7 @@ impl Draws {
     }
 }
 
+#[unit_fixture]
 /// The refusal that pairwise scans over `peers` and `entries` give, in the loader's documented order, or `None` for a set it accepts.
 fn pairwise_refusal(peers: &[u32], entries: &[KeyEntry<'_>]) -> Option<KeyError> {
     if let Some(at) = (0..peers.len()).find(|&at| peers[..at].contains(&peers[at])) {
@@ -3522,6 +3531,7 @@ fn pairwise_refusal(peers: &[u32], entries: &[KeyEntry<'_>]) -> Option<KeyError>
     None
 }
 
+#[unit_fixture]
 /// A key set for `peers` drawn from `draws`: usually one entry per peer in shuffled order, sometimes with a peer left out, a principal repeated, an unknown principal, a short or long key, or one key given to two principals.
 fn drawn_entries(draws: &mut Draws, peers: &[u32], keys: &mut Vec<Vec<u8>>) -> Vec<(u32, usize)> {
     let mut entries: Vec<(u32, usize)> = Vec::new();
@@ -3561,6 +3571,7 @@ fn drawn_entries(draws: &mut Draws, peers: &[u32], keys: &mut Vec<Vec<u8>>) -> V
     entries
 }
 
+#[unit_fixture]
 /// Every peer's tag under `ring` equals the hand-built HMAC under the key its entry names.
 fn tags_follow_entries(ring: &KeyRing, peers: &[u32], entries: &[KeyEntry<'_>]) {
     let mut encoded = [0u8; HEADER_LEN];
@@ -4056,6 +4067,7 @@ fn a_session_after_a_rekey_starts_with_an_empty_replay_window() {
     );
 }
 
+#[unit_fixture]
 /// `count` canonical full-fragment PUT DATA headers, each with its own sequence, index and offset, alternating between two sessions' owner nonces so consecutive inputs differ in their first block; a MAC input pairs one with a body of another length, which the tag covers as given.
 fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
     let fragment = [0; 8192];
@@ -4085,6 +4097,7 @@ fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
         .collect()
 }
 
+#[unit_fixture]
 /// Each input's truncated tag as RFC 2104 HMAC-SHA256 under [`KEY`] over its domain block, header and `bodies` entry, built by hand from SHA-256.
 fn hmac_tags(inputs: &[MacInput<'_>], bodies: &[Vec<u8>]) -> Vec<[u8; 16]> {
     inputs
@@ -4231,6 +4244,7 @@ fn many_tags_equal_the_hmac_of_each_input() {
     }
 }
 
+#[unit_fixture]
 /// Tags `count` PUT DATA inputs through `tag`, each with its own header and a body whose length cycles through empty, short, block and padding boundaries, a whole fragment and one byte short of it, 64 bytes longer on each later cycle, as whole and as split slices; every tag must equal the hand-built HMAC of the input at its position.
 fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut [[u8; 16]])) {
     let lengths = [
@@ -4267,6 +4281,7 @@ fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut
     }
 }
 
+#[unit_fixture]
 /// A batch of `count` inputs tagged by `tag` runs the x86_64 sixteen-lane pass inside its own witness and every tag equals the hand-built HMAC at its position; on a host without `avx512f`, `avx512bw` and `vpclmulqdq` the pass reports itself unreached.
 fn the_wide_pass_tags_a_batch(
     count: usize,
@@ -4282,6 +4297,7 @@ fn the_wide_pass_tags_a_batch(
     );
 }
 
+#[unit_fixture]
 /// Tags through [`KeyRing::tags`], the production dispatch.
 fn dispatched(ring: &KeyRing, inputs: &[MacInput<'_>], tags: &mut [[u8; 16]]) {
     ring.tags(PeerId(0), inputs, tags).unwrap();
@@ -4461,6 +4477,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
     );
 }
 
+#[unit_fixture]
 /// The replay verdict a set model gives `sequence`. `seen` holds the
 /// accepted sequences, `newest` is the largest of them, and the window
 /// spans `size` sequences. Sequence 0 and any sequence at or below
@@ -4481,6 +4498,7 @@ fn set_verdict(
     }
 }
 
+#[unit_fixture]
 /// Appends `count` consecutive sequences above `top` to `history`, with
 /// duplicates, sequence 0 and aged-out sequences between them.
 fn dense_sequences(history: &mut Vec<u64>, top: &mut u64, size: u64, count: u64) {
@@ -4502,6 +4520,7 @@ fn dense_sequences(history: &mut Vec<u64>, top: &mut u64, size: u64, count: u64)
     }
 }
 
+#[unit_fixture]
 /// Appends `to`, a sequence above `top`, to `history`, then what follows a
 /// move of the window: fresh sequences of every 64-entry block lowest first,
 /// each again, sequence 0 and the sequences at and below the window's lower
@@ -4527,6 +4546,7 @@ fn advanced_window(history: &mut Vec<u64>, top: &mut u64, size: u64, to: u64) {
     history.push(to);
 }
 
+#[unit_fixture]
 /// A history for a window of `size` sequences that climbs from 1 to
 /// `u64::MAX`: dense runs longer than the window, jumps of exactly the
 /// window size and of more, steps shorter than the window, and the stops
@@ -4567,6 +4587,7 @@ struct Offered {
     newest: u64,
 }
 
+#[unit_fixture]
 /// Offers `history` to a replay window of `words` words beside the set
 /// model. Every verdict matches [`set_verdict`], and a refused call leaves
 /// the bitmap and the newest sequence unchanged. After every call the window
@@ -4724,6 +4745,7 @@ fn ib_replay_window_maximum_terminal_history_matches_the_set_model() {
     }
 }
 
+#[unit_fixture]
 /// The two-, three- and four-chain `sha2` steps `body` runs on this thread, in that order.
 fn lane_steps(body: impl FnOnce()) -> [usize; 3] {
     use crate::isa_witness::{Kernel, runs};
@@ -4734,6 +4756,7 @@ fn lane_steps(body: impl FnOnce()) -> [usize; 3] {
     std::array::from_fn(|at| after[at] - before[at])
 }
 
+#[unit_fixture]
 /// `steps` on an aarch64 host with `sha2`, whose kernels count each block step, and no steps on every other host.
 fn on_sha2(steps: [usize; 3]) -> [usize; 3] {
     use crate::isa_witness::detected;
@@ -4744,6 +4767,7 @@ fn on_sha2(steps: [usize; 3]) -> [usize; 3] {
     }
 }
 
+#[unit_fixture]
 /// The key of the owner ring's `peer` from [`rings`].
 fn owner_key(peer: PeerId) -> &'static [u8] {
     if peer == PeerId(1) { &OTHER_KEY } else { &KEY }
@@ -4754,6 +4778,7 @@ pub(super) fn hand_tag(key: &[u8], input: &MacInput<'_>) -> [u8; 16] {
     hand_hmac(key, &mac_bytes(input))[..16].try_into().unwrap()
 }
 
+#[unit_fixture]
 /// Four PUT DATA headers with bytes distinct by position, so equal bodies at two positions still give distinct MAC inputs.
 fn positioned_headers() -> [[u8; 176]; 4] {
     std::array::from_fn(|position| {
@@ -4766,6 +4791,7 @@ fn positioned_headers() -> [[u8; 176]; 4] {
     })
 }
 
+#[unit_fixture]
 /// Four 8192-byte bodies whose bytes differ by position, so a chain that read another position's body at an equal length fails its oracle.
 fn positioned_bodies() -> [Vec<u8>; 4] {
     std::array::from_fn(|position| {
@@ -4793,6 +4819,7 @@ impl Shape {
     }
 }
 
+#[unit_fixture]
 /// `tag_group` over `shapes`, each at its position with that position's header and body, equals [`KeyRing::tag`] and the hand-built HMAC of every input.
 fn group_matches_both_oracles<const N: usize>(
     ring: &KeyRing,
@@ -4821,6 +4848,7 @@ fn group_matches_both_oracles<const N: usize>(
     assert_eq!(grouped, expected, "{shapes:?} grouped");
 }
 
+#[unit_fixture]
 /// [`group_matches_both_oracles`] for one to four shapes.
 fn group_of(ring: &KeyRing, headers: &[[u8; 176]; 4], bodies: &[Vec<u8>; 4], shapes: &[Shape]) {
     match shapes.len() {
@@ -5146,6 +5174,7 @@ fn pairs_of_shared_shapes_count_their_two_chain_steps() {
     }
 }
 
+#[unit_fixture]
 /// A sealed PUT DATA datagram of `len` body bytes at `sequence` from the client ring's peer, its last body byte flipped after sealing when `forged`.
 fn put_datagram(ring: &KeyRing, len: u32, sequence: u64, forged: bool) -> Vec<u8> {
     let header = Header {
@@ -5800,6 +5829,7 @@ fn v3_tags_cover_the_version_and_interval_fields() {
     }
 }
 
+#[unit_fixture]
 /// The refusal of `handler` for the frame of `datagram`, authenticated under `ring` as peer 0 sent it in the
 /// direction its kind travels.
 fn refusal(
@@ -5821,6 +5851,7 @@ fn refusal(
     }
 }
 
+#[unit_fixture]
 /// An owner and a client after the first `steps` steps of one bootstrap, with the datagrams those steps sent:
 /// HELLO sent, HELLO answered, CHALLENGE answered, CONFIRM answered, READY taken. `ring` holds the one key the two
 /// ends share, with the other end as peer 0, and tags and authenticates every frame.
@@ -5834,6 +5865,7 @@ fn bootstrapped(ring: &KeyRing, steps: usize) -> (Sessions, Sessions, Vec<Vec<u8
     (owner, client, sent)
 }
 
+#[unit_fixture]
 /// Takes step `step` of the bootstrap [`bootstrapped`] runs, on tables that took every earlier step.
 fn bootstrap_step(
     ring: &KeyRing,
@@ -5995,6 +6027,7 @@ const FRESH_KEY: [u8; 32] = [0x33; 32];
 /// The boot nonce a re-key moves a table to.
 const NEXT_NONCE: [u8; 16] = [0x0B; 16];
 
+#[unit_fixture]
 /// Re-keys the quiescent `table` and its `ring` to [`FRESH_KEY`] under key epoch 2 and boot [`NEXT_NONCE`].
 fn rekey(table: &mut Sessions, ring: &mut KeyRing) {
     let entries = [KeyEntry {
@@ -6009,6 +6042,7 @@ fn rekey(table: &mut Sessions, ring: &mut KeyRing) {
     assert_eq!((ring.epoch(), table.nonce()), (2, NEXT_NONCE));
 }
 
+#[unit_fixture]
 /// The HELLO datagram of `hello`, tagged by the client under `ring`'s current keys and key epoch.
 fn hello_datagram(ring: &KeyRing, hello: &Bootstrap) -> Vec<u8> {
     assert_eq!(hello.kind, Kind::Hello);

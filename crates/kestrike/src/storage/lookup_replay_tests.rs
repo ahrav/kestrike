@@ -79,6 +79,7 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap()
 }
@@ -89,6 +90,7 @@ type Slot = (SlotState, u32, usize);
 /// What the storage holds, in the order the model's state is read: the era, the certified era, the reserved lease credits, what is outstanding, and each published object's slot, `None` once the object returned.
 type Held = (u64, u64, usize, Outstanding, Vec<Option<Slot>>);
 
+#[unit_fixture]
 /// What the model's state holds, as the replay reads the storage.
 fn modelled(model: &Value) -> Result<Held, String> {
     let mut objects = vec![None; n(model, "born") as usize];
@@ -131,6 +133,7 @@ fn modelled(model: &Value) -> Result<Held, String> {
     ))
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state, `init` first; a service's outcome is `nothing`, `held` or `returned`.
 ///
 /// # Errors

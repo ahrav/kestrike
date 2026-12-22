@@ -12,6 +12,7 @@ fn run(name: &str) -> Side {
     side(name, ()).0
 }
 
+#[unit_fixture]
 /// Asserts each side's bundle replays strictly to its own digest.
 fn replays(sides: &[&Side]) {
     for side in sides {
@@ -19,6 +20,7 @@ fn replays(sides: &[&Side]) {
     }
 }
 
+#[unit_fixture]
 /// Asserts the judgment is a difference in the field `why` names.
 fn differs_in(judged: Judged, why: &str) {
     match judged {
@@ -27,6 +29,7 @@ fn differs_in(judged: Judged, why: &str) {
     }
 }
 
+#[unit_fixture]
 /// Asserts the judgment is unsupported for `why`.
 fn unsupported(judged: Judged, why: &str) {
     match judged {

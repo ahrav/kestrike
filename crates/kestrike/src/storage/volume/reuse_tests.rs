@@ -65,6 +65,7 @@ fn a_reused_extent_fails_the_captured_identity_without_a_retirement_record() {
     );
 }
 
+#[unit_fixture]
 fn invalidate_and_reuse<'s>(
     storage: &'s super::super::owner::Storage<super::super::test_platform::TestPlatform>,
     dev: &mut Device<'s, '_>,

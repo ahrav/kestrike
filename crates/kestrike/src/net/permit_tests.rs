@@ -10,6 +10,7 @@ use super::permit::PutPermits;
 const CLIENT: u32 = 0x0000_0C11;
 const OTHER: u32 = 0x0000_0C22;
 
+#[unit_fixture]
 /// A ring over `CLIENT` then `OTHER`, so a grant indexed by its list position instead of by peer would name the wrong peer.
 fn ring() -> KeyRing {
     KeyRing::load(

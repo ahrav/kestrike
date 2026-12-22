@@ -54,19 +54,23 @@ const REPLACEMENT: (u64, u64) = (1, 3);
 
 type Link<'n> = Rc<RefCell<Net<'n>>>;
 
+#[unit_fixture]
 fn pressed(n: u32) -> (ResourceKind, u32, u64) {
     (ResourceKind::RequestShare, PRESSED + n, 0)
 }
 
+#[unit_fixture]
 fn hoarded(n: u32) -> (ResourceKind, u32, u64) {
     (ResourceKind::Credit, HOARDED + n, 0)
 }
 
+#[unit_fixture]
 /// The read buffer of owner incarnation `incarnation` over A's arena.
 fn buffer(incarnation: u64) -> (ResourceKind, u32, u64) {
     (ResourceKind::Buffer, 0, incarnation)
 }
 
+#[unit_fixture]
 /// Reader `reader`'s read command.
 fn command(reader: u32, token: CommandToken) -> (ResourceKind, u32, u64) {
     (ResourceKind::Command, reader, token.raw())
@@ -99,6 +103,7 @@ impl Script {
         self.taken.push(action);
     }
 
+    #[unit_fixture]
     /// Whether the history took every action its profile declares.
     fn covered(&self) -> bool {
         self.profile
@@ -108,6 +113,7 @@ impl Script {
     }
 }
 
+#[unit_fixture]
 fn get<'m>(client: &mut Client<'m, LinkEnd<'m>>, name: u8, turn: u64) -> RequestId {
     client
         .get(key(name), 0, 1 << 20, turn * 100, 30_000_000)
@@ -129,6 +135,7 @@ fn settle<'m>(
     }
 }
 
+#[unit_fixture]
 /// Turns until `id` ends, keeping every fragment lease, and returns the
 /// leases and the bytes they hold.
 fn fetch_leased<'m>(
@@ -155,6 +162,7 @@ fn fetch_leased<'m>(
     (leases, bytes)
 }
 
+#[unit_fixture]
 /// Turns until `id` ends and returns its bytes.
 fn fetch_whole<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
@@ -176,6 +184,7 @@ fn fetch_whole<'m>(
     bytes
 }
 
+#[unit_fixture]
 fn drain(owner: &mut TestOwner<'_, '_, '_>, control: &SimControl, net: &Link<'_>, turn: &mut u64) {
     for _ in 0..2_000 {
         if owner.census().live() == 0 {
@@ -187,6 +196,7 @@ fn drain(owner: &mut TestOwner<'_, '_, '_>, control: &SimControl, net: &Link<'_>
     panic!("the owner kept a request after its outcome");
 }
 
+#[unit_fixture]
 /// Invalidates key `name` and publishes `bytes` there through the running
 /// owner, turning the client while the fill's writes run.
 fn replace<'m, 's>(
@@ -240,6 +250,7 @@ const EPISODE: [Action; 8] = [
     Action::Publish,
 ];
 
+#[unit_fixture]
 /// The episode's rows and canonical actions, recorded as production owners and clients act.
 fn episode() -> (Vec<Row>, Script) {
     let mut script = Script::new("host-pair-isolation", &EPISODE);
@@ -605,14 +616,17 @@ fn judged(rows: Vec<Row>) -> Verdict {
     check(&Recorder::rebuilt(rows))
 }
 
+#[unit_fixture]
 fn healthy(row: &Row) -> bool {
     matches!(row.checkpoint, Some(Checkpoint::Healthy { .. }))
 }
 
+#[unit_fixture]
 fn qualified(row: &Row) -> bool {
     matches!(row.checkpoint, Some(Checkpoint::Qualified { .. }))
 }
 
+#[unit_fixture]
 fn release_of(row: &Row, kind: ResourceKind, from: u32) -> bool {
     row.kind == ActionKind::Release
         && row
@@ -620,6 +634,7 @@ fn release_of(row: &Row, kind: ResourceKind, from: u32) -> bool {
             .is_some_and(|resource| resource.kind == kind && resource.index >= from)
 }
 
+#[unit_fixture]
 /// Whether the episode holds every ingredient the qualification needs, in
 /// order: a failed owner's retained custody, a healthy owner's interval
 /// before the failed stop is proven, the proven stop, a request-share
@@ -687,12 +702,14 @@ fn first(rows: &[Row], found: impl Fn(&Row) -> bool) -> usize {
     rows.iter().position(found).expect("the episode's row")
 }
 
+#[unit_fixture]
 /// The first delivery after the failed owner's isolation, B's healthy one.
 fn healthy_delivery(rows: &[Row]) -> usize {
     let isolated = first(rows, |row| row.checkpoint == Some(Checkpoint::Isolated));
     isolated + first(&rows[isolated..], |row| row.kind == ActionKind::Deliver)
 }
 
+#[unit_fixture]
 /// Moves the row at `from` to just before the row at `to`, then renumbers.
 fn moved(mut rows: Vec<Row>, from: usize, to: usize) -> Vec<Row> {
     let row = rows.remove(from);
@@ -859,6 +876,7 @@ const READERS: [Action; 7] = [
     Action::Read,
 ];
 
+#[unit_fixture]
 /// Two readers hold production key 1's old version while the key is invalidated and
 /// replaced: one is then delivered the old version whole, the other is
 /// cancelled and keeps its command until the late terminal, and a later GET

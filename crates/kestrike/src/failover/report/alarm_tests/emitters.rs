@@ -39,6 +39,7 @@ use crate::storage::store::{Alarm, Key, Refusal, StoreError, Tally};
 use crate::storage::store_tests::{client, other_namespace, seeded, shard};
 use crate::storage::{RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog};
 
+#[unit_fixture]
 /// The recovery part a refused attempt of `kind` reads 50 µs after its start, or the completed attempt's.
 fn reported(kind: RecoveryKind, refused: Option<&Refused>) -> Recovery {
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -50,10 +51,12 @@ fn reported(kind: RecoveryKind, refused: Option<&Refused>) -> Recovery {
     status.recovery(150)
 }
 
+#[unit_fixture]
 fn twin<T>(fault: T, clean: T) -> Twin<T> {
     Twin { fault, clean }
 }
 
+#[unit_fixture]
 /// The alarm of a client whose read the store double answers below the client's mark after a bump.
 fn regressed() -> Alarm {
     let key = Key::Shard(shard());
@@ -67,6 +70,7 @@ fn regressed() -> Alarm {
     owner.alarm()
 }
 
+#[unit_fixture]
 /// The alarm of a client whose store instance changes between two reads.
 fn moved() -> Alarm {
     let key = Key::Shard(shard());
@@ -78,6 +82,7 @@ fn moved() -> Alarm {
     reader.alarm()
 }
 
+#[unit_fixture]
 /// The alarm and the outcomes tally of a client whose `writes` bumps each lose their reply.
 fn lost_replies(writes: u64) -> (Alarm, Tally) {
     let store = seeded();
@@ -787,6 +792,7 @@ mod survey {
     use crate::net::ownership::{Shard, ShardGeneration};
     use crate::storage::store_tests::record;
 
+    #[unit_fixture]
     pub(super) fn zone(census: Option<usize>) -> ZoneStatus {
         ZoneStatus {
             shards: Vec::new(),
@@ -825,6 +831,7 @@ mod survey {
         }
     }
 
+    #[unit_fixture]
     pub(super) fn view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> HostView {
         HostView {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
@@ -835,6 +842,7 @@ mod survey {
         }
     }
 
+    #[unit_fixture]
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
@@ -865,6 +873,7 @@ mod survey {
         records
     }
 
+    #[unit_fixture]
     /// A receipt of the replacement after `record`'s generation, held or not.
     pub(super) fn receipt(record: &ShardRecord, held: bool) -> Receipt {
         Receipt {

@@ -41,6 +41,7 @@ use crate::index::KeyRoute;
 /// A deadline 100 seconds into the engine's nanosecond timeline, far past every sample the tests take.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
+#[unit_fixture]
 /// Where the storage's hash routes `[name; 32]`.
 fn route(storage: &Storage<TestPlatform>, name: u8) -> KeyRoute {
     storage
@@ -62,6 +63,7 @@ struct KeyRead {
     device_reads: usize,
 }
 
+#[unit_fixture]
 /// Reads `[name; 32]` through `Volume::read_key` and drives the read it starts to its `Done`.
 fn key_read<'s>(
     dev: &mut Device<'s, '_>,
@@ -112,6 +114,7 @@ struct Seen {
     absent_read: KeyRead,
 }
 
+#[unit_fixture]
 /// Publishes the keys `[first; 32]` and `[second; 32]` in that order under the one-chain seam, reads the
 /// routes of both and of `[absent; 32]`, looks both up and then `[absent; 32]`, drops the leases, and reads
 /// the three keys through the volume. Every fixture is gone when it returns.
@@ -164,6 +167,7 @@ fn looked_up(first: u8, second: u8, absent: u8) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Each lookup returned a lease on its own key's object, holding one more reference on it, and the key never
 /// published was `Missing`. Each key read delivered its own key's bytes, the second on the device reads the
 /// first took; the key read of the key never published was refused as missing and submitted no device read.

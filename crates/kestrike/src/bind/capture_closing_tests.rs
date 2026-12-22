@@ -49,6 +49,7 @@ const COUNTS_BEFORE_SECOND_RING_READING: usize = 4;
 /// lock answered.
 type Sighted = Option<(bool, Result<(), io::ErrorKind>)>;
 
+#[unit_fixture]
 /// Notes in `sighted` whether the bind has published its record and holds
 /// the controller's device lock.
 fn sight(fixture: &Fixture, sighted: &Mutex<Sighted>) {
@@ -59,6 +60,7 @@ fn sight(fixture: &Fixture, sighted: &Mutex<Sighted>) {
     *sighted.lock().unwrap() = Some((published, lock));
 }
 
+#[unit_fixture]
 /// The host enters the task that holds the copied table, with the
 /// namespace's node open in it, and counts it.
 fn enter(fixture: &Fixture, entry: Entry, node: &Path) {
@@ -148,6 +150,7 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
 }
 
 impl Bound {
+    #[unit_fixture]
     /// Asserts that the second capture refused the namespace as in use and
     /// the bind rolled back: the bind's reads reached each of the
     /// history's `steps`, `sighted`, taken inside the second capture, shows
@@ -176,6 +179,7 @@ impl Bound {
         );
     }
 
+    #[unit_fixture]
     /// Asserts that a bind the second capture refused rolled back: the
     /// bind's reads reached each of the history's `steps`, `sighted`,
     /// taken inside the second capture, shows the record published and
@@ -334,6 +338,7 @@ fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_u
     );
 }
 
+#[unit_fixture]
 /// The namespace's node and the paths a walk history scripts: the walk's
 /// `uptime`, [`HOLDER`]'s descriptor and its leader's `stat`.
 fn walk_paths(fixture: &Fixture) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -346,6 +351,7 @@ fn walk_paths(fixture: &Fixture) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     )
 }
 
+#[unit_fixture]
 /// The walk history at the second capture. [`HOLDER`] opens the namespace
 /// behind the early check, beside the claim that check left. As the second
 /// capture's walk begins, the host has copied the process's table for a
@@ -381,6 +387,7 @@ fn a_bind_refuses_a_namespace_only_a_thread_entered_behind_its_last_walk_s_round
     held_behind_the_rounds_of_the_second_capture(Entry::Thread);
 }
 
+#[unit_fixture]
 /// The walk history at the early check. [`HOLDER`] holds the namespace
 /// when the bind begins. As the early check's walk begins, the host has
 /// copied the process's table for a task and the process closes its
@@ -420,11 +427,13 @@ fn a_thread_entered_behind_the_early_rounds_is_refused_at_the_second_capture() {
     held_behind_the_rounds_of_the_early_check(Entry::Thread);
 }
 
+#[unit_fixture]
 /// The `fdinfo` text of a ring that holds the namespace registered.
 fn registration() -> String {
     ring_info(&["nvme1n1"])
 }
 
+#[unit_fixture]
 /// [`HOLDER`]'s ring, which holds the namespace registered, leaves the
 /// process's table: the process closes it.
 fn close_ring(fixture: &Fixture) {
@@ -433,6 +442,7 @@ fn close_ring(fixture: &Fixture) {
     fs::remove_file(holder.join(format!("fdinfo/{RING}"))).unwrap();
 }
 
+#[unit_fixture]
 /// The host enters the task that holds the copied table, with the ring in
 /// it, and counts it.
 fn enter_with_ring(fixture: &Fixture, entry: Entry) {
@@ -450,6 +460,7 @@ fn enter_with_ring(fixture: &Fixture, entry: Entry) {
     fixture.file("proc/stat", "processes 2\n");
 }
 
+#[unit_fixture]
 /// The ring history at the second capture. Behind the second capture's
 /// walk, a ring of [`HOLDER`] takes the namespace as a registered file. As
 /// the second ring reading's rounds begin, the host has copied the
@@ -492,6 +503,7 @@ fn a_bind_refuses_a_namespace_a_ring_of_a_thread_entered_behind_its_last_ring_ro
     ringed_behind_the_rounds_of_the_second_capture(Entry::Thread);
 }
 
+#[unit_fixture]
 /// The ring history at the early check. Before the bind begins, the host
 /// has copied the table of [`HOLDER`], whose ring holds the namespace
 /// registered, for a task, and the process has closed its ring. The host

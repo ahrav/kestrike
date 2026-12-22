@@ -263,17 +263,20 @@ struct Walked {
     end: BTreeMap<u32, Process>,
 }
 
+#[unit_fixture]
 /// The walk of [`walk_of`] in which the holder's child hands the device to a grandchild.
 fn walk(leaver_exits: bool) -> Walked {
     walk_of(leaver_exits, false)
 }
 
+#[unit_fixture]
 /// The walk of [`walk_over`] over a table that reads the start tick of each process the
 /// schedule lets it read.
 fn walk_of(leaver_exits: bool, child_stays_unread: bool) -> Walked {
     walk_over(leaver_exits, child_stays_unread, false)
 }
 
+#[unit_fixture]
 /// One walker's walk for the device, in the rounds of [`settled`], over the bystander, the
 /// holder and the leaver. The last ID the host gave before the walk is the one below the
 /// leaver's.

@@ -54,6 +54,7 @@ fn read(storage: &Storage<TestPlatform>) -> Reading {
     reading
 }
 
+#[unit_fixture]
 /// Places every extent of `builder`, each call funded for one extent, and judges that each call
 /// places one: the builder is complete at the last call and at no earlier one.
 fn place_each(builder: &mut Builder<'_, TestPlatform>, cycle: u64) {

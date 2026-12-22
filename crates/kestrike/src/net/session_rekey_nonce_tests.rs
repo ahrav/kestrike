@@ -39,6 +39,7 @@ const QUIESCENT: RequestCensus = RequestCensus {
     retired: 0,
 };
 
+#[unit_fixture]
 fn entries(key: &[u8; 32]) -> [KeyEntry<'_>; 1] {
     [KeyEntry {
         principal: PRINCIPAL,
@@ -46,6 +47,7 @@ fn entries(key: &[u8; 32]) -> [KeyEntry<'_>; 1] {
     }]
 }
 
+#[unit_fixture]
 /// One end's ring: the first key for the one principal, the other end as peer 0, key epoch 1.
 fn ring() -> KeyRing {
     KeyRing::load(
@@ -61,6 +63,7 @@ fn table(role: Role, boot: [u8; 16]) -> Sessions {
     Sessions::new(role, boot, CAPS, 1, &mut EngineBudget::new(1 << 20)).expect("a one-peer table")
 }
 
+#[unit_fixture]
 /// Sends bootstrap step `step` from the end that holds ring `from` to the end that holds ring `to`: seals it
 /// with its control body under `from`'s key epoch, which is 2 after the re-key, parses and authenticates it
 /// under `to`, and hands the authenticated frame to `take`.
@@ -90,6 +93,7 @@ struct End {
     ring: KeyRing,
 }
 
+#[unit_fixture]
 /// An owner and a client under their first boot nonces and the first key.
 fn ends() -> (End, End) {
     (
@@ -104,6 +108,7 @@ fn ends() -> (End, End) {
     )
 }
 
+#[unit_fixture]
 /// Runs one whole bootstrap from the client's HELLO to its READY and returns the HELLO and the CHALLENGE.
 fn bootstrap(owner: &mut End, client: &mut End) -> (Bootstrap, Bootstrap) {
     let hello = client.table.hello(PEER).expect("the client's HELLO");

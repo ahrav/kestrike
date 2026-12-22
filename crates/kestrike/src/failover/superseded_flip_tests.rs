@@ -29,6 +29,7 @@ fn own() -> Pair {
     pair(2, 4, 2)
 }
 
+#[unit_fixture]
 /// The machines of one tenure in each state a withdrawal can leave: before the boundary without a token and with
 /// the gate's token and window, `Recovering` after the gate's value, and `Serving` after the recovery owner
 /// opened reads.
@@ -63,6 +64,7 @@ fn withdrawable(session: &Session) -> [(&'static str, Machine); 4] {
     ]
 }
 
+#[unit_fixture]
 /// The causes that observed a later tenure of the shard.
 fn observations() -> [Cause; 3] {
     [
@@ -72,6 +74,7 @@ fn observations() -> [Cause; 3] {
     ]
 }
 
+#[unit_fixture]
 /// The withdrawing causes that request no flip and observe no later tenure.
 fn quiet_withdrawals() -> [Cause; 5] {
     [
@@ -83,6 +86,7 @@ fn quiet_withdrawals() -> [Cause; 5] {
     ]
 }
 
+#[unit_fixture]
 /// The retirement triggers, each of which requests the flip while the flip is open.
 pub(super) fn triggers() -> [Cause; 6] {
     [
@@ -101,6 +105,7 @@ pub(super) fn triggers() -> [Cause; 6] {
 /// What a machine shows about its flip: the state, the cause it keeps, the request it made, and the two flags.
 type Shown = (State, Option<Cause>, Option<Target>, bool, bool);
 
+#[unit_fixture]
 fn shown(machine: &Machine) -> Shown {
     (
         machine.state(),
@@ -111,6 +116,7 @@ fn shown(machine: &Machine) -> Shown {
     )
 }
 
+#[unit_fixture]
 /// Steps `trigger` on a machine that observed a later tenure and keeps `cause`, and records every way the step
 /// broke the property.
 fn step_superseded(
@@ -132,6 +138,7 @@ fn step_superseded(
     }
 }
 
+#[unit_fixture]
 /// The machines that observed a later tenure, each with the cause it keeps: the observation as the withdrawing
 /// cause from every withdrawable state, and the observation after each withdrawal that requested no flip. Records
 /// a broken observation step in `broken`.

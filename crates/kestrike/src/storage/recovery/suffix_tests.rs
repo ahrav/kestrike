@@ -79,6 +79,7 @@ fn open(start: u64, reserved: u64, blocks: u64) -> SuffixLog {
     opened((LIMITS, blocks), (start, reserved), start)
 }
 
+#[unit_fixture]
 fn insert(slot: usize, start: u64) -> Record {
     Record::Insert(wide(slot, start, 1))
 }
@@ -462,6 +463,7 @@ fn a_successor_of_an_exhausted_predecessor_admits_mutations_after_its_first_sett
     assert_eq!(log.reserved(), 16);
 }
 
+#[unit_fixture]
 /// A log with admission open over a 20-block region whose tenure starts at LSN `start` and is reserved to
 /// `reserved`, with nothing durable past the start.
 fn open_at(start: u64, reserved: u64) -> SuffixLog {
@@ -475,6 +477,7 @@ fn open_at(start: u64, reserved: u64) -> SuffixLog {
     log
 }
 
+#[unit_fixture]
 /// Appends the eviction of the resident of `slot` and returns the position the removed slot waits for.
 fn removal(log: &mut SuffixLog, slot: usize) -> u64 {
     let resident = wide(slot, slot as u64, 1);
@@ -982,6 +985,7 @@ struct Reach {
     handoff: usize,
 }
 
+#[unit_fixture]
 /// One seeded run of up to four tenures over one region; the error names the first broken property.
 fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
     let mut rng = SplitMix64::new(seed);
@@ -1242,6 +1246,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 fn planted_runs(plant: Option<Plant>) -> (Vec<(u64, String)>, Reach) {
     PLANT.with(|cell| cell.set(plant));
     let mut reach = Reach::default();
@@ -1370,6 +1375,7 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
 /// The first LSN of the tenure the certify tests open.
 const BACKLOG_START: u64 = 4;
 
+#[unit_fixture]
 /// An open log of a 20-block region with an uncertified bound of two blocks, whose blocks `BACKLOG_START` and
 /// `BACKLOG_START + 1` each hold one record and are sealed and unwritten: the durable prefix and the certified end
 /// stand at `BACKLOG_START` and the head two blocks above them, so the next append is refused `Uncertified`.
@@ -1391,6 +1397,7 @@ fn backlogged() -> SuffixLog {
     log
 }
 
+#[unit_fixture]
 /// Appends a record at the head and asserts that the uncertified bound refuses it with the whole log unchanged.
 fn refused_uncertified(log: &mut SuffixLog) {
     let head = log.head();
@@ -1623,10 +1630,12 @@ fn the_backlog_counts_blocks_not_yet_durable_and_ages_from_the_oldest() {
     );
 }
 
+#[unit_fixture]
 fn sealed_log(reserved: u64) -> SuffixLog {
     sealed_under(LIMITS, reserved)
 }
 
+#[unit_fixture]
 fn sealed_under(limits: SuffixLimits, reserved: u64) -> SuffixLog {
     let mut log = SuffixLog::default();
     log.seals(BlockWrite::Sealed);

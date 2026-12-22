@@ -68,6 +68,7 @@ fn read(named: &RecordIdentity, layout: &RecordLayout, bytes: &[u8]) -> Result<(
     verify_header(Crc32c::detect(), &config, bytes, &expected).map(|_| ())
 }
 
+#[unit_fixture]
 /// `NAMED` with bit `bit` of key byte `position` changed.
 fn changed(position: usize, bit: u32) -> RecordIdentity {
     let mut identity = NAMED;
@@ -75,6 +76,7 @@ fn changed(position: usize, bit: u32) -> RecordIdentity {
     identity
 }
 
+#[unit_fixture]
 /// Every single-bit change of the key: 32 positions by 8 bits.
 fn changes() -> impl Iterator<Item = (usize, u32)> {
     (0..KEY_BYTES).flat_map(|position| (0..8).map(move |bit| (position, bit)))

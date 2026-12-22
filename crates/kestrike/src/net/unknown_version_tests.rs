@@ -44,6 +44,7 @@ const OTHER_VERSIONS: [u16; 11] = [
 /// Kind bytes outside the listed kinds 1 to 29.
 const UNLISTED_KINDS: [u8; 3] = [0, 30, 0xFF];
 
+#[unit_fixture]
 /// `frame` with `version` in its version field, `edit` applied, and the header crc recomputed.
 fn recast(frame: &[u8], version: u16, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut bytes = frame.to_vec();
@@ -61,6 +62,7 @@ fn read(bytes: &[u8]) -> [Result<u8, FrameError>; 2] {
     ]
 }
 
+#[unit_fixture]
 /// The golden frames as received datagrams, each with its name and its fields.
 fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
     assert_eq!(VERSION, 3, "premise: these tests are about version 3");
@@ -78,6 +80,7 @@ fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
     frames
 }
 
+#[unit_fixture]
 /// The version 3 vectors of the corpus as received datagrams, each with its name. They hold a frame of every kind,
 /// the ownership and invalidation kinds 21 to 28 and PARKED, kind 29, among them, which the goldens lack.
 fn corpus_frames() -> Vec<(&'static str, Vec<u8>)> {
@@ -93,6 +96,7 @@ fn corpus_frames() -> Vec<(&'static str, Vec<u8>)> {
     frames
 }
 
+#[unit_fixture]
 /// The golden frames, then the version 3 vectors of the corpus, as received datagrams, each with its name; a vector's name starts with `v3-`. The goldens hold kinds 1 to 20 and the vectors every kind.
 fn frames() -> Vec<(&'static str, Vec<u8>)> {
     golden_frames()

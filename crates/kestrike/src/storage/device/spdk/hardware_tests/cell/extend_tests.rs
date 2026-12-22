@@ -19,6 +19,7 @@ use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, 
 const TICK: Duration = Duration::from_millis(5);
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[unit_fixture]
 fn bound_in(scratch: &Scratch) -> (UnixDatagram, std::path::PathBuf) {
     let path = scratch.path().join("notify");
     let socket = UnixDatagram::bind(&path).unwrap();
@@ -26,6 +27,7 @@ fn bound_in(scratch: &Scratch) -> (UnixDatagram, std::path::PathBuf) {
     (socket, path)
 }
 
+#[unit_fixture]
 fn heard(socket: &UnixDatagram, least: usize) -> Vec<String> {
     let (began, mut datagrams, mut bytes) = (Instant::now(), Vec::new(), [0u8; 64]);
     loop {
@@ -194,6 +196,7 @@ struct Manager {
 
 type Reader<'r> = &'r mut dyn FnMut(Box<dyn std::io::Read + Send>) -> std::io::Result<Listing>;
 
+#[unit_fixture]
 fn read_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
     Listing::over(pipe)
 }
@@ -253,6 +256,7 @@ impl Manager {
         })
     }
 
+    #[unit_fixture]
     fn awaited(&mut self, mut reached: impl FnMut(&mut Self) -> bool, what: &str) {
         let began = Instant::now();
         while !reached(self) {
@@ -341,6 +345,7 @@ impl Units for Manager {
     }
 }
 
+#[unit_fixture]
 fn file_size_limit() -> libc::rlimit {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -354,11 +359,13 @@ fn file_size_limit() -> libc::rlimit {
     limit
 }
 
+#[unit_fixture]
 fn limit_file_size(limit: &libc::rlimit) {
     // SAFETY: `limit` is a valid `rlimit`, which the call reads.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, limit) }, 0);
 }
 
+#[unit_fixture]
 /// A soft `RLIMIT_FSIZE` of zero makes writes that would extend the mark fail with `FileTooLarge`.
 fn owner_held(root: &Path) {
     use std::io::{Read, Write};
@@ -404,10 +411,12 @@ fn owner_held(root: &Path) {
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
+#[unit_fixture]
 fn told_held(said: &[u8]) -> bool {
     said.windows(HELD.len()).any(|line| line == HELD.as_bytes())
 }
 
+#[unit_fixture]
 fn hasty() -> impl FnMut() -> Option<u64> {
     let mut now = clock_us();
     move || {
@@ -422,6 +431,7 @@ enum By {
     Stop,
 }
 
+#[unit_fixture]
 fn started_on_record() -> (Bound, super::inputs::Base) {
     let bound = Bound::under(state_scratch(), "nvme");
     let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
@@ -435,6 +445,7 @@ fn started_on_record() -> (Bound, super::inputs::Base) {
     (bound, base)
 }
 
+#[unit_fixture]
 fn held_through_a_stop_of_its_unit(by: By) {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (bound, base) = started_on_record();

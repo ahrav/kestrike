@@ -225,6 +225,7 @@ fn the_refilled_entry_carries_only_its_members_extents() {
     super::test_platform::finalize(&mut s).unwrap();
 }
 
+#[unit_fixture]
 /// The corrupt snapshot member of the removal tests below: published before the pass starts, its locator rewritten into a sequence handle it does not own, so the removal's side-list copy panics in `capture_entry`.
 fn corrupt_member_under_a_pass() -> (
     super::owner::Storage<super::test_platform::TestPlatform>,

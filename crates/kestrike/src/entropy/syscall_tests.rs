@@ -132,6 +132,7 @@ fn delivered(answer: &Answer) -> (isize, i32) {
     };
     (result, libc::EBUSY)
 }
+#[unit_fixture]
 /// Runs `run` with a script on this thread that answers each draw with a
 /// complete fill of `fill`, and returns `run`'s value beside the number of
 /// draws `run` made. A case of another module counts a path's draws through
@@ -268,6 +269,7 @@ fn run(name: &str) {
         "{name}: missing deadline evidence"
     );
 }
+#[unit_fixture]
 fn exhausted() {
     let _installed = Installed::script([Answer {
         result: -1,

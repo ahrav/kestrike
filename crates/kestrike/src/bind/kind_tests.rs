@@ -128,6 +128,7 @@ fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pa
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+#[unit_fixture]
 fn release_after(
     fixture: &Fixture,
     device: DeviceRequest<'_>,
@@ -146,6 +147,7 @@ fn release_after(
     (answer, untouched(&binder), observed(fixture, BDF).0, kept)
 }
 
+#[unit_fixture]
 fn edit_record(fixture: &Fixture, text: &str, from: &str, to: &str) {
     assert!(text.contains(from), "premise: the record holds {from:?}");
     let path = mappings_path(&fixture.state_dir());
@@ -296,6 +298,7 @@ fn refused(fixture: &Fixture, device: DeviceRequest<'_>) -> (Result<(), Identity
     (answer, still)
 }
 
+#[unit_fixture]
 fn refusals(cases: Vec<(Fixture, DeviceRequest<'_>, IdentityError)>) -> Vec<String> {
     cases
         .into_iter()
@@ -718,6 +721,7 @@ fn an_identity_refusal_prints_its_code_and_each_value_it_read() {
     assert_eq!(printed, Vec::<(String, &str)>::new());
 }
 
+#[unit_fixture]
 fn records() -> Vec<Mappings> {
     [
         (DeviceKind::Ebs, VOLUME_SERIAL, 0x8061),
@@ -735,6 +739,7 @@ fn records() -> Vec<Mappings> {
     .collect()
 }
 
+#[unit_fixture]
 fn both_readers(path: &Path) -> [Result<Mappings, String>; 2] {
     let plain = |result: Result<Mappings, MappingsError>| result.map_err(|e| format!("{e:?}"));
     [
@@ -743,6 +748,7 @@ fn both_readers(path: &Path) -> [Result<Mappings, String>; 2] {
     ]
 }
 
+#[unit_fixture]
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&super::fixture::temp_base(), &format!("kind-{name}"), 0o700)
 }

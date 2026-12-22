@@ -27,6 +27,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> Option<bool> {
         .map(|record| record.granted)
 }
 
+#[unit_fixture]
 fn device_gone() -> SubmitRefusal {
     SubmitRefusal {
         reason: RefusalReason::DeviceGone,
@@ -34,6 +35,7 @@ fn device_gone() -> SubmitRefusal {
     }
 }
 
+#[unit_fixture]
 /// Attaches a volume to `storage`, which reads one command ahead, over `arena`'s two two-chunk response buffers,
 /// admits a read of a five-chunk body and holds its current command at the device. The read then holds no grant
 /// and one response buffer is free for its command ahead. Returns the volume, the device's control, the record,
@@ -143,6 +145,7 @@ fn a_command_ahead_the_device_accepts_spends_the_grant() {
     assert_eq!(kept(&volume, op), Some(false));
 }
 
+#[unit_fixture]
 /// The payload bytes of `trace`'s chunks, in delivery order, and the statuses of its `Done`s. Asserts that the
 /// chunks continue one another from payload offset `offset`, each range as long as its bytes, and that a `Done`
 /// names the read `op` and is the trace's last event.
@@ -265,6 +268,7 @@ enum Refused {
     InvalidRange,
 }
 
+#[unit_fixture]
 /// `refused` selects how the later command of a three-chunk read is refused.
 fn later_command_granted(refused: Refused) {
     use super::super::volume_fixture::step;

@@ -25,6 +25,7 @@ const NOW: u64 = 5 * SECOND;
 /// A live deadline ten seconds after `NOW`.
 const LIVE: u64 = NOW + 10 * SECOND;
 
+#[unit_fixture]
 fn trusted(earliest: u64, latest: u64) -> Reading {
     Reading {
         earliest,
@@ -51,6 +52,7 @@ fn scripted<'s, 'a>(
     (Device::clocked(storage, buffers, clock), script)
 }
 
+#[unit_fixture]
 /// Publishes `n`'s object with live deadline `deadline`, drops its lease and services its row; returns the pair its slot holds.
 fn publish_at<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -457,6 +459,7 @@ fn the_pair_converts_from_the_slot_deadline_and_caps_the_lifetime() {
     assert_eq!(clamp(&storage, &mut dev, 2), Ok(()));
 }
 
+#[unit_fixture]
 /// Publishes `n`'s object at the `u64::MAX` live deadline and checks the captured pair: the lifetime cap with the deadline at earliest plus the cap.
 fn clamp<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -487,6 +490,7 @@ fn a_capped_lifetime_persisted_as_never_fails_the_cap_check() {
     );
 }
 
+#[unit_fixture]
 /// Publishes under a contract of 100 ppm writer rate error and checks the stored lifetime against the remaining life through that bound.
 fn rate_margin() -> Result<(), &'static str> {
     let storage = storage(ClockContract {
@@ -540,6 +544,7 @@ fn a_recovery_samples_before_it_reads_the_provider() {
     );
 }
 
+#[unit_fixture]
 /// Checks that each publication reads the provider before it takes the portable sample: the reading observes the sample count from before the publication.
 fn sampling_order() -> Result<(), &'static str> {
     let storage = storage(TEST_CLOCK);
@@ -600,6 +605,7 @@ fn the_golden_contract_decodes_and_each_malformed_field_refuses() {
     }
 }
 
+#[unit_fixture]
 fn encodes_and_decodes(golden: [u8; 24]) {
     assert_eq!(
         TEST_CLOCK.encode(),

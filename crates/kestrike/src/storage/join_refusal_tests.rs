@@ -53,6 +53,7 @@ struct Followed {
     incumbent_reads_whole: bool,
 }
 
+#[unit_fixture]
 /// What a refused publication must leave when its followers' terminal is `end` and `acquisition`.
 fn refused_with(
     refusal: FillPublishError,
@@ -72,6 +73,7 @@ fn refused_with(
     }
 }
 
+#[unit_fixture]
 /// Uploads a fill of `key`, joins a follower, publishes the fill with deadline `expires_at_ticks` under
 /// `allowance`, and observes the follower and the incumbent. Returns the observation, the steps the
 /// publication spent, and the publisher's lease when the fill published.

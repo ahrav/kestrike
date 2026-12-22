@@ -53,6 +53,7 @@ fn bound() -> (Fixture, Binder<FakeKernel>) {
     (fixture, binder)
 }
 
+#[unit_fixture]
 /// The count of intervals in `waited` when it is exactly that many intervals long, else `u32::MAX`,
 /// which no test expects: a wait of any other length matches no count.
 fn whole_intervals(waited: Duration) -> u32 {
@@ -64,6 +65,7 @@ fn whole_intervals(waited: Duration) -> u32 {
     }
 }
 
+#[unit_fixture]
 /// Runs release and records what it did. It asserts nothing.
 fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
     let before = fs::read(mappings_path(&fixture.state_dir())).ok();
@@ -85,11 +87,13 @@ fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The directory of network device `name` in the fixture's sysfs.
 fn net(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.root.join("sys/class/net").join(name)
 }
 
+#[unit_fixture]
 /// Adds a second device `name` that carries the ENI's MAC on the ENI's own PCI function.
 fn duplicate_on_the_recorded_function(fixture: &Fixture, name: &str) {
     fixture.file(
@@ -101,6 +105,7 @@ fn duplicate_on_the_recorded_function(fixture: &Fixture, name: &str) {
     symlink(fixture.host.pci(ENI_BDF), net(fixture, name).join("device")).unwrap();
 }
 
+#[unit_fixture]
 /// Moves the ENI's device out of sysfs and queues `waits` settle actions, the last of which moves
 /// it back, so the device is there again at lookup probe `waits + 1`.
 fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize) {
@@ -111,6 +116,7 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
     settles.push(Box::new(move || fs::rename(&away, &home).unwrap()));
 }
 
+#[unit_fixture]
 /// Whether every command but the listings of the host's links and routes names the ENI by its
 /// interface index, the whole word behind `dev`, and one of them writes: a log of listings alone,
 /// the route read's listing by device among them, restores nothing. The listings that name no device

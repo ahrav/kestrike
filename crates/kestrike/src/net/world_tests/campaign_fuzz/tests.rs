@@ -199,6 +199,7 @@ fn a_complete_run_that_does_not_count_is_unsuccessful() {
     );
 }
 
+#[unit_fixture]
 /// The end and closed bundle of scenario `name`'s run over `feed`, drawn
 /// at the scenario's own sites and admission, as the classifier draws it.
 fn ran_over(name: &str, feed: &[u8]) -> (End, Closed<Vec<u8>>) {
@@ -209,6 +210,7 @@ fn ran_over(name: &str, feed: &[u8]) -> (End, Closed<Vec<u8>>) {
     (end, closed)
 }
 
+#[unit_fixture]
 /// [`ran_over`] drawing at `sites` through a plain fed chooser, with the
 /// scenario's admission left off.
 fn ran_at(name: &str, sites: &[Site], feed: &[u8]) -> (End, Closed<Vec<u8>>) {
@@ -219,6 +221,7 @@ fn ran_at(name: &str, sites: &[Site], feed: &[u8]) -> (End, Closed<Vec<u8>>) {
     (end, closed)
 }
 
+#[unit_fixture]
 /// The outcomes the bundle's action events record for `kind`, in order.
 fn acted(bundle: &[u8], kind: ActionKind) -> Vec<u64> {
     let loaded = load(bundle, u64::MAX).unwrap();
@@ -230,6 +233,7 @@ fn acted(bundle: &[u8], kind: ActionKind) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The refused entropy draws the bundle's events record, each payload
 /// trimmed of its zero padding and keeping at least its 8-byte draw header.
 fn recorded_refusals(bundle: &[u8]) -> Vec<Vec<u8>> {
@@ -249,6 +253,7 @@ fn recorded_refusals(bundle: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[unit_fixture]
 /// The trimmed [`ENTROPY`] payload for a `Short` draw at `site` in
 /// `incarnation`.
 fn short_record(site: Site, incarnation: u32) -> Vec<u8> {
@@ -258,6 +263,7 @@ fn short_record(site: Site, incarnation: u32) -> Vec<u8> {
     record
 }
 
+#[unit_fixture]
 /// The end of a run whose feed ended inside the entropy draw at `site` in
 /// `incarnation`.
 fn short(site: Site, incarnation: u32) -> End {
@@ -1224,6 +1230,7 @@ pub(crate) fn a_parser_failure_replays_and_minimizes() -> Result<(), String> {
     checked
 }
 
+#[unit_fixture]
 /// The mixed world's run record of scenario `name` over `feed`, kept in
 /// memory.
 fn mixed_over(name: &str, feed: &[u8]) -> super::super::Ran {

@@ -12,6 +12,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::{LoadCause, LoadRefusal, MetadataOutcome, Readiness};
 
+#[unit_fixture]
 fn no_attempt() -> RecoveryStatus {
     RecoveryStatus::NO_ATTEMPT
 }
@@ -31,6 +32,7 @@ fn negative_control_a_fall_back_that_decides_again_overrules_the_stored_verdict(
     );
 }
 
+#[unit_fixture]
 fn planted_verdicts() -> Result<(), String> {
     let gate = HostGate::qualified();
     let registry = own_holds();
@@ -111,6 +113,7 @@ fn negative_control_a_verdict_that_reads_the_unpublished_status_changes_with_it(
     );
 }
 
+#[unit_fixture]
 fn reports_beside_the_verdict() -> Result<(), String> {
     use crate::failover::restart::tests::host;
     use crate::failover::takeover::tests::holder_of;
@@ -328,6 +331,7 @@ fn a_clear_whose_log_write_fails_behind_the_commit_records_the_refusal_and_cause
     );
 }
 
+#[unit_fixture]
 /// The entry of the incarnation that opens cold over `world` under the recovery status `status`, which carries the
 /// cold-fallback record's refusal and cause beside an open volume and decodes to itself.
 fn cold_entry(
@@ -351,6 +355,7 @@ fn cold_entry(
     entry
 }
 
+#[unit_fixture]
 /// The entry of the incarnation that reaches `Live` over `world` under the recovery status `status`, with the
 /// count of entries its warm load installed.
 fn live_entry(
@@ -519,6 +524,7 @@ struct Ended {
     named: bool,
 }
 
+#[unit_fixture]
 fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
     use crate::failover::serving::{Cause, Event};
     use crate::failover::takeover::tests::rewrite;

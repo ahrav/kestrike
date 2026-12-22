@@ -292,6 +292,7 @@ enum Category {
     Interrupted,
 }
 
+#[unit_fixture]
 fn category(observed: Option<SoakFailure>) -> Category {
     match observed {
         None => Category::Passed,
@@ -405,6 +406,7 @@ const CASES: [Case; 15] = [
     },
 ];
 
+#[unit_fixture]
 fn witness(case: &Case) -> Option<SoakFailure> {
     let (done, finished) = mpsc::channel();
     let run = case.run;
@@ -427,6 +429,7 @@ fn witness(case: &Case) -> Option<SoakFailure> {
     }
 }
 
+#[unit_fixture]
 fn run_case(name: &str) -> Option<SoakFailure> {
     let case = CASES.iter().find(|case| case.name == name).unwrap();
     witness(case)

@@ -54,6 +54,7 @@ fn rows(text: &[u8]) -> Vec<Read> {
     }
 }
 
+#[unit_fixture]
 /// The text of a row's member `id`.
 fn id(row: &Read) -> String {
     let Read::Object(members) = row else {
@@ -206,6 +207,7 @@ fn a_row_that_is_no_row_of_the_file_s_kind_refuses_the_file_for_both_arms() {
     }
 }
 
+#[unit_fixture]
 /// The case's eight rows, the arm "none"'s five and the capture arm's three, each with one value.
 fn eight() -> Vec<Value> {
     let row = |id: String| json!({"id": id, "value": 1});
@@ -214,6 +216,7 @@ fn eight() -> Vec<Value> {
     none.chain(capture).collect()
 }
 
+#[unit_fixture]
 /// A targets file of the kind `io2` that holds `rows`.
 fn filed(rows: &[Value]) -> Vec<u8> {
     json!({"kind": "io2", "targets": rows})
@@ -517,6 +520,7 @@ fn closed(restart_us: u64, refill_us: u64) -> Vec<Phased> {
     ]
 }
 
+#[unit_fixture]
 /// One arm's member of a record's `arms`: printed where `withheld` is `None`, with the ids it relayed and the ids it owes.
 fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: &Option<Vec<String>>) -> Value {
     json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
@@ -787,6 +791,7 @@ fn taken(text: &str) -> Vec<String> {
     lines.iter().map(membered).collect()
 }
 
+#[unit_fixture]
 /// `checked` supplies the record fields the checker expects for `io2` run `run-1`, cycle 1.
 fn checked(ended: &Ended) -> Value {
     let mut record = ended.record.clone();
@@ -875,12 +880,14 @@ fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
     );
 }
 
+#[unit_fixture]
 fn bound_line(name: &str, value: &str, high: &str) -> String {
     format!(
         "MEASURE {{\"target\": \"io2.{name}\", \"value\": {value}, \"low\": 0, \"high\": {high}}}\n"
     )
 }
 
+#[unit_fixture]
 /// For the `none` arm of a run without a targets file whose judge printed `text`, the tuple contains `first_recovered_hit`, `refill_time`, and `seen`, in that order.
 fn recovery_stated(text: &str) -> (Value, Value, Value) {
     let none = taken(text);

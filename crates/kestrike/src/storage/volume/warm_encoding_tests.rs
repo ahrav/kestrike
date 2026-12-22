@@ -53,6 +53,7 @@ enum Failed {
 }
 
 impl Failed {
+    #[unit_fixture]
     fn reads(self, start: u64) -> bool {
         let unit = start / IO_UNIT as u64;
         match self {
@@ -121,6 +122,7 @@ struct Written {
     block_key: [u8; 8],
 }
 
+#[unit_fixture]
 fn other(write: BlockWrite) -> BlockWrite {
     match write {
         BlockWrite::Atomic => BlockWrite::Sealed,
@@ -128,6 +130,7 @@ fn other(write: BlockWrite) -> BlockWrite {
     }
 }
 
+#[unit_fixture]
 fn root_reads(control: &SimControl) -> Vec<(u64, u32)> {
     (control.capture().events.iter())
         .filter_map(|event| match event {
@@ -149,10 +152,12 @@ fn shard_record(records: &Shared) -> ShardRecord {
         .value()
 }
 
+#[unit_fixture]
 fn recovered(area: BlockWrite, tail: Tail) -> Seen {
     recovered_by(Case::of(area, tail))
 }
 
+#[unit_fixture]
 fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     recovered_by(Case {
         certified,
@@ -160,6 +165,7 @@ fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     })
 }
 
+#[unit_fixture]
 fn recovered_by(case: Case) -> Seen {
     let donor = case
         .insert
@@ -384,12 +390,14 @@ fn recovered_by(case: Case) -> Seen {
     }
 }
 
+#[unit_fixture]
 fn root_reads_of(_: BlockWrite) -> Vec<(u64, u32)> {
     [0, IO_UNIT as u64]
         .map(|start| (start, IO_UNIT as u32))
         .into()
 }
 
+#[unit_fixture]
 fn root_reads_behind_a_refusal(area: BlockWrite) -> Vec<(u64, u32)> {
     let pair = [0, IO_UNIT as u64];
     let cold = [&pair[..], &CANDIDATES[..]].concat();
@@ -402,10 +410,12 @@ fn root_reads_behind_a_refusal(area: BlockWrite) -> Vec<(u64, u32)> {
         .collect()
 }
 
+#[unit_fixture]
 fn held_with_nothing_written(seen: &Seen, refusal: LoadRefusal, case: &str) {
     refused_with_nothing_written(seen, MetadataOutcome::Unloadable(refusal), case);
 }
 
+#[unit_fixture]
 fn refused_with_nothing_written(seen: &Seen, outcome: MetadataOutcome, case: &str) {
     assert_eq!(seen.warm, outcome, "{case}: {seen:?}");
     assert_eq!(seen.readiness, State::Withheld, "{case}: {seen:?}");

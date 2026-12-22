@@ -74,6 +74,7 @@ fn hex(s: &str) -> [u8; 32] {
 }
 
 // Fixed offsets form an independent parser, separate from the production Reader.
+#[unit_fixture]
 fn independent(b: &[u8]) -> Assignment {
     assert_eq!(b.len(), 658);
     assert_eq!(&b[..4], &[3, 0, 0, 0]);

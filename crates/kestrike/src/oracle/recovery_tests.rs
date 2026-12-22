@@ -744,6 +744,7 @@ fn retained_set_after_host_loss() {
     assert!(restored.satisfies(&[Obligation::Restart]), "{restored:?}");
 }
 
+#[unit_fixture]
 /// An invalidation of K whose interval holds `version` alone, closed with
 /// `outcome`: acknowledged, or cancelled or timed out with its custody
 /// ended.
@@ -760,6 +761,7 @@ fn invalidate_version(s: &mut Script, version: u64, outcome: Outcome) {
     }
 }
 
+#[unit_fixture]
 /// A history of A under a publication at version one that carries the
 /// provider witness and one at each version of `plain` that carries none,
 /// each timed out ahead of the capture of A. `t0` scripts what the
@@ -1113,6 +1115,7 @@ enum Shape {
     CandidateBeforeDamage,
 }
 
+#[unit_fixture]
 /// T0 publishes A and C, both captured in the cut at units `(0, 1)` and
 /// `(0, 2)`; T1 activates from the cut, restores what `restored` names and
 /// answers a lookup of each key: a hit with a complete delivery for a key
@@ -1381,6 +1384,7 @@ fn preservation_requires_each_retained_entry_served_or_on_a_damaged_unit() {
     assert_eq!(preserved(&cold.finish()), Ok(Vec::new()));
 }
 
+#[unit_fixture]
 /// T0 publishes A and C, captured in the cut at units `(0, 1)` and `(0, 2)`;
 /// damage lands on A's payload unit; T1 activates, restores both and serves
 /// both whole; then, after damage on that unit again when `redamaged`, T2

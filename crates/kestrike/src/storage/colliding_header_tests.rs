@@ -51,6 +51,7 @@ struct Seen {
     verdict: Verdict,
 }
 
+#[unit_fixture]
 /// Publishes K's object in a storage where K and J have one fingerprint, damages 512 bytes of the record's
 /// first payload chunk on the device media, looks up J when `stranger` and K otherwise, and reads through the
 /// lease. An `Err` names a premise that did not form.
@@ -130,6 +131,7 @@ fn read_damaged_object(stranger: bool) -> Result<Seen, &'static str> {
     })
 }
 
+#[unit_fixture]
 /// Panics unless the oracle passed the rows and judged the delivery's containment; a violation is named by
 /// its rule.
 fn assert_oracle_passes(seen: &Seen) {

@@ -55,6 +55,7 @@ fn refused(refusal: FillReserveError) -> Answer {
     }
 }
 
+#[unit_fixture]
 /// Admits a (4, 20) object on a fresh one-extent storage, begins its attempt, closes admission, and
 /// reserves with the lengths `metadata` and `body`.
 fn reserved_after_close(metadata: Option<usize>, body: Option<usize>) -> Answer {
@@ -77,12 +78,14 @@ fn reserved_after_close(metadata: Option<usize>, body: Option<usize>) -> Answer 
 /// The metadata bytes of the three-extent object.
 const METADATA: usize = 24;
 
+#[unit_fixture]
 /// Admits an object of three extents on a fresh storage with a sequence arena, begins its attempt, closes
 /// admission, and promises with the body length `body(admitted body length)`.
 fn promised_after_close(body: impl Fn(usize) -> Option<usize>) -> Answer {
     promised(sequence_storage(), true, body)
 }
 
+#[unit_fixture]
 /// Admits an object of three extents on `storage`, begins its attempt, closes admission when `close`, and
 /// promises with the body length `body(admitted body length)`.
 fn promised(

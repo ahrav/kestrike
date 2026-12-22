@@ -24,6 +24,7 @@ use crate::index::{
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
+#[unit_fixture]
 fn generous() -> WorkBudget {
     WorkBudget::new(if cfg!(miri) { 4096 } else { 1024 })
 }
@@ -176,6 +177,7 @@ fn a_foreign_context_routes_itself() {
     assert_eq!(storage.lease_report().unwrap().reserved, 0);
 }
 
+#[unit_fixture]
 /// An indexed storage hashing with the keyed rounds of a fixed pair on the
 /// multi-key mechanism `lanes`.
 fn keyed(lanes: Lanes) -> Storage<TestPlatform> {
@@ -187,6 +189,7 @@ fn keyed(lanes: Lanes) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// Seventeen keys, each nonzero in its own bytes, with positions 3 and 11
 /// repeating position 0's key and position 16 repeating position 8's, so a
 /// repeated key inside a group and across groups is hashed in place.
@@ -388,6 +391,7 @@ const WIDTH: usize = DEPTH + 4;
 /// of each end of its placement window.
 const SEARCH_READS: usize = 2 + 2 + 2;
 
+#[unit_fixture]
 /// `key`'s base bucket and chain summary in `storage`'s index.
 fn search_start<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, &'s AtomicU64) {
     let route = storage.route(key).unwrap();
@@ -404,6 +408,7 @@ fn search_start<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucke
     (&buckets[route.bucket()], &summaries[route.bucket()])
 }
 
+#[unit_fixture]
 /// A window of [`WIDTH`] keys with `key` at position `at` and, at every
 /// other position, a key whose chain summary excludes its tag, so the
 /// lookahead stages no route but `key`'s.
@@ -421,6 +426,7 @@ fn window_with(storage: &Storage<TestPlatform>, key: Key, at: usize) -> Vec<Key>
     keys
 }
 
+#[unit_fixture]
 /// The read hints of one window's lookahead over `storage` with no lookup
 /// run: the priming's count, then the count of each position's take and
 /// advance.
@@ -442,6 +448,7 @@ fn lookahead_read_hints(storage: &Storage<TestPlatform>, keys: &[Key]) -> (usize
     (primed, steps)
 }
 
+#[unit_fixture]
 /// The read hints the module documentation gives a [`WIDTH`]-key window in
 /// which position `admitted` alone, or none, has a summary that admits its
 /// tag, in the shape [`lookahead_read_hints`] returns. The priming hints

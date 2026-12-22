@@ -183,6 +183,7 @@ const fn case(name: &'static str, run: fn()) -> Case {
     }
 }
 
+#[unit_fixture]
 fn witness(case: &Case) {
     Run::start(case).judge();
 }
@@ -213,6 +214,7 @@ impl<'a> Run<'a> {
         }
     }
 
+    #[unit_fixture]
     fn judge(self) {
         match (self.wait)(&self.returned, self.case.bound) {
             Ok(()) => self.worker.join().unwrap(),
@@ -227,6 +229,7 @@ impl<'a> Run<'a> {
     }
 }
 
+#[unit_fixture]
 fn run_case(name: &str) {
     let case = CASES
         .iter()
@@ -240,6 +243,7 @@ fn every_required_fault_case_is_witnessed() {
     witness_all(&CASES, &REQUIRED);
 }
 
+#[unit_fixture]
 /// `check_pairing` requires `case.body` to match `case.name` with `/` and
 /// `-` replaced by `_`.
 fn check_pairing(cases: &[Case]) {
@@ -334,6 +338,7 @@ fn a_row_runs_the_body_whose_text_it_records() {
     assert_eq!(ran, ("control_notes", [true, true]));
 }
 
+#[unit_fixture]
 /// The check of [`every_required_fault_case_is_witnessed`]: witnesses every
 /// case of `cases`, then checks that each name of `required` is among those
 /// witnessed.
@@ -545,6 +550,7 @@ fn publication_fault_free() {
     }
 }
 
+#[unit_fixture]
 /// A writer that breaks the publication property: it lays the record down
 /// in place, so a reader sees a partial record before the rename. It reaches
 /// the steps [`Mappings::write`] reaches, in the same order, but creates and
@@ -1544,6 +1550,7 @@ impl Gate {
         }
     }
 
+    #[unit_fixture]
     fn hold(&self) {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         drop(
@@ -1563,6 +1570,7 @@ impl Gate {
 /// opens the gate itself and fails the control.
 const WATCHDOG: Duration = BOUND;
 
+#[unit_fixture]
 fn judged_while_held(gate: &'static Gate, check: impl FnOnce()) -> Box<dyn Any + Send> {
     let (judged, verdict) = mpsc::channel::<()>();
     let watchdog = thread::spawn(move || {

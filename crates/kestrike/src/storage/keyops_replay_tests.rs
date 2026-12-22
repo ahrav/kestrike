@@ -149,6 +149,7 @@ fn parsed(json: &str) -> Result<Value, String> {
     Ok(trace)
 }
 
+#[unit_fixture]
 /// Checks that the event and the action Quint recorded for state `i` are recipe entry `i - 1`.
 fn declared_action(trace: &Value, i: usize) -> Result<(), String> {
     let state = &trace["states"][i];
@@ -167,6 +168,7 @@ fn declared_action(trace: &Value, i: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// The model's count of slot `s`: the rights naming its incarnation, plus its anchor.
 fn model_refs(st: &Value, s: &str) -> usize {
     let slot = &st["slots"][s];
@@ -180,6 +182,7 @@ fn model_refs(st: &Value, s: &str) -> usize {
     rights + usize::from(slot["anchor"].as_bool().unwrap())
 }
 
+#[unit_fixture]
 /// Whether `raw` books the model's free, reserved, resident and retired units: a held unit's payload terms count
 /// the metadata and body lengths its reservation named, and the rest of the unit is waste.
 fn raw_agrees(raw: RawPartition, [free, reserved, resident, retired]: [usize; 4]) -> bool {
@@ -514,6 +517,7 @@ impl<'s, 'a> Replay<'s, 'a> {
         Ok(result.into())
     }
 
+    #[unit_fixture]
     /// Compares the storage with the model state `st` after action `i`.
     fn agree(&mut self, st: &Value, i: usize) -> Result<(), String> {
         let pool = self.storage.live_pool().ok_or("drained")?;
@@ -599,6 +603,7 @@ impl<'s, 'a> Replay<'s, 'a> {
     }
 }
 
+#[unit_fixture]
 /// Replays `json` and returns its action count, or the first disagreement.
 fn replay(json: &str) -> Result<usize, String> {
     let trace = parsed(json)?;

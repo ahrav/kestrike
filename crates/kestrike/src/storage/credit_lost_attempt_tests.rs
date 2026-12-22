@@ -18,6 +18,7 @@ use super::test_platform::TestPlatform;
 /// The lease limit of the scenario's storage; every reservation here runs below it.
 const LIMIT: usize = 4;
 
+#[unit_fixture]
 /// Another writer's reservation: one credit added to the engine-wide count.
 fn steal(counter: &AtomicUsize) {
     counter.fetch_add(1, Ordering::Relaxed);
@@ -41,6 +42,7 @@ fn report(storage: &Storage<TestPlatform>) -> LeaseReport {
     storage.lease_report().unwrap()
 }
 
+#[unit_fixture]
 /// One `Shared` credit reservation with `steps` budget steps while another writer's reservation
 /// is armed to land between the reservation's load and its first compare-exchange.
 fn reserve_against_a_writer(storage: &Storage<TestPlatform>, steps: usize) -> Outcome {
@@ -57,6 +59,7 @@ fn reserve_against_a_writer(storage: &Storage<TestPlatform>, steps: usize) -> Ou
     }
 }
 
+#[unit_fixture]
 /// Premise of every test: a fresh storage with no credit reserved and no failed attempt counted.
 fn fresh() -> Storage<TestPlatform> {
     let storage = storage_leasing(LIMIT);

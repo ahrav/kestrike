@@ -989,6 +989,7 @@ fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
     );
 }
 
+#[unit_fixture]
 /// C takes the shard over, serves, publishes a fill whose payload write the armed guard checks, and panics with
 /// `text` inside its `serve` call: at the unwind `serve` restores the flag the tenure found, and the tenure's
 /// record stays on the thread. With `overlap` the

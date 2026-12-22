@@ -17,6 +17,7 @@ const RECEIVE: PoolKind = PoolKind::PacketReceive;
 const HEADER: PoolKind = PoolKind::PacketHeader;
 const RESPONSE: PoolKind = PoolKind::ReadResponse;
 
+#[unit_fixture]
 fn dequeue(pool: &MockPool, n: usize) -> (i32, Vec<*mut c_void>) {
     let mut out = vec![std::ptr::null_mut(); n];
     // SAFETY: `out` holds `n` slots and the pool is a mock pool of its role's ops.
@@ -24,6 +25,7 @@ fn dequeue(pool: &MockPool, n: usize) -> (i32, Vec<*mut c_void>) {
     (rc, out)
 }
 
+#[unit_fixture]
 fn enqueue(pool: &MockPool, objs: &[*mut c_void]) {
     // SAFETY: each object is returned to a mock pool of its role's ops.
     assert_eq!(
@@ -37,6 +39,7 @@ fn count(pool: &MockPool) -> u32 {
     unsafe { ops_count(pool.mp) }
 }
 
+#[unit_fixture]
 /// The mbuf of the fixture arena's header buffer `index`.
 fn header_object(
     arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
@@ -598,6 +601,7 @@ fn a_header_pool_refused_for_a_live_view_leaves_the_view_its_kind() {
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
+#[unit_fixture]
 /// The descriptors on the payload pool's stack, in ascending order.
 fn stacked(pool: &MockPool) -> Vec<u32> {
     let mut stack = pool.state.descriptor_stack();

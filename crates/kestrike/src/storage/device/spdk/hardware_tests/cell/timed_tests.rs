@@ -148,6 +148,7 @@ fn ran(rows: &[Row], mode: Mode, bounds: Bounds, filled: &[u64]) -> Ran {
     drive(rows, mode, bounds, filled, (1_000, 10, 0))
 }
 
+#[unit_fixture]
 fn stepped(rows: &[Row], mode: Mode, bounds: Bounds, filled: &[u64], first_us: u64) -> Ran {
     drive(rows, mode, bounds, filled, (first_us, 0, 100))
 }
@@ -373,16 +374,19 @@ impl Ops for Inline<'_> {
     }
 }
 
+#[unit_fixture]
 fn inline(keys: &[u64]) -> (Vec<Sample>, Vec<&'static str>) {
     inline_in(keys, Mode::Closed)
 }
 
+#[unit_fixture]
 fn inline_in(keys: &[u64], mode: Mode) -> (Vec<Sample>, Vec<&'static str>) {
     let (ended, samples, log) = inline_ended(keys, mode, bounds(2));
     assert!(ended.is_ok());
     (samples, log)
 }
 
+#[unit_fixture]
 fn inline_ended(
     keys: &[u64],
     mode: Mode,
@@ -470,6 +474,7 @@ impl<F: FnMut(u64, Request) -> Option<Outcome>> Ops for Replying<'_, F> {
     }
 }
 
+#[unit_fixture]
 fn replied(
     slots: usize,
     until_us: u64,
@@ -482,6 +487,7 @@ fn replied(
     replied_under(long, until_us, None, reply)
 }
 
+#[unit_fixture]
 fn replied_under(
     bounds: Bounds,
     until_us: u64,
@@ -492,6 +498,7 @@ fn replied_under(
     (ended, samples)
 }
 
+#[unit_fixture]
 fn replied_polling(
     bounds: Bounds,
     until_us: u64,
@@ -1877,6 +1884,7 @@ impl<F: FnMut(u64)> Ops for Planted<F> {
     }
 }
 
+#[unit_fixture]
 fn turned(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -1999,10 +2007,12 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
     assert_eq!(elapsed, turns.busy_us + start + settle + turns.idle * 100);
 }
 
+#[unit_fixture]
 fn thread_cpu_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_THREAD_CPUTIME_ID).map(|ns| ns / 1_000)
 }
 
+#[unit_fixture]
 fn burn(us: u64) {
     if us == 0 {
         return;
@@ -2013,6 +2023,7 @@ fn burn(us: u64) {
     }
 }
 
+#[unit_fixture]
 fn on_processor_ns() -> u64 {
     std::thread::sleep(Duration::from_nanos(1));
     let text = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
@@ -2023,6 +2034,7 @@ fn on_processor_ns() -> u64 {
     ran.parse().expect("nanoseconds on a processor")
 }
 
+#[unit_fixture]
 fn burned(flight: u32, marks: bool, work: (u64, u64, u64), span_us: u64) -> (Turns, u64) {
     let mut ops = Planted::new(burn, flight, work);
     ops.marks = marks;

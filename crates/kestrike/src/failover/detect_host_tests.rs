@@ -116,10 +116,12 @@ pub(crate) fn sealed(header: &Header, entries: &[Entry], receiver: u64) -> Vec<u
     out
 }
 
+#[unit_fixture]
 fn beat(sender: u64, boot: u8, sequence: u64, entries: &[Entry]) -> Vec<u8> {
     sealed(&header(sender, boot, sequence), entries, OWN)
 }
 
+#[unit_fixture]
 fn acking(sender: u64, boot: u8, sequence: u64, ack: u64, entries: &[Entry]) -> Vec<u8> {
     sealed(
         &Header {
@@ -140,6 +142,7 @@ fn tick(w: &mut Watch, t: u64) -> Option<RepairDemand> {
     w.tick(t, clock(t), true).unwrap()
 }
 
+#[unit_fixture]
 fn valid(w: &Watch, n: &Nominated, t: u64) -> bool {
     w.revalidate(n, t, clock(t), true).is_some()
 }
@@ -154,6 +157,7 @@ fn watch(records: &[ShardRecord]) -> Watch {
     watch_with(records, bounds())
 }
 
+#[unit_fixture]
 fn dead(w: &Watch, h: u64) -> bool {
     matches!(w.liveness(host(h)), Some(Liveness::Dead(_)))
 }
@@ -175,12 +179,14 @@ fn answer(w: &mut Watch, now: u64, reading: Reading) {
     }
 }
 
+#[unit_fixture]
 fn request_for(w: &Watch, suspect: u64) -> ProbeRequest {
     w.probes().find(|r| r.suspect == host(suspect)).unwrap()
 }
 
 pub(crate) const SILENT: Reading = Reading::Dead(Failure::Silent);
 
+#[unit_fixture]
 fn suspect() -> Watch {
     let mut w = watch(&[record(1, 11, 2)]);
     for t in [10, 20, 30] {
@@ -1629,6 +1635,7 @@ fn sync_and_tick_refusals_leave_the_detector_unchanged() {
     );
 }
 
+#[unit_fixture]
 fn classed(request: ProbeRequest, prober: u64, class: u32, reading: Reading) -> ProbeReply {
     ProbeReply {
         class: ObserverClass(class),
@@ -2171,6 +2178,7 @@ fn held(sender: u64, sequence: u64) -> Vec<u8> {
     sealed(&header, &[], OWN)
 }
 
+#[unit_fixture]
 /// A heartbeat from `sender` reporting itself healthy with outstanding work and flat counters, an observed stall.
 fn stalled(sender: u64, sequence: u64) -> Vec<u8> {
     let header = Header {
@@ -2181,6 +2189,7 @@ fn stalled(sender: u64, sequence: u64) -> Vec<u8> {
     sealed(&header, &[], OWN)
 }
 
+#[unit_fixture]
 /// Answers every open probe from probers 21 and 22, both of observer class 1, with `reading` of its suspect.
 fn answer_one_class(w: &mut Watch, now: u64, reading: &dyn Fn(u64) -> Reading) {
     let requests: Vec<_> = w.probes().collect();
@@ -2192,6 +2201,7 @@ fn answer_one_class(w: &mut Watch, now: u64, reading: &dyn Fn(u64) -> Reading) {
     }
 }
 
+#[unit_fixture]
 /// The shards a run of `windows` windows publishes and its last repair demand: before each tick at `n * H` the
 /// observer admits `beats(n)`, sent at `n * H - 5`, and the probers answer the last tick's probes with one class.
 fn run_one_class(
@@ -2214,6 +2224,7 @@ fn run_one_class(
     (shards, repair)
 }
 
+#[unit_fixture]
 /// The run of [`two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_one`]: owners 11 and 12
 /// send `beats` and the probers read them `kind`; owner 14 is silent. Returns the published shards, the last repair
 /// demand and the census's suspect count.
@@ -2262,6 +2273,7 @@ fn the_controls_that_count_or_gray_declarations_fail_the_two_held_case() {
     }
 }
 
+#[unit_fixture]
 /// The run of the brake case: owners 11, 12 and 23 send `beats`, which the probers read declared, and owner 14 is
 /// silent. After the fifth window prober 24 adds a declared vote of a second class for owner 11. Returns the shards
 /// published in the five windows, those of the sixth, the last repair demand and the census's suspect count.
@@ -2319,6 +2331,7 @@ fn the_control_without_the_brake_nominates_every_declared_owner() {
     );
 }
 
+#[unit_fixture]
 /// A run in which owner 11 declares itself held for four windows and is nominated on declared votes of one class,
 /// then sends a healthy heartbeat at 42. Returns whether the nomination revalidates at 41 and at 43, and the
 /// detector's reading of 11 at 43.
@@ -2517,6 +2530,7 @@ fn late_unhealthy_heartbeats_declare_until_a_newer_healthy_one_is_admitted() {
 /// owner 11's reading.
 type Recovered = (Option<RepairDemand>, usize, Vec<u32>, Option<Liveness>);
 
+#[unit_fixture]
 /// The run of the recovering-declaration cases. Owners 11, 12 and 23 declare for three windows and owner 14 is
 /// silent throughout. In each window from the fourth the three send `after(owner, window)`, or nothing where it
 /// returns `None`, and the probers of one class read every suspect silent. Returns the ticks at `4 * H` to `9 * H`.
@@ -2548,6 +2562,7 @@ fn recovering(after: &dyn Fn(u64, u64) -> Option<Vec<u8>>) -> Vec<Recovered> {
         .collect()
 }
 
+#[unit_fixture]
 /// A healthy heartbeat with no outstanding work, which counts as progress.
 fn healthy(owner: u64, n: u64) -> Option<Vec<u8>> {
     Some(beat(owner, 7, n, &[]))

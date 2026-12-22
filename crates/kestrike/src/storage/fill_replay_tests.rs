@@ -104,10 +104,12 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
 
+#[unit_fixture]
 fn stored_keys(storage: &Storage<TestPlatform>) -> Vec<Key> {
     let table = storage
         .fill_table(crate::index::ShardIndex(0))
@@ -128,6 +130,7 @@ fn the_stored_key_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
     );
 }
 
+#[unit_fixture]
 /// The record table the model's state names, with model serial `s` as
 /// production serial `base + s`.
 fn modeled(state: &Value, base: u64) -> Result<Vec<(Record, Option<Key>)>, String> {
@@ -160,6 +163,7 @@ fn modeled(state: &Value, base: u64) -> Result<Vec<(Record, Option<Key>)>, Strin
     Ok(table)
 }
 
+#[unit_fixture]
 /// Returns the text the replay compares with a recipe entry.
 fn recorded_action(act: &str, ev: &Value) -> String {
     match act {
@@ -169,6 +173,7 @@ fn recorded_action(act: &str, ev: &Value) -> String {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace with model serial `s` as production serial `base + s`
 /// and returns the `(action, outcome)` of every state, `init` first.
 ///
@@ -302,6 +307,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
     Ok(reached)
 }
 
+#[unit_fixture]
 fn exhausted(reached: &[(String, String)]) -> bool {
     reached.iter().any(|(_, res)| res == "AttemptExhausted")
 }

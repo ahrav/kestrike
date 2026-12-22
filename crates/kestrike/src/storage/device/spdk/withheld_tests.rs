@@ -36,6 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The mark of the bound instance that each case's device entry carries and its host shows for the function.
 const MARK: u64 = 0x5eed;
 
+#[unit_fixture]
 /// Writes the mark the scripted host shows for the function at `bdf`.
 fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
     std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
@@ -48,6 +49,7 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+#[unit_fixture]
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
@@ -89,6 +91,7 @@ impl Rig {
         )
     }
 
+    #[unit_fixture]
     /// The attach, the registration's map and verify behind it, and the stage's check.
     fn checked<'l>(&'l self, registration: &mut ArenaRegistration<'_>) -> Pending<'l, Scripted> {
         let mut pending = self.attach(registration).unwrap();
@@ -98,12 +101,14 @@ impl Rig {
         pending
     }
 
+    #[unit_fixture]
     /// The local record the state directory holds.
     fn local(&self) -> LocalRecord {
         self.setup.lock.local().unwrap()
     }
 }
 
+#[unit_fixture]
 /// Stops what was handed back, gives the proof to `registration`, undoes it and detaches the controller: the
 /// proven release, in the order the dataplane's release runs its stages.
 fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
@@ -133,6 +138,7 @@ fn write(disk: &mut SpdkDisk<'_, Scripted>, memory: DmaRange) -> Result<(), Refu
         .map_err(|refusal| refusal.reason)
 }
 
+#[unit_fixture]
 /// Whether the scripted layer logged a command that carries a host identifier, a reservation command or a submit
 /// on the I/O queue.
 fn commanded() -> bool {
@@ -425,6 +431,7 @@ fn a_gate_pass_for_the_record_s_pair_leaves_a_pending_driver_s_medium_withheld()
     released(Handed::Driver(disk), registration);
 }
 
+#[unit_fixture]
 /// What a refused install handed back: the refusal, and the driver with no authority, no pair, no data range and
 /// the medium withheld. The driver then refuses a Register for `own` ahead of the native layer, and its stop is
 /// proven.
@@ -465,6 +472,7 @@ fn handed_back(
     unready
 }
 
+#[unit_fixture]
 /// The attach refusal an install's `Unready::Install` carries.
 fn install_refusal(unready: Option<Unready>) -> SpdkAttachError {
     match unready {
@@ -650,6 +658,7 @@ fn a_fresh_install_contains_the_drop_of_an_unwinding_payload_and_hands_the_drive
     handed_back_behind_an_unwind("0000:b8:16.0", &Unwinding);
 }
 
+#[unit_fixture]
 /// The fresh install at `bdf` over `unwinding`, a provider that unwinds inside the admission: refused with
 /// `Authority(AdmissionError::Instance)`, no identifier sent, and the pairless driver handed back and released
 /// through its proven stop, its registration's undo and its detach.
@@ -1010,6 +1019,7 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
     }
 }
 
+#[unit_fixture]
 /// An installed driver with its medium open, a statistics request made and its command outstanding: the next
 /// service call polls the admin queue, where a scripted notice is served.
 fn polling<'a, 'l>(
@@ -1383,6 +1393,7 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
     }
 }
 
+#[unit_fixture]
 /// The records and the inputs of a restart over `local`, the state directory's record: a shard record that names
 /// the volume active and a volume record that enrolls the record's pair for this host.
 fn restart_records(
@@ -1629,6 +1640,7 @@ fn an_install_whose_controller_reports_a_fatal_status_at_either_sample_gives_no_
     }
 }
 
+#[unit_fixture]
 /// The fresh sequence of `connect_tests`' fixtures over `rig`, whose connect installs on the handle `slot` holds:
 /// the sequence's result, and what its fencer released.
 fn fresh_through<'a, 'l>(

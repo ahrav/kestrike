@@ -54,6 +54,7 @@ fn four_unit_layout() -> Layout {
     loaded
 }
 
+#[unit_fixture]
 fn two_unit_layout(loaded: Layout) -> Layout {
     let narrow = Layout {
         slot_units: 2,
@@ -236,6 +237,7 @@ struct Staged {
     marked_written: bool,
 }
 
+#[unit_fixture]
 /// Stages the write of unit 0 of a stage that reserves slot 1 under `over`, or with `read_back` the read-back of
 /// that unit, on `dev`, whose record names `named` in slot 0, and runs the device until the command ends.
 fn unit_command_on(
@@ -277,6 +279,7 @@ fn unit_command_on(
     }
 }
 
+#[unit_fixture]
 /// [`unit_command_on`] the volume of `attach`'s history.
 fn unit_command(attach: Attach, over: Layout, read_back: bool) -> Staged {
     let storage = storage(1);
@@ -290,6 +293,7 @@ fn unit_command(attach: Attach, over: Layout, read_back: bool) -> Staged {
     unit_command_on(&mut dev, (named, &medium), over, read_back)
 }
 
+#[unit_fixture]
 fn layouts() -> (Layout, Layout) {
     let loaded = four_unit_layout();
     let narrow = two_unit_layout(loaded);
@@ -502,6 +506,7 @@ struct Opening {
     placed: bool,
 }
 
+#[unit_fixture]
 /// Opens the suffix of `dev`'s tenure on `storage` under a set of that tenure over `over`, whose record in
 /// `records` names `named`. The checkpoint's slot and unit count fit the two-unit and the four-unit layout, so
 /// neither coordinate decides.
@@ -553,6 +558,7 @@ fn opening_on(
     }
 }
 
+#[unit_fixture]
 /// [`opening_on`] the volume of `attach`'s history.
 fn opening(attach: Attach, over: Layout) -> Opening {
     let storage = storage(1);
@@ -977,6 +983,7 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
     }
 }
 
+#[unit_fixture]
 /// What a reader of the words reads behind their verdict: the verdict with the attached pair, and whether the words
 /// admit each of the two layouts.
 fn words_read(

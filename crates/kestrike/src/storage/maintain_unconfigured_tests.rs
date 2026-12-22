@@ -26,6 +26,7 @@ const UNITS: usize = 16;
 /// Calls made on the open storage.
 const CALLS: usize = 3;
 
+#[unit_fixture]
 /// Publishes six one-unit objects and invalidates three of them, so the reclaim stage of a configured storage has extents to return.
 fn published_and_invalidated(storage: &Storage<TestPlatform>) {
     for n in 0..6 {
@@ -36,6 +37,7 @@ fn published_and_invalidated(storage: &Storage<TestPlatform>) {
     }
 }
 
+#[unit_fixture]
 /// A generous allowance: steps for every stage and a storage-command and transfer allowance.
 fn generous() -> WorkBudget {
     WorkBudget::with_io(1 << 16, 8, 2 * UNITS * IO_UNIT)
@@ -55,6 +57,7 @@ fn observed(storage: &Storage<TestPlatform>) -> Observed {
 /// One open call: its result, whether its budget equals the budget it was given, and the storage after it.
 type Call = (Result<Maintained, MaintainError>, bool, Observed);
 
+#[unit_fixture]
 fn call(storage: &Storage<TestPlatform>) -> Call {
     let mut budget = generous();
     let given = budget;

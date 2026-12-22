@@ -22,6 +22,7 @@ fn caught_grant_panic(storage: &Storage<TestPlatform>) -> bool {
     result.is_err_and(|payload| payload.is::<GrantPanic>())
 }
 
+#[unit_fixture]
 fn assert_shard_refuses_next_grant(storage: &Storage<TestPlatform>) {
     let poisoned = gate(storage).is_poisoned();
     let refusal = begin(storage, &key(3)).err();

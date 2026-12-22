@@ -208,6 +208,7 @@ fn history<R>(entry: Entry, behind: usize, check: impl FnOnce(&Fixture, &Path) -
     Checked { result, after }
 }
 
+#[unit_fixture]
 /// The premise of every history here that [`history`] has not asserted: a
 /// check that begins once the task is listed finds the task's descriptor.
 fn premises<R>(checked: &Checked<R>) {
@@ -218,6 +219,7 @@ fn premises<R>(checked: &Checked<R>) {
     );
 }
 
+#[unit_fixture]
 /// The walk's answer for the namespace's node over the history in which
 /// the host enters the task behind the walk's second listing.
 fn walked(entry: Entry) -> Checked<(Option<Vec<Node>>, Node)> {
@@ -227,6 +229,7 @@ fn walked(entry: Entry) -> Checked<(Option<Vec<Node>>, Node)> {
     })
 }
 
+#[unit_fixture]
 /// The check's answer over the history in which the host enters the task
 /// behind listing number `behind` of the walk.
 fn checked(entry: Entry, behind: usize) -> Checked<Result<(), IdentityError>> {
@@ -324,6 +327,7 @@ fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answe
     );
 }
 
+#[unit_fixture]
 /// The check of the history in which no task holds the namespace and the
 /// host enters a task behind the listing of each closing pass of the walk.
 /// The walk reads `uptime` once as it begins, which places the history's

@@ -45,6 +45,7 @@ const NEIGHBOURS: [usize; 3] = [0, 2, 4];
 /// A verdict of a verifying path without the frame it lends.
 type Verdict = Result<(), AuthError>;
 
+#[unit_fixture]
 fn ring() -> KeyRing {
     KeyRing::load(
         &[PRINCIPAL],
@@ -123,6 +124,7 @@ fn encoded(header: &Header, body: &[u8]) -> [u8; HEADER_LEN] {
     out
 }
 
+#[unit_fixture]
 /// RFC 2104 HMAC-SHA256 of `data` under `key`, from SHA-256 alone.
 fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
@@ -143,6 +145,7 @@ fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
         .into()
 }
 
+#[unit_fixture]
 /// The tag the frame of `input` must carry: the leftmost 16 bytes of the HMAC under `KEY` of the domain
 /// block (the endpoint big-endian, the direction byte, eleven zero bytes), the header bytes and the body.
 fn reference(input: &MacInput<'_>) -> [u8; 16] {
@@ -187,6 +190,7 @@ impl Material {
         }
     }
 
+    #[unit_fixture]
     /// The inputs [`SHAPES`] names. The DATA input is `ring`'s `mac_input` of the DATA frame, whose body
     /// digest it writes to `digest`.
     fn inputs<'s>(&'s self, ring: &KeyRing, digest: &'s mut [u8; 16]) -> [MacInput<'s>; 5] {
@@ -217,6 +221,7 @@ impl Material {
     }
 }
 
+#[unit_fixture]
 /// `count` inputs that walk `inputs` from position `shift`, with the HMAC of each.
 fn batch<'s>(
     inputs: &[MacInput<'s>; 5],

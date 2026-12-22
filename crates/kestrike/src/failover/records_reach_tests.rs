@@ -8,6 +8,7 @@ use super::*;
 
 const SINGLE: [Reach; 2] = [Reach::Instance, Reach::Attached];
 
+#[unit_fixture]
 fn instance() -> InstanceId {
     InstanceId::new("i-0123456789abcdef0").unwrap()
 }
@@ -22,6 +23,7 @@ fn single(reach: Reach, label: Option<Label>, binding: Option<TenureBinding>) ->
     }
 }
 
+#[unit_fixture]
 fn labels() -> [Option<Label>; 3] {
     let label = |state| Label {
         state,
@@ -34,6 +36,7 @@ fn labels() -> [Option<Label>; 3] {
     ]
 }
 
+#[unit_fixture]
 fn bindings() -> [Option<TenureBinding>; 2] {
     let binding = TenureBinding {
         instance: instance(),
@@ -240,6 +243,7 @@ fn format_4_decoding_refuses_each_malformed_part() {
     assert_eq!(ShardRecord::decode(&version_4), Err(CodecError::Version));
 }
 
+#[unit_fixture]
 /// Asserts that `decode` refuses `Field` for the format-4 encoding of a record that names a spare and of one that
 /// names a standby, each of which the encoder writes as given.
 fn names_no_second_host(decode: impl Fn(&[u8]) -> Result<ShardRecord, CodecError>) {

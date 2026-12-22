@@ -42,6 +42,7 @@ struct State {
 }
 
 impl State {
+    #[unit_fixture]
     /// This state with the sequence word `steps` committed steps later and
     /// nothing else changed.
     fn after_steps(&self, steps: u64) -> Self {
@@ -97,6 +98,7 @@ struct Observed {
     publication: u64,
 }
 
+#[unit_fixture]
 fn invalidated_twice() -> Observed {
     let (storage, resident) = serving();
     let before = state(&storage);
@@ -121,6 +123,7 @@ fn invalidated_twice() -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The premises of every test: the shard serves, and its one visible key is
 /// the resident's, so the absent key has no visible object. No test begins a
 /// fill attempt.

@@ -11,6 +11,7 @@
 const MODEL: &str = include_str!("scan_model.rs");
 const PUBLISH: &str = include_str!("../storage/publish.rs");
 
+#[unit_fixture]
 /// The text of `source` from `start` up to the first `end` after it.
 fn section<'s>(source: &'s str, start: &str, end: &str) -> &'s str {
     let from = source
@@ -23,6 +24,7 @@ fn section<'s>(source: &'s str, start: &str, end: &str) -> &'s str {
     &rest[..start.len() + to]
 }
 
+#[unit_fixture]
 /// Whether `lane` comes before `summary` in `text`, both present.
 fn lane_first(text: &str, lane: &str, summary: &str) -> bool {
     let lane = text
@@ -34,6 +36,7 @@ fn lane_first(text: &str, lane: &str, summary: &str) -> bool {
     lane < summary
 }
 
+#[unit_fixture]
 /// Whether `publish::store`, the stores of the production commit, activates
 /// the pending pair's lane before it stores the chain summary.
 fn production_stores_the_lane_first() -> bool {
@@ -41,6 +44,7 @@ fn production_stores_the_lane_first() -> bool {
     lane_first(store, ".activate_pair(", "hold.summaries[")
 }
 
+#[unit_fixture]
 /// Joining the module documentation's lines lets a phrase match a sentence
 /// the documentation breaks across lines.
 fn module_documentation(source: &str) -> String {
@@ -52,6 +56,7 @@ fn module_documentation(source: &str) -> String {
         .join(" ")
 }
 
+#[unit_fixture]
 fn states_the_production_order(model: &str) -> bool {
     module_documentation(model)
         .contains("the writer's stores are spelled out here in the production order")

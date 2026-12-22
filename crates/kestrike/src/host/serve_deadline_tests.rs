@@ -26,6 +26,7 @@ const T0: u64 = 9_000_000_000;
 const PAST: u64 = T0 + 3_600_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
+#[unit_fixture]
 fn beyond_root(control: &SimControl) -> usize {
     (control.capture().events.iter())
         .filter(|event| {
@@ -35,6 +36,7 @@ fn beyond_root(control: &SimControl) -> usize {
         .count()
 }
 
+#[unit_fixture]
 fn root_reads(control: &SimControl) -> Vec<CommandToken> {
     (control.capture().events.iter())
         .filter_map(|event| match *event {
@@ -60,6 +62,7 @@ struct Seen {
     loaded_before: bool,
 }
 
+#[unit_fixture]
 fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
@@ -131,6 +134,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     seen
 }
 
+#[unit_fixture]
 fn ended_held(case: &str, store: &Shared, seen: &Seen) {
     assert!(seen.held, "{case}: premise: the device held the root read");
     assert_eq!(

@@ -71,6 +71,7 @@ fn storage(units: usize, body_cap: usize) -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn promise(storage: &Storage<TestPlatform>, body: usize) -> Builder<'_, TestPlatform> {
     storage
         .promise(Some(0), Some(body), &mut budget())
@@ -84,6 +85,7 @@ fn direct(storage: &Storage<TestPlatform>, units: usize) -> Pin<'_> {
         .expect("premise: the direct reservation is admitted")
 }
 
+#[unit_fixture]
 /// The free runs as (first unit, units), read under the gate.
 fn free_runs(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
     let live = storage.live_pool().unwrap();
@@ -92,10 +94,12 @@ fn free_runs(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
     tables.extents().free_set()
 }
 
+#[unit_fixture]
 fn escrow(storage: &Storage<TestPlatform>) -> u64 {
     storage.live_pool().unwrap().telemetry().escrow()
 }
 
+#[unit_fixture]
 /// Leaves free runs of 40 and 41 units around the returned pin, on a storage of 82 units.
 fn two_short_runs(storage: &Storage<TestPlatform>) -> Pin<'_> {
     let first = direct(storage, 40);
@@ -111,6 +115,7 @@ fn two_short_runs(storage: &Storage<TestPlatform>) -> Pin<'_> {
     pin
 }
 
+#[unit_fixture]
 /// On a storage of 137 units, leaves free runs of 62, 62 and 11 units around two pins, and returns the
 /// pin between the 62-unit runs and the pin before the 11-unit run.
 fn three_short_runs(storage: &Storage<TestPlatform>) -> (Pin<'_>, Pin<'_>) {
@@ -131,6 +136,7 @@ fn three_short_runs(storage: &Storage<TestPlatform>) -> (Pin<'_>, Pin<'_>) {
     (pin, wall)
 }
 
+#[unit_fixture]
 /// The premise that the builder waits: a placement refused for no run and `waiting()` reads true.
 fn refused_and_waiting(builder: &mut Builder<'_, TestPlatform>) {
     assert_eq!(

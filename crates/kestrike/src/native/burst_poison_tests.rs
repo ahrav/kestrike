@@ -63,6 +63,7 @@ fn fixture() -> Fixture {
     }
 }
 
+#[unit_fixture]
 /// The payload descriptors the pool still has: the most it hands out at once, each handed back.
 fn free_descriptors(payload: &mock::MockPool) -> u32 {
     (0..=DESCRIPTORS)
@@ -100,6 +101,7 @@ struct Seen {
     recovery: (u32, u32),
 }
 
+#[unit_fixture]
 fn seen(f: &mut Fixture) -> Seen {
     let report = f.burst.report();
     let headers = f.arena.report(PoolKind::PacketHeader);
@@ -134,6 +136,7 @@ const QUARANTINED: Seen = Seen {
     recovery: (0, 0),
 };
 
+#[unit_fixture]
 /// Sends one datagram with one retained payload slice into a port that takes nothing and reports the chain it
 /// refused as uncertain without keeping it, drops the caller's own hold on the source buffer, and returns the
 /// send's result with the state after it.
@@ -156,6 +159,7 @@ fn post_uncertain(f: &mut Fixture) -> (Result<usize, DatagramError>, Seen) {
     (sent, seen(f))
 }
 
+#[unit_fixture]
 /// Sends one datagram with an inline payload byte to a port that would take it.
 fn send_inline(f: &mut Fixture) -> Result<usize, DatagramError> {
     let header = [0x57; 192];

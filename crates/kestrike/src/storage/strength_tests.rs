@@ -152,6 +152,7 @@ static STRENGTH: [Strength; 7] = [
     },
 ];
 
+#[unit_fixture]
 fn alias(obligation: Obligation) -> &'static str {
     OBLIGATIONS[obligation as usize].alias
 }
@@ -165,6 +166,7 @@ pub(super) fn judged(rows: &[Row]) -> Verdict {
     )
 }
 
+#[unit_fixture]
 fn strength(obligation: Obligation) -> &'static Strength {
     STRENGTH
         .iter()
@@ -172,6 +174,7 @@ fn strength(obligation: Obligation) -> &'static Strength {
         .expect("a strength row")
 }
 
+#[unit_fixture]
 /// The name of the episode whose rows carry operation `op`, or `"no
 /// episode"` when no row of `op` carries one of the table's episodes.
 fn episode_of(rows: &[Row], op: OpId) -> &'static str {
@@ -185,6 +188,7 @@ fn episode_of(rows: &[Row], op: OpId) -> &'static str {
         .map_or("no episode", |s| s.episode)
 }
 
+#[unit_fixture]
 /// Runs `obligation`'s episode, requires a pass that activates the
 /// obligation, then requires the planted defect's exact violation in the
 /// episode's own rows.
@@ -1214,6 +1218,7 @@ fn a_funded_interval_without_a_reclaim_lacks_the_progress_premise() {
     assert!(!(s.premise)(&unreclaimed));
 }
 
+#[unit_fixture]
 /// The oracle's verdict on [`taken`]'s record of one read's commands and
 /// buffers, with the operation of the record's last take.
 fn judged_taken(reads: &[(CommandToken, bool)], buffers: &[((u32, u64), bool)]) -> (Verdict, OpId) {
@@ -1330,6 +1335,7 @@ fn a_buffer_index_seen_again_with_no_sample_out_of_use_is_recorded_reused_while_
     );
 }
 
+#[unit_fixture]
 /// One object at the fixture's body cap, published and read back once. The
 /// read takes more commands than the arena lends it response buffers at a
 /// time, so it takes a buffer index again under a later incarnation.

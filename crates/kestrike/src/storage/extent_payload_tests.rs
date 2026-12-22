@@ -29,6 +29,7 @@ enum Decoded {
     Panicked(String),
 }
 
+#[unit_fixture]
 fn message(payload: Box<dyn std::any::Any + Send>) -> String {
     payload
         .downcast_ref::<&str>()
@@ -37,6 +38,7 @@ fn message(payload: Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_default()
 }
 
+#[unit_fixture]
 /// One call of the decoder, with its panic caught.
 fn decode(live: &Pool, locator: ExtentLocator, tail: Option<u16>) -> Decoded {
     match catch_unwind(AssertUnwindSafe(|| live.extent_payload(locator, tail))) {
@@ -65,6 +67,7 @@ fn expected(units: u32, tail: u16, chunk: u64) -> Decoded {
     }
 }
 
+#[unit_fixture]
 /// The property's valid tails: an empty payload's record, a one-byte payload's, a tail of zero filling the last
 /// unit, a second unit holding one byte, and an extent that is not the last.
 fn valid_tails(live: &Pool) -> [Decoded; 5] {
@@ -77,6 +80,7 @@ fn valid_tails(live: &Pool) -> [Decoded; 5] {
     ]
 }
 
+#[unit_fixture]
 fn valid_payloads() -> [Decoded; 5] {
     [
         0,
@@ -88,6 +92,7 @@ fn valid_payloads() -> [Decoded; 5] {
     .map(Decoded::Payload)
 }
 
+#[unit_fixture]
 /// How the pool gate reads to one quiet try, which the try releases at once when it takes the gate.
 fn gate(live: &Pool) -> Option<GateError> {
     live.try_lock_quiet().map(|access| access.release()).err()

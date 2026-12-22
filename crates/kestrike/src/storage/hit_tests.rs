@@ -39,6 +39,7 @@ use super::{
 use crate::index::Key;
 use crate::sim::round::{Act, Actor, round};
 
+#[unit_fixture]
 fn refs(storage: &Storage<TestPlatform>, slot: usize) -> usize {
     storage.live_pool().unwrap().refs(slot)
 }
@@ -70,11 +71,13 @@ pub(super) fn last_read(control: &SimControl) -> CommandToken {
         .unwrap()
 }
 
+#[unit_fixture]
 /// The last write the device accepted.
 fn last_write(control: &SimControl) -> CommandToken {
     *write_tokens(control).last().unwrap()
 }
 
+#[unit_fixture]
 /// Keeps `token`'s command from ever completing: the device drops it, or holds it.
 fn withhold(control: &SimControl, token: CommandToken, dropped: bool) {
     if dropped {
@@ -393,6 +396,7 @@ fn a_key_read_holds_its_lookup_s_right_and_takes_no_credit() {
     }
 }
 
+#[unit_fixture]
 fn key_read_holds_its_lookup_s_right(entry: Entry) {
     let storage = wide(2, 8);
     let buffers = arena();
@@ -453,6 +457,7 @@ fn key_read_holds_its_lookup_s_right(entry: Entry) {
     );
 }
 
+#[unit_fixture]
 /// A key read of `k` through `reader` by `entry`, and its refusal if any.
 fn key_read<'s>(
     entry: Entry,
@@ -477,6 +482,7 @@ fn every_refused_key_read_releases_its_lookup_s_right() {
     }
 }
 
+#[unit_fixture]
 fn every_refused_key_read_releases(entry: Entry) {
     let storage = wide(4, 2);
     let foreign = wide(2, 2);

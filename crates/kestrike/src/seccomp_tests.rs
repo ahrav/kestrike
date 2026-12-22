@@ -45,6 +45,7 @@ fn answering(answers: &[(libc::c_long, u32)]) -> Vec<libc::sock_filter> {
     filter
 }
 
+#[unit_fixture]
 /// The filter makes each `openat` return descriptor number 0 whatever its
 /// path, and each `open` on x86-64.
 fn opens_return_0() -> Vec<libc::sock_filter> {
@@ -56,6 +57,7 @@ fn answering_each(calls: &[libc::c_long], verdict: u32) -> Vec<libc::sock_filter
     answering(&answers)
 }
 
+#[unit_fixture]
 /// The empty panic hook suppresses backtrace symbolization during
 /// `install`. When `RUST_BACKTRACE` enables backtraces, the default hook
 /// opens files to name its frames; behind [`opens_return_0`] each such open
@@ -75,6 +77,7 @@ fn refusal() -> String {
         .unwrap_or_default()
 }
 
+#[unit_fixture]
 /// Returns the calling thread's seccomp filter count. [`closed`] lets
 /// `filters` return when the standard library checks the descriptor on drop
 /// and the seccomp filter returns `EBADF` for `fcntl(F_GETFD)`.
@@ -87,12 +90,14 @@ fn filters() -> u64 {
     filter_count(&bytes).expect("the status counts the thread's seccomp filters")
 }
 
+#[unit_fixture]
 /// A listener with no report waiting answers the check of a report's ID
 /// with `ENOENT`.
 fn listens(listener: &OwnedFd) -> bool {
     listens_at(listener.as_raw_fd())
 }
 
+#[unit_fixture]
 fn listens_at(number: libc::c_int) -> bool {
     let id = 0u64;
     // SAFETY: the kernel reads the one `u64` at `id`, which outlives the
@@ -101,6 +106,7 @@ fn listens_at(number: libc::c_int) -> bool {
     known == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
 }
 
+#[unit_fixture]
 fn exited(id: &str, deadline: Duration) -> (Vec<String>, Vec<String>) {
     let child = ExactChild::spawn(id, &[]).expect("the case's child spawns");
     match child.finish(Instant::now() + deadline) {
@@ -468,6 +474,7 @@ fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves
     );
 }
 
+#[unit_fixture]
 /// The returned filter answers `fcntl` with `EBADF` when its command is
 /// `F_GETFD` and allows every other call.
 fn get_fd_fails() -> [libc::sock_filter; 6] {
@@ -571,6 +578,7 @@ fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_i
     );
 }
 
+#[unit_fixture]
 fn placed_at_0(held: &fs::File) {
     // SAFETY: `held` keeps the source descriptor open throughout the `dup2`
     // call.
@@ -720,6 +728,7 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
     );
 }
 
+#[unit_fixture]
 /// The memfd supplies a regular file outside procfs.
 fn anonymous() -> fs::File {
     // SAFETY: `memfd_create` requires the name pointer to remain valid
@@ -735,6 +744,7 @@ fn anonymous() -> fs::File {
     unsafe { fs::File::from_raw_fd(made) }
 }
 
+#[unit_fixture]
 /// Whether `file` is a regular file, and whether it stands on procfs.
 fn kind_of(file: &fs::File) -> (bool, bool) {
     let regular = file
@@ -872,6 +882,7 @@ fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
     answering_each(calls, libc::SECCOMP_RET_USER_NOTIF)
 }
 
+#[unit_fixture]
 /// `case` installs the reporting filter of `calls` when it calls its
 /// `listen` callback, which sends the listener to the thread that answers
 /// each report through `answer`.
@@ -894,6 +905,7 @@ fn answered<C: Send>(
     })
 }
 
+#[unit_fixture]
 fn listening(filter: &[libc::sock_filter]) -> OwnedFd {
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
@@ -996,6 +1008,7 @@ fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
     assert_eq!(ended, 1, "the answering thread ended ahead of the panic");
 }
 
+#[unit_fixture]
 fn run_as_made(report: &libc::seccomp_notif) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         id: report.id,
@@ -1005,6 +1018,7 @@ fn run_as_made(report: &libc::seccomp_notif) -> libc::seccomp_notif_resp {
     }
 }
 
+#[unit_fixture]
 fn answer_reports(
     take: &Receiver<OwnedFd>,
     calls: &[libc::c_long],

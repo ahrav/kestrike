@@ -146,6 +146,7 @@ impl Journal for Journaled {
     }
 }
 
+#[unit_fixture]
 /// The lines of the record's file in `dir` behind its header. Each is whole: it ends with its line feed and parses.
 fn filed(dir: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
@@ -160,6 +161,7 @@ fn stated<'l>(lines: &'l [Value], member: &str) -> Vec<&'l Value> {
     (lines.iter()).filter_map(|line| line.get(member)).collect()
 }
 
+#[unit_fixture]
 /// Whether each `completed` line of a record stands once and names a stated write and, for a `whole` tenure,
 /// each write has one.
 fn completed_once(lines: &[Value], whole: bool) -> bool {
@@ -179,6 +181,7 @@ struct Wrapped {
     writes: Rc<RefCell<Writes>>,
 }
 
+#[unit_fixture]
 fn wrapped(config: SimConfig) -> Wrapped {
     let (disk, control) = attached(config);
     let kept = Rc::new(Kept::default());
@@ -200,6 +203,7 @@ fn units(at: u64, count: u64) -> DeviceRange {
     DeviceRange::new(at * UNIT, (count * UNIT) as u32).unwrap()
 }
 
+#[unit_fixture]
 /// Runs the driver contract over `disk`, whose buffers the simulated device behind `control` reaches.
 fn contract<D: Disk>(disk: &mut D, control: &SimControl) {
     let arena = arena_with(disk.geometry().queue_depth, 4);
@@ -462,6 +466,7 @@ fn passed(lines: &[Value]) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// `watched` has `kept` judge RECORD-AHEAD at each sync's entry, where the newest line is not yet durable: the
 /// writes `devices` took by then are a prefix of the writes the durable record states. It returns the breaches.
 fn watched(kept: &Kept, devices: Rc<RefCell<Vec<SimControl>>>) -> Rc<RefCell<Vec<String>>> {
@@ -478,6 +483,7 @@ fn watched(kept: &Kept, devices: Rc<RefCell<Vec<SimControl>>>) -> Rc<RefCell<Vec
     breaches
 }
 
+#[unit_fixture]
 /// Three writes through a wrapped device, picked through sinks with room for one, none and all. It returns the
 /// breaches of RECORD-AHEAD in two lists: those [`watched`] found at a sync's entry, and those found behind a
 /// pick, where a write the device took or a completion the sink took was not in the durable record.
@@ -1057,6 +1063,7 @@ fn the_unwinding_double_keeps_the_default_loss_answers() {
     });
 }
 
+#[unit_fixture]
 /// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the
 /// device completes, a pick that unwinds behind both pushes, and a second pick. The unwind the caller catches
 /// is the inner driver's own. It calls `caught` at the unwind and returns what the sink held there and what it
@@ -1502,6 +1509,7 @@ fn the_record_s_file_syncs_each_line_and_its_creation_syncs_the_file_then_the_di
     assert!(order.is_sorted(), "{begin}");
 }
 
+#[unit_fixture]
 /// A gated tenure through the recording adapter over the journal double, filled and cut by a kill. It returns the
 /// breaches of RECORD-AHEAD in two lists: those [`watched`] found at the tenure's syncs, and the one at its end.
 fn cut_tenure(idle: bool) -> (Vec<String>, Vec<String>) {
@@ -1729,6 +1737,7 @@ const LAYOUT: crate::failover::records::Layout = crate::failover::records::Layou
     entries: 1,
 };
 
+#[unit_fixture]
 /// The lines of the writes record of `dir` behind its header, whatever instant the header states: each
 /// ends with its line feed and parses.
 fn lines_behind(dir: &Path) -> Vec<Value> {
@@ -1789,16 +1798,19 @@ fn holding_over<D: Disk>(
 }
 
 impl<D: Disk> Holding<D> {
+    #[unit_fixture]
     /// The record's lines behind its header, each a whole line of the record.
     fn lines(&self) -> Vec<Value> {
         lines_behind(self.scratch.path())
     }
 
+    #[unit_fixture]
     /// The trip record that stands in the case's directory.
     fn trip(&self) -> Option<super::hold::Trip> {
         super::hold::Trip::standing(self.scratch.path()).expect("the trip record's name reads")
     }
 
+    #[unit_fixture]
     /// Ticks the device and picks, and returns the completions handed on.
     fn completions(&mut self) -> Vec<Completion> {
         let mut out = Vec::with_capacity(16);
@@ -1808,6 +1820,7 @@ impl<D: Disk> Holding<D> {
         out
     }
 
+    #[unit_fixture]
     /// Ticks the device and picks, and returns the tokens of the completions handed on.
     fn picked(&mut self) -> Vec<u64> {
         let done = self.completions();

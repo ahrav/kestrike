@@ -320,6 +320,7 @@ fn refused(scene: Scene, dimension: BudgetDimension) {
     );
 }
 
+#[unit_fixture]
 /// Judges one scene's control: the same calls under funded budgets.
 fn funded(scene: Scene) {
     let seen = run(scene, None);

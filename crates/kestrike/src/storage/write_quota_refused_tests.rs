@@ -300,6 +300,7 @@ fn history(case: Case, n: u8) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises every history shares: the first call took its bytes, the table's pending count is the
 /// capture's at every reading, the whole object was received and submitted, and every command reached a
 /// written terminal.
@@ -342,6 +343,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// The judgment every history shares: at every reading the set counts the units of the commands the table
 /// holds pending for it, no more and no fewer. The oracle's verdict over the rows restates that comparison as
 /// its custody rule and is asserted first, so a failure names the rule.

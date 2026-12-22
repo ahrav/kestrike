@@ -124,6 +124,7 @@ pub(crate) fn packed_sectored_at(
     units
 }
 
+#[unit_fixture]
 pub(crate) fn unpacked(first: u64, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<(u64, Record)> {
     let crc = Crc32c::detect();
     let mut assembler = Assembler::default();
@@ -147,6 +148,7 @@ pub(crate) fn unpacked(first: u64, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<(u64, R
     records
 }
 
+#[unit_fixture]
 fn random_record(rng: &mut SplitMix64, at: usize) -> Record {
     let extents = 1 + rng.below(4) as usize * rng.below(700) as usize;
     let entry = wide(at, 8 * at as u64, extents);

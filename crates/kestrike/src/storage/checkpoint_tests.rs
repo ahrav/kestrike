@@ -59,6 +59,7 @@ fn own() -> Target {
     }
 }
 
+#[unit_fixture]
 /// A store holding the shard record of the tenure [`own`] names.
 fn seeded() -> Shared {
     let store = Shared::new();
@@ -101,6 +102,7 @@ fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint
     stage
 }
 
+#[unit_fixture]
 /// Publishes `ck` through a fresh stage of it.
 fn publish_named(
     host: &mut Client<Shared, MemLog>,
@@ -452,6 +454,7 @@ fn shape(issued: &[(DeviceRange, usize)], slot: (u64, u64)) -> Result<(), String
         .ok_or_else(|| "the reads do not cover the slot".to_string())
 }
 
+#[unit_fixture]
 /// Completes every read the reader issues and lands its window inline, and runs destination jobs only once the reader
 /// issues no read, so the decode holds as many windows as its cap admits; returns whether the cap was reached.
 fn drive_to_the_cap(reader: &mut SlotReader, bytes: &[u8]) -> bool {
@@ -820,6 +823,7 @@ pub(crate) fn slot_reader(
     .unwrap()
 }
 
+#[unit_fixture]
 /// The load of `entries`, torn in the last unit when `tear`, through a reader over one, four or sixteen destinations
 /// whose reads complete and jobs run in random orders.
 fn streamed(
@@ -832,6 +836,7 @@ fn streamed(
     streamed_over(entries, limits, rng, tear, shards)
 }
 
+#[unit_fixture]
 /// The load of `entries` through a reader over `shards` destinations, as [`streamed`] states.
 fn streamed_over(
     entries: &[CaptureEntry],
@@ -846,6 +851,7 @@ fn streamed_over(
     reader.load()
 }
 
+#[unit_fixture]
 /// Whether an in-bounds extent of `entries` spans the edge of two destination ranges among `shards` destinations,
 /// whose ranges each hold `ceil(payload / shards)` units.
 fn spans_an_edge(entries: &[CaptureEntry], limits: LoadLimits, shards: u64) -> bool {
@@ -1114,6 +1120,7 @@ fn evict_reuse_during_capture() {
     }
 }
 
+#[unit_fixture]
 /// Stages `captured` as capture `proof.counter()` of `(shard(), SESSION)` over a fresh seeded store, lands and reads
 /// back every unit, and publishes it under `proof` and the storage epoch `epoch`; returns the Publish's outcome and the
 /// checkpoint the store then names.
@@ -1134,6 +1141,7 @@ pub(crate) fn published_capture(
     (published.map(|_| ()), stored(&store).1.checkpoint)
 }
 
+#[unit_fixture]
 /// Stages `captured` as the checkpoint of `proof`'s pass, lands and reads back every unit, then publishes it over
 /// `read`, which shows `own` and the `known` checkpoint.
 pub(crate) fn published_over(
@@ -1183,6 +1191,7 @@ fn land(layout: &Layout, stage: &mut StagedCheckpoint, bytes: &mut [u8]) {
     }
 }
 
+#[unit_fixture]
 fn published_image(
     (store, arm): (&Shared, Option<Arm>),
     host: &mut Client<Shared, MemLog>,
@@ -1209,6 +1218,7 @@ fn published_image(
     (stage.named(), entries, published)
 }
 
+#[unit_fixture]
 fn recovered(
     store: &Shared,
     layout: &Layout,
@@ -1419,6 +1429,7 @@ fn a_torn_unit_loses_only_its_entries_and_raises_the_stale_write_alarm() {
     assert_eq!(unread.unread, (0..slot_units).collect::<Vec<_>>());
 }
 
+#[unit_fixture]
 /// A two-window slot of 41 * 70 single-extent entries under capture 6, its layout and its units.
 fn two_windows() -> (
     Vec<CaptureEntry>,
@@ -1444,6 +1455,7 @@ fn two_windows() -> (
     (entries, layout, ck, encoded)
 }
 
+#[unit_fixture]
 fn two_window_reader(layout: &Layout, ck: NamedCheckpoint, count: usize) -> SlotReader {
     SlotReader::new(
         Crc32c::detect(),
@@ -3343,6 +3355,7 @@ fn tenure(
     (store, host, own)
 }
 
+#[unit_fixture]
 /// The set at a tenure's start over a layout of four-unit slots and a 16-block delta region.
 fn suffix_set(attempts: u32) -> PossiblyNamed {
     let layout = layout(4);
@@ -3356,6 +3369,7 @@ fn suffix_set(attempts: u32) -> PossiblyNamed {
     )
 }
 
+#[unit_fixture]
 /// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout and whose shared words
 /// hold that layout as the one an attach bound, so the storage admits it for its suffix once a case stores the
 /// block-write verdict.
@@ -3363,6 +3377,7 @@ fn suffix_storage() -> crate::storage::Storage<crate::storage::test_platform::Te
     suffix_storage_binding(Some(*suffix_set(1).layout()))
 }
 
+#[unit_fixture]
 /// [`suffix_storage`] whose shared words hold `bound` as the layout an attach bound, or none.
 fn suffix_storage_binding(
     bound: Option<Layout>,
@@ -3384,6 +3399,7 @@ fn prior() -> NamedCheckpoint {
     named(0, 0)
 }
 
+#[unit_fixture]
 fn suffix(session: u64, start: u64, certified: u64, end: u64) -> crate::failover::records::Suffix {
     crate::failover::records::Suffix {
         session,
@@ -3603,6 +3619,7 @@ fn an_unknown_publish_keeps_the_floor_unsettled() {
     store.release();
 }
 
+#[unit_fixture]
 /// A capture pass with its cut recorded at `counter`, walked with no member leaving.
 fn walked_at(counter: u32) -> Capture {
     let mut capture = Capture::at_counter(u64::from(counter) - 1);
@@ -3810,6 +3827,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     assert_eq!((suffix_start(&record), suffix_floor(&record)), (40, 0));
 }
 
+#[unit_fixture]
 fn open_bounds() -> SuffixBounds {
     SuffixBounds {
         limits: SuffixLimits {
@@ -4214,6 +4232,7 @@ pub(crate) fn suffix_reader_from(
     .unwrap()
 }
 
+#[unit_fixture]
 /// Whether `range` lies inside one `READ_LEN`-aligned window.
 fn in_one_window(range: DeviceRange) -> bool {
     range.start() / READ_LEN == (range.start() + u64::from(range.byte_len()) - 1) / READ_LEN
@@ -4395,6 +4414,7 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     );
 }
 
+#[unit_fixture]
 /// An index of `shards` enabled shards, whose key routes a load's destinations follow.
 fn index_of(shards: usize) -> ValidatedIndex {
     let storage = crate::storage::StorageConfig {
@@ -4487,6 +4507,7 @@ fn entries_reach_their_shard_in_unit_order_whatever_the_job_order() {
     }
 }
 
+#[unit_fixture]
 /// Densest-record suffixes of one-extent INSERTs, of REMOVEs and of wide INSERTs: the dense suffix fills its blocks
 /// with one level of records over `count` fresh slots.
 pub(crate) fn dense_levels(kind: u64, count: usize, limits: &LoadLimits) -> Vec<Vec<Record>> {
@@ -5180,6 +5201,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     assert_eq!((full.slots(), full.free_slot()), before);
 }
 
+#[unit_fixture]
 /// A reserved stage over `cut` in a fresh set, encoded into `kept` under `budget`.
 fn staged_into(
     cut: &Cut,
@@ -5255,6 +5277,7 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
 /// `LATER` identifies the session for attempt 2 of generation 3.
 const LATER: u64 = (3 << 32) | 4;
 
+#[unit_fixture]
 fn attached_as(
     write: BlockWrite,
     pair: Option<(Shard, u64)>,
@@ -5267,6 +5290,7 @@ fn attached_as(
     s
 }
 
+#[unit_fixture]
 fn opened_record(shard: Shard, attempts: u32) -> Shared {
     let store = Shared::new();
     let seeded = ShardRecord {
@@ -5280,12 +5304,14 @@ fn opened_record(shard: Shard, attempts: u32) -> Shared {
     store
 }
 
+#[unit_fixture]
 fn record_state(store: &Shared, shard: Shard) -> (Version, u64) {
     let store = store.0.borrow();
     let key = Key::Shard(shard);
     (store.current(&key).unwrap().version, store.requests(&key))
 }
 
+#[unit_fixture]
 fn log_state(
     s: &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
 ) -> (bool, Suffix) {

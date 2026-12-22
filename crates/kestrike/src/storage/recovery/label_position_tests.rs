@@ -35,6 +35,7 @@ fn profile(unit: u32) -> PersistenceProfile {
     PersistenceProfile::derive(&facts_sized(fields, (1 << 22) / 512)).expect("derives")
 }
 
+#[unit_fixture]
 fn atomic_area(unit: u32) -> Area {
     Area::new(profile(unit), PREFIX, BlockWrite::Atomic).expect("the area admits the prefix")
 }
@@ -43,6 +44,7 @@ fn sealed_area() -> Area {
     Area::new(profile(512), PREFIX, BlockWrite::Sealed).expect("the sealed area")
 }
 
+#[unit_fixture]
 fn reset() -> Root {
     Root::reset(
         5,
@@ -51,10 +53,12 @@ fn reset() -> Root {
     )
 }
 
+#[unit_fixture]
 fn atomic_root(unit: u32, format: FormatId, slot: Slot) -> Vec<u8> {
     super::super::super::volume_fixture::root_block(unit, format, &reset(), slot)
 }
 
+#[unit_fixture]
 fn sealed_root(format: FormatId, slot: Slot) -> Vec<u8> {
     sealed_block(format, &reset(), slot)
 }
@@ -66,6 +70,7 @@ fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     block
 }
 
+#[unit_fixture]
 fn image(block: &[u8], slot: Slot) -> Vec<u8> {
     let mut read = vec![0; ROOT_AREA];
     let at = slot.block() as usize * block.len();
@@ -91,6 +96,7 @@ fn holding(
     atomic.chain([sealed]).collect()
 }
 
+#[unit_fixture]
 /// Each generation-5 root breaks exactly one rule of the root decoder's payload.
 fn refused_payloads() -> [(&'static str, Root); 4] {
     [
@@ -253,6 +259,7 @@ fn an_area_s_own_roots_and_a_blank_root_area_hold_no_other_root() {
     );
 }
 
+#[unit_fixture]
 fn resealed(mut block: Vec<u8>, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
     edit(&mut block);
     super::super::sealed_tests::reseal(&mut block);

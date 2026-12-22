@@ -24,6 +24,7 @@ use crate::storage::owner_fixture::{arena, storage};
 /// The wait a GET asks for when the scenario does not want the client's wait to end it.
 const LONG_WAIT_US: u64 = 30_000_000;
 
+#[unit_fixture]
 /// GET `id`'s terminal observation, which a decided GET has.
 fn terminal_of<'m>(client: &Client<'m, LinkEnd<'m>>, id: RequestId, name: &str) -> Terminal {
     let terminal = client
@@ -33,6 +34,7 @@ fn terminal_of<'m>(client: &Client<'m, LinkEnd<'m>>, id: RequestId, name: &str) 
     terminal
 }
 
+#[unit_fixture]
 /// Requires that the owner ended `terminal` as `outcome`, the premise, and that it is not censored, the
 /// judgment.
 fn check_terminal(name: &str, terminal: Terminal, outcome: Outcome) {

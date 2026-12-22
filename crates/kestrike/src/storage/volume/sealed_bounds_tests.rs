@@ -43,10 +43,12 @@ struct Polled {
 }
 
 impl Polled {
+    #[unit_fixture]
     fn starts(&self) -> Vec<u64> {
         self.reads.iter().map(|&(_, start)| start).collect()
     }
 
+    #[unit_fixture]
     fn ticks(&self) -> Vec<u64> {
         self.reads.iter().map(|&(tick, _)| tick).collect()
     }
@@ -58,10 +60,12 @@ fn polled(store: &Media, share: HostShare) -> Polled {
     polled_with(store, share, Labeled::Shared, None)
 }
 
+#[unit_fixture]
 fn polled_under(store: &Media, share: HostShare, label: Labeled) -> Polled {
     polled_with(store, share, label, None)
 }
 
+#[unit_fixture]
 fn polled_refusing(
     store: &Media,
     share: HostShare,
@@ -115,6 +119,7 @@ fn polled_with(
     }
 }
 
+#[unit_fixture]
 fn valid_pair(write: BlockWrite) -> Media {
     let store = media(MEDIA);
     constructed_as(write, &store, Slot::A, |_| {}, false);
@@ -179,6 +184,7 @@ fn a_sealed_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_rec
 
 const DRAIN: u64 = TIGHT.interval / 2;
 
+#[unit_fixture]
 fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
     let paced = polled_under(store, TIGHT, label);
     if (paced.outcome, &paced.starts()[..]) != (MetadataOutcome::Open, scan) {
@@ -202,6 +208,7 @@ fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 fn ignoring(run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     IGNORE.with(|plant| plant.set(true));
     let ignored = run();
@@ -228,6 +235,7 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_read
     );
 }
 
+#[unit_fixture]
 fn root_area_blocks() -> Vec<u64> {
     (0..ROOT_AREA as u64 / PIECE).map(|n| n * PIECE).collect()
 }
@@ -318,6 +326,7 @@ fn an_atomic_scan_read_the_device_refuses_at_its_submit_returns_its_charge_to_th
     );
 }
 
+#[unit_fixture]
 fn refused_read_reaches_the_next_poll(store: &Media, label: Labeled) {
     let paced = polled_under(store, TIGHT, label);
     let refused = polled_refusing(store, TIGHT, label, (2, RefusalReason::QueueFull));
@@ -499,6 +508,7 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
     }
 }
 
+#[unit_fixture]
 fn lay(store: &Media, at: u64, block: &[u8]) {
     store.borrow_mut()[at as usize..at as usize + block.len()].copy_from_slice(block);
 }
@@ -613,6 +623,7 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     }
 }
 
+#[unit_fixture]
 fn refused_for_good(store: &Media, accepted: &[u64], slot: Slot, charged: u64) {
     for reason in [
         RefusalReason::InvalidRange,
@@ -646,6 +657,7 @@ const TIGHT: HostShare = HostShare {
     owners: 1,
 };
 
+#[unit_fixture]
 /// In `refused`, the device refuses the first submission of read `nth`. The retry reaches the device one poll after
 /// `clean`'s read `nth`, and each later read keeps `clean`'s gap to the read before it.
 fn paced_as(refused: &Polled, clean: &Polled, nth: usize) -> Result<(), String> {
@@ -705,12 +717,14 @@ const BRIM: HostShare = HostShare {
 /// A sealed cold bootstrap reads a root that records this unit in four pieces of `PIECE` bytes.
 const UNIT: u32 = 16_384;
 
+#[unit_fixture]
 fn whole_pair() -> Media {
     let store = planted(0, &wide_root(UNIT, false, Slot::A));
     lay(&store, u64::from(UNIT), &wide_root(UNIT, false, Slot::B));
     store
 }
 
+#[unit_fixture]
 /// `continuation_refused` returns the clean run, the run with one queue-full refusal of slot B's second piece, and the
 /// refused read's index.
 fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {

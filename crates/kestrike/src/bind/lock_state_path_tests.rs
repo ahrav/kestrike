@@ -40,6 +40,7 @@ enum Entry {
     Locked,
 }
 
+#[unit_fixture]
 /// Probes `dir`'s `bind.lock`. The probe opens the entry for reading, so it creates none, and holds the lock it
 /// takes only until it returns. The open reads the entry itself where it is a link and returns at once on a
 /// FIFO.
@@ -136,6 +137,7 @@ impl Scene {
         self.anchor.anchored().join(".")
     }
 
+    #[unit_fixture]
     /// During `acquire(given)`, the act moves `state` to `aside` and leaves `stand_in` at `state` before
     /// `phase`. `replaced_ahead_of` removes the scratch directory before returning.
     fn replaced_ahead_of(self, phase: &'static str, given: &Path, stand_in: StandIn) -> Observed {
@@ -181,6 +183,7 @@ impl Scene {
     }
 }
 
+#[unit_fixture]
 /// The lock `acquire` returns on the first directory, with the path the rename gave that directory as its
 /// `state_dir`. `at_act` is the first directory's entry as the act found it.
 fn locked_first(at_act: Entry, aside: PathBuf) -> Observed {
@@ -226,6 +229,7 @@ pub(super) fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::siga
     }
 }
 
+#[unit_fixture]
 /// Returns an action with `handler`, an empty mask and no flags.
 pub(super) fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
     // SAFETY: all-zero bytes are a valid `sigaction`.
@@ -251,6 +255,7 @@ struct Sleeper {
 }
 
 impl Sleeper {
+    #[unit_fixture]
     /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
@@ -315,6 +320,7 @@ impl Sleeper {
         }
     }
 
+    #[unit_fixture]
     /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
     /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
     fn killed(self) -> bool {

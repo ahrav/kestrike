@@ -46,6 +46,7 @@ struct Row {
     views: usize,
 }
 
+#[unit_fixture]
 fn flip(store: &Shared) {
     let mut reconciler = store_client(store);
     let volume = VolumeId::new("vol-a1").unwrap();
@@ -89,6 +90,7 @@ fn flip(store: &Shared) {
 
 type Pending = Option<(RequestId, u64, Vec<u8>)>;
 
+#[unit_fixture]
 fn pump(
     rounds: &Rounds<'_>,
     now: u64,
@@ -131,6 +133,7 @@ fn pump(
     }
 }
 
+#[unit_fixture]
 fn send(rounds: &Rounds<'_>, now: u64, pending: &RefCell<Pending>, stopping: bool) {
     let active = rounds.client.borrow().state() == SessionState::Active;
     let mut held = pending.borrow_mut();
@@ -143,6 +146,7 @@ fn send(rounds: &Rounds<'_>, now: u64, pending: &RefCell<Pending>, stopping: boo
     }
 }
 
+#[unit_fixture]
 fn displaced_under(
     detached: bool,
     phase: u64,

@@ -61,19 +61,23 @@ fn plain(v: &mut Value) {
         _ => {}
     }
 }
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
+#[unit_fixture]
 fn b(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap()
 }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap()
 }
+#[unit_fixture]
 fn field<'a>(v: &'a Value, family: &str, key: &str) -> &'a Value {
     &v[format!("coreCase::{family}::{key}")]
 }
 
+#[unit_fixture]
 fn validate_trace(trace: &Value, model: &[u8]) -> Result<(), String> {
     let digest: String = Sha256::digest(model)
         .iter()
@@ -92,6 +96,7 @@ fn validate_trace(trace: &Value, model: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// `recorded_action` emits recipe entries in the driver's grammar. Nomination
 /// evidence uses the initial state's evidence as `ready`, with changed fields
 /// overlaid.
@@ -128,6 +133,7 @@ fn recorded_action(trace: &Value, state: &Value, family: &str) -> String {
     }
 }
 
+#[unit_fixture]
 /// State `i` follows recipe entry `i - 1`; `states[0]` is the initial state.
 fn declared_action(trace: &Value, i: usize, family: &str) -> Result<(), String> {
     let state = &trace["states"][i];
@@ -145,6 +151,7 @@ fn declared_action(trace: &Value, i: usize, family: &str) -> Result<(), String> 
     Ok(())
 }
 
+#[unit_fixture]
 fn decline_name(d: Decline) -> String {
     match d {
         Decline::SelfSuspect { .. } => "SelfSuspect".into(),
@@ -152,6 +159,7 @@ fn decline_name(d: Decline) -> String {
     }
 }
 
+#[unit_fixture]
 fn replay_route(json: &str) -> Result<usize, String> {
     let mut trace: Value = serde_json::from_str(json).unwrap();
     validate_trace(&trace, include_bytes!("../../../../quint/route.qnt"))?;
@@ -232,6 +240,7 @@ fn replay_route(json: &str) -> Result<usize, String> {
     Ok(trace["states"].as_array().unwrap().len() - 1)
 }
 
+#[unit_fixture]
 fn replay_detect(json: &str) -> Result<usize, String> {
     let mut trace: Value = serde_json::from_str(json).unwrap();
     validate_trace(&trace, include_bytes!("../../../../quint/detect.qnt"))?;
@@ -425,6 +434,7 @@ fn committed_route_traces_replay() {
     println!("core replay: traces=2 actions={actions} agreement=all");
 }
 
+#[unit_fixture]
 /// `traces` holds Quint's regeneration of each declared trace; the committed
 /// fixture must equal the model's states, so the workspace replay of committed
 /// fixtures checks the model's traces.
@@ -576,6 +586,7 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     }
 }
 
+#[unit_fixture]
 fn generate_detect_route(family: &str) -> ReplayScratch {
     ReplayScratch::tool(family, "detect_route_fixtures", &["--family", family])
 }

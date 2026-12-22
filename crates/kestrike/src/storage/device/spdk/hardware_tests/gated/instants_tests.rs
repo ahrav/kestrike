@@ -28,6 +28,7 @@ use crate::storage::lenses::HeldExtent;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Storage, VolumeReport, WorkBudget};
 
+#[unit_fixture]
 fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
     Given::read(&|name| {
         let held = (vars.iter()).find(|(short, _)| format!("KESTRIKE_CELL_{short}") == name);
@@ -359,6 +360,7 @@ fn first_armed<T: Send>(
 /// A change of a hold's record that leaves it a record no hold writes.
 type Change<'c> = Box<dyn Fn(&mut Record) + 'c>;
 
+#[unit_fixture]
 /// `as_hold` turns `record` into the record that a hold at `payload-write-outstanding` writes: the word with no
 /// ask's number, one payload write outstanding, a fill in flight with its one range, and no reuse.
 fn as_hold(mut record: Record, range: [u64; 2]) -> Record {
@@ -1508,12 +1510,14 @@ impl Handed<'_> {
     }
 }
 
+#[unit_fixture]
 fn object(n: u8) -> [u8; 32] {
     let mut key = [0; 32];
     key[0] = n;
     key
 }
 
+#[unit_fixture]
 fn extents(storage: &Storage<TestPlatform>) -> Vec<(HeldExtent, bool)> {
     let (mut held, mut facts) = (Vec::new(), Vec::new());
     storage.held_extents_into(&mut held).expect("a live pool");

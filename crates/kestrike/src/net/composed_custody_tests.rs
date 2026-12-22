@@ -30,10 +30,12 @@ const CLIENT_DEADLINE_US: u64 = 2_000_000;
 const CLIENT_GIVES_UP: u64 = CLIENT_DEADLINE_US / 100 + HEALTHY;
 
 impl Composed<'_> {
+    #[unit_fixture]
     fn get(&mut self, name: u8) -> RequestId {
         self.get_within(name, 30_000_000)
     }
 
+    #[unit_fixture]
     /// A GET of `name` the client abandons `deadline_us` after now.
     fn get_within(&mut self, name: u8, deadline_us: u64) -> RequestId {
         self.client
@@ -41,6 +43,7 @@ impl Composed<'_> {
             .unwrap()
     }
 
+    #[unit_fixture]
     /// A GET of `name` with the device's returns withheld, the bridge tapped
     /// and a hold armed on its second read.
     fn arm_held_get(&mut self, name: u8, deadline_us: u64) -> RequestId {
@@ -50,6 +53,7 @@ impl Composed<'_> {
         self.get_within(name, deadline_us)
     }
 
+    #[unit_fixture]
     /// An armed GET of `name` driven until the device holds a DATA chain of
     /// it and its second read is held before its tick, with every accepted
     /// chain carried; returns the request, the held read's token and the
@@ -91,6 +95,7 @@ impl Composed<'_> {
         self.client.outcome(id)
     }
 
+    #[unit_fixture]
     /// Live resources the owner and device still attribute to requests: the
     /// owner's live requests, the chains the device holds and the read
     /// sources out of their pool.
@@ -98,6 +103,7 @@ impl Composed<'_> {
         (self.census().live(), self.chains_held(), self.sources_out())
     }
 
+    #[unit_fixture]
     /// Read-response sources out of their pool: held by a read, a chain or
     /// a quarantined command.
     fn sources_out(&self) -> u32 {
@@ -173,6 +179,7 @@ fn a_reset_beside_a_held_chain_and_read_recovers_and_the_get_completes_within_it
     assert_eq!(c.carried, c.owner.transport().report().sent);
 }
 
+#[unit_fixture]
 /// Whether a datagram is a DATA frame of request `id`.
 fn data_of(id: RequestId) -> impl Fn(&[u8]) -> bool {
     move |datagram| {
@@ -191,6 +198,7 @@ enum Hold {
 }
 
 impl Hold {
+    #[unit_fixture]
     fn partner(self) -> Self {
         match self {
             Self::Read => Self::Nic,
@@ -199,6 +207,7 @@ impl Hold {
     }
 }
 
+#[unit_fixture]
 /// A close while the device holds a chain and a read is held: the close ends
 /// payload, keeps custody with the held read and the held chain, and permits
 /// their terminals in either order; the owner drains within its bound once

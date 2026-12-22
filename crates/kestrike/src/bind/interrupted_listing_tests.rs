@@ -72,6 +72,7 @@ struct StoodIn {
     reads: RefCell<Vec<Read>>,
 }
 
+#[unit_fixture]
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
 /// and the text it prints on its standard error.
 fn stand_ins(listings: &[(Read, &str)]) -> Vec<(Read, Box<dyn Started>)> {
@@ -97,6 +98,7 @@ impl StoodIn {
         Some(stand_ins.remove(next).1)
     }
 
+    #[unit_fixture]
     /// The listing of each stand-in that no listing run took.
     fn unused(&self) -> Vec<Read> {
         (self.stand_ins.borrow().iter())
@@ -230,6 +232,7 @@ impl Kernel for StoodIn {
     }
 }
 
+#[unit_fixture]
 /// The binder of `fixture` over the fake kernel `kernel`, with the
 /// stand-ins `stand_ins` for its listing runs.
 fn stood_in(
@@ -272,6 +275,7 @@ impl Released {
             .collect()
     }
 
+    #[unit_fixture]
     /// Whether the release failed at its `network` step with an error that
     /// names `ip`'s sentence, and left the record as the bind wrote it.
     fn failed_on_the_flag(&self) -> bool {
@@ -282,6 +286,7 @@ impl Released {
     }
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over the fake kernel, then releases it with a
 /// stand-in for each of `listings`: the listing run it stands in for and
 /// the text it prints on its standard error.
@@ -423,6 +428,7 @@ struct Bound {
     unused: Vec<Read>,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over the fake kernel with a stand-in for each of
 /// `listings`: the listing run it stands in for and the text it prints on
 /// its standard error.
@@ -455,6 +461,7 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
     }
 }
 
+#[unit_fixture]
 /// The stand-ins start ahead of the case's fixture, and the runner counts
 /// each one's deadline from its start. A stand-in that passed its deadline
 /// fails its run as a flagged listing does, so a case's answer shows the
@@ -472,6 +479,7 @@ fn in_time(started: Instant) {
     );
 }
 
+#[unit_fixture]
 /// The refusal of a bind whose read of `what` failed.
 fn unverifiable(what: &'static str) -> Result<(), String> {
     Err(format!(

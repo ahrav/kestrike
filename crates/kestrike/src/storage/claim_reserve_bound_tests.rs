@@ -69,6 +69,7 @@ const CASES: [Case; 4] = [
     },
 ];
 
+#[unit_fixture]
 /// The domain's free units and claimable units, with the reserve the report carries.
 fn domain(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
     let report = storage.domain_report().unwrap();
@@ -79,6 +80,7 @@ fn domain(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// Holds one-unit reservations until `claimable` units are claimable.
 fn hold_until(
     storage: &Storage<TestPlatform>,
@@ -100,6 +102,7 @@ struct AtBound<E> {
     free_after: u64,
 }
 
+#[unit_fixture]
 fn direct_at_bound(case: Case) -> AtBound<ReserveError> {
     let storage = storage_reserving(case.units, case.reserve);
     let held = hold_until(&storage, case.charged);
@@ -118,6 +121,7 @@ fn direct_at_bound(case: Case) -> AtBound<ReserveError> {
     }
 }
 
+#[unit_fixture]
 fn fill_at_bound(case: Case) -> AtBound<FillReserveError> {
     let storage = storage_reserving(case.units, case.reserve);
     let held = hold_until(&storage, case.charged);
@@ -197,6 +201,7 @@ struct PastBound {
     departed: usize,
 }
 
+#[unit_fixture]
 fn past_bound(case: Case) -> PastBound {
     let storage = storage_reserving(case.units, case.reserve);
     let held = hold_until(&storage, case.charged - 1);

@@ -69,6 +69,7 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn promise(storage: &Storage<TestPlatform>, body: usize) -> Builder<'_, TestPlatform> {
     match storage.promise(Some(0), Some(body), &mut budget()) {
         Ok(builder) => builder,
@@ -88,6 +89,7 @@ fn direct(
     )
 }
 
+#[unit_fixture]
 /// The escrow as the pool's telemetry, the gate-held read and the pool report show it.
 fn escrows(storage: &Storage<TestPlatform>) -> [u64; 3] {
     let live = storage.live_pool().unwrap();
@@ -102,6 +104,7 @@ fn escrows(storage: &Storage<TestPlatform>) -> [u64; 3] {
     ]
 }
 
+#[unit_fixture]
 /// The free units and the clean reserve `R`, read under the gate.
 fn free_and_reserve(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let live = storage.live_pool().unwrap();
@@ -110,6 +113,7 @@ fn free_and_reserve(storage: &Storage<TestPlatform>) -> (u64, u64) {
     (tables.free_units(), live.image.reserve_units)
 }
 
+#[unit_fixture]
 /// Service calls until one returns nothing.
 fn serve_out(storage: &Storage<TestPlatform>) {
     for _ in 0..8 {
@@ -121,6 +125,7 @@ fn serve_out(storage: &Storage<TestPlatform>) {
     panic!("premise: service ends within eight calls");
 }
 
+#[unit_fixture]
 /// The steps for a three-extent builder that placed `placed` extents and ends by `end`.
 fn ends(end: End, placed: u32) {
     let case = format!("{end:?} after {placed} placed");

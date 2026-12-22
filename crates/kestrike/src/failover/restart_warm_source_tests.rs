@@ -27,6 +27,7 @@ const STORED: Layout = Layout {
 /// The stored shard record's `E` before each restart.
 const READ_ATTEMPTS: u32 = 2;
 
+#[unit_fixture]
 /// Bumping the stored record's `E` from [`READ_ATTEMPTS`] activates this session.
 fn bumped_session() -> u64 {
     session_of(shard_of().generation.get() as u32, 2 * READ_ATTEMPTS + 2)
@@ -66,6 +67,7 @@ fn named() -> NamedCheckpoint {
     }
 }
 
+#[unit_fixture]
 /// Runs one restart over a store that holds `record` and a volume record under [`STORED`], with the device double
 /// and the sample local record, and reads what it left: the capability's warm source, the fencing and the pages.
 fn restarted_over(record: ShardRecord) -> Seen {
@@ -117,6 +119,7 @@ fn restarted_over(record: ShardRecord) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// What both restarts must show apart from the warm source: the capability, every device step, and every coverage
 /// page fenced under the new session.
 fn fenced_under_the_new_session(seen: &Seen) -> Result<u64, String> {

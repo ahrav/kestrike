@@ -613,6 +613,7 @@ impl Hook for Streamed<'_> {
     }
 }
 
+#[unit_fixture]
 /// A chooser of `root` that recorded one decision before its run, so the
 /// run's `begin` callback hands that choice over.
 fn decided_chooser(root: u64) -> (RefCell<Chooser>, u32) {
@@ -707,6 +708,7 @@ impl Paced {
         (!self.fired).then_some(self.deadline)
     }
 
+    #[unit_fixture]
     /// The actors whose progress stayed at zero.
     fn starved(&self) -> Vec<usize> {
         (0..2).filter(|&actor| self.progress[actor] == 0).collect()
@@ -785,6 +787,7 @@ struct Witness {
     starved: Vec<usize>,
 }
 
+#[unit_fixture]
 /// Runs `world` under `limits` at `root`, checks that the run's record ends
 /// with the limits and that replaying the recorded tape reproduces the
 /// record, every turn, the end and both times, and returns the witness.
@@ -880,6 +883,7 @@ fn sized(period: u64) -> Limits {
     }
 }
 
+#[unit_fixture]
 /// The run ends `Done` at `virtual_us == D`, every
 /// microsecond of it skipped while nothing ran, with the slow actor's
 /// deadline action its only progress; a failure names the end, the pending

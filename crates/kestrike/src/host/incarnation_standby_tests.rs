@@ -21,11 +21,13 @@ use crate::host::wait_tests::keyed;
 use crate::storage::HolderRefusal;
 use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, bounds_of};
 
+#[unit_fixture]
 /// C's local record, the named standby's.
 fn c_record() -> LocalRecord {
     stored_c().0.expect("C's local record")
 }
 
+#[unit_fixture]
 /// The witness of a nomination of the stored shard record's `(g, owner, E)`, valid until 1,000.
 fn witness_of(records: &Shared) -> Revalidated {
     Revalidated {
@@ -106,6 +108,7 @@ struct Left {
     recovery: Part,
 }
 
+#[unit_fixture]
 /// One call of [`begin`] for `host`, whose local record is `local`, over `records` and `registry`, announced on
 /// `link` as run 7. `script` runs at each call of the period signal, which then answers that the view period
 /// passed; the witness clock reads `now`. The fencer's connect and each call of the period signal note the
@@ -123,6 +126,7 @@ fn begun(
     })
 }
 
+#[unit_fixture]
 /// [`begun`] under a script that answers each call of the period signal itself. The wait is told a window of
 /// one status period, so each call of the signal is bounded by half of one, and the step that persists the
 /// local record answers `local` as the record it made durable.
@@ -605,6 +609,7 @@ fn control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_v
     assert!(commands(&registry).is_empty());
 }
 
+#[unit_fixture]
 /// C's holder on the warm volume, for an incarnation of the named standby through the driver.
 fn c_holder() -> Holder {
     Holder {
@@ -682,6 +687,7 @@ fn a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transpor
     );
 }
 
+#[unit_fixture]
 /// The rule of a `park` that ends at once: behind it a standby's wait issued the two requests of one role
 /// read, the one `begin` makes, and no more.
 fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
@@ -785,6 +791,7 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_calle
     assert!(commands(&world.registry).is_empty());
 }
 
+#[unit_fixture]
 /// A drive of C through the driver whose first view period delivers `witness` to the link's inbox, read at
 /// 999 on the witness clock, one microsecond ahead of its expiry.
 fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
@@ -1335,6 +1342,7 @@ type ClockEnd = (
     Option<Handed>,
 );
 
+#[unit_fixture]
 /// Two incarnations of C over a world of `world` each, nominated at the first view period, whose takeover ends
 /// behind its acknowledged write with no tenure: one under a serving clock whose drop unwinds and one under a
 /// clock that drops in quiet. With `geometry` the connect plants a driver whose geometry unwinds inside the
@@ -1645,6 +1653,7 @@ struct Uncalled {
     commands: Vec<String>,
 }
 
+#[unit_fixture]
 /// One incarnation of a standby C under a watched serving clock and with a watched capture in its connector,
 /// each of which unwinds as it drops where its flag of `unwinds` is set. `nominate` delivers a witness at the
 /// first view period and makes the takeover's lookup unwind.

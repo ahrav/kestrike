@@ -42,6 +42,7 @@ struct Seen {
     recorded: bool,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone. At the settle between the ENI's two checks it reads the loaded
 /// `vfio_pci` module's `srcversion` and, when `reload` is set, replaces it with another one.
 fn bind_eni_with_settle(reload: bool) -> Seen {

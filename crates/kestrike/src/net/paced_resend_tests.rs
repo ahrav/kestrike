@@ -85,6 +85,7 @@ struct Seen {
     stale_acks: u64,
 }
 
+#[unit_fixture]
 /// Runs one request for a payload of `FRAGMENTS` fragments on a core paced at `BURST` and `RATE_PER_SEC`,
 /// with a tick and a poll every `STEP_US` from time 0 through `end_us`, and the client's one ACK, as
 /// `receipt` says, at `ACK_US`.
@@ -151,6 +152,7 @@ fn episode(receipt: Receipt, end_us: u64) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The frames of `sent` at or after `from_us`, as time, kind and index.
 fn since(sent: &[Frame], from_us: u64) -> Vec<(u64, Kind, u32)> {
     sent.iter()
@@ -159,6 +161,7 @@ fn since(sent: &[Frame], from_us: u64) -> Vec<(u64, Kind, u32)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The premises every episode shares: the chunk is accepted, every frame goes to the one peer, the ACK is
 /// accepted, and the first sends are START and the first fragment from the burst and then one fragment per
 /// refill interval, all before the ACK.
@@ -193,6 +196,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// Every span of poll times in which the peer was sent more frames than a pacer admits, as the span's first
 /// and last poll time and its frame count: more than `BURST + RATE_PER_SEC * t` for a span of `t` seconds.
 fn spans_past_the_bound(sent: &[Frame]) -> Vec<(u64, u64, u64)> {

@@ -249,6 +249,7 @@ fn run(change: Change, before_the_step: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises every run shares: its change ran once, and the step selected the object the test names.
 fn assert_premises(seen: &Seen, selected: AllocationId) {
     assert_eq!(
@@ -277,6 +278,7 @@ fn replaced(seen: &Seen) -> AllocationId {
     second
 }
 
+#[unit_fixture]
 fn assert_accepted(seen: &Seen) {
     assert_eq!(
         seen.verdict.violated(),

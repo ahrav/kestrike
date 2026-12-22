@@ -22,6 +22,7 @@ const PER_OWNER: OwnerDemand = OwnerDemand {
     network_pps: 500_000,
 };
 
+#[unit_fixture]
 fn config(owners: u64) -> Supported {
     Supported {
         owners,

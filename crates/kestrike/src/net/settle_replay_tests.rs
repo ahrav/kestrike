@@ -151,6 +151,7 @@ fn wire(generation: u64) -> RequestId {
     })
 }
 
+#[unit_fixture]
 fn refusal(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Outside => "Outside",
@@ -174,6 +175,7 @@ fn recorded(ev: &Value) -> Result<String, String> {
     })
 }
 
+#[unit_fixture]
 /// The trace's states after its digest, its length and, for a directed trace, its recipe's actions and their
 /// arguments are checked.
 fn states(trace: &str) -> Result<Vec<Value>, String> {
@@ -205,6 +207,7 @@ fn states(trace: &str) -> Result<Vec<Value>, String> {
     Ok(states)
 }
 
+#[unit_fixture]
 /// Replays `trace` and returns each action it took with its outcome, or the first action or state at which the
 /// namespace disagrees with the model.
 fn replay(trace: &str, settling: Settling) -> Result<Vec<(String, String)>, String> {
@@ -322,6 +325,7 @@ fn replay(trace: &str, settling: Settling) -> Result<Vec<(String, String)>, Stri
     Ok(taken)
 }
 
+#[unit_fixture]
 /// Compares the namespace with the model state `st` after action `i`.
 fn compare(
     names: &Namespace<Tagged, Tagged>,
@@ -373,6 +377,7 @@ fn compare(
     Ok(())
 }
 
+#[unit_fixture]
 fn trace(name: &str) -> &'static str {
     TRACES.iter().find(|(n, _)| *n == name).unwrap().1
 }

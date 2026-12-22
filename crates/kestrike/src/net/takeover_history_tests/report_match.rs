@@ -586,6 +586,7 @@ pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     Ok(())
 }
 
+#[unit_fixture]
 /// The row-unit arms of the injected-damage history under the reader's `plant`: tenure A's cut of 50 objects, the
 /// unit of the last object's row flipped on the media with its damage row, and C's takeover, warm load and read of
 /// every object ([`taken_over_under_lies`], with no lie listed). Returns the world, the load's outcome and the
@@ -600,6 +601,7 @@ fn lost_row_unit(plant: Option<Plant>) -> (World, MetadataOutcome, Vec<u8>) {
     (world, outcome, lost)
 }
 
+#[unit_fixture]
 /// A note built by hand: `tenure`'s load of [`CUT`] whose `Activate` row stands at index `at`, over a checkpoint
 /// of the device units 9 to 11, the one the capturing tenure wrote, with a report that counts no install and no
 /// failed unit.
@@ -620,6 +622,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
     }
 }
 
+#[unit_fixture]
 /// The rule of each leg the one load of `world` breaks, the installed leg first; none for an unjudged load.
 ///
 /// # Panics

@@ -29,6 +29,7 @@ macro_rules! library_unit_test {
 pub(crate) use library_unit_test;
 
 macro_rules! net_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use net_unit_test;

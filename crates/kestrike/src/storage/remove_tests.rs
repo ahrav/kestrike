@@ -129,6 +129,7 @@ impl Oracle {
         (shard.shard.0, (self.bucket_of)(key, shard.bucket_mask))
     }
 
+    #[unit_fixture]
     fn predict_insert(&self, key: &Key) -> Predicted {
         let (shard, base) = self.route(key);
         let geometry = &self.index.shards()[shard];
@@ -154,6 +155,7 @@ impl Oracle {
         }
     }
 
+    #[unit_fixture]
     fn predict_remove(&self, key: &Key) -> Predicted {
         let (shard, base) = self.route(key);
         let geometry = &self.index.shards()[shard];
@@ -168,6 +170,7 @@ impl Oracle {
         }
     }
 
+    #[unit_fixture]
     fn apply_insert(&mut self, key: Key, id: AllocationId, bucket: usize, pops: Option<usize>) {
         let (shard, base) = self.route(&key);
         let model = &mut self.shards[shard];
@@ -179,6 +182,7 @@ impl Oracle {
         assert!(model.keys.insert(key, (id, bucket)).is_none());
     }
 
+    #[unit_fixture]
     fn apply_remove(&mut self, key: &Key, stamp: u64) -> AllocationId {
         let (shard, base) = self.route(key);
         let geometry_base = self.index.shards()[shard].base;
@@ -195,6 +199,7 @@ impl Oracle {
         id
     }
 
+    #[unit_fixture]
     fn apply_swap(&mut self, key: &Key, id: AllocationId, stamp: u64) {
         let (shard, _) = self.route(key);
         let entry = self.shards[shard].keys.get_mut(key).unwrap();
@@ -294,6 +299,7 @@ impl Oracle {
     }
 }
 
+#[unit_fixture]
 /// `spread` with every key in base bucket zero, so chains grow, buckets are
 /// popped and recycled and every removal shape occurs.
 fn spread_one_bucket(key: &Key) -> u64 {
@@ -372,6 +378,7 @@ fn generated_mixed_histories_agree_with_the_oracle_at_every_prefix() {
     assert!(shapes.iter().all(|n| *n > 0), "{shapes:?}");
 }
 
+#[unit_fixture]
 /// One generated step against the oracle.
 #[expect(
     clippy::too_many_arguments,
@@ -898,6 +905,7 @@ fn invalidation_is_the_revocation_ordering_point() {
     assert_eq!(reader.enter().err(), Some(PinError::Closed));
 }
 
+#[unit_fixture]
 /// A one-shard storage of four visible entries under `one_chain` with keys
 /// 0x41 and 0x42 resident and `sequence` stored in the shard's sequence word.
 /// Returns the storage and the two identities in key order.
@@ -1627,6 +1635,7 @@ fn removing_the_identity_of_a_pending_pair_is_absent_and_leaves_the_lane_pending
     pending_pair_history(true);
 }
 
+#[unit_fixture]
 /// Fills one chain with 15 visible keys, the last alone in overflow bucket
 /// 0, reserves pair 5 of that bucket as a pending pair, and then removes
 /// the bucket's visible pair, removes the pending pair's identity, cancels
@@ -1863,6 +1872,7 @@ fn a_removal_pays_for_each_bucket_of_the_carried_chain_it_checks() {
 /// A key the seam routes to shard 1.
 const ROUTED_TO_ONE: u8 = 0x91;
 
+#[unit_fixture]
 /// Two enabled shards under a seam that routes keys by their first byte,
 /// with one object published in shard 1.
 fn two_shards() -> (Storage<TestPlatform>, Key, AllocationId) {
@@ -1878,6 +1888,7 @@ fn two_shards() -> (Storage<TestPlatform>, Key, AllocationId) {
     (storage, key, id)
 }
 
+#[unit_fixture]
 /// The gate of the shard at index `shard`.
 fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
     let index = storage.index.as_ref().unwrap();
@@ -1891,6 +1902,7 @@ fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
     }
 }
 
+#[unit_fixture]
 /// Both shards' reports, the key's candidates and the published object's
 /// reference count.
 fn mappings(
@@ -1905,6 +1917,7 @@ fn mappings(
     )
 }
 
+#[unit_fixture]
 /// What the next try at `gate` answers; a try that takes the gate releases
 /// it.
 fn gate_state(gate: &Gate) -> Result<(), GateError> {

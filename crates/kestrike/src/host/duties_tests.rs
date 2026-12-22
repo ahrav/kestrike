@@ -89,6 +89,7 @@ impl Calls {
 
 type InlineDuties<'w> = Duties<'w, Recorder, MemLog, TestPlatform>;
 
+#[unit_fixture]
 fn duties_over<'w, S: Store, L: WatermarkLog>(
     lane: Lane<'w, S, L, TestPlatform>,
 ) -> Duties<'w, S, L, TestPlatform> {
@@ -105,6 +106,7 @@ fn duties_over<'w, S: Store, L: WatermarkLog>(
     )
 }
 
+#[unit_fixture]
 fn duties_with<'w>(
     stage: &Stage<'w>,
     log: MemLog,
@@ -130,6 +132,7 @@ fn duties_with<'w>(
     (duties, calls)
 }
 
+#[unit_fixture]
 fn inline_duties<'w>(stage: &Stage<'w>) -> (InlineDuties<'w>, Calls) {
     let (mut duties, calls) = duties_with(stage, MemLog::default(), volume_id(), bounds());
     duties.lane.inline_mut().hold();
@@ -143,10 +146,12 @@ fn writes(calls: &Calls) -> Vec<Key> {
         .collect()
 }
 
+#[unit_fixture]
 fn shard_commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
 
+#[unit_fixture]
 fn serve_turns<'w>(
     stage: &mut Stage<'w>,
     turns: u64,
@@ -177,6 +182,7 @@ pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) 
     ));
 }
 
+#[unit_fixture]
 fn delta_blocks(store: &Shared) -> u64 {
     let mut reader = store_client(store);
     let volume = reader
@@ -185,6 +191,7 @@ fn delta_blocks(store: &Shared) -> u64 {
     required_history(&shard_now(store), &volume.value().layout).1
 }
 
+#[unit_fixture]
 fn unnamed_volume() -> (Shared, Media) {
     let (store, media) = warm_volume_certified(1);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
@@ -203,6 +210,7 @@ struct Gets {
 }
 
 impl Gets {
+    #[unit_fixture]
     /// Sends the next GET when none is pending and reports whether the pending one completed.
     fn pump(&mut self, rounds: &Rounds<'_>, stop: &AtomicBool) -> bool {
         if stop.load(Ordering::Acquire) {
@@ -1283,6 +1291,7 @@ impl Gated {
     }
 }
 
+#[unit_fixture]
 /// Serves GETs over `duties`, whose store is a [`Gated`] one that raises `held` at its first request, and stops once
 /// `GETS` of them completed after `held` rose, dropping `release` to free the store. Returns the tenure's exit,
 /// whether a store request entered, and the count of those GETs.
@@ -1473,6 +1482,7 @@ thread_local! {
     static UNWINDING: Cell<Option<Builder>> = const { Cell::new(None) };
 }
 
+#[unit_fixture]
 /// Plants an unwind inside the next run of `builder` on this thread.
 pub(crate) fn unwind_in(builder: Builder) {
     UNWINDING.set(Some(builder));

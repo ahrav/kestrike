@@ -48,6 +48,7 @@ struct Seen {
     upload: Option<UploadOutcome>,
 }
 
+#[unit_fixture]
 fn partial_get_then_down_link() -> Seen {
     let storage = storage(8);
     let object = payload(2 * 8192, 21);

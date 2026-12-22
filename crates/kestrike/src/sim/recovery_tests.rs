@@ -29,6 +29,7 @@ const CRASH: Site = Site {
 
 const SITES: [Site; 2] = [TURN, CRASH];
 
+#[unit_fixture]
 /// A workload candidate below every crash candidate in the total order.
 fn action() -> Candidate {
     let mut bytes = [0; CANDIDATE_LEN];
@@ -36,6 +37,7 @@ fn action() -> Candidate {
     Candidate(bytes)
 }
 
+#[unit_fixture]
 fn crashes(admission: &Admission) -> Vec<Candidate> {
     (0..admission.cuts)
         .map(|index| admission.candidate(index).unwrap())
@@ -293,6 +295,7 @@ fn a_live_config_keeps_its_bytes_and_a_recovery_config_embeds_its_record() {
     assert_eq!(embedded(&profile.record()), Err(RecordError::Absent));
 }
 
+#[unit_fixture]
 /// A bundle of `profile` whose Config field is `config` and whose tape is
 /// one admitted crash decision.
 fn bundle(profile: &str, config: &[u8]) -> Vec<u8> {
@@ -321,6 +324,7 @@ fn bundle(profile: &str, config: &[u8]) -> Vec<u8> {
     recorder.finish(terminal, work).sink
 }
 
+#[unit_fixture]
 fn recovery_config() -> Vec<u8> {
     let profile = Profile {
         name: "mixed upload then exact read",

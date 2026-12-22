@@ -14,10 +14,12 @@ use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, Owner, OwnerCharges, OwnerError};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, TestOwner, entries, pool};
 
+#[unit_fixture]
 fn total(charges: StorageCharges) -> usize {
     charges.total().unwrap()
 }
 
+#[unit_fixture]
 fn owner_total(owner: OwnerCharges) -> usize {
     owner.total().unwrap()
 }

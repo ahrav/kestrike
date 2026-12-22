@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[unit_fixture]
 /// The words `ip -batch` takes from one line of its input. `ip` holds the
 /// line as a C string, so the line ends at its first NUL; it cuts the line
 /// at the first `#`, and splits the rest at spaces, tabs, carriage returns
@@ -15,6 +16,7 @@ fn ip_words(line: &str) -> Vec<&str> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether `batch` either refuses `command` or gives `ip -batch` one line
 /// whose words are `command`'s.
 fn passes_or_refuses(command: &[&str]) -> bool {
@@ -72,6 +74,7 @@ fn batch_refuses_a_word_holding_nul_or_passes_it_as_itself() {
     );
 }
 
+#[unit_fixture]
 /// Whether `batch` refuses the route command whose gateway word is `word`.
 fn refuses(word: &str) -> bool {
     batch([["route", "replace", "10.1.0.0/16", "via", word, "dev", "if5"]]).is_none()

@@ -131,6 +131,7 @@ pub(crate) fn with_events(record: &VolumeRecord, events: &[(EventKind, Host)]) -
     rebuilt
 }
 
+#[unit_fixture]
 fn below_floor(record: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         layout: Layout {
@@ -1238,10 +1239,12 @@ pub(crate) fn standby_pair() -> Pair {
     pair(2, 1, 2)
 }
 
+#[unit_fixture]
 fn second_pair() -> Pair {
     pair(3, 1, 3)
 }
 
+#[unit_fixture]
 fn unknown_pair() -> Pair {
     pair(9, 1, 9)
 }
@@ -1251,10 +1254,12 @@ pub(crate) fn standby_host() -> Host {
     Host::new(record().owner.get() + 100).unwrap()
 }
 
+#[unit_fixture]
 fn second_standby() -> Host {
     Host::new(record().owner.get() + 101).unwrap()
 }
 
+#[unit_fixture]
 fn peers() -> [Peer; 2] {
     [
         Peer {
@@ -1293,6 +1298,7 @@ fn with_standby() -> VolumeRecord {
     )
 }
 
+#[unit_fixture]
 fn registered(pairs: &[(Pair, bool)]) -> Vec<Registrant> {
     pairs
         .iter()
@@ -1301,6 +1307,7 @@ fn registered(pairs: &[(Pair, bool)]) -> Vec<Registrant> {
         .collect()
 }
 
+#[unit_fixture]
 /// The admission entry of an owner admitted on `volume`: the entry `volume` enrolls the own pair for, or else the
 /// entry the own pair's key derives.
 fn admitted_on(volume: Option<&VolumeRecord>) -> Option<u32> {
@@ -1309,6 +1316,7 @@ fn admitted_on(volume: Option<&VolumeRecord>) -> Option<u32> {
         .or(attachment_seq(own_pair().key))
 }
 
+#[unit_fixture]
 /// The owner's verdict over `volume`, `listing` and a Report of `entries`, with every peer bound.
 fn owner_verdict(
     volume: Option<&VolumeRecord>,
@@ -1318,6 +1326,7 @@ fn owner_verdict(
     owner_verdict_under(&serving(), volume, listing, entries, &wide())
 }
 
+#[unit_fixture]
 fn owner_verdict_under(
     shard: &ShardRecord,
     volume: Option<&VolumeRecord>,
@@ -1328,6 +1337,7 @@ fn owner_verdict_under(
     owner_verdict_of(shard, volume, listing, &report(entries), bounds)
 }
 
+#[unit_fixture]
 fn owner_verdict_of(
     shard: &ShardRecord,
     volume: Option<&VolumeRecord>,
@@ -1354,6 +1364,7 @@ fn owner_verdict_of(
     )
 }
 
+#[unit_fixture]
 fn owner_retired(trigger: Trigger) -> Verdict {
     retired(&owner(), Role::Active, Target::of(&serving()), trigger)
 }
@@ -2296,6 +2307,7 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
     }
 }
 
+#[unit_fixture]
 /// The owner's verdict over `volume`, `listing` and a Report of `entries` with no caller-bound peer, so every
 /// admitted instance comes from the volume record's entries.
 fn unbound_verdict(volume: &VolumeRecord, listing: &[&str], entries: &[Registrant]) -> Verdict {
@@ -2309,6 +2321,7 @@ fn unbound_verdict(volume: &VolumeRecord, listing: &[&str], entries: &[Registran
     )
 }
 
+#[unit_fixture]
 /// The owner's live attach at entry 0 with its pair, and the standby's entry 1 ended with its instance and, when
 /// `paired`, its pair still recorded: a format-3 record, since format 2 holds no ended entry.
 fn with_ended_standby(paired: bool) -> VolumeRecord {
@@ -2502,6 +2515,7 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
     );
 }
 
+#[unit_fixture]
 /// The owner's verdict over `shard`, `volume`, `listing` and a Report of `entries` under `target`, with no
 /// caller-bound peer.
 fn unbound_poll(
@@ -2667,6 +2681,7 @@ fn a_live_attach_that_binds_its_instance_passes_owner_events_unbound() {
     );
 }
 
+#[unit_fixture]
 /// The owner's volume, the standby's entry 1 ended with its pair dropped, and a second standby attached at entry 2 with
 /// its instance and its pair enrolled.
 fn with_ended_standby_and_second() -> VolumeRecord {
@@ -3010,6 +3025,7 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
     }
 }
 
+#[unit_fixture]
 /// The owner's and both standbys' attaches, each with its pair, and the entries of the two standbys ended: a format-3
 /// record whose two ended pairs stay recorded.
 fn with_two_ended_standbys() -> VolumeRecord {
@@ -3038,6 +3054,7 @@ fn with_two_ended_standbys() -> VolumeRecord {
     record
 }
 
+#[unit_fixture]
 /// `reclaim` over a Report of `pairs` and `volume`. Where the Report shows the own pair as the sole holder, the key
 /// `reclaim` names is one `EndedPreempt::resolve` admits over the same Report and record.
 fn reclaimed(volume: &VolumeRecord, pairs: &[(Pair, bool)]) -> crate::failover::poll::Reclaim {
@@ -3075,6 +3092,7 @@ fn reclaimed(volume: &VolumeRecord, pairs: &[(Pair, bool)]) -> crate::failover::
     decided
 }
 
+#[unit_fixture]
 fn reclaim_of(preempt: Option<Pair>, dropped: &[Pair]) -> crate::failover::poll::Reclaim {
     crate::failover::poll::Reclaim {
         preempt: preempt.map(|pair| pair.key),
@@ -3082,6 +3100,7 @@ fn reclaim_of(preempt: Option<Pair>, dropped: &[Pair]) -> crate::failover::poll:
     }
 }
 
+#[unit_fixture]
 /// A pair of another host ID under `of`'s key.
 fn alias(of: Pair) -> Pair {
     Pair {
@@ -3090,6 +3109,7 @@ fn alias(of: Pair) -> Pair {
     }
 }
 
+#[unit_fixture]
 /// The owner's attach, the first standby's attach ended with its pair dropped, and the second standby's live attach
 /// whose recorded pair carries the key the first standby's entry derives: a retained pair enrolled under a key no
 /// entry of its own derives.
@@ -3112,6 +3132,7 @@ fn with_live_pair_under_an_ended_key() -> VolumeRecord {
     record
 }
 
+#[unit_fixture]
 /// The owner's attach, the first standby's attach ended with its pair recorded under `key`, and the second
 /// standby's live attach with no enrolled pair: a retained ended pair under a key KEY-PER-ATTACH gives the
 /// unenrolled live attach, or a number at or past `next`.
@@ -3133,6 +3154,7 @@ fn with_ended_pair_under(key: crate::failover::identity::Key) -> VolumeRecord {
     record
 }
 
+#[unit_fixture]
 /// The standby's recorded pair pinning its attach, after which a format-2 detach or force detach of its host marks
 /// it: a pair that pins no ended entry.
 fn with_marked_standby(kind: EventKind) -> VolumeRecord {
@@ -3151,6 +3173,7 @@ fn with_marked_standby(kind: EventKind) -> VolumeRecord {
     record
 }
 
+#[unit_fixture]
 /// EndOrder in `reclaim`: over a Report that lists the ended standby's key, registered and not holding, `rule` names
 /// no pair to drop.
 fn assert_a_listed_ended_pair_stays(
@@ -3656,6 +3679,7 @@ fn an_ended_preempt_resolves_only_a_registered_ended_key_beside_the_own_sole_hol
     );
 }
 
+#[unit_fixture]
 /// The owner's poll of `record` at the shard's target with no shard read, no listing and an unreadable Report, for
 /// the own pair admitted at entry `attach`: the record is the one source that decides.
 fn record_alone(record: &VolumeRecord, attach: Option<u32>) -> Verdict {

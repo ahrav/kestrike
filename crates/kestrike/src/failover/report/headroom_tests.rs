@@ -6,6 +6,7 @@ use crate::failover::sim::host;
 use crate::failover::standbys::tests::{report_of, shard_record};
 use crate::failover::standbys::{Attach, Census, Population, Refusal, Zone};
 
+#[unit_fixture]
 fn limit(n: u64) -> Option<NonZeroU64> {
     NonZeroU64::new(n)
 }
@@ -90,6 +91,7 @@ fn sample(owners: &[(&str, u64, u64, u64)], at_us: u64) -> DeviceSample {
     ordered(owners, at_us).unwrap()
 }
 
+#[unit_fixture]
 fn full() -> HeadroomInputs {
     HeadroomInputs {
         previous: Some(sample(&[("vol-0a", 1, 1_000, 1 << 20)], 1_000_000)),
@@ -105,6 +107,7 @@ fn full() -> HeadroomInputs {
     }
 }
 
+#[unit_fixture]
 fn gauges(headroom: &Headroom) -> [Gauge; 5] {
     let h = headroom;
     [h.iops, h.bandwidth, h.attachments, h.workers, h.recovery]
@@ -163,6 +166,7 @@ fn each_gauge_reads_unavailable_without_its_input() {
     );
 }
 
+#[unit_fixture]
 fn rates(
     before: &DeviceSample,
     after: &DeviceSample,

@@ -31,6 +31,7 @@ fn reconciler(store: &Shared) -> Steps {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
+#[unit_fixture]
 /// The attach event of `holder` at `era`.
 fn attach_event(holder: u64, era: u32) -> AttachmentEvent {
     AttachmentEvent {
@@ -42,6 +43,7 @@ fn attach_event(holder: u64, era: u32) -> AttachmentEvent {
     }
 }
 
+#[unit_fixture]
 /// The record `provision` and then `record_attach(volume(), host(OWNER), ERA)` leave.
 fn attached_record() -> VolumeRecord {
     VolumeRecord {
@@ -86,6 +88,7 @@ fn attached() -> (Shared, Steps) {
     (store, steps)
 }
 
+#[unit_fixture]
 /// Replaces the volume record with `edit` of it, as another writer.
 fn edit_volume(store: &Shared, edit: fn(&VolumeRecord) -> VolumeRecord) {
     let mut other = client(store);
@@ -98,6 +101,7 @@ fn edit_volume(store: &Shared, edit: fn(&VolumeRecord) -> VolumeRecord) {
 /// record, and whether the stored record is the one the call found.
 type Left = (Result<(), ReconcileError>, usize, bool);
 
+#[unit_fixture]
 /// Calls `record_attach` for `holder` at `era` and reads what it left in `store`.
 fn record_attach(store: &Shared, steps: &mut Steps, holder: u64, era: u32) -> Left {
     let (commits, found) = held(store);
@@ -161,6 +165,7 @@ fn the_exact_replay_returns_the_witness_with_no_write() {
     assert_eq!(replayed, fresh);
 }
 
+#[unit_fixture]
 fn foreign(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         source: CreationSource::Foreign,
@@ -175,6 +180,7 @@ fn snapshot(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 fn cloned(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         lineage: Lineage::Clone,
@@ -182,6 +188,7 @@ fn cloned(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 fn modifying(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         modification: Some(Modification::InProgress),
@@ -189,6 +196,7 @@ fn modifying(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 fn modified(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         modification: Some(Modification::Completed),
@@ -196,6 +204,7 @@ fn modified(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with a layout one unit below the floor `Layout::check_floor` admits.
 fn below_floor(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -207,6 +216,7 @@ fn below_floor(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with its first retained event numbered one, as after a compaction.
 fn compacted(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -221,6 +231,7 @@ fn compacted(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with a recorded pair of the owner pinned to its first attach event.
 fn registered(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -244,6 +255,7 @@ fn fenced(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with a detach event of the owner after its attach event.
 fn detached(held: &VolumeRecord) -> VolumeRecord {
     let mut next = held.clone();
@@ -265,6 +277,7 @@ fn retired(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 fn deleted(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         state: VolumeState::Deleted,

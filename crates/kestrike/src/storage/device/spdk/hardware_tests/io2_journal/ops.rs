@@ -168,6 +168,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         logged(self.storage)
     }
 
+    #[unit_fixture]
     /// Sets `keep_hits` to `hits` and returns whether the setting was taken. It is refused, with `keep_hits` as it stood, while a get is reading or draining: one setting holds for a get from its start to the `settle` that reports it, so a get keeps every byte its read delivers or none. The call itself never panics. With the retention on, one get runs at a time: a get of a class the tenure holds that starts while another get is reading or draining panics at its start, whatever its key, so a caller waits for a get's outcome, which is behind its read's `Done` where the read still drains, and takes `verified` ahead of the next get. With the retention off, gets run beside each other.
     #[must_use = "a refused change leaves the retention as it stood"]
     pub(crate) fn keeping(&mut self, hits: bool) -> bool {

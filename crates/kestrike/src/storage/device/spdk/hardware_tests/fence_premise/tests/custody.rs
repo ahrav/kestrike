@@ -193,6 +193,7 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
     }
 }
 
+#[unit_fixture]
 /// A pipe at its capacity whose reading end stays open and unread, and the count of bytes it holds: its writing
 /// end takes no byte and returns no error. The pipe is filled through a second, non-blocking opening of its
 /// writing end, so the end a case hands on stays a blocking one; its reading end does not wait.
@@ -659,6 +660,7 @@ struct Left {
     lines: Vec<serde_json::Value>,
 }
 
+#[unit_fixture]
 /// A run of one trial of the holder at depth two, under a window of [`WINDOW`], through its loop, its stop and
 /// its end. Past the twentieth millisecond the fence is scripted as the device's answers, and from then on the
 /// issuer's word on the trial, which reads `counted`, stands in the record directory. For [`Leave::Refused`]

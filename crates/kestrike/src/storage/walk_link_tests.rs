@@ -123,6 +123,7 @@ struct Seen {
     next_remove: Option<RemoveError>,
 }
 
+#[unit_fixture]
 /// Key `n` of the one chain: `one_chain` gives every `n` one base bucket and one tag, both from the first
 /// byte's high half, which is zero here, and a fingerprint that holds a byte sum differing for every `n`.
 fn chained(n: u8) -> Key {
@@ -132,6 +133,7 @@ fn chained(n: u8) -> Key {
     key
 }
 
+#[unit_fixture]
 /// The chain's last bucket as the raw link words give it: its index in the shard's buckets, the links
 /// followed to reach it, and the shard's overflow count.
 fn chain_end(storage: &Storage<TestPlatform>) -> (usize, usize, usize) {
@@ -152,6 +154,7 @@ fn chain_end(storage: &Storage<TestPlatform>) -> (usize, usize, usize) {
     (at, links, shard.geometry.overflow)
 }
 
+#[unit_fixture]
 /// Plants `fault` in the chain's last bucket `at`, keeping its control word, and returns the overflow index
 /// the bucket's link then reads as.
 fn plant(
@@ -182,6 +185,7 @@ fn plant(
     OverflowLink::decode(bucket.next())
 }
 
+#[unit_fixture]
 /// Builds a storage of `shape`, publishes its keys into one chain, plants `fault`, runs `judged` as the first
 /// mutation, then one more publication and one more removal.
 fn scene(shape: Shape, fault: Fault, judged: Judged) -> Seen {
@@ -244,6 +248,7 @@ fn scene(shape: Shape, fault: Fault, judged: Judged) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises of a planted scene: the chain's shape and the planted word are what the fault needs.
 fn premises(seen: &Seen, fault: Fault) {
     match fault {

@@ -55,6 +55,7 @@ const REFUSALS: [(i32, RefusalReason); 2] = [
     (-libc::ENOMEM, RefusalReason::QueueFull),
 ];
 
+#[unit_fixture]
 /// The fixture call that logs a submit of `kind`: a reservation Register logs under its own name before the
 /// shared I/O-queue submit.
 fn submit_call(kind: Kind) -> Call {
@@ -65,6 +66,7 @@ fn submit_call(kind: Kind) -> Call {
     }
 }
 
+#[unit_fixture]
 /// A scripted driver with one staging record, reservation limits, and `page` registered and verified.
 fn one_record(name: &str, page: &mut [u8; 4096]) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
@@ -75,6 +77,7 @@ fn one_record(name: &str, page: &mut [u8; 4096]) -> SpdkDisk<'static, Scripted> 
     disk
 }
 
+#[unit_fixture]
 /// How many I/O-queue submits, accepted or refused, the native layer received.
 fn native_submits() -> usize {
     SCRIPT.with_borrow(|script| script.submits.len())

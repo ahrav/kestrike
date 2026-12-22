@@ -20,6 +20,7 @@ use super::fuzz_tests::crc32c as bitwise;
 use super::{Crc32c, ZeroRuns};
 use crate::isa_witness::{Detected, Kernel, detected, runs};
 
+#[unit_fixture]
 /// The listed lengths and each kernel's entry and step threshold: the
 /// aarch64 carry-less fold's 240-byte step, and the x86_64 128-byte step
 /// and 176-byte three-chain minimum, either side, and one past the AVX-512
@@ -32,6 +33,7 @@ fn lengths() -> Vec<usize> {
     lengths
 }
 
+#[unit_fixture]
 /// The register an update of `bytes` from the initial register leaves.
 fn register_of(crc: Crc32c, bytes: &[u8]) -> u32 {
     let mut running = crc.start();
@@ -39,6 +41,7 @@ fn register_of(crc: Crc32c, bytes: &[u8]) -> u32 {
     running.register()
 }
 
+#[unit_fixture]
 /// Each specialized CRC-32C kernel with the runtime features its entry
 /// requires: the aarch64 CRC instruction loop, carry-less fold and lane
 /// fold, and the x86_64 chains, narrow and wide kernels.
@@ -77,6 +80,7 @@ fn kernels() -> [(&'static str, Kernel, Detected); 6] {
     ]
 }
 
+#[unit_fixture]
 /// Every reference comparison of this file once, on this thread.
 fn every_comparison() {
     one_shot_incremental_and_zero_run_paths();
@@ -126,6 +130,7 @@ fn ib_crc_bitwise_reference_one_shot_incremental_and_zero_run_paths() {
     one_shot_incremental_and_zero_run_paths();
 }
 
+#[unit_fixture]
 fn one_shot_incremental_and_zero_run_paths() {
     let longest = lengths().into_iter().max().unwrap_or(0);
     let bytes = seeded(longest + 16, 0x5eed);
@@ -219,6 +224,7 @@ fn ib_crc_bitwise_reference_word_and_masked_word_updates() {
     word_and_masked_word_updates();
 }
 
+#[unit_fixture]
 fn word_and_masked_word_updates() {
     let bytes = seeded(8 * 130, 0x77);
     words_case!(bytes, 1, [0]);
@@ -244,6 +250,7 @@ fn ib_crc_bitwise_reference_copying_update_keeps_target_and_canaries() {
     copying_update_keeps_target_and_canaries();
 }
 
+#[unit_fixture]
 fn copying_update_keeps_target_and_canaries() {
     let longest = lengths().into_iter().max().unwrap_or(0);
     let bytes = seeded(longest, 0xc0);
@@ -301,6 +308,7 @@ fn ib_crc_bitwise_reference_block_runs_combine() {
     block_runs_combine();
 }
 
+#[unit_fixture]
 fn block_runs_combine() {
     let bytes = seeded(1 << 19, 0xb10c);
     // A first chunk of `first` bytes, then for two chunks or more `count - 2` windows of `units` units and a last chunk of `last` bytes; on aarch64, a run whose first chunk's carry past the windows reaches 65 units or more splits into groups.
@@ -355,6 +363,7 @@ fn ib_crc_bitwise_reference_written_words() {
     written_words();
 }
 
+#[unit_fixture]
 fn written_words() {
     #[cfg(target_arch = "aarch64")]
     {

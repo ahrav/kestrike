@@ -69,11 +69,13 @@ fn keys() -> [KeyEntry<'static>; 1] {
     }]
 }
 
+#[unit_fixture]
 /// A receive pool of 40 buffers with 8 reserved for control, so 32 data buffers back the client's 24.
 fn receive_pool() -> PacketPool<'static> {
     super::packet::test_pool(40, 8).unwrap()
 }
 
+#[unit_fixture]
 fn releases() -> Releases {
     Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap()
 }
@@ -359,6 +361,7 @@ fn sealed_send<'a, D: Datagrams<'a>>(
     .map_or(true, |sent| sent == 1)
 }
 
+#[unit_fixture]
 fn object(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
@@ -782,6 +785,7 @@ fn a_refused_send_goes_out_at_its_deadline() {
     refused_sends(7_000, true);
 }
 
+#[unit_fixture]
 fn refused_sends(at: u64, at_deadline: bool) {
     let pool = receive_pool();
     let releases = releases();
@@ -977,6 +981,7 @@ enum PutPhase {
 const PUT_SERIAL: u64 = 5;
 const PUT_TOTAL: u32 = 3 * 8192;
 
+#[unit_fixture]
 /// Seals `header` as the test owner's next frame to the client under the live session's nonces, epoch and sequence, then polls the client at `turn`, which receives it.
 fn deliver<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
@@ -1014,12 +1019,14 @@ fn deliver<'m, D: Datagrams<'m>>(
     client.poll(turn * 100)
 }
 
+#[unit_fixture]
 /// Polls the client at `turn` with nothing new in flight.
 fn quiet<'m, D: Datagrams<'m>>(client: &mut Client<'m, D>, net: &Rc<RefCell<Net<'_>>>, turn: u64) {
     net.borrow_mut().advance(turn);
     let _ = client.poll(turn * 100);
 }
 
+#[unit_fixture]
 /// A client upload under an authenticated session reaches `phase`; then a sealed, canonical `kind` reply for its request, key and serial carrying `foreign`'s manifest leaves the upload's whole state unchanged and counts one dropped frame, and the same reply under the prepared manifest is taken and changes it. `edit` sets each reply's kind-specific fields, an ACK's receipt index and grant or a READY's grant, and may tell the two replies apart by their count. In `Received` the client supplied fragments 0 and 1, and the full ACK receipts all three, an owner receipt the dispatch accepts. Returns the upload's outcome, receipt and whole state after the matching reply, for the caller's effect check.
 fn put_shape_member(
     phase: PutPhase,
@@ -1206,6 +1213,7 @@ const TAILED: Manifest = Manifest {
     body_len: PUT_TOTAL,
 };
 
+#[unit_fixture]
 /// Sets an ACK's receipt index to 4 and its grant to its own count for a reply naming a foreign count, and both to 3 for the prepared manifest.
 fn oversize(reply: &mut Header) {
     let foreign = reply.count != PUT_TOTAL.div_ceil(8192);
@@ -1213,6 +1221,7 @@ fn oversize(reply: &mut Header) {
     reply.grant = if foreign { reply.count } else { 3 };
 }
 
+#[unit_fixture]
 fn ack(index: u32, grant: u32) -> impl Fn(&mut Header) {
     move |reply: &mut Header| {
         reply.index = index;
@@ -1458,6 +1467,7 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     }
 }
 
+#[unit_fixture]
 /// Drives until every request in `ids` ends, then checks each completed with `source`'s bytes and retires it; returns the turn reached.
 fn finish_all<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
@@ -1824,6 +1834,7 @@ fn a_confirm_gets_its_own_resends() {
     assert_eq!(sent, CONFIG.bootstrap_attempts + 1);
 }
 
+#[unit_fixture]
 /// A HELLO datagram from a client boot `nonce` at bootstrap `sequence`, sealed under `owner`'s key for its one client.
 fn older_boot_hello(owner: &Owner, nonce: [u8; 16], sequence: u64) -> Vec<u8> {
     let body = CAPS.body();
@@ -2535,6 +2546,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     the_ring_stays_full_while_the_application_holds_every_grant,
 );
 
+#[unit_fixture]
 /// A client under `config` over a link whose owner end no owner polls, so every bootstrap frame goes unanswered.
 fn silent_client<'m>(
     pool: &'m PacketPool<'m>,
@@ -2937,6 +2949,7 @@ enum Accounted {
     Unresolved(RequestId),
 }
 
+#[unit_fixture]
 /// The report counts the ledger's terminals imply, classed from each terminal's decider and outcome.
 fn implied(accounts: &[(u64, Accounted)]) -> (OutcomeCounts, AdmissionRefusals) {
     let (mut outcomes, mut refused) = (OutcomeCounts::default(), AdmissionRefusals::default());
@@ -2962,6 +2975,7 @@ fn implied(accounts: &[(u64, Accounted)]) -> (OutcomeCounts, AdmissionRefusals) 
     (outcomes, refused)
 }
 
+#[unit_fixture]
 /// Reconciles every intended logical request with its accounts, each needing exactly one, and the client's
 /// reports with the counts the accounts imply, so a missing account or a report that drops a class names it.
 fn reconcile(
@@ -2987,6 +3001,7 @@ fn reconcile(
     Ok(())
 }
 
+#[unit_fixture]
 /// Turns the client and owner from `turn` until `done`, given the client and the turn's poll time, holds;
 /// returns the turn reached and the decided count the client's polls reported.
 fn drive_counted<'m, D: Datagrams<'m>>(
@@ -3259,6 +3274,7 @@ fn each_outcome_counts_in_one_class_by_its_decider() {
     }
 }
 
+#[unit_fixture]
 /// The history of a client whose owner restarts: the first owner activates
 /// one session, or a second beside it when `reopen`, the client admits a GET
 /// under it, then a restarted owner with a new boot nonce answers. With
@@ -3658,6 +3674,7 @@ fn a_ready_for_a_shard_the_full_table_does_not_hold_leaves_the_session_unrouted(
     );
 }
 
+#[unit_fixture]
 /// A client of boot nonce `[0x0C; 16]` over `transport`, so the frames it sends repeat byte for byte across runs.
 fn pinned_client<'m, D: Datagrams<'m>>(
     pool: &'m PacketPool<'m>,
@@ -3670,6 +3687,7 @@ fn pinned_client<'m, D: Datagrams<'m>>(
     })
 }
 
+#[unit_fixture]
 /// A client of boot nonce `[0x0C; 16]` under `config` with `sources`, over a request table of `config.caps.slots`
 /// slots.
 fn pinned_client_with<'m, D: Datagrams<'m>>(
@@ -3720,6 +3738,7 @@ fn kind_request_sequence(datagram: &[u8]) -> (Kind, u64, u64) {
     (header.kind, header.request, header.sequence)
 }
 
+#[unit_fixture]
 /// A pinned client whose session with the test owner is active, its link and owner, and the turn reached; nothing is in flight toward the owner.
 fn pinned_session<'m>(
     pool: &'m PacketPool<'m>,
@@ -3772,6 +3791,7 @@ fn a_lone_get_leaves_in_one_datagram_of_the_pinned_bytes() {
     assert_eq!(hex(&sent[0]), LONE_GET);
 }
 
+#[unit_fixture]
 /// Moves the link to `turn` and runs one test-owner turn, which receives what the client sent and answers it.
 fn owner_turn(
     owner: &mut Owner,
@@ -3783,6 +3803,7 @@ fn owner_turn(
     owner.turn(owner_end, turn * 100);
 }
 
+#[unit_fixture]
 /// The datagrams toward the client that answer `request`'s START, taken off the link; every other datagram stays.
 fn take_start(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
     let crc = Crc32c::detect();
@@ -3884,6 +3905,7 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     assert_eq!(sent, ACK_THEN_GET);
 }
 
+#[unit_fixture]
 /// The kind, request and sequence of each datagram in flight toward the owner; the link keeps them.
 fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
     let mut frames = Vec::new();

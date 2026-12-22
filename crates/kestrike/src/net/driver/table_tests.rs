@@ -12,6 +12,7 @@ const LIMITS: Limits = Limits {
 
 const KEY: [u8; 32] = [7; 32];
 
+#[unit_fixture]
 /// A get of [`KEY`] submitted at `now_us` with its deadline `wait_us` later, marked by `intended_us`.
 fn get(table: &mut Table, intended_us: u64, now_us: u64, wait_us: u64) -> Result<Ticket, Refusal> {
     table.submit(KEY, Request::Get, intended_us, now_us + wait_us, now_us)
@@ -38,6 +39,7 @@ fn done(taken: Taken) -> Done {
     }
 }
 
+#[unit_fixture]
 fn stamps(done: &Done) -> (Outcome, u64, u64, Option<u64>) {
     let terminal = done.terminal();
     (
@@ -57,6 +59,7 @@ fn put(metadata_len: u32, body_len: u32, ttl_ms: u32) -> Request {
     }
 }
 
+#[unit_fixture]
 fn counters(entries_in_use: u32, busy: u64, late_results: u64) -> Counters {
     Counters {
         entries_in_use,
@@ -1061,6 +1064,7 @@ fn no_formatted_value_shows_a_byte_of_its_buffer() {
     );
 }
 
+#[unit_fixture]
 /// The message of the panic that refuses `call`.
 fn refusal(call: impl FnOnce()) -> String {
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
@@ -1121,6 +1125,7 @@ fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     table.unlend(free);
 }
 
+#[unit_fixture]
 /// A terminal taken from entry 1 of another table of two entries, which carries that entry's buffer where `carried`.
 fn a_done_of_another_table(carried: bool) -> Done {
     let mut source = Table::new(2, LIMITS);
@@ -1404,6 +1409,7 @@ fn a_start_whose_admission_was_reported_does_not_go_back() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
+#[unit_fixture]
 /// A put of [`KEY`] with the polling side, in a table of one entry: its ticket, the key of its start and the start's submit.
 fn a_started_put(table: &mut Table) -> (Ticket, Started, Submit) {
     let lent = table.lend(10).unwrap();
@@ -1412,6 +1418,7 @@ fn a_started_put(table: &mut Table) -> (Ticket, Started, Submit) {
     (ticket, started, submit)
 }
 
+#[unit_fixture]
 /// `unstarted` refuses the start of [`a_started_put`] and hands its submit back whole, and the table's one entry stays in use.
 fn the_start_stays_out(table: &mut Table, started: Started, submit: Submit) -> Submit {
     let home = submit.buffer.as_ptr();
@@ -1734,6 +1741,7 @@ const ZERO: Ticket = Ticket {
     generation: 0,
 };
 
+#[unit_fixture]
 /// A take of the all-zero ticket at `now_us` reads `Gone`, a cancel of it reads false, and neither moves a counter.
 fn the_zero_ticket_names_nothing(table: &mut Table, now_us: u64, phase: &str) {
     let before = table.counters();
@@ -1748,6 +1756,7 @@ fn the_zero_ticket_names_nothing(table: &mut Table, now_us: u64, phase: &str) {
     assert_eq!(table.counters(), before, "{phase}");
 }
 
+#[unit_fixture]
 /// The all-zero ticket beside the first real ticket of `table`, whose entry 0 is lent first: in each phase of that request (lent, queued, driven, published, taken) and of a second one that ends at its deadline, the all-zero ticket names nothing, and the real ticket reads pending with its own deadline, then its own completion once, then gone.
 fn the_zero_ticket_beside_the_first(mut table: Table) {
     let lent = table.lend(10).unwrap();
@@ -1801,6 +1810,7 @@ fn negative_control_a_table_started_at_zero_issues_the_all_zero_ticket() {
     the_zero_ticket_beside_the_first(Table::starting_at(1, LIMITS, 0));
 }
 
+#[unit_fixture]
 /// A put of two bytes queued at `now_us` through a buffer lent at that time, with its deadline `wait_us` later.
 fn queue_put(table: &mut Table, now_us: u64, wait_us: u64) -> Ticket {
     let lent = table.lend(now_us).unwrap();

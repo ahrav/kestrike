@@ -183,6 +183,7 @@ fn rows() -> Vec<Row> {
 
 type Load = fn(&Path, &[u32], &[u32]) -> Result<PrincipalKeys, KeysError>;
 
+#[unit_fixture]
 /// Loads each row's key file through `load` and requires the row's refusal, a refusal that shows no key of the
 /// file, and a directory that holds the file alone, as written.
 fn refuses_each_row(load: Load) {

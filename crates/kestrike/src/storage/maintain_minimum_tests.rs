@@ -32,10 +32,12 @@ use super::test_platform::TestPlatform;
 /// What a budget shows: the steps left and the steps spent by kind.
 type Spent = (usize, WorkCounters);
 
+#[unit_fixture]
 fn spent(budget: &WorkBudget) -> Spent {
     (budget.remaining(), budget.counters())
 }
 
+#[unit_fixture]
 fn cursor(storage: &Storage<TestPlatform>) -> usize {
     storage.maintain.stage.load(Ordering::Relaxed)
 }
@@ -50,6 +52,7 @@ struct Call {
     cursor: (usize, usize),
 }
 
+#[unit_fixture]
 fn call(storage: &Storage<TestPlatform>, allowance: usize) -> Call {
     let mut budget = WorkBudget::new(allowance);
     let before = (spent(&budget), cursor(storage));
@@ -67,6 +70,7 @@ fn call(storage: &Storage<TestPlatform>, allowance: usize) -> Call {
     }
 }
 
+#[unit_fixture]
 /// The call the property promises for an allowance below the minimum on a cursor at `stage`: refused
 /// `BudgetExhausted`, the budget whole and the cursor where it stood.
 fn refused_whole(allowance: usize, stage: usize) -> Call {
@@ -79,6 +83,7 @@ fn refused_whole(allowance: usize, stage: usize) -> Call {
     }
 }
 
+#[unit_fixture]
 /// The allowances below `minimum`: zero, one and one short of the minimum.
 fn short_of(minimum: usize) -> [usize; 3] {
     assert!(

@@ -30,12 +30,14 @@ const _: () = assert!(
     "the total's fragment count differs from the body's"
 );
 
+#[unit_fixture]
 /// The fragments of a `total`-byte object: every full fragment and one more for a remainder.
 fn fragment_count(total: u64) -> u32 {
     let fragment = u64::from(FRAGMENT_LEN);
     (total / fragment + u64::from(!total.is_multiple_of(fragment))) as u32
 }
 
+#[unit_fixture]
 /// A PUT RESULT of request 41 under serial 5 for a published object of [`METADATA_LEN`] metadata bytes and
 /// [`BODY_LEN`] body bytes, with `remaining_ms` as given: the manifest's total is the lengths' sum and its count
 /// the total's fragment count.
@@ -66,6 +68,7 @@ fn result(remaining_ms: u32) -> Header {
     }
 }
 
+#[unit_fixture]
 /// The PUT RESULT goldens, read from the codec's golden set by name. The premise: the set holds both.
 fn goldens() -> [(&'static str, Raw); 2] {
     ["put result", "put result empty"].map(|name| {
@@ -79,6 +82,7 @@ fn goldens() -> [(&'static str, Raw); 2] {
     })
 }
 
+#[unit_fixture]
 /// The PUT RESULT headers the duration tests read, each with `remaining_ms` as given: the object of [`result`]
 /// and the header of each of [`goldens`].
 fn results(remaining_ms: u32) -> [(&'static str, Header); 3] {
@@ -96,6 +100,7 @@ fn results(remaining_ms: u32) -> [(&'static str, Header); 3] {
     ]
 }
 
+#[unit_fixture]
 /// The nonzero durations: each bit of the field alone, then mixed values up to the field's maximum.
 fn durations() -> Vec<u32> {
     let mut durations: Vec<u32> = (0..u32::BITS).map(|bit| 1 << bit).collect();
@@ -149,6 +154,7 @@ type Verdicts = (
     Result<Header, FrameError>,
 );
 
+#[unit_fixture]
 fn verdicts(header: &Header) -> Verdicts {
     let crc = Crc32c::detect();
     let mut out = [UNWRITTEN; HEADER_LEN];
@@ -159,6 +165,7 @@ fn verdicts(header: &Header) -> Verdicts {
     ((encoded, out), parsed, ordered)
 }
 
+#[unit_fixture]
 /// All three accept `header`: the encoder writes exactly the hand-built bytes, and each reader returns every
 /// field as built.
 fn accepted(header: Header) -> Verdicts {

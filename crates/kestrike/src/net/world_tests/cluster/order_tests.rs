@@ -191,6 +191,7 @@ fn control(depth: u8) -> &'static Shape {
     shape
 }
 
+#[unit_fixture]
 /// Runs the control of `depth` from `root`, with the selection at turn
 /// count `divert` forced away from the hot key's GETs.
 fn witnessed(depth: u8, root: u64, divert: Option<u64>) -> (Ran, Witness) {
@@ -204,6 +205,7 @@ fn witnessed(depth: u8, root: u64, divert: Option<u64>) -> (Ran, Witness) {
     (ran, witness)
 }
 
+#[unit_fixture]
 /// Replays `tape` as the control of `depth` from `root` with no hook, and
 /// requires the replay to read the whole tape.
 fn replayed(depth: u8, root: u64, tape: Vec<u8>) -> Ran {
@@ -216,6 +218,7 @@ fn replayed(depth: u8, root: u64, tape: Vec<u8>) -> Ran {
     ran
 }
 
+#[unit_fixture]
 /// The plant of `depth` over hot key 2, told that version 0 was reported
 /// published after the owner's GETs up to `before_report`, then each
 /// decided GET of `decided` in turn as its client, its issue number and
@@ -456,11 +459,13 @@ enum Step {
     Heal,
 }
 
+#[unit_fixture]
 /// Whether `event` collects a read of `client`.
 fn collects(event: &Candidate, client: usize) -> bool {
     event.0[1] == READ && usize::from(event.0[3]) == client
 }
 
+#[unit_fixture]
 /// Applies `step` to the partition under `plant` from time `now` and
 /// returns the time reached. A read holds back the collection of the
 /// upload's outcome and of the other client's reads; an outcome holds
@@ -544,6 +549,7 @@ fn stepped(
     now
 }
 
+#[unit_fixture]
 /// Drives one partition under `plant` over key 0 through `steps`, from
 /// the time client 0's session is active, and returns its checker.
 fn partition(plant: Plant, steps: &[Step]) -> Checker {
@@ -575,6 +581,7 @@ fn partition(plant: Plant, steps: &[Step]) -> Checker {
     ended.expect("the partition ran")
 }
 
+#[unit_fixture]
 /// Drives one partition under `plant` over key 0 through `steps`, and
 /// returns the first failure and whether the plant acted. The partition
 /// first accepts the upload of version 0 and serves client 0 a read of
@@ -717,6 +724,7 @@ fn ending(ran: &Ran) -> (Option<Failure>, bool, End, Terminal, [u64; 3]) {
     )
 }
 
+#[unit_fixture]
 /// The control of `depth` from `root`. The drawn run forms the premise:
 /// the plant acts on a complete read of the hot key the hook saw fall in
 /// the depth's orders, and the run fails under the foreign-bytes rule with

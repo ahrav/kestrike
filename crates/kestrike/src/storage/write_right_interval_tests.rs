@@ -107,6 +107,7 @@ struct Run {
 }
 
 impl Run {
+    #[unit_fixture]
     /// A reading of the second interval. The run takes the readings in order and stops at the step that
     /// unwinds, so a reading is absent exactly when a step before it unwound: the failure names that panic,
     /// at the line of the reading.
@@ -248,6 +249,7 @@ fn run(held: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The first interval's premises: it was one write command, and it ended with nothing outstanding and
 /// part of the record still to submit.
 fn first_premises(run: &Run) {
@@ -271,6 +273,7 @@ fn first_premises(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// The second interval's premises: its first submit returned, as one write command that is outstanding.
 fn second_premises(run: &Run) {
     let opened = run.took(run.second.first_submit);
@@ -284,6 +287,7 @@ fn second_premises(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// The held run's reservations, judged from readings the run took while the grants were held: the storage
 /// granted a reservation beside the fill's extent, none shares a unit with it, the storage refused the next one
 /// for want of units, and the pool ledger counted fewer units free than the extent holds.

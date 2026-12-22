@@ -62,6 +62,7 @@ struct Seen {
     contained: u32,
 }
 
+#[unit_fixture]
 /// Arms `watch` again `LATER_ARMS` times, each arm following a disarm, and
 /// returns what each of those episodes saw.
 fn later_episodes(watch: &mut RecoveryWatch) -> Vec<Later> {
@@ -224,12 +225,14 @@ struct HandBack {
     contained: u32,
 }
 
+#[unit_fixture]
 /// The header buffers the burst or the device holds.
 fn headers_held(arena: &BufferArena<TestPlatform>) -> u32 {
     let report = arena.report(PoolKind::PacketHeader);
     report.count - report.free
 }
 
+#[unit_fixture]
 /// Runs one burst over the mock port: an uncertain post leaves a chain the
 /// device keeps quarantined, one turn runs the recovery episode, a second
 /// turn follows, and `into_port` hands the port back. The episode's stop is

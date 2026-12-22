@@ -395,6 +395,7 @@ fn a_failed_lookup_of_the_log_s_user_at_the_seed_arm_refuses_the_open_and_seeds_
     remove(&state);
 }
 
+#[unit_fixture]
 /// The refusal of the run after the first one, whose stored shard record `rewrite` replaced, asserting that the
 /// refusal left the record's bytes.
 fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
@@ -411,6 +412,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
     error
 }
 
+#[unit_fixture]
 fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
     let (dir, owner) = store_dir(lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
@@ -428,6 +430,7 @@ fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
     );
 }
 
+#[unit_fixture]
 /// The codec rejects a current-format shard record when its owner field (`36..44`) contains only zero bytes.
 fn zero_owner(value: &[u8]) -> Vec<u8> {
     let mut damaged = value.to_vec();
@@ -1170,6 +1173,7 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
     );
 }
 
+#[unit_fixture]
 /// `second` drops a successfully constructed `LocalStore` before returning `None`.
 pub(in crate::soak) fn second(state: &Path) -> Option<(io::ErrorKind, String)> {
     let refused = LocalStore::over(HeldDir::open(state).unwrap(), owner()).err();
@@ -2213,6 +2217,7 @@ fn the_bounded_reader_admits_regular_files_up_to_its_bound() {
     remove(&state);
 }
 
+#[unit_fixture]
 fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreError> {
     let mut lock = lock(state);
     let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", reach).unwrap();
@@ -2337,6 +2342,7 @@ fn identity(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 /// `sync_fault` targets `EIO` at syncs matching the device and inode captured from `path` at call time.
 fn sync_fault(path: &Path) -> crate::bind::record_step::Scripted {
     let (device, inode) = identity(path);
@@ -2696,6 +2702,7 @@ fn a_linked_record_or_watermark_refuses_with_its_target_unopened() {
     remove(&state);
 }
 
+#[unit_fixture]
 /// Runs `change` behind `step` of the `store_dir` that `call` makes on this thread.
 fn behind_step<T>(step: Admission, change: impl FnOnce() + 'static, call: impl FnOnce() -> T) -> T {
     BEHIND.set(Some((step, Box::new(change))));
@@ -3052,6 +3059,7 @@ fn a_held_directory_names_one_plain_component() {
     remove(&state);
 }
 
+#[unit_fixture]
 /// Writes to Linux character device 1:7 fail with `ENOSPC`.
 fn full_device(path: &str) -> Option<File> {
     use std::os::unix::fs::FileTypeExt;
@@ -3197,6 +3205,7 @@ const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
 /// child's body.
 const MOUNT_STOP: Duration = Duration::from_secs(10);
 
+#[unit_fixture]
 /// The forked process uses `root` as its filesystem root.
 fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
     use crate::bind::configfs_pin_tests::{NO_CHROOT, mount_code, own_user_namespace};
@@ -3212,6 +3221,7 @@ fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
     OwnerLock::acquire(Path::new("/state")).map_err(|_| NO_LOCK)
 }
 
+#[unit_fixture]
 fn refused_on_another_mount(lock: &OwnerLock, admitted: i32) -> Result<(), i32> {
     match store_dir(lock) {
         Ok(_) => Err(admitted),
@@ -3222,6 +3232,7 @@ fn refused_on_another_mount(lock: &OwnerLock, admitted: i32) -> Result<(), i32> 
     }
 }
 
+#[unit_fixture]
 fn stores_on_other_mounts(root: &Path) -> Result<(), i32> {
     use crate::bind::configfs_pin_tests::mount_code;
     let lock = locked_under(root)?;
@@ -3236,6 +3247,7 @@ fn stores_on_other_mounts(root: &Path) -> Result<(), i32> {
     refused_on_another_mount(&lock, BIND_ADMITTED)
 }
 
+#[unit_fixture]
 fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Result<(), i32> {
     use crate::bind::configfs_pin_tests::mount_code;
     let lock = locked_under(root)?;
@@ -3263,6 +3275,7 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     refused_on_another_mount(&lock, SPLIT_VIEW_ADMITTED)
 }
 
+#[unit_fixture]
 fn skipped(copy: &str, code: i32) -> bool {
     use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT};
     let failed = match code {
@@ -3302,6 +3315,7 @@ fn skipped(copy: &str, code: i32) -> bool {
     panic!("{copy}: {failed}");
 }
 
+#[unit_fixture]
 /// Each forked copy of the mount case gets a fresh root.
 fn mount_root(name: &str) -> PathBuf {
     let root = state(name);
@@ -3315,6 +3329,7 @@ fn mount_root(name: &str) -> PathBuf {
     root
 }
 
+#[unit_fixture]
 fn remove_mount_root(root: &Path) {
     fs::remove_dir(root.join("proc")).unwrap();
     fs::remove_dir(root.join("beside")).unwrap();
@@ -3909,6 +3924,7 @@ fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses
     );
 }
 
+#[unit_fixture]
 /// Plants a regular file in the store directory `store` under another ASCII case of `record`'s name, in a
 /// place where the directory's listing gives it behind `record`, and returns its name. An order that ranks
 /// a record by its spelling in any ASCII case keeps the last such entry of the listing, so a stray placed
@@ -3974,6 +3990,7 @@ fn stray_listed_behind(store: &Path, record: &str) -> String {
     stray
 }
 
+#[unit_fixture]
 /// A reset that is stopped at the removal of its last entry, over a store directory that holds a stray:
 /// a regular file under another ASCII case of a record's name. With `lone` the stray stands under that
 /// name, a spelling of a record that does not stand; without it the stray is a spelling of `record`, listed
@@ -4087,6 +4104,7 @@ fn a_reset_cut_over_a_marked_watermark_beside_a_stray_of_the_shard_record_s_name
     );
 }
 
+#[unit_fixture]
 /// A complete first coverage page as the session's create of the shard writes it: the empty page at its
 /// first version, in the file's first slot.
 fn empty_first_page() -> Vec<u8> {
@@ -4098,6 +4116,7 @@ fn empty_first_page() -> Vec<u8> {
     slot(0, &item)
 }
 
+#[unit_fixture]
 /// Writes the first coverage page's file in the store directory `store` with `bytes` and exactly `mode`.
 fn plant_first_page(store: &Path, bytes: &[u8], mode: u32) {
     use std::io::Write;
@@ -4112,6 +4131,7 @@ fn plant_first_page(store: &Path, bytes: &[u8], mode: u32) {
         .unwrap();
 }
 
+#[unit_fixture]
 /// A locked state directory whose store holds no shard record and a watermark with no mark, as a first run
 /// leaves when it stops ahead of its shard create.
 fn shardless(name: &str) -> (PathBuf, Held) {
@@ -4125,6 +4145,7 @@ fn shardless(name: &str) -> (PathBuf, Held) {
     (state, lock)
 }
 
+#[unit_fixture]
 /// Each entry of `dir` in name order with its bytes, or with none for an entry that takes no open for reading.
 fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
     let read = |name: String| {
@@ -4134,6 +4155,7 @@ fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
     names(dir).into_iter().map(read).collect()
 }
 
+#[unit_fixture]
 /// A reset with a stop set behind its first removal: the first removal passes and the second fails. Returns
 /// how the reset ended and whether it reached a removal.
 fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, String>, bool) {
@@ -4152,6 +4174,7 @@ fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, Str
     (ended, removal)
 }
 
+#[unit_fixture]
 /// Over a store with no shard record and an unmarked watermark, beside standing local records, the next open
 /// refuses the store for `entry` alone, which `plant` places and whose path it returns: the session's open
 /// refuses with `refusal`, and with `both` the gated client's open does too. The reset's order would remove
@@ -4352,6 +4375,7 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
     remove(&state);
 }
 
+#[unit_fixture]
 /// An unmarked format 3 watermark of sixty-four slots, the fewest a file holds, as the decision on the format
 /// states its bytes: the 128-byte header, format 2's with version 3 and 64 zero bytes behind it, and free
 /// slots of 128 bytes, each the marker, zeros to byte 116 and the leading 12 bytes of the SHA-256 of its index

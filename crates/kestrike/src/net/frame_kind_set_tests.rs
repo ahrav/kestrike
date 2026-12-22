@@ -37,6 +37,7 @@ fn listed(byte: u8) -> bool {
     (1..=29).contains(&byte)
 }
 
+#[unit_fixture]
 /// One corpus vector for each kind byte 1 to 29, in that order.
 fn one_vector_of_each_kind() -> Vec<Vec<u8>> {
     let all = vectors();
@@ -51,6 +52,7 @@ fn one_vector_of_each_kind() -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[unit_fixture]
 /// `frame` with its kind byte set to `byte` and its header crc recomputed.
 fn with_kind_byte(frame: &[u8], byte: u8) -> Vec<u8> {
     let mut edited = frame.to_vec();

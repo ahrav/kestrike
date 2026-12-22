@@ -102,10 +102,12 @@ impl HoldRecords for Locals {
 
 type Owned<'a> = Tenure<'a, TestPlatform, SimDisk>;
 
+#[unit_fixture]
 fn successor_volume() -> VolumeId {
     VolumeId::new("vol-0c0ffee").unwrap()
 }
 
+#[unit_fixture]
 fn successor_inputs() -> Inputs {
     let holder = Holder {
         volume: successor_volume(),
@@ -114,6 +116,7 @@ fn successor_inputs() -> Inputs {
     Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
 }
 
+#[unit_fixture]
 fn successor(held: &ShardRecord) -> Successor {
     let attached = fresh_tests::volume_record();
     Successor {
@@ -153,6 +156,7 @@ struct Lost {
     outcome: MetadataOutcome,
 }
 
+#[unit_fixture]
 fn lost_then<T>(
     reach: Reach,
     arena: &crate::storage::BufferArena<TestPlatform>,
@@ -197,6 +201,7 @@ fn lost_then<T>(
     made
 }
 
+#[unit_fixture]
 fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let before = commits(&lost.store);
     let superseded = Key::Volume(lost.held.active);
@@ -212,6 +217,7 @@ fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     shard_now(&lost.store)
 }
 
+#[unit_fixture]
 fn superseded(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let held = lost.held;
     let next = superseded_record(lost, evidence);
@@ -226,6 +232,7 @@ fn superseded(lost: &Lost, evidence: Evidence) -> ShardRecord {
     next
 }
 
+#[unit_fixture]
 fn successor_tenure<'a>(
     lost: &Lost,
     device: &Media,
@@ -241,6 +248,7 @@ fn successor_tenure<'a>(
     (tenure(recovery), control)
 }
 
+#[unit_fixture]
 fn fill_refused(
     fencing: &crate::storage::page_coverage::Fencing,
     versions: &[u64],
@@ -313,6 +321,7 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
     );
 }
 
+#[unit_fixture]
 fn old_owner_behind_a_successor(renewal_read: bool) {
     use super::super::{DELTA, live_with_duties, next_view};
     use crate::failover::loss::tests::single_reach::lost_alone;
@@ -389,6 +398,7 @@ fn an_old_owner_inside_its_renewed_window_admits_nothing_from_the_renewal_read_t
 
 const LATE: [u64; 5] = [3, 4, 5, 20, 21];
 
+#[unit_fixture]
 fn late_invalidation(
     reach: Reach,
     arena: &crate::storage::BufferArena<TestPlatform>,
@@ -470,6 +480,7 @@ fn negative_control_a_successor_that_answers_coverage_from_a_page_it_did_not_fen
     );
 }
 
+#[unit_fixture]
 fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str> {
     let arena = arena_with(16, 9);
     let (lost, _) = lost_then(reach, &arena, superseded_record);

@@ -88,6 +88,7 @@ struct ReadRun {
     right: usize,
 }
 
+#[unit_fixture]
 /// Publishes an object, reads it through a duplicate of the lease with a first submit whose driver call
 /// unwinds when `fault`, ticks, closes while the device proves nothing, ticks once, resets the device, closes
 /// again and ends as `stop` says.
@@ -171,6 +172,7 @@ fn read_run(fault: bool, stop: Stop) -> ReadRun {
     }
 }
 
+#[unit_fixture]
 /// Checks one faulted read run.
 fn check_read(stop: Stop) {
     let run = read_run(true, stop);
@@ -308,6 +310,7 @@ struct WriteRun {
     released: Option<Quiesced>,
 }
 
+#[unit_fixture]
 /// Begins a set of eight units, which two commands tile as a fill's do: four units at unit 0 and four at
 /// unit 4. Holds the first command at the device, submits the second with a driver call that unwinds, closes
 /// while the device answers the quiesce as pending and goes on executing, releases the first command and

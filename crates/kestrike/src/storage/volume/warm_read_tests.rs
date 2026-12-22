@@ -175,6 +175,7 @@ fn manifest(named: NamedCheckpoint, cut: u64, ancestry: &[Suffix], generation: u
     }
 }
 
+#[unit_fixture]
 /// Relaunches `store` on a fresh narrow storage whose attach carries the warm source `source` builds from the
 /// record it is given and the attach's session, over an arena of `maintenance` maintenance buffers, and runs
 /// `body`. The helpers park, so each job spans a tick.
@@ -265,6 +266,7 @@ fn slot_submitted(control: &SimControl) -> Vec<(super::super::super::device::Com
     reads.filter(|(_, start)| *start >= root_area()).collect()
 }
 
+#[unit_fixture]
 /// The device starts of [`slot_submitted`]'s reads.
 fn slot_starts(control: &SimControl) -> Vec<u64> {
     slot_submitted(control)
@@ -486,6 +488,7 @@ fn wide_key(n: u16) -> crate::index::Key {
     key
 }
 
+#[unit_fixture]
 /// `wide_tenure` checkpoints [`WIDE`] objects with [`WIDE_LAYOUT`] and appends [`WIDE_BLOCKS`] suffix blocks. It
 /// returns the keys the suffix blocks remove as the fourth tuple element.
 fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
@@ -545,6 +548,7 @@ struct Deep {
 /// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
 const HELD_TICKS: u32 = 3;
 
+#[unit_fixture]
 /// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
 /// table's read for up to two ticks more.
 fn held_open(
@@ -1631,6 +1635,7 @@ struct Aliased {
     served: Vec<u8>,
 }
 
+#[unit_fixture]
 /// `aliased_open` holds the first read starting at `shared` for four ticks and injects `Fault::CorruptSuccess` into
 /// that read. It returns the open and the most reads of `shared` at the device at once.
 fn aliased_open(
@@ -3002,6 +3007,7 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
 /// Root slot A's golden root of encoding version `0x8003`, which a volume whose slots start at unit 1 carries.
 const PREVIOUS_ROOT: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
 
+#[unit_fixture]
 /// Rewrites `store`, which a tenure wrote under `layout`, as a volume of root encoding `0x8003` holds the same units:
 /// every unit from the activation unit to the prefix's end moves down [`ROOT_UNITS`] units, so slot `k` starts at unit
 /// `1 + k·S` and the delta region follows the slots; the prefix's last [`ROOT_UNITS`] units read zero, and root A's
@@ -3283,6 +3289,7 @@ struct Widened {
     reads: Vec<(u64, u32)>,
 }
 
+#[unit_fixture]
 fn widened(plant: Option<super::super::Plant>) -> Widened {
     use super::super::super::device::BlockWrite;
     use super::super::super::recovery::{Labeled, Slot};
@@ -3442,6 +3449,7 @@ fn a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_vers
     }
 }
 
+#[unit_fixture]
 /// Whether `volume` ended at its root gate on media an earlier build formatted: `ForeignFormat` at root A's `0x8003`
 /// root, the readiness withheld, nothing resident, and the two root probes of the root area the attach's only reads,
 /// with no write.
@@ -3620,6 +3628,7 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
 /// number of submitted writes.
 type Rooted = (MetadataOutcome, bool, Vec<(u64, u32)>, usize);
 
+#[unit_fixture]
 /// When `unread` is true, `rooted_under` faults slot B's probe with `DeviceStatus::Kernel(-5)` before calling `load`.
 fn rooted_under(
     store: &Media,
@@ -3630,6 +3639,7 @@ fn rooted_under(
     rooted_with(store, (named, layout, Vec::new()), under, unread)
 }
 
+#[unit_fixture]
 fn refused_under(
     store: &Media,
     (named, layout, session): (NamedCheckpoint, Layout, u64),
@@ -3647,6 +3657,7 @@ fn refused_under(
     rooted_with(&torn, (named, layout, vec![damaged]), under, unread)
 }
 
+#[unit_fixture]
 fn rooted_with(
     store: &Media,
     (named, layout, ancestry): (NamedCheckpoint, Layout, Vec<Suffix>),
@@ -3675,6 +3686,7 @@ fn rooted_with(
     )
 }
 
+#[unit_fixture]
 /// Fails root A's probe read: polls a warm attach that has not reached its root gate until the read at byte 0 is
 /// submitted, at most 64 polls, and faults that read before the device completes it.
 fn fail_root_a_read(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
@@ -3981,6 +3993,7 @@ fn a_cold_root_read_refused_for_good_at_submit_stores_false_and_the_load_ends_wi
     );
 }
 
+#[unit_fixture]
 fn tight_share() -> Storage<TestPlatform> {
     storage_with(|volume| {
         volume.metadata_commands = 2;
@@ -3994,6 +4007,7 @@ fn tight_share() -> Storage<TestPlatform> {
     })
 }
 
+#[unit_fixture]
 fn damaged_suffix(store: &Media, layout: &Layout, session: u64) -> Suffix {
     plant_suffix(store, layout, 0, &[Box::new([0xA5; UNIT_LEN])]);
     Suffix {
@@ -4004,6 +4018,7 @@ fn damaged_suffix(store: &Media, layout: &Layout, session: u64) -> Suffix {
     }
 }
 
+#[unit_fixture]
 fn cold_root_read_ticks(ignore_share: bool) -> Result<Vec<u64>, String> {
     use super::super::super::device::BlockWrite;
     use super::super::super::recovery::io_share::IGNORE;
@@ -4140,6 +4155,7 @@ enum Cut {
     Expire,
 }
 
+#[unit_fixture]
 fn cut_behind_a_refusal(
     cut: Cut,
     cold_reads: usize,
@@ -4254,6 +4270,7 @@ enum Confirmed {
     Cut(Cut),
 }
 
+#[unit_fixture]
 fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, State) {
     use super::super::super::device::sim::Fault;
     use super::super::super::device::{BlockWrite, DeviceStatus};
@@ -5103,6 +5120,7 @@ fn a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_th
     }
 }
 
+#[unit_fixture]
 fn refused_attach(
     store: &Media,
     label: super::super::super::recovery::Labeled,
@@ -5142,6 +5160,7 @@ fn refused_attach(
     )
 }
 
+#[unit_fixture]
 /// `fault` selects a read by its starting byte offset. A refusal confines reads to the root area and leaves
 /// `resident(storage)` at zero. Every attach keeps the write count at zero.
 fn labeled_attach(
@@ -5163,6 +5182,7 @@ fn labeled_attach(
     (outcome, rooted.collect())
 }
 
+#[unit_fixture]
 /// Returns the attach's outcome and every device read in submission order, those past the root area included.
 fn labeled_reads(
     store: &Media,
@@ -5207,6 +5227,7 @@ fn labeled_reads(
 
 type ChargedReads = Vec<((u64, u32), u64)>;
 
+#[unit_fixture]
 /// Every poll reads the clock at 0, so the recovery I/O share's one window holds every charge. Starting with the first
 /// gate probe, each accepted read's peak gives the cumulative bytes charged through submission. When `refuse` is
 /// `Some(start)`, the device permanently rejects the next submission after the first root read at `start`.
@@ -5929,6 +5950,7 @@ fn warmed(
     seen
 }
 
+#[unit_fixture]
 /// `fault` targets the slot B read at byte 16,384.
 fn widest(
     plant: impl FnOnce(&mut [u8]),
@@ -6617,6 +6639,7 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
     }
 }
 
+#[unit_fixture]
 /// The restart at `E = 1` of an attachment with no hold, over a record that names a checkpoint: the authentic
 /// recovery, whose warm source is the name. The same record under a standing hold refuses `Unconfirmed` first, with
 /// no device call and no bump.
@@ -6676,6 +6699,7 @@ fn restart_over_a_raced_name(slot: u32, capture: u32, units: u32) -> WarmSource 
     source
 }
 
+#[unit_fixture]
 fn load_of(
     store: &Media,
     named: NamedCheckpoint,
@@ -6705,6 +6729,7 @@ fn load_of(
     )
 }
 
+#[unit_fixture]
 fn unwritten_name(held: NamedCheckpoint, layout: &Layout, units: u32) -> NamedCheckpoint {
     NamedCheckpoint {
         slot: (held.slot + 1) % layout.slots,
@@ -6781,6 +6806,7 @@ const TABLE_HEAD: [&str; 2] = [
     "//! |---|---|---|---|---|---|",
 ];
 
+#[unit_fixture]
 /// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the table's lines,
 /// which run from behind its header line and separator to the first line that is no table line, the first backticked
 /// word of each row whose label starts neither `root-` nor `activation-`.
@@ -7024,6 +7050,7 @@ impl Written {
         encode_header(Crc32c::detect(), &layout, &identity, position, bytes).unwrap();
     }
 
+    #[unit_fixture]
     /// What the attach is handed where a case changes nothing of it: the written checkpoint and the suffix certified
     /// to its end.
     fn given(&self) -> Given {
@@ -7073,6 +7100,7 @@ impl Written {
         }
     }
 
+    #[unit_fixture]
     /// A case's footprint: the units of the named slot and the suffix blocks whose bytes differ from `before`, the
     /// medium ahead of the case, or at which the read `fault` names starts, each in ascending order.
     ///
@@ -7101,6 +7129,7 @@ impl Written {
         (units, blocks)
     }
 
+    #[unit_fixture]
     /// Applies `walk`'s case to the medium and to what the attach is handed, and holds the case to its footprint:
     /// the units and blocks whose bytes it changed or whose read it faults are those `walk.touched` counts. The
     /// footprint reads the slot and the layout the history was written on, so the case keeps the placement the
@@ -7804,6 +7833,7 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
     }
 }
 
+#[unit_fixture]
 /// The attach of what `given` names over `written`'s medium as the sibling module stages a decoded load: the volume
 /// assumes the load [`Given::decoded`] reads from the medium, once the planted `edit` changed it. What it shows
 /// stands beside the first hole and the verdict of that load with no edit.
@@ -7829,6 +7859,7 @@ fn assumed(written: &Written, given: &Given, edit: Edit) -> Shown {
     )
 }
 
+#[unit_fixture]
 /// The walk of the table's case of `row`.
 ///
 /// # Panics
@@ -7895,6 +7926,7 @@ fn control_a_load_planted_installable_under_a_damage_hole_or_an_unread_block_fai
 /// A change of one field of what an attach showed.
 type Misreading = fn(&mut Shown);
 
+#[unit_fixture]
 /// The judge's refusal of the attach of `row`'s case read with one field changed: the case's attach as the table
 /// runs it, which the judge accepts with the case's counts, then `edit` of what the attach showed.
 fn misread(row: &str, edit: Misreading) -> String {

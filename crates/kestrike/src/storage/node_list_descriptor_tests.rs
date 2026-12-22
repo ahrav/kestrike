@@ -29,6 +29,7 @@ const DESCRIPTOR_LEFT_OPEN: &str = "a successful open of a node list incurred no
 /// Calls after the first one. A call that leaves both of its descriptors open adds 128 entries.
 const REPEATS: usize = 64;
 
+#[unit_fixture]
 /// The open descriptors of this process, in order, with the one of the listing's own directory stream.
 fn open_descriptors() -> Vec<u32> {
     let mut descriptors: Vec<u32> = std::fs::read_dir("/proc/self/fd")
@@ -55,6 +56,7 @@ fn topology_read_to_the_end_of_both_node_lists_leaves_no_descriptor_open() {
     );
 }
 
+#[unit_fixture]
 fn repeated_calls_leave_the_listing_as_long_as_after_the_first() {
     let first = LinuxPlatform
         .topology()

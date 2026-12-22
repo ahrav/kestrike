@@ -126,6 +126,7 @@ impl State {
     }
 }
 
+#[unit_fixture]
 fn impossible(state: State) -> Option<&'static str> {
     if let SlotA::Wide { unit, .. } = state.a {
         let b = !matches!(state.b, SlotB::Absent | SlotB::Unreadable);
@@ -152,6 +153,7 @@ fn impossible(state: State) -> Option<&'static str> {
     None
 }
 
+#[unit_fixture]
 fn possible() -> (Vec<State>, BTreeMap<&'static str, usize>) {
     let (mut states, mut dropped) = (Vec::new(), BTreeMap::new());
     for a in SlotA::all() {
@@ -313,6 +315,7 @@ enum Read {
     Failed,
 }
 
+#[unit_fixture]
 fn oracle(state: State) -> Ending {
     let refused = |outcome| Ending {
         outcome,
@@ -587,12 +590,14 @@ const MIXED: State = State {
     older: Offset::Older,
 };
 
+#[unit_fixture]
 /// A state qualifies if it plants a whole root in slot A with a unit admitted by [`folds`], or at a slot B position the scan reads: a longer layout's, or the older layout's at the byte [`older_unit`] names. The predicate counts planted roots even when a probe read fails.
 fn verifies_whole(state: State) -> bool {
     matches!(state.a, SlotA::Wide { unit, .. } if folds(unit))
         || state.positions().iter().any(|(_, held)| held.whole())
 }
 
+#[unit_fixture]
 /// Over a state [`verifies_whole`] admits, the attach and a format request write nothing and the media stays unchanged.
 fn writes_nothing(state: State, ended: Ending, unchanged: bool) -> Result<(), String> {
     match verifies_whole(state) && (ended.writes != 0 || ended.after != 0 || !unchanged) {

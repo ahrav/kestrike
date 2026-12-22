@@ -35,6 +35,7 @@ use crate::storage::record::{Crc32c, HeaderMismatch, admits};
 /// entries (chunk count + 1).
 const PAYLOAD_AT: usize = 116;
 
+#[unit_fixture]
 /// Empty files and trailing partial units trigger an assertion before refusal classification.
 fn units_of(bytes: &[u8]) -> usize {
     assert!(
@@ -45,11 +46,13 @@ fn units_of(bytes: &[u8]) -> usize {
     bytes.len() / UNIT_LEN
 }
 
+#[unit_fixture]
 /// The header version in `unit`'s bytes: the little-endian `u32` at offset 8 of the record header.
 fn version_of(unit: &[u8]) -> u32 {
     u32::from_le_bytes(unit[8..12].try_into().unwrap())
 }
 
+#[unit_fixture]
 fn at_version(bytes: &[u8], version: u32, units: impl RangeBounds<usize>) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     for (at, unit) in bytes.chunks_mut(UNIT_LEN).enumerate() {
@@ -60,6 +63,7 @@ fn at_version(bytes: &[u8], version: u32, units: impl RangeBounds<usize>) -> Vec
     bytes
 }
 
+#[unit_fixture]
 /// Asserts that `word` reads as `start` and `len` through the extent locator's accessors.
 fn assert_extent(word: u64, (start, len): (u64, u32)) {
     let locator = ExtentLocator::from_bits(word);
@@ -79,6 +83,7 @@ struct DeltaGeneration {
     extent: (u64, (u64, u32)),
 }
 
+#[unit_fixture]
 /// Every stored delta generation, oldest first.
 fn delta_generations() -> Vec<DeltaGeneration> {
     vec![DeltaGeneration {
@@ -180,6 +185,7 @@ enum DeltaOutcome {
     Other(Vec<Option<BlockHole>>),
 }
 
+#[unit_fixture]
 /// Reads the units of `bytes` as consecutive blocks from `first`, for a reader of `first`'s session, through
 /// `decode`, `Assembler` and `Record::decode`, the calls the delta replay makes.
 fn delta_outcome(bytes: &[u8], first: Block) -> DeltaOutcome {
@@ -410,6 +416,7 @@ struct CheckpointGeneration {
     extent: (u64, (u64, u32)),
 }
 
+#[unit_fixture]
 /// Every stored checkpoint generation, oldest first. Each is a slot of capture 5 of shard 7 by session `3·2^32 + 4`,
 /// the checkpoint and reader session that `Fed` decodes with.
 fn checkpoint_generations() -> Vec<CheckpointGeneration> {
@@ -462,6 +469,7 @@ enum CheckpointOutcome {
     Other(Damage, GuardedLoad),
 }
 
+#[unit_fixture]
 /// Lands every unit of `bytes` in order through the checkpoint tests' decode fixture and finishes the slot load.
 /// `damage.failed` lists every failed unit by index, and `damage.first` gives the cause of one unit. To read the
 /// cause of each failed unit, the unit lands alone in a fresh decode: the other units remain unread, a failed check

@@ -188,11 +188,13 @@ fn the_pricer_names_what_division_names_at_every_boundary() {
     }
 }
 
+#[unit_fixture]
 /// The division rule the window-count proofs state: `q` windows of `c` bytes are the fewest that hold `bytes`.
 fn fewest_windows(bytes: u64, c: u64, q: u64) -> bool {
     q * c >= bytes && (q == 0 || (q - 1) * c < bytes)
 }
 
+#[unit_fixture]
 /// The byte counts at and beside the first three multiples of `c`.
 fn window_edges(c: u64) -> impl Iterator<Item = u64> {
     (1..=3u64).flat_map(move |k| [k * c - 1, k * c, k * c + 1])

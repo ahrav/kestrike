@@ -117,6 +117,7 @@ fn recorded(window: u32) -> Observed {
 /// The obligations a recorded upload activates; the scenario reads nothing back, so no row activates the bytes obligation.
 const JUDGED: [Obligation; 2] = [Obligation::History, Obligation::Custody];
 
+#[unit_fixture]
 /// The premises every run of the scenario must form: READY granted `grant`
 /// fragments, the rule delayed PUT DATA, and the adapter recorded a NIC take
 /// of every fragment's source slot.

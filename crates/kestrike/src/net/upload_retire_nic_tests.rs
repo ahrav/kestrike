@@ -156,6 +156,7 @@ fn run(return_first: bool) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The judgments both tests share: everything up to the abandon.
 fn judge_until_abandon(seen: &Seen) {
     let old = Some(seen.old_first.clone());
@@ -194,6 +195,7 @@ fn judge_until_abandon(seen: &Seen) {
     assert!(seen.abandoned, "the Unknown upload takes its abandon");
 }
 
+#[unit_fixture]
 /// The judgments both tests share after the link's return.
 fn judge_after_return(seen: &Seen) {
     assert_eq!(

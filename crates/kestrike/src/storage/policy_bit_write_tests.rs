@@ -38,6 +38,7 @@ fn record(word: u64) -> Record {
     record
 }
 
+#[unit_fixture]
 /// Every subset of the policy bits whose number of bits `count` accepts.
 fn subsets(count: impl Fn(u32) -> bool) -> Vec<u64> {
     (0..8u64)
@@ -50,6 +51,7 @@ fn subsets(count: impl Fn(u32) -> bool) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The words `PolicySlot::word` reads after each write of one bit to a record that holds `base() | held`: after
 /// `set_bits(bit)`, after a second `set_bits(bit)`, after `clear_bits(bit)` and after a second `clear_bits(bit)`.
 fn set_then_clear(held: u64, bit: u64) -> [u64; 4] {

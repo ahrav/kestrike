@@ -364,6 +364,7 @@ struct Refusal {
     held_bytes: [u64; KINDS],
 }
 
+#[unit_fixture]
 /// Brings up an arena with [`COUNT`] buffers of every pool kind, acquires one buffer for each entry of
 /// `handles`, lets each handle go as its entry says, and calls `release()` up to twice: again on the arena the
 /// first refusal returns. Each call records what it returned, what the handed-back arena reports for every
@@ -452,6 +453,7 @@ fn refused(held: [u32; KINDS]) -> Call {
     }
 }
 
+#[unit_fixture]
 /// A complete release: one unmap of the whole backing.
 fn complete() -> Call {
     Call {
@@ -460,6 +462,7 @@ fn complete() -> Call {
     }
 }
 
+#[unit_fixture]
 fn one_of(kind: PoolKind) -> [u32; KINDS] {
     let mut held = [0; KINDS];
     held[kind.index()] = 1;
@@ -554,6 +557,7 @@ fn pools_that_fill_the_backing_exactly_leave_no_tail() {
     assert_eq!(log.ranges(Op::Unmap), [(base, TWO_MIB)]);
 }
 
+#[unit_fixture]
 fn exact_fill_arena() -> (BufferArena<TestPlatform>, Log) {
     let pools = [
         PoolSpec {

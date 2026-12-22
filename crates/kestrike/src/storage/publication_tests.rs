@@ -123,6 +123,7 @@ pub(super) fn credits(storage: &Storage<TestPlatform>) -> usize {
 
 type CustodyWords = (usize, u64, usize, usize, u64);
 
+#[unit_fixture]
 fn custody(storage: &Storage<TestPlatform>) -> CustodyWords {
     let table = storage
         .fill_table(SHARD)
@@ -139,6 +140,7 @@ fn custody(storage: &Storage<TestPlatform>) -> CustodyWords {
     )
 }
 
+#[unit_fixture]
 fn no_custody() -> CustodyWords {
     (NO_RECORD, 0, NO_RECORD, NO_RECORD, phase::NONE)
 }
@@ -154,10 +156,12 @@ fn the_custody_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
     );
 }
 
+#[unit_fixture]
 fn sequence(storage: &Storage<TestPlatform>) -> u64 {
     report(storage, 0).sequence
 }
 
+#[unit_fixture]
 fn scanned() -> usize {
     super::lease::RECORDS_SCANNED.with(std::cell::Cell::get)
 }
@@ -735,6 +739,7 @@ static CLAIMS_OF: std::sync::atomic::AtomicPtr<super::shards::ShardControl> =
 /// `P_index` as the claim observer read it.
 static CLAIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
+#[unit_fixture]
 fn observe_claims(_: &std::sync::atomic::AtomicBool) {
     let control = CLAIMS_OF.load(Ordering::SeqCst);
     // SAFETY: the test stores the address of the live shard control before
@@ -1178,6 +1183,7 @@ fn publication_allocates_nothing_and_stays_within_its_charge() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
+#[unit_fixture]
 /// The volume's domain when nonempty: its index, members head to tail, and
 /// detached count.
 fn domains(storage: &Storage<TestPlatform>) -> Vec<(usize, Vec<usize>, u32)> {
@@ -1415,6 +1421,7 @@ fn negative_control_a_late_claim_lets_a_ready_object_refuse_index_full() {
     drop(held);
 }
 
+#[unit_fixture]
 /// Pending lanes in the shard's buckets, read under no writer.
 fn pending_lanes(storage: &Storage<TestPlatform>) -> usize {
     let index = storage.index.as_ref().unwrap();

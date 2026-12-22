@@ -144,10 +144,12 @@ fn held(arena: &BufferArena<TestPlatform>, kind: PoolKind) -> u32 {
     report.count - report.free
 }
 
+#[unit_fixture]
 fn descriptors(f: &Fixture) -> u32 {
     descriptors_of(&f.payload)
 }
 
+#[unit_fixture]
 fn descriptors_of(payload: &mock::MockPool) -> u32 {
     (0..=8)
         .rev()
@@ -219,6 +221,7 @@ fn burst_logic_refuses_misassigned_pools_and_a_zero_batch() {
     }
 }
 
+#[unit_fixture]
 /// The header, payload and receive packet mempools of `device` over `arena`, in `Burst::over`'s order; every kind is served once per arena.
 fn mempools(
     arena: &'static BufferArena<TestPlatform>,
@@ -1166,6 +1169,7 @@ fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
     );
 }
 
+#[unit_fixture]
 /// Takes a receive buffer through the ops as the device's refill does and writes `frame` into it with the descriptor fields `meta`, at `headroom`.
 fn arrive_at(
     f: &Fixture,
@@ -1186,6 +1190,7 @@ fn arrive_at(
     mbuf
 }
 
+#[unit_fixture]
 fn arrive(f: &Fixture, frame: &[u8], meta: RxMeta, next: *mut sys::rte_mbuf) -> *mut sys::rte_mbuf {
     arrive_at(f, frame, meta, next, sys::RTE_PKTMBUF_HEADROOM as u16)
 }
@@ -1956,6 +1961,7 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
 }
 
+#[unit_fixture]
 /// Sends one datagram with `slices` retained payload slices, from one source buffer, into a port that takes nothing and reports the refused chain uncertain, keeping it only when `retain` is set.
 /// The fixture has made no earlier call, so the post leaves the transport poisoned and the link up, one chain
 /// quarantined and unsettled with its header buffer, source reference and descriptors held, and a port that ran
@@ -1993,6 +1999,7 @@ fn send_uncertain(f: &mut Fixture, retain: bool, slices: usize) {
     assert_eq!((port.stops, port.restarts), (0, 0));
 }
 
+#[unit_fixture]
 /// Asserts that no object returned twice: no header or payload return named a disarmed token or a descriptor not out, and no reference return missed its incarnation.
 fn assert_single_returns(f: &Fixture) {
     assert_eq!(
@@ -2007,6 +2014,7 @@ fn assert_single_returns(f: &Fixture) {
     assert_eq!(f.arena.report(PoolKind::ReadResponse).mismatched, 0);
 }
 
+#[unit_fixture]
 /// Asserts that the pools hold nothing: every header buffer, payload descriptor and source reference is back.
 fn assert_nothing_held(f: &Fixture) {
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
@@ -2015,6 +2023,7 @@ fn assert_nothing_held(f: &Fixture) {
     assert_single_returns(f);
 }
 
+#[unit_fixture]
 /// The quarantined, device-returned and locally reconciled chain counts.
 fn settled(f: &Fixture) -> (u64, u64, u64) {
     let report = f.burst.report();
@@ -2066,6 +2075,7 @@ fn an_uncertain_chain_returned_before_the_stop_releases_nothing_locally() {
     assert_nothing_held(&f);
 }
 
+#[unit_fixture]
 /// Sends one inline datagram over a link that is down or lost, to a port that would take it. The send is closed,
 /// and it leaves as they were the link and the poison, the quarantined, device-returned and locally reconciled
 /// chain counts, the header buffers, source references and payload descriptors held, the port's prepare, burst
@@ -2579,6 +2589,7 @@ impl Timer for StallClock {
 }
 
 impl StallClock {
+    #[unit_fixture]
     /// Moves the clock past `deadline` and wakes the episode's worker under its lock.
     pub(super) fn expire(&self, deadline: Duration) {
         let armed = self.0.armed.lock().unwrap().clone();
@@ -2603,6 +2614,7 @@ impl StallClock {
         drop(guard);
     }
 
+    #[unit_fixture]
     /// After the worker's latest recorded wait equals `deadline`, `cross_behind` schedules the calling thread to install `reading` on its (`first` + 1)th subsequent `now` call.
     pub(super) fn cross_behind(&self, first: u32, deadline: Duration, reading: Duration) {
         self.timing(deadline);
@@ -2668,6 +2680,7 @@ impl Supervisor for Containment {
 }
 
 impl Containment {
+    #[unit_fixture]
     fn verifying() -> Arc<Self> {
         Arc::new(Self {
             verifies: true,
@@ -2679,6 +2692,7 @@ impl Containment {
         *self.requests.lock().unwrap()
     }
 
+    #[unit_fixture]
     /// Waits, bounded, until the watchdog asked to contain.
     pub(super) fn wait_requested(&self) {
         let requests = self.requests.lock().unwrap();
@@ -2711,6 +2725,7 @@ pub(super) fn watch_on<S: Supervisor + 'static>(
     )
 }
 
+#[unit_fixture]
 /// A burst whose recovery arms its watchdog on `clock` over `containment`.
 fn watched<S: Supervisor + 'static>(
     arena: &'static BufferArena<TestPlatform>,
@@ -2727,6 +2742,7 @@ fn watched<S: Supervisor + 'static>(
     )
 }
 
+#[unit_fixture]
 /// The buffers the device and the burst hold: the header and receive pools' held counts and the source buffers chains reference.
 fn census(arena: &BufferArena<TestPlatform>) -> [u32; 3] {
     [
@@ -2736,6 +2752,7 @@ fn census(arena: &BufferArena<TestPlatform>) -> [u32; 3] {
     ]
 }
 
+#[unit_fixture]
 /// A registration recheck that passes and counts its calls, with the count.
 fn counted_recheck() -> (Arc<Mutex<u32>>, Box<dyn Fn() -> bool>) {
     let rechecks = Arc::new(Mutex::new(0));
@@ -2747,6 +2764,7 @@ fn counted_recheck() -> (Arc<Mutex<u32>>, Box<dyn Fn() -> bool>) {
     (rechecks, recheck)
 }
 
+#[unit_fixture]
 /// Poisons `f`'s transport with an uncertain post whose chain the mock device keeps, so recovery begins with a
 /// quarantined chain to reconcile.
 fn quarantine(f: &mut Fixture) {
@@ -2969,6 +2987,7 @@ fn a_containment_the_supervisor_does_not_verify_stays_only_requested() {
     );
 }
 
+#[unit_fixture]
 /// A burst whose recovery watch cannot start its watchdog worker, so no episode arms, with the watch's supervisor
 /// and the count of the registration's rechecks.
 fn unarmed() -> (Fixture, Arc<Containment>, Arc<Mutex<u32>>) {
@@ -2989,6 +3008,7 @@ fn unarmed() -> (Fixture, Arc<Containment>, Arc<Mutex<u32>>) {
     (f, containment, rechecks)
 }
 
+#[unit_fixture]
 /// Sends one inline datagram over a link a refused arm lost. The send is closed before it reaches the port, and
 /// after it the episode still records the refusal alone, with one reset counted and no recovery, the link lost,
 /// the poison as `poisoned`, no recovery stage, stop or start on the port, no recheck and no containment asked.
@@ -3743,11 +3763,13 @@ impl Driver {
         self.fired[witness - 1] |= 1 << part;
     }
 
+    #[unit_fixture]
     /// The parts of witness `witness` that fired, numbered from 1 as `fire` takes it.
     fn fired(&self, witness: usize) -> u8 {
         self.fired[witness - 1]
     }
 
+    #[unit_fixture]
     /// Asserts every witness fired every part.
     fn assert_witnessed(&self) {
         for (at, (name, parts)) in WITNESSES.iter().enumerate() {
@@ -4717,6 +4739,7 @@ fn seeded_transmit_histories_match_the_custody_model() {
     }
 }
 
+#[unit_fixture]
 /// Bytes `start..start + len` of the driver's source slot `slot`, as a retained piece.
 fn piece(slot: usize, start: usize, len: usize) -> Piece {
     Piece::Retained {
@@ -4725,6 +4748,7 @@ fn piece(slot: usize, start: usize, len: usize) -> Piece {
     }
 }
 
+#[unit_fixture]
 /// A datagram to peer `peer` whose frame header is filled with `tag` and names wire slot `tag`.
 fn plan_of(tag: u8, peer: u16, pieces: [Piece; 2]) -> Plan {
     Plan {
@@ -5597,6 +5621,7 @@ fn a_post_that_unwinds_after_an_uncertain_take_loses_the_link() {
     );
 }
 
+#[unit_fixture]
 /// `f` with a pending reset whose restart fails at `stage`, the function reset or the re-initialization, with the
 /// error number `code`.
 fn pending(mut f: Fixture, stage: RecoveryStage, code: i32) -> Fixture {
@@ -5610,6 +5635,7 @@ fn pending(mut f: Fixture, stage: RecoveryStage, code: i32) -> Fixture {
     f
 }
 
+#[unit_fixture]
 /// The stages the episode's port ran, with what the recovery left: the link, the recorded restart error, and the
 /// starts the port saw.
 fn left(burst: &Burst<'static, MockPort>) -> (Vec<RecoveryStage>, Link, Option<i32>, u32) {

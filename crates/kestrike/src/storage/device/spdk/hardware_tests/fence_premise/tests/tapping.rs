@@ -72,6 +72,7 @@ impl Device for Card {
     }
 }
 
+#[unit_fixture]
 /// A Report's bytes that show `own` holding, beside a third registrant that holds nothing where `beside`.
 fn held_by(own: Pair, beside: bool) -> Vec<u8> {
     let row = |pair, holder| Registrant {

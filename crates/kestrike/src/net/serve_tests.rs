@@ -180,6 +180,7 @@ pub(super) fn session(window: u32) -> Admitted {
     }
 }
 
+#[unit_fixture]
 fn core() -> Core<Chunk> {
     Core::reading_ahead(0)
 }
@@ -256,12 +257,14 @@ fn poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<Sent> {
     sent
 }
 
+#[unit_fixture]
 fn kinds(sent: &[Sent]) -> Vec<(Kind, u32)> {
     sent.iter()
         .map(|frame| (frame.header.kind, frame.header.index))
         .collect()
 }
 
+#[unit_fixture]
 /// The kind and status of each frame of `sent`.
 fn kinds_and_statuses(sent: &[Sent]) -> Vec<(Kind, u16)> {
     sent.iter()
@@ -278,6 +281,7 @@ fn started(core: &mut Core<Chunk>, header: &Header, window: u32) -> RequestId {
     id
 }
 
+#[unit_fixture]
 /// What the request table says of `id`: whether it holds a slot, whether it drains, and the share of peer 0, the peer of [`session`].
 fn held_slot<C: Retaining>(core: &Core<C>, id: RequestId) -> (bool, bool, PeerCensus) {
     let table = core.requests();
@@ -307,6 +311,7 @@ const RELEASED: (bool, bool, PeerCensus) = (
     },
 );
 
+#[unit_fixture]
 /// Calls `release_drained` with a predicate that answers `answer`; returns the count released and the requests the predicate was asked about.
 fn release<C: Retaining>(core: &mut Core<C>, answer: bool) -> (u32, Vec<RequestId>) {
     let mut asked = Vec::new();
@@ -397,12 +402,14 @@ pub(super) fn shaped_core(fragments: u32) -> Core<Chunk> {
 /// One frame of a shaped round, by its peer, kind and index.
 type Framed = (PeerId, Kind, u32);
 
+#[unit_fixture]
 fn framed(sent: &[Sent]) -> Vec<Framed> {
     sent.iter()
         .map(|frame| (frame.peer, frame.header.kind, frame.header.index))
         .collect()
 }
 
+#[unit_fixture]
 /// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket: the round visits the peers in turn, each visit stages the request's START then its fragments, up to [`DATA_BURST`] frames, and the first frame whose wire bytes exceed the bucket ends the round.
 fn shaped_order(fragments: u32) -> (Vec<Framed>, Framed, u64) {
     let (mut sent, mut next, mut bucket) = (Vec::new(), [None::<u32>; 2], Shaper::BURST);
@@ -1484,6 +1491,7 @@ fn a_held_count_leaves_an_unshaped_shaper_unshaped() {
     assert_eq!(shaper.rate(), Shaper::UNSHAPED);
 }
 
+#[unit_fixture]
 /// Two shapers under the qualified equal-share claim, stepped by literal counts at equal control periods.
 /// Shaped at seven eighths of measured egresses of 10 and 2 GB/s, they hold 8.75 and 1.75 GB/s, a 5:1 ratio one shared cut leaves in place, so backing off together alone leaves the shares unequal.
 /// Each later shared rise cuts both rates by an eighth, so the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
@@ -2155,6 +2163,7 @@ fn a_device_held_chunk_stays_retained_until_reaped() {
 /// What `episode` reads of its request at one point: the retained chunks, the strong count of each chunk's flag, which is the episode's own and one per retained chunk, and whether `wants_grant` admits the read's next command.
 type Place = (usize, [usize; 2], bool);
 
+#[unit_fixture]
 /// One request retains the first two one-fragment chunks of a four-fragment payload, each read by a device when its entry of `device_reads` is set. One poll sends START and both fragments, and one ACK then moves the receipt base to `base`, below the fragment count, so the transfer stays unfinished and the request does not end. The device then returns the first chunk and after it the second, with no further ACK. Returns the request's place right after the ACK, and what a reap returned with the place after it at three points: while every hold lasts, once no device reads the first chunk, and once no device reads either.
 fn episode(device_reads: [bool; 2], base: u32) -> (Place, [(u32, Place); 3]) {
     let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
@@ -3168,6 +3177,7 @@ fn a_partly_taken_batch_keeps_its_rest_for_the_next_poll() {
     assert!(poll(&mut core, 0).is_empty());
 }
 
+#[unit_fixture]
 fn offer<R>(
     core: &mut Core<Chunk>,
     budget: usize,
@@ -3182,6 +3192,7 @@ fn offer<R>(
     offered
 }
 
+#[unit_fixture]
 /// A sixteen-byte stand-in for a session's body digest: the fragment's length and its first bytes, so each fragment of the payload digests differently.
 fn stand_in_digest(bytes: &[u8]) -> [u8; 16] {
     let mut digest = [0; 16];
@@ -3391,6 +3402,7 @@ fn a_partly_taken_reply_round_resumes_at_the_first_reply_it_left() {
     assert!(offer(&mut core, 4, 1, reply).is_empty());
 }
 
+#[unit_fixture]
 /// A core over 70 peers, two words of peer bits, whose pacers hold `burst` tokens refilled once a second.
 fn wide_reply_core(burst: u64) -> Core<Chunk> {
     Core::<Chunk>::new(
@@ -3409,6 +3421,7 @@ fn wide_reply_core(burst: u64) -> Core<Chunk> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// Queues on `peer`'s ring the refusal of a GET at `generation` whose grant exceeds the session's window.
 fn refuse_on(core: &mut Core<Chunk>, peer: u16, generation: u64) {
     let session = Admitted {
@@ -3421,6 +3434,7 @@ fn refuse_on(core: &mut Core<Chunk>, peer: u16, generation: u64) {
     );
 }
 
+#[unit_fixture]
 /// The peer and request generation of an offered reply.
 fn replied(out: Out<'_, '_>) -> (u16, u64) {
     assert_eq!(out.header.kind, Kind::Error);
@@ -3703,10 +3717,12 @@ const BACKOFF_MANIFEST: Manifest = Manifest {
     body_len: 3 * 8192,
 };
 
+#[unit_fixture]
 fn indexes_hold(core: &Core<Chunk>) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.check_indexes())).is_ok()
 }
 
+#[unit_fixture]
 /// A core whose one GET sent START and three fragments at time 0 and then retried without progress at `backoff`, the times its doubling wait sets. With `start_acked`, an ACK at time 0 acknowledges START and no fragment before the retries. Each of those ticks retries once and resends from fragment 0, and no tick one microsecond earlier retries.
 fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
@@ -3758,6 +3774,7 @@ fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
     (core, request)
 }
 
+#[unit_fixture]
 /// Delivers `ack` at `acked_us`, then ticks one microsecond before `checked_us` and at it.
 fn around(core: &mut Core<Chunk>, ack: &Header, acked_us: u64, checked_us: u64) -> AfterBackoff {
     core.ack(session(4), ack, acked_us);
@@ -4565,6 +4582,7 @@ impl super::serve::Retained<'_> for Probe {
     }
 }
 
+#[unit_fixture]
 /// Polls `core` at `now_us` and returns the DATA frames it sent.
 fn data_sent(core: &mut Core<Probe>, now_us: u64) -> usize {
     let mut data = 0;

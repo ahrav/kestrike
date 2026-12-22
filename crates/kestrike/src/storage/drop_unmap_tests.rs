@@ -28,6 +28,7 @@ fn plain(platform: TestPlatform) -> Storage<TestPlatform> {
     Storage::initialize(&config, &placement, platform).unwrap()
 }
 
+#[unit_fixture]
 /// A storage with an index: it owns the root, the control and the index
 /// mapping.
 fn indexed(platform: TestPlatform) -> Storage<TestPlatform> {
@@ -104,6 +105,7 @@ fn run(build: fn(TestPlatform) -> Storage<TestPlatform>, finalized: Finalized) -
     }
 }
 
+#[unit_fixture]
 /// The drop of a never-finalized owner unmaps nothing and makes no
 /// other platform call.
 fn assert_drop_abandons(seen: &Seen, mappings: usize) {

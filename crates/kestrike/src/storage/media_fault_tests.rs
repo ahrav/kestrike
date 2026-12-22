@@ -31,6 +31,7 @@ fn start(storage: &Storage<TestPlatform>, lease: &ExtentLease<'_, TestPlatform>)
     super::volume_fixture::device_byte(storage, locator(storage, lease.id().slot_index())) as u64
 }
 
+#[unit_fixture]
 /// Tokens of the writes the device accepted after event `from` of its ring.
 fn writes_after(control: &SimControl, from: usize) -> Vec<CommandToken> {
     control.events()[from..]
@@ -64,6 +65,7 @@ pub(super) fn ends(dev: &mut Device<'_, '_>, turns: usize) -> Vec<ReadStatus> {
     ended
 }
 
+#[unit_fixture]
 fn sha(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }

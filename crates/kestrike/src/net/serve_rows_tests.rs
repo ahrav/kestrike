@@ -18,6 +18,7 @@ const SLOTS: u32 = 4;
 const WINDOWS: usize = 4;
 const BATCH: u32 = 128;
 
+#[unit_fixture]
 /// Each row holds one checksum per window and a 64-bit validity mask. When `windows < 64`, the mask covers all `windows + 1` fragments a chunk can touch, so the row also holds one digest per fragment.
 fn row_bytes(windows: usize) -> usize {
     let fragments = if windows < 64 { windows + 1 } else { 0 };
@@ -29,6 +30,7 @@ fn rows(ahead: u8) -> usize {
     BUFFERS_PER_READ as usize + usize::from(ahead)
 }
 
+#[unit_fixture]
 fn built(ahead: u8) -> (Core<Chunk>, usize) {
     let table = RequestTable::<Request<Chunk>>::new(SLOTS, 2, 2);
     let mut budget = EngineBudget::new(1 << 20);
@@ -145,6 +147,7 @@ fn a_request_that_fills_its_buffers_keeps_each_chunk_in_a_row_of_its_own() {
     }
 }
 
+#[unit_fixture]
 fn owner_serve_charge(ahead: u8) -> (usize, usize, usize) {
     let storage = storage_reading_ahead_by(8, ahead);
     let buffers = arena(OWNER.request_slots * (BUFFERS_PER_READ + u32::from(ahead)));

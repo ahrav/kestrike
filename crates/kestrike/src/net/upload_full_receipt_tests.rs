@@ -85,6 +85,7 @@ struct Receipt {
 }
 
 impl Receipt {
+    #[unit_fixture]
     /// A full receipt taken with the fragment supplied, which decides nothing.
     fn undecided(&self) -> bool {
         self.supplied == Ok(OBJECT_LEN) && self.taken && self.outcome.is_none()
@@ -171,6 +172,7 @@ fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
     (receipt, seen)
 }
 
+#[unit_fixture]
 /// The time of the `n`th retry after the full receipt, counting the first as 1.
 const fn retry(n: u64) -> u64 {
     RECEIPT_US + n * RETRY_US

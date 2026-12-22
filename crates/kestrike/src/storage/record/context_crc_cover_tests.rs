@@ -104,11 +104,13 @@ impl Record {
         }
     }
 
+    #[unit_fixture]
     fn stored_context_crc(&self) -> u32 {
         u32_at(&self.bytes, CONTEXT_CRC)
     }
 }
 
+#[unit_fixture]
 /// The context of an extent as the property lists it, built from the test's inputs alone: the version, key, allocation, session, cache version, both whole lengths, the index, the verified length and the offset, little-endian, in that order.
 fn context_fields(
     metadata_len: u32,
@@ -130,6 +132,7 @@ fn context_fields(
     context
 }
 
+#[unit_fixture]
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }

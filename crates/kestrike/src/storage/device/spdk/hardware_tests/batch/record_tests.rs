@@ -71,6 +71,7 @@ fn judged(dir: &Path) -> Result<bool, String> {
     Ok(result["ok"] == true)
 }
 
+#[unit_fixture]
 /// The words of `judged:cut` for the record `name` where none stands.
 fn cut_of(name: &str) -> String {
     format!("judged:cut: no readable {name} stands")
@@ -112,6 +113,7 @@ fn line_of(dir: &Path) -> String {
     record::line(&given, &opened(Opened::Warm), (&batch, work), false)
 }
 
+#[unit_fixture]
 /// The inode of the entry at `path`, read with no link followed.
 fn inode(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
@@ -340,6 +342,7 @@ fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     assert_eq!(judged(dir), Err(cut.clone()), "the checker reads no record");
 }
 
+#[unit_fixture]
 /// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.
 fn once_at(at: RecordStep, act: impl FnOnce() + 'static) -> Box<dyn FnMut(RecordStep)> {
     let mut act = Some(act);
@@ -352,6 +355,7 @@ fn once_at(at: RecordStep, act: impl FnOnce() + 'static) -> Box<dyn FnMut(Record
     })
 }
 
+#[unit_fixture]
 /// A file of another writer, with bytes that are not a record's, and its inode.
 fn theirs(dir: &Path) -> (std::path::PathBuf, u64) {
     let path = dir.join("theirs");

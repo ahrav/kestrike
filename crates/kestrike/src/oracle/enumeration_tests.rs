@@ -119,6 +119,7 @@ fn run(lanes: &[Lane]) -> History {
     s.finish()
 }
 
+#[unit_fixture]
 fn allowed(table: &[(&str, [bool; 4]); 6], order: &str, result: usize) -> bool {
     table
         .iter()
@@ -127,6 +128,7 @@ fn allowed(table: &[(&str, [bool; 4]); 6], order: &str, result: usize) -> bool {
         .unwrap()
 }
 
+#[unit_fixture]
 fn accepted(history: &History) -> bool {
     match check(history) {
         Verdict::Pass(_) => true,
@@ -243,6 +245,7 @@ const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
 const UNPUBLISHED: &str = "an attempt that did not publish published";
 const NO_PUBLICATION: &str = "Published without the attempt's publication";
 
+#[unit_fixture]
 /// The rule the history breaks, or `None` when it is allowed, for each client
 /// result (`None` is a pending attempt), owner publication and lookup
 /// position; each cell lists the hit on `A` and then the miss.

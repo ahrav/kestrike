@@ -80,6 +80,7 @@ fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
 }
 
+#[unit_fixture]
 fn tape() -> Tape {
     Tape::read(TAPE_TEXT, 1_000_000, 8).unwrap()
 }
@@ -614,6 +615,7 @@ fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
     );
 }
 
+#[unit_fixture]
 /// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
 fn admitted_of(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
     admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
@@ -791,6 +793,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
 
+#[unit_fixture]
 /// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
 /// one steady second keeps the first eight: a text of many bytes that reads into few rows.
 fn long_tape(rows: u64) -> String {
@@ -999,6 +1002,7 @@ fn scripted<D>(link: &Counted<D>) -> Counters {
     link.probe.reads.borrow_mut().pop_front().flatten()
 }
 
+#[unit_fixture]
 /// [`scripted`] for a script that holds each read the case expects: a read behind the script's last fails
 /// the case.
 fn finite<D>(link: &Counted<D>) -> Counters {
@@ -1106,6 +1110,7 @@ type Ends = (
     End<'static, 'static, Counted<LinkEnd<'static>>>,
 );
 
+#[unit_fixture]
 /// A pinger's end and a responder's end over one clean in-memory link of `capacity` datagrams a direction, each
 /// with its own receive pool and source buffer, each end's probe, and the link's own state, by which a case
 /// reads and drops what is on the way to an end: end 0 is the pinger's.
@@ -1113,6 +1118,7 @@ fn wired(capacity: usize) -> (Ends, [Probe; 2], Rc<RefCell<Net<'static>>>) {
     seeded(capacity, 0, Faults::default())
 }
 
+#[unit_fixture]
 /// The ends of [`wired`] over a link that draws `faults` toward each end from the root `seed`.
 fn seeded(
     capacity: usize,
@@ -1133,17 +1139,20 @@ fn seeded(
     ((end(near, 0), end(far, 1)), probes, net)
 }
 
+#[unit_fixture]
 /// The ends and the probes of [`wired`], for a case that leaves the link's state alone.
 fn ends_over(capacity: usize) -> (Ends, [Probe; 2]) {
     let (ends, probes, _) = wired(capacity);
     (ends, probes)
 }
 
+#[unit_fixture]
 /// The ends over a link that holds 64 datagrams a direction, more than any case queues.
 fn ends() -> (Ends, [Probe; 2]) {
     ends_over(64)
 }
 
+#[unit_fixture]
 /// Hands `end`'s transport one datagram of `kind` on `slot` under `sequence`, of an object of `total` bytes: a
 /// header alone, or as the DATA datagram of `place` the header and its place's payload.
 fn bare<'a>(
@@ -1187,6 +1196,7 @@ fn storage(rows: usize) -> Vec<Stamp> {
     vec![Stamp::default(); rows]
 }
 
+#[unit_fixture]
 /// A clock that reads one millisecond further at each read and runs `turn` ahead of the read.
 fn stepped(turn: impl Fn(u64)) -> impl Fn() -> u64 {
     let now = Cell::new(0);
@@ -1294,6 +1304,7 @@ fn parts(text: &str) -> Vec<Part> {
     parts
 }
 
+#[unit_fixture]
 /// The lengths of each class's DATA datagrams: of the fixture plan, whose objects are 8,240, 15,791, 241,059 and
 /// 8,076 bytes, and of the plan whose objects end at a payload's edge, 16,384, 8,193, 241,059 and 8,192 bytes.
 fn data_lengths(edged: bool) -> [Vec<usize>; 4] {
@@ -1304,6 +1315,7 @@ fn data_lengths(edged: bool) -> [Vec<usize>; 4] {
     }
 }
 
+#[unit_fixture]
 /// The lengths of the datagrams the pinger and the responder send for one exchange of an object whose DATA
 /// datagrams have the lengths `data`.
 fn exchange(fill: bool, data: &[usize]) -> (Vec<usize>, Vec<usize>) {
@@ -2275,6 +2287,7 @@ fn a_rate_part_runs_on_the_slots_below_its_depth_whatever_ran_before() {
     }
 }
 
+#[unit_fixture]
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
 /// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
 /// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
@@ -2296,11 +2309,13 @@ fn scratch_below(base: &std::path::Path, prefix: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&checked, prefix, 0o700)
 }
 
+#[unit_fixture]
 /// [`scratch_below`] the crate's scratch base, which [`crate::scratch::temp_base`] selects for the running user.
 fn scratch(prefix: &str) -> std::path::PathBuf {
     scratch_below(&crate::bind::fixture::temp_base(), prefix)
 }
 
+#[unit_fixture]
 /// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
 /// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
 /// An entry the case did not make stays, with whatever it holds.
@@ -2855,6 +2870,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
+#[unit_fixture]
 /// The `use` items of `text` that open with `crate` or `super`, at any depth, each with its whitespace dropped.
 fn crate_uses(text: &str) -> Vec<String> {
     let (mut items, mut item) = (Vec::new(), String::new());
@@ -3102,6 +3118,7 @@ const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 /// The line a launcher waits for, byte for byte.
 const READY_LINE: &str = "observe: raw-wire responder ready\n";
 
+#[unit_fixture]
 /// The test harness of this executable on the one case `case` of this file, with [`LINE_CHILD`] set to `role`
 /// and the harness's own options, its output captured. The child is spawned while no fixture or lock-holding
 /// membership of the process lives, as the crate's children are.
@@ -3115,6 +3132,7 @@ fn harness(case: &str, role: &str) -> std::process::Command {
     harness
 }
 
+#[unit_fixture]
 /// Spawns `harness` as the crate's children are spawned.
 fn spawned(harness: &mut std::process::Command) -> std::process::Child {
     let quiet = crate::bind::fixture::spawn_quiet();
@@ -4157,6 +4175,7 @@ fn the_header_names_the_tape_by_the_digest_of_its_text() {
     assert!(same, "the same rows under both headers");
 }
 
+#[unit_fixture]
 /// Cuts what stands on the way to the pinger to a receiving end's ring of `places` datagrams: the ones a
 /// responder's turn put there past that count are dropped, the newest first. Returns how many stood there
 /// ahead of the cut.
@@ -4398,6 +4417,7 @@ fn a_receipt_of_another_exchange_or_count_moves_nothing() {
     assert!(!far.slots[0].held);
 }
 
+#[unit_fixture]
 /// The responder's turn, then the pinger's batch and its receive at the clock's reading, `turns` times over.
 fn turned<'a, D: Datagrams<'a>>(
     pinger: &mut Pinger<'_, '_, 'a, D>,
@@ -4591,6 +4611,7 @@ fn the_open_part_and_the_fills_send_the_datagrams_of_an_exchange_that_nothing_ho
     assert_eq!((held(pinger.end), held(&far.borrow())), (0, 0));
 }
 
+#[unit_fixture]
 /// How many datagrams of `kind` the probe's transport took.
 fn took_of(probe: &Probe, kind: u8) -> usize {
     let sent = probe.stamps.borrow();
@@ -5027,6 +5048,7 @@ fn a_held_part_at_depth_32_keeps_what_is_on_the_way_within_the_window_s_bound() 
     );
 }
 
+#[unit_fixture]
 /// A port's read that names itself by `mark`: five counts apart, so a line shows which read of which port it
 /// holds and each count's place.
 fn read_of(mark: u64) -> Counters {
@@ -5200,6 +5222,7 @@ fn counts_of(datagram: &[u8]) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// Hands `end`'s transport one header of `kind`, an ask or an answer, under `slot`, `bound` and `word`, of an
 /// object of `total` bytes, with `mark` at its place and `counts` where an answer holds them, and `longer`
 /// bytes of the end's source behind its header.
@@ -5229,6 +5252,7 @@ fn hands<'a>(
     assert_eq!(end.link.send(&[datagram]), Ok(1));
 }
 
+#[unit_fixture]
 /// Hands `end`'s transport one answer in its form under `bound` and `word` that holds `counts`, with `longer`
 /// bytes of the end's source behind its header.
 fn tells<'a>(

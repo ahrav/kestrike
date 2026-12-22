@@ -10,6 +10,7 @@ use super::super::{ReadEvent, ReadStatus};
 use super::journal_tests::storage_with;
 use super::report::{Recorder, RecoveryPhase, RecoveryReport, Transition};
 
+#[unit_fixture]
 /// The `(from, to)` pairs of `report`'s transitions.
 fn transitions(report: &RecoveryReport) -> Vec<(State, State)> {
     (report.transitions.iter().flatten())
@@ -65,6 +66,7 @@ fn recorded(loaded: u64) -> super::report::RecoveryReport {
     recorder.report()
 }
 
+#[unit_fixture]
 fn sums_each_stay(report: &super::report::RecoveryReport) {
     let times = [
         State::Loading,
@@ -121,6 +123,7 @@ fn milestones_count_only_events_while_the_word_holds_live() {
     assert_eq!(counted(RecoveryPhase::FillReadiness), (Some(5), 1));
 }
 
+#[unit_fixture]
 fn last_transition(report: &RecoveryReport) -> Transition {
     (report.transitions.iter().flatten().last().copied()).expect("a transition")
 }
@@ -242,6 +245,7 @@ enum Step {
     Write { live: bool },
 }
 
+#[unit_fixture]
 /// A readiness word holding `state`, reached along the table's path from `Detached` through `Live` to `Closed`.
 fn word_in(state: State) -> Word {
     let path = [
@@ -266,6 +270,7 @@ fn word_in(state: State) -> Word {
     word
 }
 
+#[unit_fixture]
 fn replay(history: &[Step]) -> Recorder {
     let words = [word_in(State::Withheld), word_in(State::Live)];
     let mut recorder = Recorder::default();

@@ -11,12 +11,14 @@ use spdk_sys as sys;
 use super::super::status::{ControllerEvent, DeviceStatus};
 use super::staging::{self, Slots, Staging};
 
+#[unit_fixture]
 fn cpl(status: u16) -> sys::spdk_nvme_cpl {
     let mut cpl = sys::spdk_nvme_cpl::default();
     cpl.__bindgen_anon_1.status_raw = status;
     cpl
 }
 
+#[unit_fixture]
 /// Runs the completion callback for record `index` as SPDK would.
 fn callback(slots: &Slots, index: u32, status: Option<u16>) {
     let cpl = status.map(cpl);
@@ -31,6 +33,7 @@ fn state(slots: &mut Slots) -> &mut Staging {
     unsafe { slots.staging() }
 }
 
+#[unit_fixture]
 fn drain(slots: &mut Slots, limit: usize) -> Vec<(u64, u16)> {
     drain_by(slots, limit, production_delivery)
 }
@@ -39,6 +42,7 @@ fn drain(slots: &mut Slots, limit: usize) -> Vec<(u64, u16)> {
 /// how many it handed over.
 type Delivery = fn(&mut Staging, usize, &mut dyn FnMut(u64, u16)) -> usize;
 
+#[unit_fixture]
 fn production_delivery(
     staging: &mut Staging,
     limit: usize,
@@ -47,6 +51,7 @@ fn production_delivery(
     staging.deliver(limit, push)
 }
 
+#[unit_fixture]
 fn drain_by(slots: &mut Slots, limit: usize, delivery: Delivery) -> Vec<(u64, u16)> {
     let mut out = Vec::new();
     delivery(state(slots), limit, &mut |token, status| {
@@ -55,6 +60,7 @@ fn drain_by(slots: &mut Slots, limit: usize, delivery: Delivery) -> Vec<(u64, u1
     out
 }
 
+#[unit_fixture]
 fn free(slots: Slots) {
     // SAFETY: no native code holds a pointer into the slots.
     unsafe { slots.free() };
@@ -109,6 +115,7 @@ fn negative_control_a_delivery_that_ignores_certification_hands_over_held_termin
     });
 }
 
+#[unit_fixture]
 /// Drives a failure burst over four records through `delivery`: nothing is
 /// delivered before certification, then the certified terminals leave oldest
 /// first, once each, in picks bounded by the sink's room.

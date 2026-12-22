@@ -25,6 +25,7 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
+#[unit_fixture]
 /// A store whose shard record, at the fixture's generation g with `E = 1`, names an unused attached spare: the
 /// shard is created with no spare, its active volume is provisioned and attached to the owner, `vol-0b` is
 /// provisioned, attached to the standby and added as the spare, and the owner then bumps `E` once. Returns the

@@ -15,6 +15,7 @@ use super::expiry::NANOS_PER_SECOND;
 use super::segment_v2::{Attempt, Body, Reader};
 use super::segment_v2_tests::{Fake, LIMIT, SYNCED, image};
 
+#[unit_fixture]
 #[inline(never)]
 fn segment_attempt(reader: &mut Reader<Fake>) -> Attempt {
     reader.attempt()

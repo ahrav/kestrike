@@ -25,6 +25,7 @@ use crate::storage::{ReservationCommand, Storage};
 
 type Dev<'s, 'a> = super::Volume<'s, 'a, TestPlatform, Reserving>;
 
+#[unit_fixture]
 fn ended_pair(seq: u32) -> Pair {
     Pair {
         exhid: Exhid::new([0x30 + seq as u8; 16]).unwrap(),
@@ -32,6 +33,7 @@ fn ended_pair(seq: u32) -> Pair {
     }
 }
 
+#[unit_fixture]
 fn with_ended(ended: &[u32]) -> VolumeRecord {
     let holder = owner();
     let mut record = volume(VolumeState::Active, holder.host);
@@ -59,6 +61,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
     record
 }
 
+#[unit_fixture]
 fn serving_owner<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::device::BufferArena<TestPlatform>,
@@ -85,6 +88,7 @@ fn serving_owner<'s, 'a>(
     (dev, control, registry, time)
 }
 
+#[unit_fixture]
 fn poll_and_reclaim(dev: &mut Dev<'_, '_>, record: &VolumeRecord) -> (Verdict, Vec<Pair>) {
     let holder = owner();
     let shard = serving();
@@ -115,6 +119,7 @@ fn poll_and_reclaim(dev: &mut Dev<'_, '_>, record: &VolumeRecord) -> (Verdict, V
     (verdict, pairs)
 }
 
+#[unit_fixture]
 fn commands_since(registry: &Control, from: usize) -> Vec<&'static str> {
     registry.borrow().log[from..]
         .iter()
@@ -126,6 +131,7 @@ fn commands_since(registry: &Control, from: usize) -> Vec<&'static str> {
         .collect()
 }
 
+#[unit_fixture]
 fn listed_keys(dev: &Dev<'_, '_>) -> Vec<Key> {
     let polled = dev.poll_report().expect("a parsed Report");
     polled
@@ -217,6 +223,7 @@ fn negative_control_a_report_copied_before_a_clock_fault_stays_evidence() {
     copied_across_a_fault(true);
 }
 
+#[unit_fixture]
 /// The history of a Report copied before a clock fault and judged after it. The copy lists the recorded pair of one
 /// ended attach and, under the key of a second ended attach whose pair the record no longer holds, a pair the record
 /// does not hold. `planted` sets the authority's planted defect before the history starts, under which a Report
@@ -349,6 +356,7 @@ fn copied_across_a_fault(planted: bool) {
     assert_eq!(commands_since(&registry, before), ["ended"]);
 }
 
+#[unit_fixture]
 /// The no-effect history. `planted` sets the authority's planted defect before the history starts, under which a
 /// preempt's success status counts as the receipt that its key left.
 fn no_effect(planted: bool) {

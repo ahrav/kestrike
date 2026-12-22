@@ -9,6 +9,7 @@ const CHILD: Duration = Duration::from_secs(120);
 
 const TOLD: &str = "*ERROR*: Failed to parse transport ID\n";
 
+#[unit_fixture]
 fn refused_parse() -> bool {
     let mut id = spdk_sys::spdk_nvme_transport_id::default();
     // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
@@ -166,6 +167,7 @@ fn a_hold_the_latch_refuses_leaves_the_live_flag_clear_and_a_live_hold_refuses_a
     assert_eq!((read(), holds.get()), ((true, true), 3));
 }
 
+#[unit_fixture]
 fn dpdk_wrote(text: &str) {
     let text = std::ffi::CString::new(text).unwrap();
     // SAFETY: DPDK's log stream is open, and `text` is NUL-terminated and outlives both calls.
@@ -220,6 +222,7 @@ fn the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_b
     });
 }
 
+#[unit_fixture]
 fn read_until(reader: &std::io::PipeReader, end: &str, limit: Duration) -> String {
     use std::io::Read;
     use std::os::fd::AsRawFd;

@@ -45,6 +45,7 @@ fn storage(slots: usize) -> Storage<TestPlatform> {
     )
 }
 
+#[unit_fixture]
 /// `count` bindings of distinct random slots, in random order, with random facts.
 fn bindings(rng: &mut SplitMix64, count: usize, slots: usize) -> Vec<Restored> {
     let mut slots: Vec<usize> = (0..slots).collect();
@@ -126,6 +127,7 @@ enum Plant {
     Shifted,
 }
 
+#[unit_fixture]
 /// Installs `restored` over `lanes` lanes, one thread each, and folds them.
 fn parallel(
     tables: &mut Tables<'_>,
@@ -251,6 +253,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
     shot
 }
 
+#[unit_fixture]
 /// The tables after `restored` installs over `lanes` lanes under `plant`, and after the one-at-a-time install in lane
 /// order.
 fn both(
@@ -262,6 +265,7 @@ fn both(
     rounds(slots, &[restored], lanes, plant)
 }
 
+#[unit_fixture]
 /// [`both`] over consecutive install rounds on the same tables, each round folded before the next; the one-at-a-time
 /// install takes each round's bindings in lane order.
 fn rounds(

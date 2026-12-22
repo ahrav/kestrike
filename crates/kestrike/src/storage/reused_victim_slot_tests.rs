@@ -196,6 +196,7 @@ fn run(when: When) -> Result<Seen, String> {
     })
 }
 
+#[unit_fixture]
 /// Asserts the premises every run shares: the victim was resident at its first incarnation and the
 /// first replacement ended its mapping under a new identity.
 fn assert_victim_replaced(seen: &Seen, label: &str) {
@@ -217,6 +218,7 @@ fn assert_victim_replaced(seen: &Seen, label: &str) {
     );
 }
 
+#[unit_fixture]
 /// Asserts the premises of a run whose history reused the victim's slot, and returns the second
 /// replacement's identity: the drain returned the victim's slot, and the second replacement ended the
 /// first one's mapping from the victim's slot at its next incarnation.

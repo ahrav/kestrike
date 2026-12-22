@@ -90,6 +90,7 @@ fn cut(from: usize) -> (Vec<Call>, usize) {
     (log[from..].to_vec(), log.len())
 }
 
+#[unit_fixture]
 /// The steps the header describes over one scripted driver, with a statistics request when `request` is
 /// set.
 fn driven(address: &str, request: bool) -> Seen {
@@ -152,6 +153,7 @@ fn driven(address: &str, request: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Whether `calls` holds only I/O-queue submits, I/O completion polls and failure-flag reads, with one
 /// submit and at least one poll for each pick.
 fn io_only(calls: &[Call]) -> bool {

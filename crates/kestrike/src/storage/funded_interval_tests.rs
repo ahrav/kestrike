@@ -40,6 +40,7 @@ const K: KeyId = KeyId(0);
 const A: Label = Label(1);
 const RULE: &str = "a qualified funded interval produced no exact hit";
 
+#[unit_fixture]
 /// The funded action bound, from the geometry: each of at most slot-count victims is committed
 /// within slot-count calls, each extent of a victim after its first takes one call more, and two
 /// full stage cycles follow the last commit for certification and reclamation.
@@ -53,6 +54,7 @@ fn room(storage: &Storage<TestPlatform>) -> bool {
     domain.claimable_units >= GEOMETRY.largest() && domain.free_slots > 0
 }
 
+#[unit_fixture]
 /// Reserves, writes and publishes `payload` under `object` on one attempt and drops the
 /// publisher's lease. Returns the record tag of the allocation, or the reservation's refusal.
 fn publish_once<'s>(
@@ -72,6 +74,7 @@ fn publish_once<'s>(
     Ok(tag)
 }
 
+#[unit_fixture]
 /// Publishes records of `sizes` under new keys from `*next` on until a reservation is refused, and
 /// returns that refusal. `*next` ends one past the refused key.
 fn fill_until_refused<'s>(
@@ -117,6 +120,7 @@ struct Interval {
     published: bool,
 }
 
+#[unit_fixture]
 fn interval() -> Interval {
     let storage = churn_storage(GEOMETRY, false);
     let arena = arena_with(6, 6);
@@ -235,6 +239,7 @@ fn interval() -> Interval {
     }
 }
 
+#[unit_fixture]
 /// The premises both tests stand on: the volume was full of residents and short of room before
 /// the holders returned, and the funded calls stayed within the bound.
 fn premises(run: &Interval) {
@@ -259,6 +264,7 @@ fn premises(run: &Interval) {
     );
 }
 
+#[unit_fixture]
 /// The operation of the fresh key's lookup, the last lookup of the rows.
 fn fresh_lookup(rows: &[Row]) -> crate::oracle::OpId {
     rows.iter()

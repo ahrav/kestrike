@@ -3525,6 +3525,7 @@ mod tests {
     use super::super::tests::manifest;
     use super::{Expect, KEYOPS};
 
+    #[unit_fixture]
     /// History `name` recorded under `root`: its terminal and its bundle.
     fn ran_at(name: &str, root: u64) -> (Terminal, Vec<u8>) {
         let mut manifest = manifest(name);
@@ -3759,6 +3760,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     /// History `name` under `root` replays to an equal digest and ends
     /// complete with a pass.
     fn passes_at(name: &str, root: u64) {

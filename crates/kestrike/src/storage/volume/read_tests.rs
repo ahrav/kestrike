@@ -15,6 +15,7 @@ use super::journal_tests::storage_with;
 const VERSION: u64 = 0x000B_1EC7;
 const METADATA: [u8; 4] = *b"meta";
 
+#[unit_fixture]
 fn stale(identity: RecordIdentity, rng: &mut SplitMix64) -> [(RecordIdentity, HeaderMismatch); 7] {
     let session = identity.session;
     let mut key = identity.key;

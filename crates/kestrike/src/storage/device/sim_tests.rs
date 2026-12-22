@@ -126,6 +126,7 @@ pub(super) fn pick(disk: &mut SimDisk, capacity: usize) -> (Vec<Completion>, usi
     (out, refused)
 }
 
+#[unit_fixture]
 fn executed(control: &SimControl, raw: u64) -> bool {
     control
         .events()
@@ -641,6 +642,7 @@ fn a_burst_drains_across_bounded_picks_without_loss() {
     assert!(arena.release().is_ok());
 }
 
+#[unit_fixture]
 fn posted_order(seed: u64) -> (Vec<u64>, Vec<Event>) {
     let arena = arena();
     let (mut disk, control) = modeled(seed);
@@ -1244,6 +1246,7 @@ fn quiesce_reports_stopped_only_after_a_reset() {
     }
 }
 
+#[unit_fixture]
 /// Reuse of a buffer before its read completed, detected through the modeled host shadow.
 /// The second request writes its own bytes into what it believes is its buffer; the first command's read then lands on it.
 fn second_request_sees_its_bytes(early_drop: bool, overlap: bool, seed: u64) -> bool {
@@ -1333,6 +1336,7 @@ fn read(disk: &mut SimDisk, raw: u64, buffer: &Buffer<'_>) {
     submit(disk, Operation::Read, raw, block(raw % 8), buffer).unwrap();
 }
 
+#[unit_fixture]
 fn raws(list: Vec<CommandToken>) -> Vec<u64> {
     list.into_iter().map(CommandToken::raw).collect()
 }
@@ -1932,6 +1936,7 @@ fn an_nvme_form_device_meets_the_disk_contract() {
     }));
 }
 
+#[unit_fixture]
 /// Runs the shared contract over the given device under
 /// `QuiesceMode::Reset`, the simulated device's one quiesce mode that proves
 /// a stop, as the SPDK driver's disable proof does, with the device moving
@@ -2120,6 +2125,7 @@ unsafe impl Disk for LateStore {
     }
 }
 
+#[unit_fixture]
 fn late_store(
     disk: SimDisk,
     control: SimControl,
@@ -2152,6 +2158,7 @@ fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
     });
 }
 
+#[unit_fixture]
 /// Runs the shared contract over the given device with one late access to
 /// `target`'s memory; `late` maps the contract's commands per phase,
 /// `min(queue_depth, 4)`, to the access's timing, and `at_pick` moves the

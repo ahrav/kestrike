@@ -264,6 +264,7 @@ impl Cycle {
             .unwrap()
     }
 
+    #[unit_fixture]
     fn checked<'a>(
         &self,
         rig: &mut Sim<'a>,
@@ -277,6 +278,7 @@ impl Cycle {
         })
     }
 
+    #[unit_fixture]
     /// `check_here` reuses `call` so two `Event::Plain` checks can share a tenure.
     fn check_here(&self, call: &mut dyn Call) -> Result<Value, String> {
         self.judged(Event::Plain, None, Some(call))
@@ -342,10 +344,12 @@ impl<F: FnMut(&Request, &mut Reply)> Call for Planted<'_, F> {
     }
 }
 
+#[unit_fixture]
 fn rig<'a>(arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
     Sim::new(arena, shape().bytes)
 }
 
+#[unit_fixture]
 fn key_of(fate: Fate) -> u64 {
     let pattern = pattern();
     (0..KEYS).find(|&key| pattern.fate(key) == fate).unwrap()
@@ -409,6 +413,7 @@ fn a_clean_stop_then_check_reads_ok_with_the_opens_code_and_its_first_hit_time()
     assert_eq!(seen.get(), (KEYS - invalidated as u64, invalidated as u64));
 }
 
+#[unit_fixture]
 fn untimed(call: &mut dyn Call) -> Box<dyn Call + '_> {
     Box::new(Planted {
         inner: call,
@@ -950,10 +955,12 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     assert!(started(cycle.dir(), 1, &foreign).is_err());
 }
 
+#[unit_fixture]
 fn admitted_times(boot: Option<&str>, host_time: bool) -> Value {
     admitted_times_of((None, None), boot, host_time)
 }
 
+#[unit_fixture]
 fn admitted_times_of(
     ahead: (Option<u64>, Option<u64>),
     boot: Option<&str>,
@@ -2085,6 +2092,7 @@ fn a_foreign_answer_to_the_read_behind_a_refill_ends_check_with_no_result() {
     );
 }
 
+#[unit_fixture]
 fn dropped_then_admitted(cycle: &Cycle, rig: &mut Sim<'_>) {
     cycle.filled(rig, End::Clean);
     let (dropped, ()) = cycle.tenure(rig, End::Dropped, |_| ());
@@ -2673,6 +2681,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
     assert_eq!(clean(dir, 9, &open(false), base), Ok(false));
 }
 
+#[unit_fixture]
 fn one_fill(dir: &Path, key: u64) -> impl FnMut() -> bool {
     let request = Request {
         op: Op::Fill,
@@ -2683,6 +2692,7 @@ fn one_fill(dir: &Path, key: u64) -> impl FnMut() -> bool {
     one_request(dir, request)
 }
 
+#[unit_fixture]
 fn one_request(dir: &Path, request: Request) -> impl FnMut() -> bool {
     use std::io::Write;
     let (path, base) = (dir.join(super::channel::SOCKET), base(dir));
@@ -3297,6 +3307,7 @@ impl Call for Reclassed<'_> {
     }
 }
 
+#[unit_fixture]
 fn misclassed() -> [u64; 2] {
     let pattern = pattern();
     let kept = |class| {
@@ -4410,6 +4421,7 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
     );
 }
 
+#[unit_fixture]
 /// The entries that the draw and the take of one authority add to a state directory that holds a mappings file
 /// and the owner lock. The directory stands beside the test executable, where the store admits it.
 fn drawn_names() -> Vec<String> {

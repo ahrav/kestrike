@@ -65,6 +65,7 @@ struct Held {
     op: ReadOp,
 }
 
+#[unit_fixture]
 /// Admits a read of the published object, holds its command at the device, ends it by a cancel or by its
 /// deadline, and releases the command after four more ticks.
 fn held_read(timed_out: bool) -> Held {
@@ -118,6 +119,7 @@ fn held_read(timed_out: bool) -> Held {
     }
 }
 
+#[unit_fixture]
 /// Checks one held read: its `Done` is delivered, it is not drained and its right is still counted.
 fn judge(seen: &Held, status: ReadStatus) {
     let (before, admitted) = seen.counts;

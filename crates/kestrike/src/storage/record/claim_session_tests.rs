@@ -40,6 +40,7 @@ struct Seen {
     later_reader: Result<(), HeaderMismatch>,
 }
 
+#[unit_fixture]
 /// Seals one whole record under `session` and takes it through `claim_header`, `inspect` and `verify_header`.
 fn seen(session: u64) -> Seen {
     let crc = Crc32c::detect();

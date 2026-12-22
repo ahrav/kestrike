@@ -139,6 +139,7 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
     ));
 }
 
+#[unit_fixture]
 /// The holder's trial where the one write kept across the issuer's fence then ends with `refusal`, scripted as
 /// the device's answer: the holder's trial, the holder's and the issuer's words, and what the sides said. The
 /// issuer's scans show no change, its closing scan reads the region as the trial's last image holds it, and its
@@ -888,6 +889,7 @@ fn a_waiting_report_with_two_holders_fails_the_trial_and_is_kept_whole() {
     );
 }
 
+#[unit_fixture]
 /// The bounds the issuer's side reads its Reports under.
 fn issued_bounds() -> crate::failover::bounds::Bounds {
     crate::storage::gate_fixture::bounds_of(super::super::session::limits())
@@ -1231,11 +1233,13 @@ fn watched(
     (rig.record("issuer").1, late.woke.take())
 }
 
+#[unit_fixture]
 /// [`watched`] on a clock whose waits alone slip: the record's lines.
 fn slipped(plan: (u64, u64), slips: &[(u32, u64)], change: Option<u64>) -> Vec<Value> {
     watched(plan, (slips, &[]), change).0
 }
 
+#[unit_fixture]
 /// The slots of a trial's window scans, from the rows of its line.
 fn slots(line: &Value) -> Vec<u64> {
     let rows = line["scans"]["rows"].as_array().expect("the scans' rows");
@@ -1358,6 +1362,7 @@ struct Prepared {
 }
 
 impl Prepared {
+    #[unit_fixture]
     /// Whether each row's slot is the slot its recorded start falls on, on an interval of 100 ms, and each start
     /// lies inside the window of `window` milliseconds.
     fn by_its_start(&self, window: u64) -> bool {
@@ -1405,6 +1410,7 @@ fn time_between_a_wake_and_a_start_behind_the_window_credits_no_slot_and_reads_n
     assert!(expired.by_its_start(300));
 }
 
+#[unit_fixture]
 /// The holder's take of trial 0 and the issuer's counted trial 0 over it: the rig, both sides, the holder's
 /// table, the issuer's double and the trial, its line written.
 fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> Counted<'_> {
@@ -1425,6 +1431,7 @@ type Counted<'r> = (
     Trial,
 );
 
+#[unit_fixture]
 /// The file of the image the window of `scans` left as its last.
 fn last_image(scans: &Scans) -> std::path::PathBuf {
     let (_, saved) = scans.last.as_ref().expect("the window's last scan");
@@ -1722,6 +1729,7 @@ pub(super) fn change_between_two_scans(rig: &Rig, block: Vec<u8>) {
     });
 }
 
+#[unit_fixture]
 /// The issuer's trial 0 over a table in which the holder holds, with `block` written between two of the
 /// window's scans as [`change_between_two_scans`] writes it.
 fn changed_between_two_scans(block: Vec<u8>) -> Issued {

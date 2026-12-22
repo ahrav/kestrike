@@ -116,6 +116,7 @@ fn two(unit: Unit) -> Descriptor {
     )
 }
 
+#[unit_fixture]
 fn responses() -> Vec<Cut> {
     let mut cuts = Vec::new();
     for key in [KEY_0, KEY_1] {

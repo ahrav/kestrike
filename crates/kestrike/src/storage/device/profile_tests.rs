@@ -13,14 +13,17 @@ use super::profile::{
 };
 use super::spdk::MAX_COMMAND;
 
+#[unit_fixture]
 fn derive(fields: Fields) -> Result<PersistenceProfile, DeriveRefusal> {
     PersistenceProfile::derive(&facts(fields))
 }
 
+#[unit_fixture]
 fn atomics(refusal: AtomicsRefusal) -> Result<PersistenceProfile, DeriveRefusal> {
     Err(DeriveRefusal::Atomics(refusal))
 }
 
+#[unit_fixture]
 fn range(start: u64, len: u32) -> DeviceRange {
     DeviceRange::new(start, len).unwrap()
 }
@@ -319,6 +322,7 @@ fn inconsistent_geometry_refuses_by_name() {
     );
 }
 
+#[unit_fixture]
 /// `fields` with MDTS `mdts` and the transfer limits the driver forms from it: the namespace's largest transfer is
 /// what MDTS admits in 4,096-byte pages under the transport's cap, and the command is that transfer under the
 /// driver's largest command. MDTS 0 states no limit, which leaves the transport's cap. The boundary stays the
@@ -602,6 +606,7 @@ fn the_atomicity_mode_flag_changes_no_result() {
     }
 }
 
+#[unit_fixture]
 fn crosses_block(boundary: Boundary, start: u64, len: u64) -> bool {
     let next = if start < boundary.offset {
         boundary.offset
@@ -611,6 +616,7 @@ fn crosses_block(boundary: Boundary, start: u64, len: u64) -> bool {
     next < start + len
 }
 
+#[unit_fixture]
 fn block_rule(profile: &PersistenceProfile, start: u64, len: u64) -> bool {
     let sector = u64::from(profile.sector_size());
     if !len.is_multiple_of(sector) {

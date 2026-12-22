@@ -155,6 +155,7 @@ fn finish(env: Environment, arena: BufferArena<TestPlatform>) {
     ));
 }
 
+#[unit_fixture]
 /// The episode the hardware lane names for this repeat, or `unset` for a run outside the lane.
 fn episode() -> String {
     std::env::var("KESTRIKE_EPISODE").unwrap_or_else(|_| "unset".into())

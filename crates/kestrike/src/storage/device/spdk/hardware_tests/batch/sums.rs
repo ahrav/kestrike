@@ -248,6 +248,7 @@ impl<'o, O: Ops> Slotted<'o, O> {
         self.unworked
     }
 
+    #[unit_fixture]
     /// The slots of every request started so far, in the order of the starts.
     pub(super) fn slots(&self) -> &[Option<Slot>] {
         &self.slots

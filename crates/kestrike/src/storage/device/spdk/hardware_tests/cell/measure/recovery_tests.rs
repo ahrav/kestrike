@@ -11,6 +11,7 @@ use super::super::owner_tests::{Scratch, scripted, shape};
 use super::{Stopped, Tenures, Untenured, driven};
 use crate::native::Environment;
 
+#[unit_fixture]
 fn stored(dir: &Path, watermark: &str) {
     let store = dir.join(crate::soak::STORE_DIR);
     std::fs::create_dir(&store).unwrap();
@@ -30,6 +31,7 @@ fn standing(dir: &Path) -> (Vec<String>, Option<String>, Option<String>) {
     (names, watermark(crate::soak::STORE_DIR), watermark(KEPT))
 }
 
+#[unit_fixture]
 fn private(dir: &Path) {
     std::fs::create_dir(dir).unwrap();
     std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
@@ -37,6 +39,7 @@ fn private(dir: &Path) {
 
 type Driven = Result<((), Stopped), Untenured>;
 
+#[unit_fixture]
 /// `arena` prefixes each `try_arena` error with `"arena "` when constructing a `Refused`.
 fn recovered(ended: &Driven) -> bool {
     match ended {
@@ -45,16 +48,19 @@ fn recovered(ended: &Driven) -> bool {
     }
 }
 
+#[unit_fixture]
 fn stores(dir: &Path) -> (Vec<String>, Option<String>, Option<String>) {
     let (mut names, live, kept) = standing(dir);
     names.retain(|name| name.starts_with(crate::soak::STORE_DIR));
     (names, live, kept)
 }
 
+#[unit_fixture]
 fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce()) -> Driven {
     driven_under(root, locked, given, rebound, Box::new(|_| {}))
 }
 
+#[unit_fixture]
 fn driven_under(
     root: &Path,
     locked: &Path,

@@ -207,6 +207,7 @@ enum Arm {
 }
 
 impl Arm {
+    #[unit_fixture]
     /// The count of the blocks of its suffix that C writes in the arm, from the suffix's first LSN upward: the
     /// insert's and the removal's in `Removed` and in `Kept`, and none in the other arms.
     fn blocks(self) -> u64 {
@@ -217,12 +218,14 @@ impl Arm {
     }
 }
 
+#[unit_fixture]
 /// The device range of unit `unit`, as its first byte and one past its last.
 fn unit_bytes(unit: u32) -> (u64, u64) {
     let start = u64::from(unit) * IO_UNIT as u64;
     (start, start + IO_UNIT as u64)
 }
 
+#[unit_fixture]
 /// The device ranges, each as its first byte and one past its last, of the reads that `capture` holds accepted at
 /// or behind its event `from` and delivered with success.
 fn delivered_reads(capture: &Capture, from: usize) -> Vec<(u64, u64)> {
@@ -240,11 +243,13 @@ fn delivered_reads(capture: &Capture, from: usize) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether one range of `ranges` covers the bytes from `start` to `end`.
 fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     (ranges.iter()).any(|&(from, to)| from <= start && end <= to)
 }
 
+#[unit_fixture]
 /// C's takeover and C's tenure once its bootstrap ended, as [`attached_from`] runs them, with
 /// `Fault::CorruptSuccess` armed on the bootstrap's read of device unit `unit`: the device answers that read with
 /// success and with every byte changed, and the media keep the unit's bytes.
@@ -291,6 +296,7 @@ fn attached_under_a_corrupt_read<'w>(
     serving
 }
 
+#[unit_fixture]
 /// For each object of `objects`, in their order, the first device unit of the first slot, in slot order, that
 /// `serving`'s storage holds resident with the fingerprint the object's key routes to, and `None` where it holds
 /// none; beside them the count of the slots the storage holds resident. One copy of the storage's slot facts gives
@@ -310,6 +316,7 @@ fn units_of(serving: &Serving<'_>, objects: &[u8]) -> (Vec<(u8, Option<u64>)>, u
     (objects.iter().map(unit).collect(), resident.len())
 }
 
+#[unit_fixture]
 /// The first device unit of the first slot, in slot order, that `serving`'s storage holds resident with the
 /// fingerprint object `n`'s key routes to, and `None` when it holds none.
 ///
@@ -320,6 +327,7 @@ fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
     units_of(serving, &[n]).0[0].1
 }
 
+#[unit_fixture]
 /// The first device unit and the length in units of the first slot, in slot order, that `serving`'s storage holds
 /// resident with the fingerprint object `n`'s key routes to, both from one slot fact, and `None` when it holds none.
 ///
@@ -352,6 +360,7 @@ struct Ended {
     writes: Vec<(u64, u64)>,
 }
 
+#[unit_fixture]
 /// C's tenure in `arm`: its takeover, its warm load under the corrupt read of the named slot's first data unit,
 /// and what the arm has it do behind the load. The tenure drops at the return, which is the loss of C's host.
 /// Returns what the history keeps of the tenure ([`Ended`]), read ahead of the return.
@@ -523,6 +532,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     }
 }
 
+#[unit_fixture]
 /// One arm of the module's history. Returns the object D was asked for. `ends` is the arm's check of the GET's
 /// end: it takes the asked object, the client's outcome and the bytes the client surfaced, and the arm calls it
 /// right behind the GET's end, ahead of every other comparison behind the GET.
@@ -990,6 +1000,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     asked
 }
 
+#[unit_fixture]
 /// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
 /// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
 /// is cleared when `run` ends, by its failure as by its return.

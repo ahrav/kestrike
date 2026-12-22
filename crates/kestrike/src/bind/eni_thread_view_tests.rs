@@ -29,6 +29,7 @@ const SPLIT_ADMITTED: i32 = 7;
 const SHARED_THREAD_REFUSED: i32 = 8;
 const NO_SPLIT: i32 = 9;
 
+#[unit_fixture]
 /// Separate copies let tests change a table in one proc view while
 /// preserving its contents in the other.
 fn split() -> Fixture {
@@ -45,12 +46,14 @@ fn split() -> Fixture {
     fixture
 }
 
+#[unit_fixture]
 fn resolved(fixture: &Fixture) -> Result<(), EniError> {
     (fixture.host)
         .resolve_eni(&FakeMetadata::new(), ENI)
         .map(drop)
 }
 
+#[unit_fixture]
 fn default_route() -> String {
     let zero = "0".repeat(32);
     format!("{zero} 00 {zero} 00 {zero} 00000400 00000001 00000000 00000003     ens6\n")
@@ -117,6 +120,7 @@ fn the_route_census_is_the_thread_s() {
     );
 }
 
+#[unit_fixture]
 fn ipv6_reads(fixture: &Fixture) -> Vec<String> {
     let kernel = FakeKernel::new(&fixture.host);
     assert!(
@@ -205,6 +209,7 @@ fn a_thread_in_another_network_namespace_than_its_leader_refuses() {
     );
 }
 
+#[unit_fixture]
 /// Gives the thread a namespace file of another inode than the leader's.
 fn in_another_namespace(fixture: &Fixture) {
     let own = fixture.host.proc.join("thread-self/ns/net");
@@ -410,6 +415,7 @@ fn a_mount_at_a_namespace_file_refuses_from_the_place_the_table_names_the_proc_m
     );
 }
 
+#[unit_fixture]
 fn guarded(second: Result<&str, &str>) -> Result<(), EniError> {
     let fixture = split();
     let table = fixture.host.proc.join("thread-self/mountinfo");
@@ -555,6 +561,7 @@ fn apart(proc: &Path) {
     copied(&proc.join("self"), &proc.join("thread-self"));
 }
 
+#[unit_fixture]
 fn replay_refused(error: &BindError) -> bool {
     matches!(error, BindError::Eni(EniError::Unverifiable("network")))
 }
@@ -677,6 +684,7 @@ fn a_rollback_on_a_thread_moved_to_another_namespace_behind_the_checks_replays_n
     );
 }
 
+#[unit_fixture]
 fn live_namespaces() -> i32 {
     if Host::system().leader_network("route") != Ok(()) {
         return SHARED_REFUSED;

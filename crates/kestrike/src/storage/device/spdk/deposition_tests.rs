@@ -54,6 +54,7 @@ const FLAG_PATTERNS: [u16; 6] = [
     PHASE | RETRY_DELAY | MORE | DO_NOT_RETRY,
 ];
 
+#[unit_fixture]
 /// `word` with its status code type replaced by `sct`, which sits in bits 11:9.
 fn typed(word: u16, sct: u16) -> u16 {
     word | (sct << 9)
@@ -96,6 +97,7 @@ fn arena() -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// Submits one write per pool of `WRITERS` and per word of `words`, completes each with its word, and returns
 /// the pool, the word and the ending of each. The table and the arena are gone when it returns.
 fn complete_writes(address: &str, words: &[u16]) -> Vec<(PoolKind, u16, Ending)> {
@@ -143,6 +145,7 @@ fn complete_writes(address: &str, words: &[u16]) -> Vec<(PoolKind, u16, Ending)>
     endings
 }
 
+#[unit_fixture]
 /// The words of `endings` whose write did not end `Failed` with the scripted word as its status: a premise
 /// of every judgment about the failure a word produces.
 fn not_failed_with_own_word(endings: &[(PoolKind, u16, Ending)]) -> Vec<(PoolKind, u16, Ending)> {
@@ -155,6 +158,7 @@ fn not_failed_with_own_word(endings: &[(PoolKind, u16, Ending)]) -> Vec<(PoolKin
         .collect()
 }
 
+#[unit_fixture]
 /// The entries of `endings` whose failure is not `expected`, each with its pool and its status word in hex.
 fn failures_other_than(endings: &[(PoolKind, u16, Ending)], expected: Failure) -> Vec<String> {
     endings

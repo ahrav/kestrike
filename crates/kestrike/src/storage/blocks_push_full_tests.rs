@@ -39,6 +39,7 @@ fn capacity(count: u32) -> u32 {
 }
 
 impl Tables {
+    #[unit_fixture]
     /// What differs between `self` and `after`, in words a reader can find: empty when the two are equal.
     fn changes(&self, after: &Self) -> Vec<String> {
         let mut changes = Vec::new();
@@ -140,6 +141,7 @@ struct Offer {
     prefix: Result<Vec<u64>, ArenaError>,
 }
 
+#[unit_fixture]
 /// Offers the locator of index `held.count - short` to each block of an arena filled by [`filled`]. Every offer
 /// starts from the same filled tables, so one offer's effect never reaches the next one's observation.
 fn offers(short: u32) -> Vec<Offer> {

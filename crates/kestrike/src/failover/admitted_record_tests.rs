@@ -32,6 +32,7 @@ fn key(epoch: u32, incarnation: u32) -> Key {
     )
 }
 
+#[unit_fixture]
 /// The key new provisioning builds for the assignment's incarnation: epoch 1.
 fn provisioned() -> Key {
     let key = Key::attachment(Incarnation::new(INCARNATION).unwrap());
@@ -43,6 +44,7 @@ fn provisioned() -> Key {
     key
 }
 
+#[unit_fixture]
 /// A valid record as its sector holds it: drawn once with a host ID of `host` bytes, encoded, and decoded back.
 fn stored(binding: Binding, key: Key, host: u8) -> LocalRecord {
     let drawn = LocalRecord::fresh(binding, key, || Some([host; 16])).unwrap();

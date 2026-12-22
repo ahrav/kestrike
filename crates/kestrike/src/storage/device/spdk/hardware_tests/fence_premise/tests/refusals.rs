@@ -144,6 +144,7 @@ fn plan((window, interval): (u64, u64), trials: u32, region: u64) -> Result<Inpu
     ])
 }
 
+#[unit_fixture]
 /// The refusal of a plan of `slots` slots a trial past a bound on its slots.
 fn past(slots: u64) -> Option<String> {
     Some(format!(

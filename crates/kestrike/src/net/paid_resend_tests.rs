@@ -72,6 +72,7 @@ fn expected(copy_bytes: usize) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Runs the steps of the file comment under a copy budget of `copy_bytes`. The resends arrive in `order`,
 /// and the resend of fragment `changed`, if any, carries one flipped payload byte under a valid tag.
 fn held_resends(copy_bytes: usize, order: [u32; 3], changed: Option<u32>) -> Result<Seen, String> {

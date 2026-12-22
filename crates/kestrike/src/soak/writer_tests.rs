@@ -113,6 +113,7 @@ impl Write for Writer {
         result.map(|_| ()).map_err(io::Error::from)
     }
 }
+#[unit_fixture]
 fn prior(name: &str) -> Option<SoakFailure> {
     let op = ReadOp {
         slot: 7,
@@ -175,6 +176,7 @@ fn prior(name: &str) -> Option<SoakFailure> {
         _ => panic!("unknown prior {name}"),
     })
 }
+#[unit_fixture]
 fn exercise(stage: &str, first: &str) {
     let begun = Instant::now();
     let fault = match stage {

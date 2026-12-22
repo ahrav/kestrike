@@ -351,6 +351,7 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
     }
 }
 
+#[unit_fixture]
 fn bound_slot(storage: &Storage<TestPlatform>) -> usize {
     let mut bindings = Vec::new();
     storage.bindings_into(&mut bindings).unwrap();

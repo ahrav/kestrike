@@ -107,6 +107,7 @@ impl World {
         }
     }
 
+    #[unit_fixture]
     /// The warm volume, for an incarnation of C, its named standby.
     fn standby() -> Self {
         Self {
@@ -1061,6 +1062,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     ran
 }
 
+#[unit_fixture]
 /// Serving periods validated under a window one microsecond above their sum, with that sum: inputs whose window
 /// is the sum do not hold them.
 fn periods_past_their_sum() -> (u64, Periods) {
@@ -1281,6 +1283,7 @@ impl Store for Watched {
     }
 }
 
+#[unit_fixture]
 /// The rule of the `Starting` order over what the cell held: a status of phase `Starting` at the first store read
 /// and at the connect.
 fn starting_precedes(seen: &[(&'static str, Option<Phase>)]) -> Result<(), &'static str> {
@@ -1291,10 +1294,12 @@ fn starting_precedes(seen: &[(&'static str, Option<Phase>)]) -> Result<(), &'sta
     }
 }
 
+#[unit_fixture]
 fn locked(link: &'static Link) -> impl Fn() -> Option<Phase> + Clone {
     move || link.status.hold().map(|status| status.phase)
 }
 
+#[unit_fixture]
 /// `begun` runs [`begin`] for a restart on a warm volume and calls `phase` at the first store read and at connect.
 /// `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
@@ -1429,6 +1434,7 @@ fn a_starting_status_the_cell_refuses_ends_the_incarnation_with_no_store_read_an
 /// follows the hold with no wait of its own, and the cases give tries that outlast the hold by far.
 const HELD: std::time::Duration = std::time::Duration::from_millis(20);
 
+#[unit_fixture]
 /// Runs `case` beside a second thread that stands for the link side, as the agent's caller is one. `case` takes
 /// a closure: its first call returns once that thread holds `link`'s cell, and the thread frees the cell
 /// [`HELD`] later. A publication tried inside that time is refused and one tried behind it is taken, so a
@@ -1555,6 +1561,7 @@ struct Row {
     events: Vec<&'static str>,
 }
 
+#[unit_fixture]
 /// The rule of ONE-EXIT over a row: the incarnation's exit is the tenure's; the process parks, and leaves its
 /// park, exactly where the exit parks; and the volume shows the one attempt of the incarnation's own sequence.
 fn one_exit(row: &Row) -> Result<(), &'static str> {
@@ -1617,6 +1624,7 @@ fn row(exit: Exit, again: bool) -> Row {
     }
 }
 
+#[unit_fixture]
 /// The eight kinds of exit, as a serving turn can return them.
 fn exits() -> [Exit; 8] {
     let target = Target::of(&shard_now(&World::warm(false).store));
@@ -1968,12 +1976,14 @@ enum Short {
     Unwinds,
 }
 
+#[unit_fixture]
 /// An incarnation over the warm volume whose suffix block fails its check, so its bring-up holds on a refused warm
 /// load whose verdict is a drop. Returns what it left, the shard record's commits and the record behind it.
 fn held_load(short: Short) -> (Ran, usize, ShardRecord) {
     held_load_on(Box::leak(Box::default()), short)
 }
 
+#[unit_fixture]
 /// [`held_load`] for an incarnation that publishes to `link`.
 fn held_load_on(link: &'static Link, short: Short) -> (Ran, usize, ShardRecord) {
     let world = World::warm(true);
@@ -2581,6 +2591,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
     }
 }
 
+#[unit_fixture]
 /// The inputs of the builders `mask` names, in the order capture policy, roll cap, request intake and status
 /// link.
 fn builder(mask: [bool; 4]) -> Serving {
@@ -2606,11 +2617,13 @@ fn builder(mask: [bool; 4]) -> Serving {
     }
 }
 
+#[unit_fixture]
 /// The inputs of the capture builder alone.
 fn capturing() -> Serving {
     builder([true, false, false, false])
 }
 
+#[unit_fixture]
 /// The rule of FOUR-BUILDERS over `build`, which builds a tenure's duties from its serving inputs: for each of
 /// the sixteen sets of builders' inputs, none and all four among them, the duties hold exactly the builders whose
 /// inputs the caller gave.
@@ -2636,6 +2649,7 @@ fn four_builders(build: impl Fn(Serving) -> [bool; 4]) -> Result<(), &'static st
     Ok(())
 }
 
+#[unit_fixture]
 /// `now_us` supplies the turn-clock reading at duty construction.
 fn build_at<R>(
     serving: Serving,
@@ -2657,10 +2671,12 @@ fn build_at<R>(
     Ok(read(built.as_ref().expect("the build left its duties")))
 }
 
+#[unit_fixture]
 fn build(serving: Serving, budget: &mut EngineBudget) -> Result<[bool; 4], Exit> {
     build_at(serving, budget, 0, |duties| duties.builders())
 }
 
+#[unit_fixture]
 /// [`build`] over an engine budget with no limit.
 fn built(serving: Serving) -> [bool; 4] {
     build(serving, &mut EngineBudget::unlimited()).expect("the duties build")
@@ -2727,6 +2743,7 @@ fn control_duties_built_with_the_roll_cap_dropped_fail_the_four_builders_rule() 
     assert_eq!(four_builders(dropped), Err("the duties lack the roll cap"));
 }
 
+#[unit_fixture]
 /// The first word of a refused open's cause, the text ahead of its first space.
 fn first_word(open: &Opening) -> String {
     let Opening::Refused(cause) = open else {
@@ -2853,6 +2870,7 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
     );
 }
 
+#[unit_fixture]
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
 /// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
 /// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as
@@ -2947,6 +2965,7 @@ fn stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> String 
     )
 }
 
+#[unit_fixture]
 /// The warm volume with nobody holding the reservation, so its restart refuses `Unheld`.
 fn unheld() -> World {
     let mut world = World::warm(false);
@@ -3134,6 +3153,7 @@ fn each_open_writes_exactly_one_open_line() {
     }
 }
 
+#[unit_fixture]
 /// The one call of the open line's tag among what an incarnation offered its open writer, whatever calls of
 /// another tag stand beside it.
 fn open_call(ran: &mut Ran) -> &mut Offer {
@@ -3143,6 +3163,7 @@ fn open_call(ran: &mut Ran) -> &mut Offer {
     open
 }
 
+#[unit_fixture]
 /// The one call of the open line's tag among what an open writer was offered, where the writer was offered
 /// the open's line once: no second call of the tag, and no call for the rest of the line. A call for the rest
 /// stands behind the open's call and carries a tail of the bytes the writer left of that call. A call ahead of
@@ -3164,6 +3185,7 @@ fn offered_once(offered: &[Offer]) -> Result<&Offer, &'static str> {
     }
 }
 
+#[unit_fixture]
 /// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
 /// line's tag, which carried the open's whole line, and no call for the rest of it ([`offered_once`]), whatever
 /// whole lines of another tag the stream holds beside it. Of that call the writer took nothing, or for a part
@@ -3566,6 +3588,7 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
 
+#[unit_fixture]
 /// The serving inputs of a tenure whose capture holds no headroom for a pass, so the duties refuse its policy.
 fn uncaptured() -> Serving {
     let capture = capturing().capture;
@@ -4190,6 +4213,7 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
     }
 }
 
+#[unit_fixture]
 /// The serving inputs of a tenure that takes the link builder and a listing that names a foreign attachment on
 /// the volume, so the duties' poll retires the tenure.
 fn retiring() -> Serving {
@@ -4406,6 +4430,7 @@ impl ServingClock for Set {
     }
 }
 
+#[unit_fixture]
 /// What the status cell held of a tenure whose duties ended a turn unwound while the owner served, with the
 /// hook of that turn applying to the authority the events `events` returns for the withhold's inputs as the
 /// duties left them: the tenure's exit, the status the hook took from the cell ahead of its events, which is
@@ -4448,6 +4473,7 @@ fn ended_unwound_applying(
     (ending.exit, built.take(), stopped.take())
 }
 
+#[unit_fixture]
 /// [`ended_unwound_applying`] with a hook that withdraws the authority for `withdrawal`, under a serving clock
 /// that stands at zero.
 fn ended_unwound_under(withdrawal: Option<Withdrawal>) -> (Exit, Option<Status>, Option<Status>) {
@@ -5070,12 +5096,14 @@ enum Ahead {
     Lookup,
 }
 
+#[unit_fixture]
 /// Gives the volume record of `world` the attach of another host, which binds no instance, by a raw
 /// exact-version write: a role read's record then names a host the caller's lookup is asked for.
 fn another_host_attaches(world: &World) {
     attached_by_another(&world.store);
 }
 
+#[unit_fixture]
 /// Records an attach of another host in the volume record `store` holds, so a role that reads its peers has a
 /// host to ask the caller's lookup about.
 fn attached_by_another(store: &Shared) {
@@ -5489,6 +5517,7 @@ impl Drop for Captured {
     }
 }
 
+#[unit_fixture]
 /// A vetting step that admits and counts its calls, over a capture that counts its drops.
 fn capturing_step(calls: &Rc<Cell<u32>>, drops: &Rc<Cell<u32>>, bursts: bool) -> Vet {
     let calls = Rc::clone(calls);
@@ -5519,6 +5548,7 @@ enum Uncalled {
 impl Uncalled {
     const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
 
+    #[unit_fixture]
     /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
     fn cause(self) -> Option<Cause> {
         use crate::failover::single_reach::SingleReachCheck;
@@ -5543,6 +5573,7 @@ struct Dropped {
     commands: usize,
 }
 
+#[unit_fixture]
 /// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
 fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     use crate::failover::single_reach::tests::single;
@@ -5964,12 +5995,14 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
     assert!(ending.fallback.is_some());
 }
 
+#[unit_fixture]
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
     agent_at(shard_now(&world.store).owner)
 }
 
+#[unit_fixture]
 /// The agent of host `own`, as [`agent_of`] builds it for the host that a world's shard record names owner.
 fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [c_host(), host(21), host(22)];
@@ -6046,6 +6079,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
 /// that turn.
 type ParkTurns = Rc<RefCell<Vec<(Vec<Status>, bool)>>>;
 
+#[unit_fixture]
 /// The `park` of a case that watches a park through this host's agent, with what its turns read. Each call is one
 /// turn of the agent of `own`, half a restart grace behind the last, over the status the link's cell holds and the
 /// status that the process of `second` sends in that turn, `sends` in order and none behind its last. The agent
@@ -6476,6 +6510,7 @@ impl Unclocked {
     ];
 }
 
+#[unit_fixture]
 /// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
 /// its registry took.
 fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {

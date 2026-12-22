@@ -228,6 +228,7 @@ impl Seeds {
     }
 }
 
+#[unit_fixture]
 /// Runs seeded scenarios whose readings hold true time through [`recover`], sampling before reading with a scripted provider, and judges every recovered deadline by the oracle; `Err` names the first violation.
 fn oracle_run() -> Result<usize, &'static str> {
     let mut seeds = Seeds(0x2545_F491_4F6C_DD1D);
@@ -350,6 +351,7 @@ fn a_recovery_that_reads_before_it_samples_fails_the_ordering_check() {
     );
 }
 
+#[unit_fixture]
 /// The local lifetime recovery grants for `pair` from a reading whose latest bound lies one second below the written earliest bound, or the cause it withholds.
 fn backward_step() -> Result<(), &'static str> {
     let read = reading(E - NANOS_PER_SECOND - 2_000_000, E - NANOS_PER_SECOND);

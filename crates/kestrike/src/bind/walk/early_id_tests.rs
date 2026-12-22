@@ -112,6 +112,7 @@ impl Joins {
         }
     }
 
+    #[unit_fixture]
     /// Lists the process table and walks it with one walker, as one round
     /// of `Host::opened` does, on a kernel that reports table sizes and
     /// resolves `kcmp`.
@@ -292,6 +293,7 @@ struct Rounds {
 }
 
 impl Joins {
+    #[unit_fixture]
     /// Runs rounds of one walker over the process until `settled` ends
     /// them, on a kernel that reports table sizes and resolves `kcmp`.
     fn rounds(early: bool) -> Rounds {
@@ -332,6 +334,7 @@ impl Joins {
     }
 }
 
+#[unit_fixture]
 /// The premises of both tests over the rounds: the history formed in its
 /// order. The rounds and then the walker noted the last ID, the walk read
 /// the leader's table after the thread joined and before it execed, and

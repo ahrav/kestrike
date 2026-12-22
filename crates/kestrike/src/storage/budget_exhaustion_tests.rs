@@ -22,6 +22,7 @@ const KINDS: [WorkKind; 5] = [
     WorkKind::Hash,
 ];
 
+#[unit_fixture]
 /// A budget of `steps` CPU steps, read back as built.
 fn budget(steps: usize) -> WorkBudget {
     let budget = WorkBudget::new(steps);
@@ -33,6 +34,7 @@ fn budget(steps: usize) -> WorkBudget {
     budget
 }
 
+#[unit_fixture]
 /// The steps `budget` spent, over every kind.
 fn spent(budget: &WorkBudget) -> u128 {
     let WorkCounters {
@@ -48,6 +50,7 @@ fn spent(budget: &WorkBudget) -> u128 {
         .sum()
 }
 
+#[unit_fixture]
 /// The steps `budget` spent and the steps it has left.
 fn conserved(budget: &WorkBudget) -> u128 {
     spent(budget) + budget.remaining() as u128

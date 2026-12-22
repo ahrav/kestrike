@@ -43,6 +43,7 @@ fn a_thread_kcmp_reports_on_the_leader_s_table_is_left_to_the_reads_of_that_tabl
     );
 }
 
+#[unit_fixture]
 fn a_thread_on_the_leader_s_table_is_left_to_the_reads_of_that_table() {
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one uses the leader's table and one holds its own after
@@ -198,6 +199,7 @@ fn a_count_alone_is_a_whole_table_only_on_a_kernel_that_counts_under_the_lock() 
 /// slot line, of a file or of a buffer.
 const COUNT_ALONE: &str = "UserFiles:\t1\nUserBufs:\t0\nPollList:\n";
 
+#[unit_fixture]
 /// Asserts, release by release, what a reading without closing passes
 /// answers for one ring whose record is [`COUNT_ALONE`]. On each release
 /// of `short` the ring is read again up to its bound and the reading
@@ -983,6 +985,7 @@ enum Missing {
     Nothing,
 }
 
+#[unit_fixture]
 /// Runs `body` as [`listened`] does, with a listener that judges two kinds
 /// of call: a query of an open descriptor's own attributes, and a read of
 /// [`CHUNK`] bytes, the piece a ring's record is read through. The call

@@ -357,6 +357,7 @@ pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     Verdict::Pass
 }
 
+#[unit_fixture]
 /// Judges recovery loads that a scenario sizes above their owner's part of the host share: each reports a share
 /// window in which its limiter refused a charge. A load whose limiter admitted every charge fails by `UNREFUSED`,
 /// and an empty list is `Unrun`.

@@ -87,6 +87,7 @@ fn edited(bytes: &[u8], at: usize, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
     out
 }
 
+#[unit_fixture]
 /// `bytes` without the record at `at`.
 fn without(bytes: &[u8], at: usize) -> Vec<u8> {
     [&bytes[..at * RECORD], &bytes[(at + 1) * RECORD..]].concat()

@@ -50,6 +50,7 @@ fn ready() -> Storage<TestPlatform> {
     ready_with(4, 16, 8)
 }
 
+#[unit_fixture]
 fn join<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> FillFollower<'s, TestPlatform> {
     storage
         .join_fill(key, FOLLOWERS, TRIES, &mut budget())
@@ -67,6 +68,7 @@ fn ended(follower: &FillFollower<'_, TestPlatform>) -> FillEnd {
     }
 }
 
+#[unit_fixture]
 fn version_of(follower: &FillFollower<'_, TestPlatform>) -> JoinedVersion {
     match ended(follower) {
         FillEnd::Published(version) => version,
@@ -91,6 +93,7 @@ fn state(storage: &Storage<TestPlatform>, id: AllocationId) -> Option<SlotState>
     storage.slot_state(SlotIndex(id.slot_index())).map(|s| s.0)
 }
 
+#[unit_fixture]
 /// Returns every retired slot whose rights ended, without servicing fill
 /// records.
 fn drain_slots(storage: &Storage<TestPlatform>) {
@@ -343,6 +346,7 @@ fn a_retained_version_survives_immediate_replacement_eviction_and_expiry() {
     assert_eq!(credits(&storage), 0);
 }
 
+#[unit_fixture]
 /// Evicts `id`'s object through SIEVE steps, which clear its visited bit
 /// first when a read set it.
 fn evict(storage: &Storage<TestPlatform>, id: AllocationId) {
@@ -715,6 +719,7 @@ fn every_follower_of_a_malformed_record_observes_corrupt() {
     drop((first, second, fill));
 }
 
+#[unit_fixture]
 /// Checks `follower`'s end against `history`, detaches it, and checks that
 /// service frees its record and every credit came back once.
 fn followed(
@@ -1277,6 +1282,7 @@ fn negative_control_a_failed_join_reported_as_published_fails_the_history() {
     history.check(&k, serial, ended(&honest), None).unwrap();
 }
 
+#[unit_fixture]
 /// `reader`'s incumbent-first search for `key`.
 fn seek<'s>(
     reader: &mut super::Registration<'s, TestPlatform>,
@@ -1285,6 +1291,7 @@ fn seek<'s>(
     reader.lookup_or_join(key, FOLLOWERS, 4, TRIES, &mut budget())
 }
 
+#[unit_fixture]
 /// Whether `id`'s slot word carries the visited bit.
 fn visited(storage: &Storage<TestPlatform>, id: AllocationId) -> bool {
     storage.live_pool().unwrap().word(id.slot_index()) & super::word::VISITED != 0
@@ -1662,6 +1669,7 @@ const TABLES: [&[Planned]; 3] = {
     ]
 };
 
+#[unit_fixture]
 /// A table as `(occupied, fingerprint)` per record.
 fn prints(table: &[Planned]) -> Vec<(bool, u64)> {
     table
@@ -1675,6 +1683,7 @@ fn prints(table: &[Planned]) -> Vec<(bool, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// A storage whose fill table holds `table` with the owners forgotten, and
 /// the position of the Ready fill of `key(2)`, whose serial is one past it.
 fn planned(table: &[Planned]) -> (Storage<TestPlatform>, usize) {
@@ -1767,6 +1776,7 @@ fn every_budget_cut_charges_the_join_scan_as_one_debit_per_step() {
     }
 }
 
+#[unit_fixture]
 /// Joins of `key(2)` against `storage`, funded and exactly funded for the
 /// steps through record `reached`: each refuses `Corrupt`, poisons the gate
 /// and charges `comparisons` comparisons and the visits through `reached`.
@@ -1895,6 +1905,7 @@ fn service_refuses_a_reserved_bit_in_the_claimed_bucket() {
     assert!(record.is_departed(), "the record stays occupied");
 }
 
+#[unit_fixture]
 fn place_naming_another_fill<'s>(
     storage: &'s Storage<TestPlatform>,
     foreign: bool,
@@ -1935,6 +1946,7 @@ fn place_naming_another_fill<'s>(
     (first, second, mine, theirs)
 }
 
+#[unit_fixture]
 /// Whether each claim's pair is pending, and the shard's claim count.
 fn claim_state(
     storage: &Storage<TestPlatform>,
@@ -2033,6 +2045,7 @@ fn a_joined_acquisition_refused_closed_earns_no_hit() {
     }
 }
 
+#[unit_fixture]
 /// Runs `acquire` with `storage` closed inside the next clock sample the platform takes on this thread.
 fn closed_in_next_sample<R>(storage: &Storage<TestPlatform>, acquire: impl FnOnce() -> R) -> R {
     use super::test_platform::IN_SAMPLE;
@@ -2151,6 +2164,7 @@ enum Planted {
     OwnDepartedGranted,
 }
 
+#[unit_fixture]
 /// Runs `observe` on one follower of the key's second attempt with `planted`
 /// stored over its record, then restores the record and its row before the
 /// follower and its producer drop. Returns the observation and whether it

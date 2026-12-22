@@ -3,6 +3,7 @@
 use super::{Client, Read, Store, StoreError, Tracked, WatermarkLog};
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
+    #[unit_fixture]
     /// Writes `next` over `read` by an exact-version compare-and-swap whatever successor rule `next` breaks.
     pub(crate) fn replace_without_successor_rule<R: Tracked>(
         &mut self,

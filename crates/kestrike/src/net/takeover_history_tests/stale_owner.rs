@@ -113,6 +113,7 @@ struct Case {
     pause: u64,
 }
 
+#[unit_fixture]
 /// The whole case product: five placements by three strategies, `so4` alone with a pause.
 fn cases() -> Vec<Case> {
     let placements = [
@@ -719,6 +720,7 @@ fn refused_flip(
     Ok(())
 }
 
+#[unit_fixture]
 /// Runs the three cases of `placement`.
 fn family(placement: Placement) -> Vec<Ran> {
     let of = cases()

@@ -34,6 +34,7 @@ fn kept(volume: &TestVolume<'_, '_>) -> (u32, u32, u32) {
     (volume.cursor, volume.ready.members(), volume.reads.live())
 }
 
+#[unit_fixture]
 /// One device step, then a call at `now` whose output has one spare slot.
 /// The call must return the empty report, push nothing and leave the cursor, the ready set and the live count.
 fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, at: &str) {
@@ -63,6 +64,7 @@ fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, at: 
     );
 }
 
+#[unit_fixture]
 /// Four reads with deadline `deadline`, polled at `now` with `GAPS` calls without room between the calls with room; every read must end `status`.
 fn interleave(deadline: u64, now: u64, status: ReadStatus) {
     let storage = storage(READS);

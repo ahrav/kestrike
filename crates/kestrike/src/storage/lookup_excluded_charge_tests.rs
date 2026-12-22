@@ -97,6 +97,7 @@ fn bound(depth: usize) -> (usize, usize) {
     (1 + depth, PAIRS * (1 + depth) + 2)
 }
 
+#[unit_fixture]
 /// The charge of a `Missing` lookup at depth `depth` that examined `candidates` candidates.
 fn missing(depth: usize, candidates: usize) -> WorkCounters {
     let (visits, comparisons) = bound(depth);
@@ -178,10 +179,12 @@ struct Seen {
 const PROBES: [Probe; 3] = [Probe::OtherTag, Probe::EmptyChain, Probe::SameTag];
 
 impl Seen {
+    #[unit_fixture]
     fn route(&self, probe: Probe) -> Routed {
         self.routes[PROBES.iter().position(|&p| p == probe).expect("a probe")]
     }
 
+    #[unit_fixture]
     fn paid(&self, probe: Probe) -> Paid {
         self.paid[PROBES.iter().position(|&p| p == probe).expect("a probe")]
     }
@@ -225,6 +228,7 @@ fn run(depth: usize) -> Result<Seen, String> {
     })
 }
 
+#[unit_fixture]
 /// Asserts the premises of a run: the published key is served, the same-tag key shares its base
 /// bucket and tag under another fingerprint, the other-tag key shares its base bucket under a tag
 /// the chain's summary excludes, and the empty chain's key has another base bucket.
@@ -365,6 +369,7 @@ struct Funded {
     beyond: (Option<LookupError>, WorkCounters),
 }
 
+#[unit_fixture]
 /// Looks the empty chain's key up `LOOKUPS` times, and once more, under one budget of `LOOKUPS`
 /// times the excluded lookup's charge.
 fn funded(depth: usize) -> Result<Funded, String> {

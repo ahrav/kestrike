@@ -51,6 +51,7 @@ struct Witness {
     later: Vec<ReadStatus>,
 }
 
+#[unit_fixture]
 /// Admits one read of one command with deadline `DEADLINE`, plants `fault` on the command, loses the volume
 /// when `lose`, and runs the read's first tick at `now`: one device step, which posts the failed terminal, then
 /// one tick with `ROOM` empty output slots. Ticks follow at every later instant through `DEADLINE + 2`.
@@ -132,6 +133,7 @@ fn failed_terminal(fault: Fault, lose: bool, now: u64) -> Witness {
     witness
 }
 
+#[unit_fixture]
 /// The witness of a read that ended once with `status` in the tick that took its terminal: its record is free,
 /// nothing is quarantined, no buffer stays with storage and no later tick delivers a second `Done`.
 fn ended_once(status: ReadStatus) -> Witness {
@@ -196,6 +198,7 @@ fn a_failed_terminal_in_a_tick_before_the_deadline_ends_the_read_with_its_failur
     }
 }
 
+#[unit_fixture]
 /// A read with nothing outstanding on a lost volume: its second command waits for a grant the test never gives,
 /// so the read stands outside the ready and the waiting set while the caller holds the first command's chunk.
 /// A granted read that waits in the waiting set for a response buffer is not among these scenarios.

@@ -165,6 +165,7 @@ pub(crate) fn record(shard: u32, owner: u64, standby: Option<u64>) -> ShardRecor
     }
 }
 
+#[unit_fixture]
 pub(crate) fn placement() -> Vec<(Host, Partition)> {
     [
         (OWN, 9),
@@ -246,6 +247,7 @@ fn volume(n: u32) -> VolumeId {
     VolumeId::new(&format!("vol-{n:02x}")).unwrap()
 }
 
+#[unit_fixture]
 pub(crate) fn status(shard: u32, phase: Phase) -> Status {
     Status {
         tenure: (phase == Phase::Serving).then(|| {
@@ -263,6 +265,7 @@ pub(crate) fn status(shard: u32, phase: Phase) -> Status {
     }
 }
 
+#[unit_fixture]
 fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
     let mut agent = agent();
     let placement = placement();
@@ -293,6 +296,7 @@ fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     )
 }
 
+#[unit_fixture]
 fn beat_to(out: &Outputs, peer: u64) -> (Header, Vec<beat::Entry>) {
     let (_, bytes) = (out.heartbeats.iter())
         .find(|(to, _)| *to == host(peer))
@@ -301,6 +305,7 @@ fn beat_to(out: &Outputs, peer: u64) -> (Header, Vec<beat::Entry>) {
     (header, entries.collect())
 }
 
+#[unit_fixture]
 fn nominations(out: &Outputs) -> Vec<(VolumeId, Target, u64)> {
     (out.messages.iter())
         .filter_map(|(to, message)| match message {
@@ -310,6 +315,7 @@ fn nominations(out: &Outputs) -> Vec<(VolumeId, Target, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The DEAD replies of probers 21 and 22 to every open probe round of `agent` whose request `keep` selects.
 fn votes_on(agent: &Agent, keep: impl Fn(&ProbeRequest) -> bool) -> Vec<Vec<u8>> {
     let requests: Vec<_> = agent.watch().probes().filter(keep).collect();
@@ -318,10 +324,12 @@ fn votes_on(agent: &Agent, keep: impl Fn(&ProbeRequest) -> bool) -> Vec<Vec<u8>>
         .collect()
 }
 
+#[unit_fixture]
 fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
     votes_on(agent, |_| true)
 }
 
+#[unit_fixture]
 fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
     let mut agent = synced(records, statuses);
     for t in [10, 20, 30] {
@@ -462,6 +470,7 @@ fn a_heartbeat_dates_a_status_from_the_turn_before_the_one_that_received_it() {
     assert!(beat_to(&stale, 11).1.is_empty());
 }
 
+#[unit_fixture]
 fn health(records: &[ShardRecord], statuses: &[Status], silent_for: u64) -> bool {
     let mut agent = synced(records, statuses);
     let out = at(&mut agent, silent_for.max(H), &[]);
@@ -1129,6 +1138,7 @@ fn a_nomination_goes_only_to_the_process_whose_status_shows_standby_for_its_shar
     assert_eq!(nominations(&out).len(), 1, "the standby status arrived");
 }
 
+#[unit_fixture]
 /// Each window from 40 to 140: the detector's suspects, whether the turn returned the repair demand, and the
 /// nominations it sent. Owner 11 falls silent first and is nominated, 12 falls silent at 30 and 13 at 60, so one
 /// window holds two suspects before the third reaches the threshold of 3.
@@ -1249,6 +1259,7 @@ fn an_admitted_heartbeat_that_advances_the_peer_read_time_sends_one_peer_to_each
     );
 }
 
+#[unit_fixture]
 fn peers(out: &Outputs) -> Vec<(VolumeId, Inbound)> {
     (out.messages.iter())
         .filter(|(_, message)| matches!(message, Inbound::Peer { .. }))
@@ -1544,6 +1555,7 @@ impl ReportSink for Kept {
     }
 }
 
+#[unit_fixture]
 /// The serving status of `shard` carrying its owner's report entry.
 fn reporting_status(shard: u32) -> Status {
     let serving = status(shard, Phase::Serving);
@@ -1558,6 +1570,7 @@ fn reporting_status(shard: u32) -> Status {
     }
 }
 
+#[unit_fixture]
 /// The outputs of two turns of an agent that holds [`MAX_ENTRIES`] + 1 shards: the first syncs only shard
 /// [`MAX_ENTRIES`] + 1 and the second, one report period later, syncs shards 1 to [`MAX_ENTRIES`] while the dropped
 /// role's process keeps publishing. Each turn receives the dropped role's status first, so its row stays fresh and
@@ -1627,6 +1640,7 @@ fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
     );
 }
 
+#[unit_fixture]
 /// The rule of a full heartbeat over the listed shards 1 to [`MAX_ENTRIES`]: it holds an entry of a shard outside
 /// them only when it holds every listed shard's entry.
 fn listed_roles_first(beat: &[u32]) -> Result<(), &'static str> {
@@ -1639,6 +1653,7 @@ fn listed_roles_first(beat: &[u32]) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[unit_fixture]
 /// The shards of the heartbeat `out` sends to host 11.
 fn beat_shards(out: &Outputs) -> Vec<u32> {
     let (_, entries) = beat_to(out, 11);
@@ -1820,6 +1835,7 @@ fn a_host_with_no_tenure_seals_one_valid_empty_report_per_period() {
     }
 }
 
+#[unit_fixture]
 /// The hosts of the probing scenario: the observer in partition 9, the suspect 11 and host 12 in partition 1, and
 /// nine probers 50 to 58, each in a partition of its own.
 fn probing_placement() -> Vec<(Host, Partition)> {
@@ -1832,12 +1848,14 @@ fn probing_placement() -> Vec<(Host, Partition)> {
     placement
 }
 
+#[unit_fixture]
 /// The agent of `own` in the probing scenario, synced with shard 1 owned by 11 and stood by by the observer.
 fn probing_agent(own: u64) -> Agent {
     let records = [record(1, 11, Some(OWN))];
     probing_agent_over(own, &probing_placement(), &[], &records, &[])
 }
 
+#[unit_fixture]
 /// The agent of `own` synced with `records` over `placement`, keyed for every placed host but `keyless`, with
 /// `statuses` received.
 fn probing_agent_over(
@@ -1850,6 +1868,7 @@ fn probing_agent_over(
     probing_agent_bounded(own, placement, keyless, records, statuses, bounds())
 }
 
+#[unit_fixture]
 /// [`probing_agent_over`] with the detector bounds `watch`.
 fn probing_agent_bounded(
     own: u64,
@@ -1884,6 +1903,7 @@ fn probing_agent_bounded(
     agent
 }
 
+#[unit_fixture]
 /// The observer's agent after three silent windows of suspect 11, with the probe requests its last turn sent.
 fn probing() -> (Agent, Outputs) {
     let mut agent = probing_agent(OWN);
@@ -1894,6 +1914,7 @@ fn probing() -> (Agent, Outputs) {
     (agent, out)
 }
 
+#[unit_fixture]
 fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
     let (_, bytes) = (out.probes.iter())
         .find(|(prober, _)| *prober == host(to))
@@ -1988,6 +2009,7 @@ fn an_answering_agent_replies_with_its_detectors_reading_and_the_bound_reply_rea
     assert!(refused.probes.is_empty());
 }
 
+#[unit_fixture]
 /// The unrequested replies to the open round's request: one from `unasked`, a prober the observer did not ask, and
 /// two from prober 50, which it asked, naming the request with another suspect partition or an earlier issue time.
 fn unrequested(request: ProbeRequest, unasked: u64) -> [Vec<u8>; 3] {
@@ -2006,6 +2028,7 @@ fn unrequested(request: ProbeRequest, unasked: u64) -> [Vec<u8>; 3] {
     ]
 }
 
+#[unit_fixture]
 /// For each unrequested reply on its own, the observer's refusals and whether its detector changed.
 fn unrequested_reply() -> Vec<(Vec<ProbeError>, bool)> {
     let (_, out) = probing();
@@ -2365,6 +2388,7 @@ fn a_prober_that_never_heard_the_suspect_answers_unknown_and_vetoes_nothing() {
     );
 }
 
+#[unit_fixture]
 /// Prober 50's turn at `now` over `beats` and the observer's open request about suspect 11: the reading of its
 /// reply and the heartbeats it refused.
 fn answered(prober: &mut Agent, now: u64, beats: &[Vec<u8>]) -> (Reading, Vec<WatchRefusal>) {
@@ -2529,6 +2553,7 @@ fn an_alive_answer_needs_a_heartbeat_inside_both_age_limits() {
     assert_eq!(answered(&mut prober, 20, &[]).0, Reading::Unknown, "11 old");
 }
 
+#[unit_fixture]
 /// The prober's agent synced at `at` over the probing placement with `watch` bounds.
 fn late_prober(at: u64, watch: WatchBounds) -> Agent {
     let records = [record(1, 11, Some(OWN))];
@@ -2670,6 +2695,7 @@ fn a_prober_whose_windows_trail_the_observers_answers_unknown_until_its_own_susp
     );
 }
 
+#[unit_fixture]
 /// Prober 50 uses `trail` as its sync time and `watch` as its detector bounds. The observer and the prober admit
 /// suspect 11's heartbeats at 18, 28 and 38, each reporting the suspect unhealthy, and tick at each of their window
 /// closes. At 40 the observer closes its third declaring window and asks prober 50. Returns the readings of the
@@ -3287,6 +3313,7 @@ fn a_replayed_status_of_an_earlier_tenure_or_a_falling_sample_changes_nothing() 
     );
 }
 
+#[unit_fixture]
 fn sync_at(agent: &mut Agent, now: u64, records: &[ShardRecord], statuses: &[Status]) -> Outputs {
     let placement = placement();
     let out = agent.turn(
@@ -3497,6 +3524,7 @@ fn the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_mov
 /// The rule [`sixty_second_grace`] fails by.
 const SIXTY: &str = "the host health bit does not turn at a silence of 60 s";
 
+#[unit_fixture]
 /// Judges the restart grace of the agents `make` builds against the specification's 60 s, held here in `SIXTY_S`: a
 /// named role with no status, and a process silent since its last status, each leave the host healthy at 60 s and
 /// turn it unhealthy one microsecond later.
@@ -3540,6 +3568,7 @@ fn control_a_restart_grace_other_than_sixty_seconds_fails_the_rule() {
     }
 }
 
+#[unit_fixture]
 /// The status a waiting standby publishes for shard `shard` as the wait builds it: phase `Standby` at a target with
 /// no tenure, and an entry in the standby role with no tenure and no serving state.
 fn waiting_status(shard: u32) -> Status {
@@ -3885,6 +3914,7 @@ pub(crate) fn held_unsent_final(record: &ShardRecord, run: Run) -> Status {
         .expect("the final status of a restart held on a bump that returned Unsent")
 }
 
+#[unit_fixture]
 /// The report entries the agent seals at `now` with `statuses` received at that turn and, when given, `records`
 /// synced at it.
 fn sealed_entries(
@@ -4282,6 +4312,7 @@ pub(crate) fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
         .map(|kept| (kept.status.run(), kept.status.phase))
 }
 
+#[unit_fixture]
 /// A predecessor's final held status delivered after a successor that reuses its process id started and served:
 /// `Err` names the first effect of the late status on the successor's row, latch or health bit.
 fn late_final_over_a_reused_pid() -> Result<(), String> {
@@ -4324,6 +4355,7 @@ fn late_final_over_a_reused_pid() -> Result<(), String> {
     }
 }
 
+#[unit_fixture]
 /// A predecessor's `Closing` status with the counts of its last serving sample, delivered after its successor's final
 /// held status: `Err` names the first effect of the late status on the successor's row, latch or health bit.
 fn late_closing_over_a_held_successor() -> Result<(), String> {

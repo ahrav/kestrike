@@ -27,6 +27,7 @@ fn manifest(name: &str, root: u64) -> crate::sim::manifest::Manifest {
         .with("no_progress", 50_000)
 }
 
+#[unit_fixture]
 /// Runs `name` from `root` as a session into a new directory `dir` within
 /// `budget`, through the admitted manifest as the worker's session form
 /// does.
@@ -49,10 +50,12 @@ fn session_within(
     (writer, ran)
 }
 
+#[unit_fixture]
 fn session(name: &str, root: u64, dir: &std::path::Path) -> Writer {
     session_within(name, root, dir, AMPLE).0
 }
 
+#[unit_fixture]
 fn scratch(name: &str) -> std::path::PathBuf {
     super::super::scratch(name).unwrap()
 }
@@ -511,6 +514,7 @@ fn a_spent_budget_leaves_the_session_incomplete() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+#[unit_fixture]
 fn on_disk(dir: &std::path::Path) -> u64 {
     std::fs::read_dir(dir)
         .unwrap()

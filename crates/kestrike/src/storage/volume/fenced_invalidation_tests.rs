@@ -62,6 +62,7 @@ struct Recovered {
     other: usize,
 }
 
+#[unit_fixture]
 /// Tenure A's capture, its acknowledged INVALIDATE of `invalidated` when one is named, host loss, C's
 /// takeover and warm attach, and a lookup of every captured key at `Live`.
 fn recovered(invalidated: Option<u8>) -> Recovered {
@@ -135,6 +136,7 @@ fn recovered(invalidated: Option<u8>) -> Recovered {
     }
 }
 
+#[unit_fixture]
 /// Every object but `left_out`, each read back exactly.
 fn all_but(left_out: Option<u8>) -> Vec<(u8, bool)> {
     (1..=COUNT)

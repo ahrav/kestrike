@@ -43,6 +43,7 @@ pub(super) fn recorded(profile: &str, root: u64) -> Vec<u8> {
     traced(admit(&manifest).unwrap(), Vec::new()).sink
 }
 
+#[unit_fixture]
 /// A record of `tag` and sub-tag `sub` whose payload bytes all differ from
 /// zero, then hold `set`'s bytes at their payload offsets.
 pub(super) fn patterned(tag: Tag, sub: u8, set: &[(usize, u8)]) -> [u8; RECORD] {
@@ -59,6 +60,7 @@ pub(super) fn patterned(tag: Tag, sub: u8, set: &[(usize, u8)]) -> [u8; RECORD] 
     out
 }
 
+#[unit_fixture]
 /// The record of `tag`, an event's `kind`, that `decoded`'s fields and
 /// spare runs encode, written field by field from each decoded value.
 pub(super) fn encode(tag: Tag, kind: u8, decoded: &Decoded) -> [u8; RECORD] {
@@ -98,6 +100,7 @@ pub(super) fn encode(tag: Tag, kind: u8, decoded: &Decoded) -> [u8; RECORD] {
     out
 }
 
+#[unit_fixture]
 /// Every record layout the narrative names, for each world, its
 /// candidate domains and codes, every event kind with each sub-variant,
 /// and kinds and codes outside the vocabulary.
@@ -221,10 +224,12 @@ pub(crate) fn turn_line(world: World, candidate: [u8; 16], outcome: u64) -> Stri
     clean(raw_turn_line(world, candidate, outcome))
 }
 
+#[unit_fixture]
 fn raw_event_line(event: &Event) -> String {
     decode(World::Mixed, &event_record(event)).line()
 }
 
+#[unit_fixture]
 /// [`raw_event_line`] of an event a producer wrote, checked [`clean`].
 #[track_caller]
 fn event_line(event: &Event) -> String {
@@ -659,6 +664,7 @@ fn events_name_their_producers_meaning() {
     );
 }
 
+#[unit_fixture]
 fn hex_le(value: u64) -> String {
     value
         .to_le_bytes()
@@ -906,6 +912,7 @@ const VIOLATED: Terminal = Terminal::Complete {
     required: 0,
 };
 
+#[unit_fixture]
 /// An upload bundle whose manifest allows 70 records, holding `turns`
 /// turns at the upload capacity.
 fn capped(turns: u64) -> Vec<u8> {
@@ -918,6 +925,7 @@ fn capped(turns: u64) -> Vec<u8> {
     recorder.finish(PASS, Work::default()).sink
 }
 
+#[unit_fixture]
 /// Two turns at the first clock, a later clock, a third turn and its
 /// event, a violation and the settlement's stop event.
 fn timeline() -> Vec<[u8; RECORD]> {
@@ -938,6 +946,7 @@ fn timeline() -> Vec<[u8; RECORD]> {
     ]
 }
 
+#[unit_fixture]
 fn timeline_bundle() -> Vec<u8> {
     handmade(&timeline(), VIOLATING)
 }
@@ -2339,6 +2348,7 @@ fn edges_and_context_events_render() {
     }
 }
 
+#[unit_fixture]
 /// A mixed service turn record holding `observation`.
 fn observed_turn(observation: [u8; 12]) -> [u8; RECORD] {
     let mut record = turn(600, 3);
@@ -2426,6 +2436,7 @@ fn observations_name_their_collection() {
     assert_eq!(line(stray), "spare@41=03");
 }
 
+#[unit_fixture]
 /// `bytes`, a bundle, recorded again with each of its turns' observations
 /// zeroed when `zeroed`, as a writer that records none would.
 fn rerecorded(bytes: &[u8], zeroed: bool) -> Vec<u8> {

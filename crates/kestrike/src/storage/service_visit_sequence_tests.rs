@@ -236,6 +236,7 @@ fn run(holds: Holds, left: impl Fn(usize) -> usize) -> Observed {
     observed
 }
 
+#[unit_fixture]
 /// The premises every run shares: the constants the allowances are written from, an allowance the call's
 /// preflight admits, and slot 4 retired with what the run put there.
 fn premises(observed: &Observed, holds: Holds) {

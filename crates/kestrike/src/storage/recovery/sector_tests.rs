@@ -25,6 +25,7 @@ const FORMAT: FormatId = FormatId([7; 16]);
 const HEADER: usize = UNIT_LEN - room();
 const SEALED: BlockWrite = BlockWrite::Sealed;
 
+#[unit_fixture]
 fn area(write: BlockWrite) -> Area {
     let awupf = match write {
         BlockWrite::Sealed => 0,
@@ -35,6 +36,7 @@ fn area(write: BlockWrite) -> Area {
     Area::new(profile, LAYOUT.metadata_units, write).expect("the area admits the prefix")
 }
 
+#[unit_fixture]
 fn reset(generation: u64) -> Root {
     Root::reset(
         generation,
@@ -43,6 +45,7 @@ fn reset(generation: u64) -> Root {
     )
 }
 
+#[unit_fixture]
 fn root_block(write: BlockWrite, root: &Root) -> Vec<u8> {
     let mut bytes = vec![0; UNIT_LEN];
     encode_in(
@@ -56,6 +59,7 @@ fn root_block(write: BlockWrite, root: &Root) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 fn read_root(write: BlockWrite, bytes: &[u8]) -> Result<(FormatId, Root), Undecodable> {
     match probe(Crc32c::detect(), &area(write), bytes, Slot::A, true) {
         Probe::Decoded(decoded) => decoded,
@@ -65,6 +69,7 @@ fn read_root(write: BlockWrite, bytes: &[u8]) -> Result<(FormatId, Root), Undeco
 
 type Parts = Vec<(Head, Vec<u8>)>;
 
+#[unit_fixture]
 fn read_block(write: BlockWrite, lsn: u64, bytes: &[u8]) -> Result<Parts, BlockHole> {
     let mut bytes = bytes.to_vec();
     let crc = Crc32c::detect();
@@ -75,6 +80,7 @@ fn read_block(write: BlockWrite, lsn: u64, bytes: &[u8]) -> Result<Parts, BlockH
         .collect())
 }
 
+#[unit_fixture]
 fn slot(capture: u32, entries: &[CaptureEntry], write: BlockWrite) -> Vec<Box<[u8; UNIT_LEN]>> {
     let members = (entries, Counted::of(entries));
     let crc = (Crc32c::detect(), write);
@@ -90,6 +96,7 @@ fn single(count: usize, version: u64) -> Vec<CaptureEntry> {
         .collect()
 }
 
+#[unit_fixture]
 fn forced(eval: impl Fn(u32) -> u32, target: u32) -> u32 {
     let base = eval(0);
     let mut rows: Vec<(u32, u32)> = (0..32)
@@ -114,10 +121,12 @@ fn forced(eval: impl Fn(u32) -> u32, target: u32) -> u32 {
     input
 }
 
+#[unit_fixture]
 fn stored(block: &[u8]) -> u32 {
     u32::from_le_bytes(block[64..68].try_into().unwrap())
 }
 
+#[unit_fixture]
 fn computed(block: &[u8]) -> u32 {
     let mut block = block.to_vec();
     block[64..68].fill(0);
@@ -136,6 +145,7 @@ fn mixed(new: &[u8], old: &[u8], sector: usize) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 fn root_collision() -> Result<(), String> {
     const OLD: u64 = u64::MAX - 1;
     let older = |high: u32| Root {
@@ -170,6 +180,7 @@ fn root_collision() -> Result<(), String> {
     }
 }
 
+#[unit_fixture]
 fn inserts(first: u64, fifth: u64) -> Vec<Record> {
     (0..5)
         .map(|at| {
@@ -182,6 +193,7 @@ fn inserts(first: u64, fifth: u64) -> Vec<Record> {
         .collect()
 }
 
+#[unit_fixture]
 fn delta_images() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let older = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
     let new = packed_sectored(9, &inserts(5, 2))[0].to_vec();
@@ -192,6 +204,7 @@ fn delta_images() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (older(high), new.clone(), landing(high))
 }
 
+#[unit_fixture]
 fn delta_collision() -> Result<(), String> {
     let (old, new, torn) = delta_images();
     let (was, now) = (read_block(SEALED, 1, &old), read_block(SEALED, 9, &new));
@@ -207,6 +220,7 @@ fn delta_collision() -> Result<(), String> {
     }
 }
 
+#[unit_fixture]
 fn unit_collision() -> Result<(), String> {
     let older = |high: u32| {
         let mut entries = single(13, 2);
@@ -265,6 +279,7 @@ fn a_reader_that_skips_the_sector_identity_reads_each_mix_that_keeps_the_crc() {
     }
 }
 
+#[unit_fixture]
 fn tags(block: &[u8]) -> Vec<(u64, u64)> {
     let word = |at: usize| u64::from_le_bytes(block[at..at + 8].try_into().unwrap());
     (1..UNIT_LEN / SECTOR)
@@ -439,11 +454,13 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
     }
 }
 
+#[unit_fixture]
 fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, Vec<Hole>) {
     let (live, report) = replay_report(write, block);
     (live, report.tails, report.damage)
 }
 
+#[unit_fixture]
 fn replay_report(
     write: BlockWrite,
     block: &[u8],
@@ -451,6 +468,7 @@ fn replay_report(
     replay_through(write, 10, |_| block.to_vec())
 }
 
+#[unit_fixture]
 fn replay_through(
     write: BlockWrite,
     end: u64,
@@ -484,6 +502,7 @@ fn replay_through(
     (live, report)
 }
 
+#[unit_fixture]
 fn crossed(write: BlockWrite, block: &[u8]) -> Vec<u64> {
     replay_report(write, block).1.other
 }
@@ -561,6 +580,7 @@ fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_
     );
 }
 
+#[unit_fixture]
 fn inserted(records: &[Record]) -> Vec<CaptureEntry> {
     records
         .iter()
@@ -643,12 +663,14 @@ fn the_sealed_opener_reads_a_block_of_another_framing_as_the_atomic_opener_does(
     );
 }
 
+#[unit_fixture]
 fn headed(head: &[u8], rest: &[u8]) -> Vec<u8> {
     let mut bytes = rest.to_vec();
     bytes[..SECTOR].copy_from_slice(&head[..SECTOR]);
     bytes
 }
 
+#[unit_fixture]
 fn headed_root() -> (Root, Vec<u8>) {
     const OLD: u64 = u64::MAX - 1;
     let donor = |high: u32| Root {
@@ -673,6 +695,7 @@ fn headed_root() -> (Root, Vec<u8>) {
     (donor(0), torn)
 }
 
+#[unit_fixture]
 fn headed_block() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let rest = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
     let head = packed_sectored(9, &inserts(5, 2))[0].to_vec();
@@ -684,6 +707,7 @@ fn headed_block() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (head, rest(high), torn)
 }
 
+#[unit_fixture]
 fn headed_unit() -> (Vec<u8>, Vec<u8>) {
     let rest = |high: u32| {
         let mut entries = single(13, 2);
@@ -701,10 +725,12 @@ fn headed_unit() -> (Vec<u8>, Vec<u8>) {
     (new[0].to_vec(), torn)
 }
 
+#[unit_fixture]
 fn unit_damage(first: &[u8], unit: &[u8]) -> Option<UnitDamage> {
     unit_load(first, unit).0
 }
 
+#[unit_fixture]
 fn unit_load(first: &[u8], unit: &[u8]) -> (Option<UnitDamage>, GuardedLoad) {
     let mut fed = Fed::of_sectored(2, 6);
     fed.land(0, first);
@@ -754,6 +780,7 @@ const FIXTURE_DELTA: &[u8] = include_bytes!("fixtures/delta-sealed-1.blocks");
 const FIXTURE_LSN: u64 = 0x0000_0000_0000_0021;
 const FIXTURE_CAPTURE: u32 = 5;
 
+#[unit_fixture]
 fn fixture_root() -> Root {
     Root {
         sequence: 0x0A0B_0C0D_0E0F_1011,
@@ -761,18 +788,21 @@ fn fixture_root() -> Root {
     }
 }
 
+#[unit_fixture]
 fn fixture_entries() -> Vec<CaptureEntry> {
     let mut entries = single(UNIT_ENTRIES as usize + 2, 0x0203_0405_0607_0831);
     entries[1].version = 0x0203_0405_0607_0832;
     entries
 }
 
+#[unit_fixture]
 fn fixture_records() -> Vec<Record> {
     let mut records = inserts(0x0102_0304_0506_0721, 0x0102_0304_0506_0722);
     records.push(Record::Insert(wide(7, 4096, 600)));
     records
 }
 
+#[unit_fixture]
 fn flat(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
     units.iter().flat_map(|unit| unit.iter().copied()).collect()
 }

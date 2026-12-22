@@ -240,10 +240,12 @@ fn run(script: &[Sent]) -> Outcome {
     }
 }
 
+#[unit_fixture]
 fn hello(nonce: [u8; 16], sequence: u64) -> Sent {
     Sent::Hello { nonce, sequence }
 }
 
+#[unit_fixture]
 fn confirm(nonce: [u8; 16], epoch: u64, sequence: u64) -> Sent {
     Sent::Confirm {
         nonce,

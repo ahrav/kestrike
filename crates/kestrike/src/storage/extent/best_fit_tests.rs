@@ -46,6 +46,7 @@ fn runs_of(lens: &[u32]) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The shortest run of `runs` that holds `n` units, the lowest-starting one among equals: the smallest `(len, start)` at least `(n, 0)`.
 fn shortest_fit(runs: &[(u64, u64)], n: u32) -> Option<(u64, u64)> {
     runs.iter()
@@ -169,6 +170,7 @@ fn take(lens: &[u32], n: u32) -> Taken {
     }
 }
 
+#[unit_fixture]
 /// Requests `n` units of the list `lens` and checks that the lookup and the reservation both take the run at `expected` of the list, `None` for no fit, and leave every other run free.
 fn judge(lens: &[u32], n: u32, expected: Option<usize>) {
     let runs = runs_of(lens);

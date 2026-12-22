@@ -90,6 +90,7 @@ struct Seen {
     submitted: bool,
 }
 
+#[unit_fixture]
 /// Attaches a volume at `DEPTH` on a storage with `read_commands` read slots, over a scripted disk that
 /// reports reservation limits when `reserving`. The scripted driver's attachments are process-wide, so
 /// each test names an address of its own.
@@ -207,6 +208,7 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises of an episode: the driver reports the share the episode names, the storage reserves one
 /// metadata slot, and the reservation pool starts whole.
 fn premises(seen: &Seen, reserving: bool) {

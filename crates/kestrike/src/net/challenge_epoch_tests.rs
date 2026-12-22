@@ -44,6 +44,7 @@ impl Owner {
         }
     }
 
+    #[unit_fixture]
     /// Encodes and tags `step` as the client sends it, then parses and
     /// authenticates the datagram as the owner receives it, and hands the
     /// authenticated frame with the table to `handle`.
@@ -55,6 +56,7 @@ impl Owner {
         delivered(&self.rings, step, |frame| handle(&mut self.sessions, frame))
     }
 
+    #[unit_fixture]
     /// Delivers a HELLO under client boot `nonce` at bootstrap `sequence`,
     /// which the owner must accept, and returns its CHALLENGE with the epoch
     /// the test expects of it: the count of HELLOs the owner has accepted.
@@ -76,6 +78,7 @@ impl Owner {
         (challenge, self.accepted)
     }
 
+    #[unit_fixture]
     /// Delivers the CONFIRM a client sends for `challenge` at bootstrap
     /// `sequence`: the CHALLENGE's epoch, both its nonces and its caps.
     fn confirm(
@@ -107,6 +110,7 @@ impl Owner {
     }
 }
 
+#[unit_fixture]
 /// The CHALLENGE the owner must answer the test's `expected`-th accepted
 /// HELLO with, sent under client boot `nonce` at bootstrap `sequence`.
 fn challenge_of(expected: u64, nonce: [u8; 16], sequence: u64) -> Bootstrap {
@@ -122,6 +126,7 @@ fn challenge_of(expected: u64, nonce: [u8; 16], sequence: u64) -> Bootstrap {
     }
 }
 
+#[unit_fixture]
 /// The READY that answers the CONFIRM of `challenge` at bootstrap `sequence`.
 fn ready_of(challenge: &Bootstrap, sequence: u64) -> Bootstrap {
     Bootstrap {

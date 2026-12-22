@@ -6841,6 +6841,7 @@ mod tests {
             .refuse_next(SubmitRefusal { reason, code: None });
     }
 
+    #[unit_fixture]
     /// Refuses the device's next submit and runs `fill_others`, whose
     /// receive takes the next key's whole object and leaves its one
     /// segment staged. The run's ending judges what the step made of the
@@ -6872,6 +6873,7 @@ mod tests {
         ends_as_it_declares(&CROWDED_OVER_A_STAGED_SEGMENT);
     }
 
+    #[unit_fixture]
     fn invalidate_key_2_then_publish_fill(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
         super::invalidate_key_then_publish_fill(world, now, &super::key(2))
     }
@@ -6900,6 +6902,7 @@ mod tests {
         );
     }
 
+    #[unit_fixture]
     fn cancel_before_the_rest(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let id = world.history.put.expect("a PUT");
         world.scene.clients[0].cancel(id);
@@ -7071,6 +7074,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn handout_as_complete(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         if super::handout_ended(world).is_none() {
             return super::STAY;
@@ -7078,6 +7082,7 @@ mod tests {
         super::judge_incomplete(world, super::Outcome::Complete, &super::long_b())
     }
 
+    #[unit_fixture]
     fn handout_without_bytes(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         if super::handout_ended(world).is_none() {
             return super::STAY;

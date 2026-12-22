@@ -240,6 +240,7 @@ pub(super) fn scene_with_client(
     scene_built(storage(8), (config, true), client, sources, put, None, body);
 }
 
+#[unit_fixture]
 /// A scene whose owner's volume attaches to a blank disk and is never formatted: its bootstrap, as the owner drives it, finds both root slots invalid and holds every fill at `Bootstrapping`; the scene publishes nothing.
 pub(super) fn scene_unformatted(body: impl FnOnce(Scene<'_, '_>)) {
     scene_built(
@@ -678,6 +679,7 @@ mod scope {
             self.arena.pools().pool(kind).held()
         }
 
+        #[unit_fixture]
         /// Each buffer's device-reference count for `kind`, in index order,
         /// copied into `out`.
         pub(crate) fn device_counts_into(self, kind: PoolKind, out: &mut Vec<u16>) {
@@ -1078,6 +1080,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         sent
     }
 
+    #[unit_fixture]
     /// The storage's raw byte ledger.
     fn ledger(&self) -> RawPartition {
         self.storage.pool_report().unwrap().ledger.unwrap().raw
@@ -1774,6 +1777,7 @@ fn a_progress_turn_funded_for_one_placement_places_the_put_to_ready() {
 
 const THREE_EXTENT_LENGTHS: (u32, u32) = (2 * 253_952, 1);
 
+#[unit_fixture]
 /// A sequence storage that admits an object of three extents. The first
 /// number is one placement's steps, the gate try plus the extent work bound.
 /// The second is the promise's cost: the steps a reservation spends funding
@@ -2065,6 +2069,7 @@ fn a_lease_limit_below_the_put_cap_refuses_start() {
     }
 }
 
+#[unit_fixture]
 /// [`storage_watched`] at the structural floor of [`OWNER`]'s PUTs, `T`
 /// the largest charge, less `below` units, and that floor.
 fn floored(below: u64) -> (Storage<TestPlatform>, u64) {
@@ -2083,6 +2088,7 @@ fn floored(below: u64) -> (Storage<TestPlatform>, u64) {
     (storage, floor)
 }
 
+#[unit_fixture]
 /// Starts an owner under `config` over `storage`'s volume serving two
 /// peers. A refusal comes back with the budget and the storage unchanged,
 /// and an owner without PUTs starts over the bundle it returned, so the
@@ -2287,6 +2293,7 @@ fn an_unwound_stage_ends_the_put_on_its_next_frame() {
     });
 }
 
+#[unit_fixture]
 /// Polls the owner once with the simulated driver's next submit unwinding,
 /// and requires that unwind and the owner's poison; any other unwind resumes.
 fn unwound_write_submit(scene: &mut Scene<'_, '_>) {
@@ -2928,6 +2935,7 @@ struct Admission {
     begun: u64,
 }
 
+#[unit_fixture]
 fn admission(scene: &Scene<'_, '_>) -> Admission {
     Admission {
         live: scene.live(),
@@ -2946,6 +2954,7 @@ enum Drain {
     Released,
 }
 
+#[unit_fixture]
 /// Peer 1 holds its one PUT with an upload of key 5 on wire slot 1. With
 /// `refuse`, a BEGIN of `identity` for key 6 beside it is refused
 /// `RequestPressure`, counts once under the peer's share and changes no
@@ -3106,6 +3115,7 @@ fn a_begin_behind_a_frame_answered_unknown_admits_no_attempt() {
     }
 }
 
+#[unit_fixture]
 /// `version` is the cache version the late BEGIN names.
 fn begin_behind_unknown(mut scene: Scene<'_, '_>, kind: Kind, version: u64) {
     let early = match kind {
@@ -3236,6 +3246,7 @@ pub(super) fn ready_upload_from(
     serial
 }
 
+#[unit_fixture]
 fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
     replies
         .iter()
@@ -3244,6 +3255,7 @@ fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether the PUT ACK `(base, mask, grant)` counts only fragments of `delivered`, which holds bit `n` for fragment `n`. The ACK counts every fragment below its base and each fragment `base + 1 + n` whose bit `n` its mask holds, so a sound base is at most the fragments delivered contiguously from index 0. `delivered` holds fragments 0 to 63, so an ACK that counts a fragment at index 64 or above is unsound.
 fn sound(ack: (u32, u64, u32), delivered: u64) -> bool {
     let held = |fragment: u64| fragment < 64 && (delivered >> fragment) & 1 == 1;
@@ -3276,6 +3288,7 @@ fn sound_refuses_an_ack_that_counts_a_fragment_at_index_64_or_above() {
     assert!(!sound((1, 0, 4), 0), "fragment 0 was not delivered");
 }
 
+#[unit_fixture]
 /// Delivers the fragments `order` names, in that order, to a ready upload of a six-fragment object of payload `seed` and runs four turns after each. With `at_the_grant`, the fragment whose index equals the READY's grant of four goes first: the owner must receive and drop its datagram and answer nothing. Every PUT ACK must count only fragments delivered before it, and the upload must be answered one PUT RESULT and serve its exact bytes. Returns the ACKs each delivery of `order` drew.
 fn delivered_acks(seed: u64, order: &[u32], at_the_grant: bool) -> Vec<Vec<(u32, u64, u32)>> {
     let mut drawn = Vec::new();
@@ -3327,6 +3340,7 @@ fn delivered_acks(seed: u64, order: &[u32], at_the_grant: bool) -> Vec<Vec<(u32,
     drawn
 }
 
+#[unit_fixture]
 /// The last ACK each delivery drew, as `(base, mask, grant)`.
 fn settled(drawn: &[Vec<(u32, u64, u32)>]) -> Vec<Option<(u32, u64, u32)>> {
     drawn.iter().map(|acks| acks.last().copied()).collect()
@@ -4113,10 +4127,12 @@ fn held_resend_comparisons_spend_the_copy_budget() {
     });
 }
 
+#[unit_fixture]
 fn retag_groups() -> [usize; 5] {
     super::put::RETAG_GROUPS.with(std::cell::Cell::get)
 }
 
+#[unit_fixture]
 /// Fragment `index` of `object`.
 fn fragment_bytes(object: &[u8], index: usize) -> &[u8] {
     let start = index * FRAGMENT_LEN as usize;
@@ -4166,6 +4182,7 @@ fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
     cancel_after_both_fragments(true);
 }
 
+#[unit_fixture]
 /// A cancel of an upload whose two fragments arrived. With `writes_ended`
 /// the disk runs for twenty turns between the fragments and the cancel, in
 /// which both writes end and the upload publishes; otherwise the owner polls
@@ -4630,6 +4647,7 @@ impl<'o> Feeding<'o> {
         }
     }
 
+    #[unit_fixture]
     /// `fill_to` returns if the upload has at least `held` outstanding write commands before a step. Each step sends at most one granted fragment, then calls `scene.polls(1)`. If every pre-step check falls short, `fill_to` panics immediately after step `4 * total + 1`.
     fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
         for _ in 0..=4 * self.total {
@@ -4648,6 +4666,7 @@ impl<'o> Feeding<'o> {
         );
     }
 
+    #[unit_fixture]
     fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
         for _ in 0..steps {
             self.step(scene);
@@ -4668,6 +4687,7 @@ impl<'o> Feeding<'o> {
     }
 }
 
+#[unit_fixture]
 fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
     crate::storage::owner_fixture::sequence_storage_for_puts(
         33 * FRAGMENT_LEN as usize,
@@ -4734,6 +4754,7 @@ struct FreedCommand {
     next: [Option<u64>; 2],
 }
 
+#[unit_fixture]
 /// Peer 1 fills the idle volume's write-command capacity, beyond its share, with a segment still waiting, and the device holds those commands. `borrower_fed` selects whether peer 0 also waits for a command or stays prepared. The scene releases one command and runs three turns. The progress pass visits uploads in admission order, so `lender_first` selects which peer gets the first visit after the release.
 fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     let at = request(1, 1);
@@ -5159,6 +5180,7 @@ pub(super) fn upload_at(
     (at, serial)
 }
 
+#[unit_fixture]
 /// Begins a one-fragment upload of key 5 with a wait of 5 ms on peer 1 and
 /// hands its fragment to the owner's link. Returns the object.
 fn begin_brief_upload(scene: &mut Scene<'_, '_>) -> Vec<u8> {
@@ -5169,6 +5191,7 @@ fn begin_brief_upload(scene: &mut Scene<'_, '_>) -> Vec<u8> {
     object
 }
 
+#[unit_fixture]
 /// The turn of the first owner poll at the deadline of
 /// [`begin_brief_upload`]'s upload: with the disk held for the whole run,
 /// the turn whose poll ends the upload `TimedOut`. The owner's count of
@@ -5188,6 +5211,7 @@ fn brief_upload_deadline() -> u64 {
     deadline
 }
 
+#[unit_fixture]
 /// The owner's write commands the device has not ended, its live requests,
 /// and its uploads ended `TimedOut` and published.
 fn upload_counts(scene: &Scene<'_, '_>) -> (u64, u32, u64, u64) {
@@ -5201,6 +5225,7 @@ fn upload_counts(scene: &Scene<'_, '_>) -> (u64, u32, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// Runs [`begin_brief_upload`]'s upload with the disk held until turn
 /// `write_end`, whose disk tick ends the write before the owner's poll of
 /// that turn, then five more turns. With `publishes` the upload publishes in
@@ -6033,6 +6058,7 @@ pub(super) fn slot_bound(scene: &Scene<'_, '_>, slot: u16) -> bool {
         .is_some_and(|row| row.active.is_some())
 }
 
+#[unit_fixture]
 /// A GET of peer 1 on wire slot 1 at generation 2 is admitted and starts
 /// while the ended fill still holds the writes `held`, and the fill drains
 /// once they return, its key unpublished.
@@ -6171,11 +6197,13 @@ struct Batch {
     results: usize,
 }
 
+#[unit_fixture]
 /// The replay window's size in sequences under the owner's caps.
 fn replay_window() -> u64 {
     super::session::Sessions::words(OWNER.caps.window) as u64 * 64
 }
 
+#[unit_fixture]
 /// Readies a two-fragment upload, then injects fragment 0 and, behind it, a `later` frame of the same peer whose
 /// sequence lies `distance` above the fragment's, both before the owner's next turn. The owner holds PUT DATA
 /// frames in a group and handles other frames as it meets them. Admitting a later frame one replay window or more
@@ -6226,6 +6254,7 @@ fn batch_of_fragment_then(later: Later, distance: u64) -> Batch {
     batch.expect("the scene ran its body")
 }
 
+#[unit_fixture]
 /// The outcome every distance must give: the batch loses no frame, fragment 0 is receipted and the upload
 /// publishes once.
 fn kept_and_receipted(batch: &Batch) {
@@ -6429,6 +6458,7 @@ pub(super) fn refusal_parts(report: &PutReport) -> [u64; 4] {
     ]
 }
 
+#[unit_fixture]
 /// Uploads `object` under key `name` at request `at` from peer 1 and runs
 /// the turns that publish it.
 fn publish_upload(scene: &mut Scene<'_, '_>, at: u64, name: u8, object: &[u8]) {
@@ -6929,6 +6959,7 @@ mod oracle_writes {
         Close,
     }
 
+    #[unit_fixture]
     /// A remote PUT whose two fragments start their writes, then `stop`: the
     /// fill drains, each accepted write command stays in storage custody
     /// until its terminal, and the drained owner reaches a released
@@ -7181,6 +7212,7 @@ struct Bound {
     wake: Option<u64>,
 }
 
+#[unit_fixture]
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
 /// Write commands are checked twice: the PUT report's count the turn's budget charged, and the volume's submitted writes, which count each write command the table accepted. Maintenance steps are the steps the call's budget counted by kind, and one maintenance call at most runs per poll, counted from the owner's report. Copy bytes are the per-turn copy budget's own count, which the PUT core's payload copies and resend comparisons charge; the check is of that accounting, which caps each copy at the budget's remaining bytes before the copy and debits each comparison before it runs.
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
@@ -7222,6 +7254,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
 }
 
+#[unit_fixture]
 /// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
 /// Every turn stays within each allowance. The command and copy allowances bind in some turn: a window of four DATA frames outruns the two-datagram copy budget, which a partial copy spends exactly, and a fill's writes meet the one-command budget.
 /// Maintenance makes at most one call per poll, each spending at most its allowance, and the burst records the first call the allowance stops in front of a stage the remainder cannot fund: at the maintenance minimum, any call in which a stage spent steps before the stage with the largest minimum. The objects are retired at the end so the reclaims also run under the allowance, and the turns after the invalidations return every retired unit.
@@ -7465,6 +7498,7 @@ pub(super) fn pin_holes(
     held
 }
 
+#[unit_fixture]
 /// The placing PUTs whose fill waits for a free run, read from their stages, after checking that the PUT core's count agrees.
 fn run_waiters(scene: &Scene<'_, '_>) -> u32 {
     let waiting = scene.owner.waiting_placements();
@@ -7476,6 +7510,7 @@ fn run_waiters(scene: &Scene<'_, '_>) -> u32 {
     waiting
 }
 
+#[unit_fixture]
 fn capped(run_waiters: u32) -> OwnerConfig {
     OwnerConfig {
         put: PutConfig {
@@ -7638,6 +7673,7 @@ fn a_prepare_that_placed_an_extent_and_then_finds_no_run_waits() {
     });
 }
 
+#[unit_fixture]
 /// The additional-key claims `P_index` the shards of `storage` report.
 fn reserved_keys(storage: &Storage<TestPlatform>) -> usize {
     (0..1 << 10)
@@ -7646,6 +7682,7 @@ fn reserved_keys(storage: &Storage<TestPlatform>) -> usize {
         .sum()
 }
 
+#[unit_fixture]
 /// Begins a fill of key 2 on `storage` and promises its object of three
 /// extents, with no extent placed.
 fn promised(storage: &Storage<TestPlatform>) -> crate::storage::PlacingFill<'_, TestPlatform> {
@@ -7686,6 +7723,7 @@ enum Answered {
     Hold(Result<(), crate::storage::FillReserveError>),
 }
 
+#[unit_fixture]
 /// Runs `call`, a placement call, on `placing` with a funded budget; when it
 /// completes the placement, takes the shard hold. Asserts that a refused call
 /// leaves the escrowed charge as it stood, read before the abort refunds it,
@@ -8123,6 +8161,7 @@ fn a_one_extent_prepare_without_a_run_refuses_at_once() {
     });
 }
 
+#[unit_fixture]
 /// A PREPARE of a one-extent object charging about `units` units, its
 /// payload carried as metadata.
 fn one_extent(serial: u64, units: u32) -> impl FnOnce(&mut Header) {
@@ -8134,6 +8173,7 @@ fn one_extent(serial: u64, units: u32) -> impl FnOnce(&mut Header) {
     }
 }
 
+#[unit_fixture]
 /// A storage for the rest scenes and an owner whose maintenance work covers
 /// its minimum.
 fn resting() -> (Storage<TestPlatform>, OwnerConfig) {
@@ -8145,6 +8185,7 @@ fn resting() -> (Storage<TestPlatform>, OwnerConfig) {
     (storage, config)
 }
 
+#[unit_fixture]
 /// Turns until the maintenance stage rests.
 fn rested(scene: &mut Scene<'_, '_>) {
     for _ in 0..400 {
@@ -8306,6 +8347,7 @@ fn a_repeat_wait_in_the_same_poll_keeps_a_new_waiters_wake() {
 /// the run waiters after four more polls.
 type FurtherBegin = ((u32, u32), (Kind, Option<Status>), [u64; 5], (u32, u32));
 
+#[unit_fixture]
 /// Fragments the volume, begins one PUT for each peer below `holders`, sends
 /// a three-extent PREPARE for each of them when `wait` is set, so that it
 /// waits for a run, then sends a further BEGIN from `sender` on a fresh wire
@@ -8581,12 +8623,14 @@ fn a_run_waiter_beside_a_one_extent_stream_ends_by_its_deadline() {
     });
 }
 
+#[unit_fixture]
 /// The volume's free units plus the units evictions hold in flight. An eviction's return moves units from in flight to free, leaving the sum unchanged.
 fn free_units(storage: &Storage<TestPlatform>) -> u64 {
     let domain = storage.domain_report().unwrap();
     domain.free_units + domain.in_flight_units
 }
 
+#[unit_fixture]
 /// [`pin_holes`] over eight holes, then polls until maintenance has evicted the published object, the one object the scene holds.
 fn settled_holes<'s>(
     scene: &mut Scene<'s, '_>,
@@ -8641,6 +8685,7 @@ fn start_admits_a_run_waiter_cap_from_one_to_puts_and_any_cap_without_puts() {
     }
 }
 
+#[unit_fixture]
 /// One three-extent PUT of peer 1 waits for a run under a run-waiter cap of
 /// `cap`, and a second three-extent PUT of peer 0 then finds no run: at its
 /// PREPARE with `placed` 0, or on the progress turn after one returned pin
@@ -9755,6 +9800,7 @@ pub(super) fn fenced_coverage(
     (fencing, client)
 }
 
+#[unit_fixture]
 /// Version 0 alone, the version a PUT BEGIN with a zero offset names.
 fn version_zero() -> crate::storage::page_coverage::Interval {
     use crate::storage::CacheVersion;
@@ -10067,6 +10113,7 @@ fn serving_and_fill_paths_hold_no_store_client() {
 }
 
 impl Scene<'_, '_> {
+    #[unit_fixture]
     /// The frames of `kind` the owner sent toward `peer`, taken off the link undelivered.
     fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
         let crc = Crc32c::detect();
@@ -10089,6 +10136,7 @@ pub(super) fn versions(low: u64, high: u64) -> crate::storage::page_coverage::In
     crate::storage::page_coverage::Interval::new(CacheVersion(low), CacheVersion(high)).unwrap()
 }
 
+#[unit_fixture]
 /// Installs a fenced coverage over a fresh store and acknowledges INVALIDATE(`name`, `[low, high]`) on it.
 fn covering(
     scene: &mut Scene<'_, '_>,
@@ -10118,6 +10166,7 @@ fn covering(
     (store, client)
 }
 
+#[unit_fixture]
 /// The owner's live requests, the BEGINs that acquired fill authority and the payload writes submitted.
 fn attempts(scene: &Scene<'_, '_>) -> (u32, u64, u64) {
     (
@@ -10127,6 +10176,7 @@ fn attempts(scene: &Scene<'_, '_>) -> (u32, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// A BEGIN of key `name` that names `version` in its offset word.
 fn named_begin(scene: &mut Scene<'_, '_>, at: u64, name: u8, version: u64) -> Header {
     scene.frame(1, Kind::PutBegin, at, name, |header| {
@@ -11237,6 +11287,7 @@ fn a_reordered_resend_acknowledges_the_later_sent_request() {
     });
 }
 
+#[unit_fixture]
 /// Tenure 0 acknowledges INVALIDATE(k, [3, 5]) and crashes, with its INVALIDATED queued and unsent when
 /// `emitted` is false, and sent and lost on the link when it is true. The acknowledged INVALIDATE is in the coverage
 /// tenure 1 fences, which refuses a FILL of version 4.
@@ -11394,6 +11445,7 @@ fn a_covered_local_fill_takes_no_payload() {
     });
 }
 
+#[unit_fixture]
 fn fenced_at_detached(scene: &mut Scene<'_, '_>) -> crate::storage::page_coverage::Coverage {
     assert_eq!(scene.owner.readiness(), crate::storage::Readiness::Detached);
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
@@ -11403,6 +11455,7 @@ fn fenced_at_detached(scene: &mut Scene<'_, '_>) -> crate::storage::page_coverag
     coverage
 }
 
+#[unit_fixture]
 fn refuses_contended_while_initializing(scene: &mut Scene<'_, '_>) {
     for state in [
         crate::storage::Readiness::Detached,
@@ -11442,6 +11495,7 @@ fn an_invalidate_while_a_warm_bootstrap_loads_refuses_contended_and_holds_nothin
     invalidates_while_initializing(true);
 }
 
+#[unit_fixture]
 fn invalidates_while_initializing(warm: bool) {
     scene_unformatted(|mut scene| {
         let coverage = fenced_at_detached(&mut scene);
@@ -11491,6 +11545,7 @@ fn an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pai
     });
 }
 
+#[unit_fixture]
 /// The write commands upload `serial` has submitted, in device order.
 fn written_by(scene: &Scene<'_, '_>, serial: u64) -> Vec<crate::oracle::CommandEvidence> {
     super::adapters::written_commands(scene.owner.volume_bound(), &scene.control.capture(), serial)
@@ -11661,6 +11716,7 @@ fn a_submit_refused_inside_a_receive_gives_the_next_command_to_the_peer_below_it
 /// receives counted in it, and whether its copies ended inside a fragment.
 type Lent = (usize, usize, bool, usize, u64, bool);
 
+#[unit_fixture]
 /// Two uploads under a budget of `commands` write commands a turn over four
 /// write slots, two a peer, and six receive-write buffers: peer 1's of six
 /// fragments, admitted first and holding one command, and peer 0's of
@@ -12651,6 +12707,7 @@ struct BoundaryUpload {
     visible: bool,
 }
 
+#[unit_fixture]
 /// Uploads a three-extent object whose BEGIN allows 100 ms, which is 1000
 /// turns. With `poisoned`, the pool gate is poisoned after READY, when the
 /// first extent's locator is already read, so the fill's lookup of the
@@ -12732,6 +12789,7 @@ fn boundary_upload(poisoned: bool) -> BoundaryUpload {
     shown.expect("the scene ran")
 }
 
+#[unit_fixture]
 /// The judgment of an upload held at an extent boundary by a poisoned pool
 /// gate: it waits unanswered and live until its deadline, then ends with one
 /// `TimedOut` error, publishes nothing, and returns its credits.
@@ -12938,6 +12996,7 @@ fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
     dropped_unrun(&kept.unwrap());
 }
 
+#[unit_fixture]
 /// Two cells for [`scenes_drawn`] over the link actors 5 to 8, with fixed
 /// nonces. Their links are clean and draw at no site of `draws`.
 fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_>)> {
@@ -12987,6 +13046,7 @@ fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
     dropped_unrun(&kept.unwrap());
 }
 
+#[unit_fixture]
 /// Runs `body` over the resources of one successor over `later`, built
 /// beside a first scene whose owner runs under `config` over `first` and
 /// whose client 0 runs under `client` and holds `sources` source slots.
@@ -13148,6 +13208,7 @@ fn a_successor_attaches_over_fill_records_at_the_lease_limit() {
     );
 }
 
+#[unit_fixture]
 /// The scene of a successor started over `fresh` as a peer owner starts:
 /// its device made over the successor's arena and fresh media, with the
 /// object of key 1 published, and its clients' sessions opened from turn 0.
@@ -13385,6 +13446,7 @@ fn a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder() {
     assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
 }
 
+#[unit_fixture]
 /// The handoff of
 /// `a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder` as
 /// its body ends: a second device over a scene's arena, its idle driver
@@ -13434,6 +13496,7 @@ fn bound_to_a_released_driver(
     kept.expect("the body kept its table and its control")
 }
 
+#[unit_fixture]
 /// Asserts that a table bound to a released driver, whose body left the
 /// driver call `left` scripted to unwind, gets its stop proof from its
 /// first quiesce behind the builder, which has room in its output for every

@@ -140,6 +140,7 @@ fn check_command(
     Ok(())
 }
 
+#[unit_fixture]
 /// Plans one read of `layout` ending at `end` in commands of `windows` windows, as the read path does, and
 /// checks the first command, every later planned command, and the command submitted ahead of each.
 fn check_read(
@@ -250,6 +251,7 @@ fn every_command_hands_off_exactly_the_chunks_first_upto() {
     );
 }
 
+#[unit_fixture]
 /// One past the last payload byte of chunk `index` of `seen`'s record, from the record format.
 fn chunk_end(seen: &Read, index: u32) -> u64 {
     let record = (seen.layout.header_bytes() as u64, seen.layout.payload_len());
@@ -258,6 +260,7 @@ fn chunk_end(seen: &Read, index: u32) -> u64 {
     range.end
 }
 
+#[unit_fixture]
 /// The read of `chunks` body chunks whose chunk `damaged`, the second chunk of its command, is damaged:
 /// it ends `ChunkMismatch` at that chunk with exactly the chunks before it handed off, and its `Done` carries
 /// the `info` of the header that verified.

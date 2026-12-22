@@ -1039,18 +1039,21 @@ impl Process {
         }
     }
 
+    #[unit_fixture]
     /// The unmap calls the last start's arena made, refused ones included.
     fn unmaps(&self) -> usize {
         let log = self.memory.as_ref().expect("a start ran");
         log.calls(Op::Unmap).len()
     }
 
+    #[unit_fixture]
     /// The ranges of the last start's arena that are mapped now: neither
     /// unmapped by a release nor freed by the platform's drop.
     fn mapped(&self) -> usize {
         self.memory.as_ref().expect("a start ran").live()
     }
 
+    #[unit_fixture]
     /// Whether the process's one environment is reserved or spent.
     fn latched(&self) -> bool {
         self.stages.latch.load(Ordering::Acquire)
@@ -1259,6 +1262,7 @@ fn ups(log: &[Step]) -> Vec<Stage> {
     log.iter().filter_map(up).collect()
 }
 
+#[unit_fixture]
 fn downs(log: &[Step]) -> Vec<ReleaseStage> {
     let down = |step: &Step| match step {
         Step::Down(stage) => Some(*stage),
@@ -1267,12 +1271,14 @@ fn downs(log: &[Step]) -> Vec<ReleaseStage> {
     log.iter().filter_map(down).collect()
 }
 
+#[unit_fixture]
 /// The release stages of a start that completed the acquisitions `acquired`, by [`DOWN`].
 fn release_of(acquired: &[Stage]) -> Vec<ReleaseStage> {
     let ends = DOWN.iter().filter(|(_, ends)| acquired.contains(ends));
     ends.map(|(stage, _)| *stage).collect()
 }
 
+#[unit_fixture]
 /// The stages of a release that ran to its end.
 fn released(release: Result<super::ReleaseReport, Held<Refused>>) -> Vec<ReleaseStage> {
     match release {
@@ -1306,6 +1312,7 @@ fn planted(stage: Stage) -> StartError<Refused> {
     }
 }
 
+#[unit_fixture]
 /// A start whose `stage` fails, under `plant`: the error is that stage's
 /// variant with the planted error, and names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
@@ -1376,6 +1383,7 @@ fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_ar
     failed_start(Stage::Burst, Some(Plant::KeptPool));
 }
 
+#[unit_fixture]
 /// A start that reaches its body and gets its transport back, under `plant`:
 /// every acquisition ran in [`UP`]'s order, then every release in [`DOWN`]'s,
 /// the release reports that order and the arena unmapped once. The body got
@@ -2601,6 +2609,7 @@ fn a_peer_without_a_next_hop_fails_the_start_at_its_stations() {
 /// The exit deadline of the child that runs the native binding's case, from its spawn; the wait ahead of the spawn and the kill and reap behind a passed deadline come on top.
 const CHILD: Duration = Duration::from_secs(120);
 
+#[unit_fixture]
 /// A fresh state directory of this user's own, mode 0700, for the native
 /// binding's case, as an entry of the crate's checked scratch base.
 fn native_state() -> PathBuf {
@@ -2710,6 +2719,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     });
 }
 
+#[unit_fixture]
 fn charges(peers: usize) -> [usize; 4] {
     let arena = config().arena.validate().unwrap().charge();
     let ahead = arena + POOL_CHARGES.iter().sum::<usize>();

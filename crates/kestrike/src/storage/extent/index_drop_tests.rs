@@ -124,6 +124,7 @@ fn run(
     ((capacity, placed), record)
 }
 
+#[unit_fixture]
 /// The placements of `held` on an empty volume: one after another from unit 0.
 fn in_a_row(held: &[u32]) -> Vec<Outcome> {
     let mut start = 0;
@@ -270,6 +271,7 @@ fn an_index_with_room_drops_nothing_and_holds_every_maximal_free_run() {
 /// The extents held between the 3-unit and the first 12-unit one keep each returned run an offer of its own.
 const OFFER_HELD: [u32; 4] = [3, 5, 12, 12];
 
+#[unit_fixture]
 /// Holds [`OFFER_HELD`] on a 40-unit volume of `slots` slots, which give the index `capacity` entries, returns the
 /// 3-unit extent and then the first 12-unit one, and gives `drops()`, the indexed runs and the free runs before the
 /// returns and after each. The allocator's own invariants are checked after each return.

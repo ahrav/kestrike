@@ -84,6 +84,7 @@ fn marked(
     config
 }
 
+#[unit_fixture]
 /// `base()` with `reserve_units` and watermarks whose slot and retired terms are valid.
 fn low(reserve_units: u64, low_units: u64) -> StorageConfig {
     marked(reserve_units, low_units, 1, RECORD_UNITS)
@@ -107,6 +108,7 @@ fn outcome(config: StorageConfig) -> Result<Accepted, ConfigError> {
     })
 }
 
+#[unit_fixture]
 /// The accepted outcome the property gives a configuration of this geometry.
 fn accepted(
     reserve_units: u64,
@@ -122,6 +124,7 @@ fn accepted(
     })
 }
 
+#[unit_fixture]
 /// The refusal the property gives a reserve whose sum with the largest object's charge does not fit.
 fn exceeds(reserve_units: u64) -> Result<Accepted, ConfigError> {
     Err(ConfigError::ReserveExceedsPayload {
@@ -131,6 +134,7 @@ fn exceeds(reserve_units: u64) -> Result<Accepted, ConfigError> {
     })
 }
 
+#[unit_fixture]
 /// The premises of every test: the base configuration validates, and the geometry it reports is the one
 /// the scenario's constants state.
 fn premises() {

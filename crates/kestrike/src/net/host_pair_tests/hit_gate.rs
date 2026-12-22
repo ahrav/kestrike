@@ -133,6 +133,7 @@ pub(super) struct Sample {
 }
 
 impl Plan {
+    #[unit_fixture]
     /// The plan of `workload` at `rate` for `requests` GETs, or the reason the judge could not
     /// bind it: an unknown workload, a rate outside 1 to [`MAX_RATE`], a request
     /// count outside 1 to [`MAX_REQUESTS`], or a `previous` other than `none` or a lowercase SHA-256.
@@ -174,6 +175,7 @@ impl Plan {
         })
     }
 
+    #[unit_fixture]
     fn from_env() -> Self {
         let var = |name: &str| {
             std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
@@ -263,6 +265,7 @@ fn unix_ms() -> u64 {
     u64::try_from(since.expect("the clock is past the epoch").as_millis()).unwrap()
 }
 
+#[unit_fixture]
 /// Creates the samples file at `path`, readable and writable by its owner only. The open fails
 /// for an existing entry, a link at the path included, so an earlier run's file is never
 /// truncated and no link is followed.
@@ -629,6 +632,7 @@ fn the_manifest_declares_the_cells_workloads() {
     }
 }
 
+#[unit_fixture]
 /// Runs `requests` GETs of `workload` at 1,000,000 per second over a simulated owner that
 /// published `published`, each `(n, bytes)` stored under record `n`'s key and metadata length,
 /// and returns the run's start, its plan and its samples.

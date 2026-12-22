@@ -14,6 +14,7 @@ const PEERS: u16 = 2;
 const FULL: PeerId = PeerId(0);
 const OTHER: PeerId = PeerId(1);
 
+#[unit_fixture]
 /// Asserts that each peer's active and draining requests fit its share, and that the table's census is the sum of its peers'.
 fn assert_shares(table: &RequestTable<String>, at: &str) {
     let mut sum = (0, 0);
@@ -34,6 +35,7 @@ fn assert_shares(table: &RequestTable<String>, at: &str) {
     );
 }
 
+#[unit_fixture]
 /// Asserts that `peer`'s next request is refused for the peer's share: `room` and `admit` both say `Peer`, `admit` returns the label it was given, and neither changes a census.
 fn assert_peer_share_refuses(table: &mut RequestTable<String>, peer: PeerId, at: &str) {
     let before = (table.peer_census(peer), table.census(), table.high_water());
@@ -52,6 +54,7 @@ fn assert_peer_share_refuses(table: &mut RequestTable<String>, peer: PeerId, at:
     assert_shares(table, at);
 }
 
+#[unit_fixture]
 fn admit(table: &mut RequestTable<String>, peer: PeerId, label: &str) -> RequestId {
     let id = table
         .admit(peer, label.to_owned())

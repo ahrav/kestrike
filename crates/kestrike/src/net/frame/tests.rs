@@ -242,10 +242,12 @@ pub(in crate::net) fn rebody(bytes: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> V
     out
 }
 
+#[unit_fixture]
 fn refusal(bytes: &[u8]) -> Option<FrameError> {
     parse(crc(), bytes, false).err()
 }
 
+#[unit_fixture]
 fn body_refusal(kind: Kind, error: OwnershipError) -> Option<FrameError> {
     Some(FrameError::Field {
         kind,
@@ -715,6 +717,7 @@ fn v3_mac_inputs_cover_whole_non_data_bodies_and_data_keeps_its_digest() {
     assert_eq!(Kind::Probe.direction(), Direction::ClientToOwner);
 }
 
+#[unit_fixture]
 fn edited_bodies() -> Vec<(String, Vec<u8>)> {
     let mut bodies = Vec::new();
     for (name, bytes) in vectors() {

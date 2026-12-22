@@ -688,6 +688,7 @@ impl Witnesses {
         situations.chain(members).collect()
     }
 
+    #[unit_fixture]
     /// Fails with every unfired name, then reports the rarest witnesses.
     fn require_all(&self) {
         let missing = self.unfired();
@@ -3115,6 +3116,7 @@ fn churn_conserves_every_ledger_and_reaches_every_situation() {
     w.require_all();
 }
 
+#[unit_fixture]
 /// Spawns `f` on a scoped thread named `name`, so a failure names its seed
 /// or phase.
 fn spawn<'scope, T: Send + 'scope>(
@@ -3137,6 +3139,7 @@ fn negative_control_reject_all_fails_recovery() {
     let _ = run(0, true, false, ACTIONS, &mut w);
 }
 
+#[unit_fixture]
 fn judged_run(reject_all: bool) -> (Vec<Row>, Witnesses) {
     let mut w = Witnesses::default();
     let mut churn = Churn::new(0, reject_all, false);
@@ -3150,6 +3153,7 @@ fn judged_run(reject_all: bool) -> (Vec<Row>, Witnesses) {
     (rows, w)
 }
 
+#[unit_fixture]
 fn recovery_lookup(rows: &[Row]) -> OpId {
     rows.iter()
         .rfind(|row| row.kind == ActionKind::Lookup)
@@ -3318,6 +3322,7 @@ fn a_reorder_without_a_second_read_checks_the_first() {
     churn.reorder(token, op, &key, &mut w);
 }
 
+#[unit_fixture]
 /// A fresh churn and a fill of the churn's largest body on it that was
 /// offered its payload in one receive call that must succeed: its three
 /// pending, unexecuted writes are held. Returns the churn, the fill and
@@ -3335,6 +3340,7 @@ fn held_writes_of_the_largest_fill() -> (
     (churn, fill, held)
 }
 
+#[unit_fixture]
 /// A fresh churn with one aborted fill of the churn's largest body: its
 /// three pending, unexecuted writes were held, and one of them failed
 /// beside the two still held. Returns the churn, the fill's allocation and
@@ -3347,6 +3353,7 @@ fn failed_beside_held_writes() -> (Churn, AllocationId, Vec<CommandToken>) {
     (churn, id, held)
 }
 
+#[unit_fixture]
 /// One more round, a device tick and a volume poll, while `held` writes
 /// stay held. The helper compares counts and reads no token: the device
 /// lists `held` commands ahead of the round, so a command beside the held
@@ -3377,6 +3384,7 @@ fn idle_round(churn: &mut Churn, held: usize) {
     );
 }
 
+#[unit_fixture]
 /// The device's held writes by stage, as three counts: pending and
 /// unexecuted, executed and unposted, and posted and undelivered.
 fn held_writes_by_stage(churn: &Churn) -> [usize; 3] {
@@ -3394,6 +3402,7 @@ fn held_writes_by_stage(churn: &Churn) -> [usize; 3] {
     stages
 }
 
+#[unit_fixture]
 /// Plants the count of `slot` to zero, as a release of the write right
 /// ahead of the fill's last terminal would leave it.
 fn plant_zero_count(churn: &Churn, slot: usize) {
@@ -3402,6 +3411,7 @@ fn plant_zero_count(churn: &Churn, slot: usize) {
     pool.set_refs(slot, 0);
 }
 
+#[unit_fixture]
 /// Holds the custody reading of `slot` to pass where a control has planted
 /// nothing yet. A panic of that reading carries the planted reading's text,
 /// so under the control's `should_panic` attribute it would stand for the
@@ -3556,6 +3566,7 @@ fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
     }
 }
 
+#[unit_fixture]
 /// A fresh churn and a fill on it that was offered one small body in one
 /// receive call that must succeed: the device holds the fill's one write,
 /// pending and unexecuted. Returns the churn, the fill and the write's
@@ -3584,6 +3595,7 @@ fn pending_write_of_a_small_fill() -> (
     (churn, fill, write.token)
 }
 
+#[unit_fixture]
 /// A fresh churn with one fill whose one write failed at the device and
 /// whose completion posted with no volume poll behind it: the device
 /// holds it as a posted completion, and the fill still counts it
@@ -3652,6 +3664,7 @@ fn an_executed_unposted_write_of_another_fill_stays_out_of_a_later_hold() {
     later_hold_takes_its_own_fill_s_writes_alone(churn, first, write, false);
 }
 
+#[unit_fixture]
 /// Sends a second fill of the churn's largest body, under a key of its
 /// own, through the hold on `churn` and aborts it. Returns the fill's
 /// allocation and the held writes, whose count each caller asserts.
@@ -3700,6 +3713,7 @@ fn a_pending_read_stays_out_of_a_later_hold() {
     churn.returned_behind_last_terminal(id);
 }
 
+#[unit_fixture]
 /// Sends a second fill of the churn's largest body through the hold on
 /// `churn`, whose device holds `write`, the one write of the fill `first`,
 /// executed or posted, and ends every write in one settle. The hold takes
@@ -3990,6 +4004,7 @@ fn an_extent_returned_ahead_of_the_reading_s_pass_fails_the_return_reading() {
     churn.returned_behind_last_terminal(id);
 }
 
+#[unit_fixture]
 /// A fresh churn on which a later fill took a returned slot: the first
 /// fill, of the churn's largest body, was aborted with its writes held,
 /// one write failed, the others ended and the return reading passed for
@@ -4046,6 +4061,7 @@ fn a_slot_that_a_later_fill_took_fails_the_return_reading_by_its_incarnation() {
     churn.returned_behind_last_terminal(first);
 }
 
+#[unit_fixture]
 /// Arms the gate-busy chaos point on this thread for one firing. The
 /// chooser is fed one decision, which fires the point, and refuses every
 /// decision past its input's end, which fires nothing: the first gate
@@ -4204,6 +4220,7 @@ fn a_held_write_of_another_fill_fails_the_hold() {
     churn.abort_holding_writes(fill, &bytes);
 }
 
+#[unit_fixture]
 /// A fresh churn and a fill on it whose one write the device executed and
 /// has not delivered, which the fixture asserts of the device's held
 /// commands: the fill counts the write and a hold leaves it out.
@@ -4251,6 +4268,7 @@ fn a_fill_with_an_outstanding_command_fails_the_hold_at_its_entry() {
     churn.abort_holding_writes(fill, &[]);
 }
 
+#[unit_fixture]
 /// Runs the stale-identity hook over two removal steps of `storage`, whose
 /// only resident is `key`'s, the first step's victim replaced by a
 /// successor before its commit and the second evicting that successor,
@@ -4316,6 +4334,7 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+#[unit_fixture]
 /// Runs between the successor's selection and its commit: a reader takes a
 /// lease on it, so its eviction leaves it retired while the lease is held.
 fn hold_successor() {
@@ -4723,6 +4742,7 @@ struct Snapshot {
     reported: Reported,
 }
 
+#[unit_fixture]
 /// A snapshot of `geometry` holding one resident record in slot 2 over the
 /// `len` units from `start`, with its payload, waste and the free runs it
 /// leaves reported exactly.

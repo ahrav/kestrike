@@ -91,11 +91,13 @@ fn spare_table(layout: &RecordLayout) -> std::ops::Range<usize> {
     CHUNK_TABLE + layout.chunk_count() as usize * CRC_BYTES..layout.header_bytes()
 }
 
+#[unit_fixture]
 /// Byte `at` of the payload of the object whose content `seed` names.
 fn payload_byte(seed: u8, at: usize) -> u8 {
     (at as u8).wrapping_mul(31).wrapping_add((at >> 8) as u8) ^ seed
 }
 
+#[unit_fixture]
 /// Copies the payload `seed` names into `record` after the header of `layout`.
 fn put_payload(layout: &RecordLayout, seed: u8, record: &mut [u8]) {
     let header = layout.header_bytes();
@@ -107,6 +109,7 @@ fn put_payload(layout: &RecordLayout, seed: u8, record: &mut [u8]) {
     }
 }
 
+#[unit_fixture]
 /// A buffer of the record's units, one more unit past them, and the payload under test, whose other
 /// bytes are what `stale` gives for each offset.
 fn buffer(layout: &RecordLayout, stale: impl Fn(usize) -> u8) -> Vec<u8> {
@@ -116,12 +119,14 @@ fn buffer(layout: &RecordLayout, stale: impl Fn(usize) -> u8) -> Vec<u8> {
     record
 }
 
+#[unit_fixture]
 /// A stale byte for offset `at`: never zero, and at every header offset another value than a header of
 /// this record holds, as the test that uses it checks.
 fn stale_byte(at: usize) -> u8 {
     0x80 | (at as u8).wrapping_mul(7)
 }
 
+#[unit_fixture]
 /// The buffer after the sealed record of another object used it: that record's header, as long as this
 /// record's, with its own crc at 12..16 and a chunk crc in the entry this record leaves spare, then the
 /// payload under test copied over the earlier payload, whose last bytes remain past it.
@@ -162,6 +167,7 @@ fn reused_buffer(layout: &RecordLayout) -> Vec<u8> {
     record
 }
 
+#[unit_fixture]
 /// Produces the header of the record under test in `record` through `producer` and returns the header
 /// crc the producer returned.
 fn produce(producer: Producer, layout: &RecordLayout, record: &mut [u8]) -> u32 {
@@ -181,6 +187,7 @@ fn produce(producer: Producer, layout: &RecordLayout, record: &mut [u8]) -> u32 
     }
 }
 
+#[unit_fixture]
 /// What the header at the start of `after` breaks, one line per clause, given `before`,
 /// the buffer as the caller left it, and `returned`, the crc the producer returned. Empty when the header
 /// keeps every clause.
@@ -254,6 +261,7 @@ fn broken_clauses(
     broken
 }
 
+#[unit_fixture]
 /// The header both producers give the record under test in a zeroed buffer, with its crc. The two
 /// producers must agree there, and the header must keep every clause.
 fn header_over_zeros(layout: &RecordLayout) -> (Vec<u8>, u32) {
@@ -279,6 +287,7 @@ fn header_over_zeros(layout: &RecordLayout) -> (Vec<u8>, u32) {
     encode
 }
 
+#[unit_fixture]
 /// Produces the header through each producer over a copy of `before`, a buffer a previous use left
 /// bytes in, and returns what each breaks: a clause of the header's contract, or equality with `fresh`, the
 /// header and crc produced over zeros. Empty when nothing stale survives.

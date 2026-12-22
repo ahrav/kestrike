@@ -249,6 +249,7 @@ fn planted(
     (object, payload)
 }
 
+#[unit_fixture]
 /// The rights the object's slot counts.
 fn rights(storage: &Storage<TestPlatform>, object: &Object) -> usize {
     let slot = object.owner.slot_index();
@@ -274,6 +275,7 @@ pub(crate) fn commands(len: usize, metadata: usize, span: u32) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// Commands the first extent's record needs at `span` bytes a command.
 fn first_commands(len: usize, metadata: usize, span: u32) -> u64 {
     commands(len, metadata, span)[0]
@@ -292,6 +294,7 @@ struct Seen {
     peak: usize,
 }
 
+#[unit_fixture]
 /// Ticks the read `op`, whose bytes before payload offset `start` were
 /// taken, to its `Done`, granting a command after each chunk until a grant
 /// reports the read exhausted, and none after, as a network read does: its
@@ -425,6 +428,7 @@ pub(super) fn extent_device<'s, 'a>(
     Device { volume, control }
 }
 
+#[unit_fixture]
 /// The tokens of the read commands the device accepted, oldest first.
 fn read_tokens(control: &SimControl) -> Vec<super::device::CommandToken> {
     control
@@ -437,6 +441,7 @@ fn read_tokens(control: &SimControl) -> Vec<super::device::CommandToken> {
         .collect()
 }
 
+#[unit_fixture]
 /// Steps `steps` times with no grant and appends each delivered chunk to
 /// `bytes`, which holds the payload so far: every chunk starts where the
 /// bytes end, and the read does not end.
@@ -758,6 +763,7 @@ fn a_busy_gate_at_a_boundary_holds_the_read_until_it_frees() {
     drop((p.resident, p.lease));
 }
 
+#[unit_fixture]
 fn queue_full() -> SubmitRefusal {
     SubmitRefusal {
         reason: RefusalReason::QueueFull,
@@ -1067,6 +1073,7 @@ fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {
     }
 }
 
+#[unit_fixture]
 /// Publishes a three-extent object under [`KEY`] through a fill, `plant`
 /// writing one extent differently, and reads it by key through
 /// `Volume::read_key` to its `Done`, then until the device holds no
@@ -1102,6 +1109,7 @@ fn read_by_key(plant: Option<Plant>) -> (Vec<u8>, Seen) {
     (payload, seen)
 }
 
+#[unit_fixture]
 /// `info` names the object [`read_by_key`] published: its key, the tenure's
 /// session, cache version 0, no metadata and the whole payload's length.
 fn names_the_object(info: &VerifiedReadInfo, payload: &[u8], case: &str) {
@@ -1246,6 +1254,7 @@ fn a_direct_extent_claiming_two_extents_ends_the_read_at_its_header() {
     drop((resident, lease));
 }
 
+#[unit_fixture]
 /// Reads to the first command of the second extent, faults it as `fault`
 /// before the device executes it, and returns what the read delivered and
 /// how it ended.
@@ -1420,6 +1429,7 @@ fn a_cancel_across_the_boundary_drains_device_and_buffer_custody_separately() {
     drop((p.resident, p.lease));
 }
 
+#[unit_fixture]
 /// Reads a three-extent object whole under the grants and span `root`
 /// selects and passes each validated chunk, with the volume that holds its
 /// window checksums, to `judge`. Returns the chunks judged.

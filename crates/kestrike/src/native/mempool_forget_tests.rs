@@ -18,6 +18,7 @@ use crate::storage::{BufferArena, BufferPoolReport, EngineBudget, PacketLayout, 
 
 const RECEIVE: PoolKind = PoolKind::PacketReceive;
 
+#[unit_fixture]
 /// The mock native pool and the caller share the same leaked `OpsState`.
 fn mocked_receive<'a>(
     view: &'a PacketPool<'a>,
@@ -54,6 +55,7 @@ struct Moved {
     after: BufferPoolReport,
 }
 
+#[unit_fixture]
 /// The device returns a receive buffer after `mem::forget` consumes the `PacketMempool` and `release` returns the moved arena in its error.
 fn forget_then_move(real: bool) -> Moved {
     let (enqueue, dequeue) = entries(Role::Receive);
@@ -116,6 +118,7 @@ fn forget_then_move(real: bool) -> Moved {
     }
 }
 
+#[unit_fixture]
 fn judge(seen: &Moved) {
     let before = seen.before;
     assert_eq!(

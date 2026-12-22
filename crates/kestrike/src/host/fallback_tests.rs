@@ -26,6 +26,7 @@ use std::cell::RefCell;
 
 const UNLOADABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
 
+#[unit_fixture]
 fn dropping() -> Account {
     Account {
         outcome: UNLOADABLE,
@@ -345,6 +346,7 @@ impl Run<'_> {
     }
 }
 
+#[unit_fixture]
 /// [`incarnation`] whose bring-up hands over to `link`'s status cell.
 pub(super) fn incarnation_linked<R>(
     world: (&Shared, &Control, &Media),
@@ -798,6 +800,7 @@ pub(crate) fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key)
 }
 
+#[unit_fixture]
 fn cleared(named: ShardRecord, attempts: u32) -> ShardRecord {
     ShardRecord {
         attempts,
@@ -808,6 +811,7 @@ fn cleared(named: ShardRecord, attempts: u32) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn the_next_incarnation_opens_cold(world: (&Shared, &Control, &Media), row: &str) -> ShardRecord {
     incarnation(world, |brought, read, cold, _| {
         let read = read.expect("a restart returns its committed read");
@@ -825,6 +829,7 @@ fn the_next_incarnation_opens_cold(world: (&Shared, &Control, &Media), row: &str
     })
 }
 
+#[unit_fixture]
 fn no_version_behind_the_first_clear_names_a_checkpoint(store: &Shared, row: &str) {
     use crate::failover::records::Record;
     let key = Key::Shard(crate::storage::store_tests::shard());
@@ -1172,6 +1177,7 @@ struct Renamed {
     released: bool,
 }
 
+#[unit_fixture]
 /// One restart over the damaged suffix whose read is written ahead of its bring-up, on a record of Shared reach:
 /// another writer names the checkpoint `renamed` gives under the tenure's `(g, owner, E)`, and the tenure's read
 /// is replaced by a read of that record. The load is given the checkpoint its warm source named, refuses it with
@@ -1230,6 +1236,7 @@ fn a_renamed_read_falls_back(
     })
 }
 
+#[unit_fixture]
 /// The later capture two cases below write into the tenure's read: the other slot and the next capture.
 fn a_later_capture(named: NamedCheckpoint) -> NamedCheckpoint {
     NamedCheckpoint {
@@ -1330,14 +1337,17 @@ fn a_callers_value_below_the_reads_in_one_member_is_refused_before_any_request()
     }
 }
 
+#[unit_fixture]
 fn reopened(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
     Client::open(store.clone(), log.clone()).unwrap()
 }
 
+#[unit_fixture]
 fn copy_of(store: &Shared) -> Shared {
     Shared(std::rc::Rc::new(RefCell::new(store.0.borrow().clone())))
 }
 
+#[unit_fixture]
 fn an_older_checkpoint_at_the_next_version_reads(
     store: &Shared,
     log: &MemLog,
@@ -1747,6 +1757,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
     }
 }
 
+#[unit_fixture]
 fn page_commits(store: &Shared) -> Vec<usize> {
     let record = shard_now(store);
     let store = store.0.borrow();
@@ -1755,6 +1766,7 @@ fn page_commits(store: &Shared) -> Vec<usize> {
         .collect()
 }
 
+#[unit_fixture]
 fn each_page_holds_the_tenures_own_acknowledged_fence(
     fencing: &crate::storage::page_coverage::Fencing,
     session: u64,
@@ -1794,6 +1806,7 @@ enum ColdCoverage {
     ReadAsFenced,
 }
 
+#[unit_fixture]
 fn a_prior_invalidation_blocks_a_later_fill(
     (store, media): (Shared, Media),
     cold: ColdCoverage,
@@ -2029,6 +2042,7 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
     a_takeover_and_the_drop_on_one_read_version_commit_one(other_encoding_volume(), reason, false);
 }
 
+#[unit_fixture]
 fn a_takeover_and_the_drop_on_one_read_version_commit_one(
     (store, media): (Shared, Media),
     reason: &str,
@@ -2162,6 +2176,7 @@ fn of_a_takeover_and_the_drop_of_each_limit_class_one_commits_and_a_takeover_beh
     }
 }
 
+#[unit_fixture]
 fn clock_and_limit_volume(clock_first: bool) -> (Shared, Media) {
     use crate::storage::warm_sim::clock_and_limit;
     let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
@@ -2328,11 +2343,13 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
 
 const CANDIDATE: usize = 2 * IO_UNIT;
 
+#[unit_fixture]
 fn a_whole_longer_root(media: &Media) {
     let whole = crate::storage::wide_root(CANDIDATE as u32, false, crate::storage::Slot::B);
     media.borrow_mut()[CANDIDATE..2 * CANDIDATE].copy_from_slice(&whole);
 }
 
+#[unit_fixture]
 fn sealed_damaged_volume(wide: bool) -> (Shared, Media) {
     let (store, media, _) = warm_volume_with(true);
     if wide {
@@ -2855,6 +2872,7 @@ fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() 
     }
 }
 
+#[unit_fixture]
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
     let (volume, _) = removal_block(crate::storage::device::BlockWrite::Atomic);
     if wide {
@@ -2956,6 +2974,7 @@ fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_an
     );
 }
 
+#[unit_fixture]
 fn the_read_stays_inside_serve([serve, owner]: &[String; 2]) -> Result<(), &'static str> {
     let lines: Vec<&str> = serve.lines().map(str::trim).collect();
     let owned: Vec<&str> = owner.lines().map(str::trim).collect();

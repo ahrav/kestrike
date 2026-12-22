@@ -253,6 +253,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
     (host, vec![entry])
 }
 
+#[unit_fixture]
 /// The fixture models the owner's reservation state during a record-basis tenure.
 fn record_basis(entry: VolumeEntry) -> VolumeEntry {
     VolumeEntry {
@@ -265,6 +266,7 @@ fn record_basis(entry: VolumeEntry) -> VolumeEntry {
     }
 }
 
+#[unit_fixture]
 fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
     let build = BuildIdentity {
         era: records::ERA,
@@ -279,6 +281,7 @@ fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
     (host, vec![entry])
 }
 
+#[unit_fixture]
 fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
     let (host, _) = standby_unavailable();
     let entry = VolumeEntry {
@@ -309,6 +312,7 @@ fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
 
 type Case = (&'static str, u64, (HostState, Vec<VolumeEntry>));
 
+#[unit_fixture]
 fn cases() -> [Case; 3] {
     [
         ("owner-serving", 5, owner_serving()),
@@ -357,10 +361,12 @@ fn sealed(next: u64, host: &HostState, entries: &[VolumeEntry]) -> Vec<u8> {
     writer(next).seal(host, entries, SEALED, 0).unwrap()
 }
 
+#[unit_fixture]
 fn key_of(_: Host) -> Option<ReportKey> {
     Some(ReportKey::derive(&KEY))
 }
 
+#[unit_fixture]
 /// The boots `reader` keeps for `host`, in their slots.
 fn boots(reader: &Reader, host: Host) -> &[KeptBoot] {
     reader.seen.get(&host).map_or(&[], Vec::as_slice)
@@ -671,6 +677,7 @@ pub(crate) fn paths(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+#[unit_fixture]
 /// The paths of `value` whose value is null.
 fn nulls(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
@@ -692,6 +699,7 @@ fn nulls(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+#[unit_fixture]
 fn contract() -> Value {
     serde_json::from_str(CONTRACT).unwrap()
 }
@@ -724,6 +732,7 @@ const LABEL_BYTES: [(&str, usize); 23] = [
     ("retention.first_damage", ENTRY + 262),
 ];
 
+#[unit_fixture]
 fn label_offset(field: &str) -> usize {
     let listed = LABEL_BYTES.iter().find(|(name, _)| *name == field);
     listed
@@ -731,6 +740,7 @@ fn label_offset(field: &str) -> usize {
         .unwrap_or_else(|| panic!("no label {field}"))
 }
 
+#[unit_fixture]
 fn label_of(report: &HostReport, field: &str) -> Option<String> {
     let e = &report.entries[0];
     let r = e.recovery;
@@ -762,6 +772,7 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
     }
 }
 
+#[unit_fixture]
 /// Every label byte of the owner-serving fixture decodes to the label at its position in the contract's list,
 /// offset by the contract's first code, code 0 naming an absent value for a table whose first code is 1, and every
 /// other byte refuses with `Flag`.
@@ -877,6 +888,7 @@ const COUNTS: [(&str, &str); 13] = [
     ("entries.served", "tenure"),
 ];
 
+#[unit_fixture]
 /// `base` with each value of each recovery-part table in turn.
 fn recovery_labelled(base: VolumeEntry) -> Vec<VolumeEntry> {
     let r = base.recovery;
@@ -975,6 +987,7 @@ fn recovery_labelled(base: VolumeEntry) -> Vec<VolumeEntry> {
     out
 }
 
+#[unit_fixture]
 /// The value the bytes of wire-table `row` read in `scope`, a case's report view or one of its entry views, checked
 /// against the view: a row under a null field holds zero bytes, and every other row reads the view's value at its
 /// field by the row's encoding.
@@ -1088,6 +1101,7 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     assert_eq!(at(field), Some(&got), "{field}");
 }
 
+#[unit_fixture]
 /// The decoder refuses a volume field whose length byte counts the digits alone, so the contract's identity rule
 /// must give the length with `vol-` included.
 fn assert_volume_rule(contract: &Value) {
@@ -1120,6 +1134,7 @@ fn assert_volume_rule(contract: &Value) {
     }
 }
 
+#[unit_fixture]
 /// The contract's wire table: its rows tile the header, the host part, an entry and the tag, each leaf of the
 /// contract's fields is a row, a bit of a flags row or a part of a gauge row, and each case's bytes at every row read
 /// the case view's value at that row's field, with the tag the HMAC of the body under the fixture's report key.
@@ -1173,6 +1188,7 @@ fn assert_wire_table(contract: &Value) {
     }
 }
 
+#[unit_fixture]
 /// The sealed report `bytes` read, through the contract's wire table, the values its view `view` holds at every row,
 /// and its tag is the HMAC of its body under the fixture's report key.
 fn assert_wire_report(contract: &Value, bytes: &[u8], view: &Value, name: &str) {
@@ -2029,6 +2045,7 @@ type Edit = Box<dyn FnOnce(&mut [u8])>;
 mod field_by_field {
     use super::*;
 
+    #[unit_fixture]
     fn optional<T: Copy>(r: &mut Bytes<'_>, table: &[T]) -> Result<Option<T>, ReportError> {
         match usize::from(r.u8()?) {
             0 => Ok(None),
@@ -2039,6 +2056,7 @@ mod field_by_field {
                 .ok_or(ReportError::Flag),
         }
     }
+    #[unit_fixture]
     fn flagged<T: Default + PartialEq>(present: u8, value: T) -> Result<Option<T>, ReportError> {
         match present {
             1 => Ok(Some(value)),
@@ -2046,9 +2064,11 @@ mod field_by_field {
             _ => Err(ReportError::Flag),
         }
     }
+    #[unit_fixture]
     fn take_u64(r: &mut Bytes<'_>) -> Result<Option<u64>, ReportError> {
         flagged(r.u8()?, r.u64()?)
     }
+    #[unit_fixture]
     fn take_members(r: &mut Bytes<'_>) -> Result<Members, ReportError> {
         match flagged(r.u8()?, (r.u64()?, r.u64()?))? {
             None => Ok(Members::Unavailable),
@@ -2056,6 +2076,7 @@ mod field_by_field {
             Some(_) => Err(ReportError::Field),
         }
     }
+    #[unit_fixture]
     fn take_gauge(r: &mut Bytes<'_>) -> Result<Gauge, ReportError> {
         match flagged(r.u8()?, (r.u64()?, r.u64()?))? {
             None => Ok(Gauge::Unavailable),
@@ -2065,6 +2086,7 @@ mod field_by_field {
             },
         }
     }
+    #[unit_fixture]
     pub(super) fn decode_body(body: &[u8]) -> Result<HostReport, ReportError> {
         let count = layout(body, 0)?;
         let mut r = Bytes::open(body, MAGIC, SCHEMA)?;
@@ -2120,6 +2142,7 @@ mod field_by_field {
             entries,
         })
     }
+    #[unit_fixture]
     fn take_entry(r: &mut Bytes<'_>) -> Result<VolumeEntry, ReportError> {
         let volume = VolumeId::from_field(&r.take()?).ok_or(ReportError::Field)?;
         let shard = Shard::new(r.u32()?).ok_or(ReportError::Field)?;
@@ -2349,6 +2372,7 @@ mod field_by_field {
             served,
         })
     }
+    #[unit_fixture]
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
         match (optional(r, EXITS)?, r.take::<16>()?) {
             (None, operation) => (operation == [0; 16])
@@ -2933,6 +2957,7 @@ const PLANTS: [&str; 3] = [
     "const PLANTED: &str = \"\n// \";\nfn planted(_: &mut dyn Device) {}\n",
 ];
 
+#[unit_fixture]
 fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
     const SPELLINGS: [&str; 16] = [
         "Client",
@@ -2998,6 +3023,7 @@ const READERS: [&str; 16] = [
     "failover/zone_loop/deploy.rs",
 ];
 
+#[unit_fixture]
 /// Whether the tokens of `text` include `HostReport` or `VolumeEntry`. A token is a slice of its source, so a source
 /// that holds neither name as text skips the tokenizer.
 fn names_report(text: &str) -> bool {
@@ -3007,6 +3033,7 @@ fn names_report(text: &str) -> bool {
             .any(|token| matches!(token, "HostReport" | "VolumeEntry"))
 }
 
+#[unit_fixture]
 /// The sources of `sources`, given by their path under the crate's `src`, outside [`READERS`] whose tokens include
 /// `HostReport` or `VolumeEntry`.
 fn unlisted_readers(sources: &[(String, String)]) -> Vec<String> {
@@ -3017,6 +3044,7 @@ fn unlisted_readers(sources: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 /// The paths of [`READERS`] that `sources` lacks or holds with no `HostReport` or `VolumeEntry` token.
 fn stale_readers(sources: &[(String, String)]) -> Vec<&'static str> {
     let reads = |listed: &str| {
@@ -3030,6 +3058,7 @@ fn stale_readers(sources: &[(String, String)]) -> Vec<&'static str> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether `path`, under the crate's `src`, is a test source: a `tests.rs`, a `*_tests.rs` or a file under a
 /// `*_tests` directory.
 fn test_source(path: &str) -> bool {
@@ -3097,6 +3126,7 @@ fn report_types_appear_only_in_the_allowed_readers() {
     );
 }
 
+#[unit_fixture]
 fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))

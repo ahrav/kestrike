@@ -22,6 +22,7 @@ use super::requests::{
 use super::upload::SourceSlot;
 use crate::storage::seeded::SplitMix64;
 
+#[unit_fixture]
 fn config() -> EndpointConfig {
     EndpointConfig {
         peers: 3,
@@ -32,6 +33,7 @@ fn config() -> EndpointConfig {
     }
 }
 
+#[unit_fixture]
 /// A packet-only arena: `receive` buffers of `stride` bytes and four 4 KiB header buffers.
 fn packet_config(receive: u32, stride: u32) -> ValidatedBufferConfig {
     let pools = [
@@ -55,6 +57,7 @@ fn packet_config(receive: u32, stride: u32) -> ValidatedBufferConfig {
     .unwrap()
 }
 
+#[unit_fixture]
 fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
     BufferArena::initialize(
         config,
@@ -492,6 +495,7 @@ fn live_data_survives_a_control_retirement_and_drains_to_the_shrunk_cap() {
 /// One record of `drained_records`: the data leases still held; the view's `(data, data_cap, reserve_shortfall(), free)`; whether every held lease has the buffer identity and the bytes it started with; and whether `acquire(Data)` and `retain_as_data` on a fresh control lease each admit.
 type Drain = (u32, (u32, u32, u32, u32), bool, [bool; 2]);
 
+#[unit_fixture]
 /// Over a view of six buffers with a control reserve of three, three data leases take the whole data cap, each with bytes of its own length and value. Then `retirements` buffers retire: the free stack's top buffer gets its terminal incarnation, is leased for control and dropped. The leases then drain one by one. Returns one record before each drain and one with no lease left. While it is held, the lease of a record's conversion trial counts as data when the view converted it and as control when the view refused; the trial leases of a record are then dropped and leave the counts as they were.
 fn drained_records(retirements: u32) -> Vec<Drain> {
     const KIND: PoolKind = PoolKind::PacketReceive;
@@ -858,6 +862,7 @@ fn released_handles_go_stale_and_an_exhausted_slot_retires() {
     assert_eq!((top.slot(), top.generation()), (u16::MAX, GENERATION_LIMIT));
 }
 
+#[unit_fixture]
 /// What `table` still answers for `id`, a handle whose request was released, one line per call that treats the handle as live. Every call that takes a handle runs; the mutating ones run last, so a handle that wrongly names a live request is reported by the reads before a mutation changes that request.
 fn answers_for_released<T: std::fmt::Debug>(
     table: &mut RequestTable<T>,
@@ -1444,6 +1449,7 @@ fn the_in_memory_link_keeps_the_seam_contract() {
     assert_eq!(pool.report().free, 4);
 }
 
+#[unit_fixture]
 /// The ReadResponse buffers `arena` still gives out.
 fn free_buffers(arena: &BufferArena<TestPlatform>) -> usize {
     let mut taken = Vec::new();
@@ -1453,6 +1459,7 @@ fn free_buffers(arena: &BufferArena<TestPlatform>) -> usize {
     taken.len()
 }
 
+#[unit_fixture]
 /// The bytes `sources` charges for `count` slots.
 fn sources_charge(count: u32) -> usize {
     count as usize * size_of::<SourceSlot<'static>>()

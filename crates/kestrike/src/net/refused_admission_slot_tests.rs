@@ -125,6 +125,7 @@ fn state(names: &Names) -> State {
     }
 }
 
+#[unit_fixture]
 /// Offers `wire` of `peer` to `admit` with a builder that counts its calls,
 /// and returns the admission's result and the count.
 fn offer(names: &mut Names, peer: PeerId, wire: RequestId) -> (Result<RequestId, Refusal>, u32) {
@@ -141,10 +142,12 @@ const SETTLED: u64 = 3;
 /// The generation the refused admission offers on slot 0.
 const OFFERED: u64 = 5;
 
+#[unit_fixture]
 fn released_row() -> Cached<Tagged> {
     row(Operation::Get, wire(0, SETTLED), 7, 900)
 }
 
+#[unit_fixture]
 /// A namespace over `slots` table slots in which slot 0 of `PEER` holds the
 /// watermark `SETTLED` and the retained row of a released request, and binds
 /// nothing.
@@ -176,6 +179,7 @@ fn admitted(names: &mut Names, peer: PeerId, wire: RequestId) -> RequestId {
         .expect("the filling request is admitted")
 }
 
+#[unit_fixture]
 /// `with_a_released_request` whose peer then holds its whole share on wire
 /// slots 1 and 2, with room left in the table.
 fn peer_share_full() -> Names {
@@ -187,6 +191,7 @@ fn peer_share_full() -> Names {
     names
 }
 
+#[unit_fixture]
 /// `with_a_released_request` over three table slots, all live: the other
 /// peer holds two and `PEER` one, below its share.
 fn table_full() -> Names {

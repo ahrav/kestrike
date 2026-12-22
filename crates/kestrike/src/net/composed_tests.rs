@@ -361,6 +361,7 @@ impl Composed<'_> {
         self.turn += 1;
     }
 
+    #[unit_fixture]
     pub(super) fn turns(&mut self, turns: u64) {
         for _ in 0..turns {
             self.turn();
@@ -395,6 +396,7 @@ impl Composed<'_> {
         }
     }
 
+    #[unit_fixture]
     /// Arms a hold on the read the owner submits after letting `pass` new
     /// reads run; the owner's action holds it right after the poll that
     /// submits it, before any device tick can run it. The fixture's storage
@@ -426,23 +428,27 @@ impl Composed<'_> {
         }
     }
 
+    #[unit_fixture]
     /// Starts keeping a copy of each chain the bridge carries to the client.
     pub(super) fn tap(&mut self) {
         self.tapped = Some(Vec::new());
     }
 
+    #[unit_fixture]
     /// The datagrams carried since the tap, ending it.
     pub(super) fn tapped(&mut self) -> Vec<Vec<u8>> {
         let datagram = |chain: Vec<u8>| chain[FRAME_OVERHEAD..].to_vec();
         self.tapped_chains().into_iter().map(datagram).collect()
     }
 
+    #[unit_fixture]
     /// The chains carried since the tap, each with its wire headers ahead of
     /// its datagram, ending the tap.
     pub(super) fn tapped_chains(&mut self) -> Vec<Vec<u8>> {
         self.tapped.take().unwrap_or_default()
     }
 
+    #[unit_fixture]
     /// Whether a datagram carried since the tap satisfies `found`.
     pub(super) fn carried_any(&self, found: impl Fn(&[u8]) -> bool) -> bool {
         let found = |chain: &Vec<u8>| found(&chain[FRAME_OVERHEAD..]);
@@ -451,11 +457,13 @@ impl Composed<'_> {
             .is_some_and(|tapped| tapped.iter().any(found))
     }
 
+    #[unit_fixture]
     /// The read the armed hold caught.
     pub(super) fn held_read(&self) -> Option<crate::storage::CommandToken> {
         self.read_hold.as_ref().and_then(|hold| hold.held)
     }
 
+    #[unit_fixture]
     /// The device keeps every chain it accepts until a stop returns it.
     pub(super) fn withhold_returns(&mut self) {
         self.port().cleanup = (0, 0);
@@ -466,17 +474,20 @@ impl Composed<'_> {
         self.port().cleanup = (0, usize::MAX);
     }
 
+    #[unit_fixture]
     /// Header buffers the device holds.
     pub(super) fn chains_held(&self) -> u32 {
         self.out(PoolKind::PacketHeader)
     }
 
+    #[unit_fixture]
     /// Buffers of the arena's `kind` pool out of it.
     pub(super) fn out(&self, kind: PoolKind) -> u32 {
         let report = self.arena.report(kind);
         report.count - report.free
     }
 
+    #[unit_fixture]
     /// The client's source slots still holding a piece.
     fn sources_held(&self) -> usize {
         self.client
@@ -486,16 +497,19 @@ impl Composed<'_> {
             .count()
     }
 
+    #[unit_fixture]
     pub(super) fn census(&self) -> RequestCensus {
         self.owner.census()
     }
 
+    #[unit_fixture]
     pub(super) fn ledger(&self, storage: &Storage<TestPlatform>) -> RawPartition {
         storage.pool_report().unwrap().ledger.unwrap().raw
     }
 }
 
 impl Composed<'_> {
+    #[unit_fixture]
     /// Starts an upload of `object` under `name` and drives it through PREPARE; returns the request.
     fn prepare(&mut self, name: u8, object: &[u8]) -> super::requests::RequestId {
         let id = self
@@ -519,6 +533,7 @@ impl Composed<'_> {
         id
     }
 
+    #[unit_fixture]
     /// Supplies every fragment of `object` to the upload `id` as READY admits them.
     fn supply(&mut self, id: super::requests::RequestId, object: &[u8]) {
         let count = object.len().div_ceil(8192);
@@ -543,6 +558,7 @@ impl Composed<'_> {
         self.client.put_outcome(id)
     }
 
+    #[unit_fixture]
     fn storage_writes(&self) -> Vec<crate::storage::CommandToken> {
         write_tokens(&self.control)
     }
@@ -634,6 +650,7 @@ fn a_get_through_the_mock_port_reads_back_exact_and_drains_after_the_device_retu
 /// stripe and no further.
 const STRIPE: u32 = 64;
 
+#[unit_fixture]
 /// The DATA frames among `chains`, the chains of a capture with no fault in
 /// which one GET transfers, each as the device accepted it: its request's
 /// wire ID and its fragment index, from the frame's own header, and the
@@ -731,6 +748,7 @@ fn a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port() 
 }
 
 impl Composed<'_> {
+    #[unit_fixture]
     /// Whether the owner's storage maps `name` now, through a fresh registration.
     fn visible(&self, storage: &Storage<TestPlatform>, name: u8) -> bool {
         let mut reader = storage.register().unwrap();
@@ -740,6 +758,7 @@ impl Composed<'_> {
     }
 }
 
+#[unit_fixture]
 /// Drives the PUT-beside-GET schedule up to the owner's recovery: two
 /// source-backed fragments uploaded with their NIC returns withheld and both
 /// writes held, then a GET. The device accepts the GET's first reply burst,
@@ -1143,6 +1162,7 @@ fn generated_orders_keep_every_listed_outcome() {
     );
 }
 
+#[unit_fixture]
 /// The action `sigaction` reports for SIGTERM: handler, flags and mask.
 fn sigterm_action() -> libc::sigaction {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the

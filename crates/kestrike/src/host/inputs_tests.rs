@@ -27,6 +27,7 @@ pub(super) fn inputs_of(host: Host) -> Inputs {
     Inputs::new(shard(), holder_of(host), bounds_of(limits()), limits(), 4).unwrap()
 }
 
+#[unit_fixture]
 fn peer(host: Host) -> Peer {
     Peer {
         host,
@@ -34,14 +35,17 @@ fn peer(host: Host) -> Peer {
     }
 }
 
+#[unit_fixture]
 fn resolved(host: Host, volume: &VolumeRecord) -> Vec<Peer> {
     peers(&holder_of(host), volume, |host| Some(instance_of(host))).unwrap()
 }
 
+#[unit_fixture]
 fn without_b(host: Host, volume: &VolumeRecord) -> Vec<Peer> {
     without(b_host(), host, volume)
 }
 
+#[unit_fixture]
 fn without(unresolved: Host, host: Host, volume: &VolumeRecord) -> Vec<Peer> {
     peers(&holder_of(host), volume, |host| {
         (host != unresolved).then(|| instance_of(host))
@@ -49,6 +53,7 @@ fn without(unresolved: Host, host: Host, volume: &VolumeRecord) -> Vec<Peer> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// B's attachment follows A's and C's and precedes B's pair enrollment.
 fn b_unenrolled() -> VolumeRecord {
     VolumeRecord {
@@ -110,6 +115,7 @@ fn peers_bind_every_other_attached_host_the_lookup_resolves() {
     );
 }
 
+#[unit_fixture]
 /// `volume` with the latest entry of `host` moved to `kind`, binding `instance`.
 fn entry_of(
     volume: &VolumeRecord,

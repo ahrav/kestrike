@@ -59,6 +59,7 @@ fn record(tag: u8, metadata_len: u32, body_len: u32) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 fn image() -> Vec<u8> {
     let mut image = vec![0; UNIT];
     image.extend_from_slice(&[0xA5; UNIT]);

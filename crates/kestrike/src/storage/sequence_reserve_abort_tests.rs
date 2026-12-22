@@ -40,6 +40,7 @@ struct Costs {
     one_extent: usize,
 }
 
+#[unit_fixture]
 /// Promises the object under `KEY` on a fresh storage, then places with `steps + 2`, the budget that funds one pass.
 /// Premises of every test below: the promise alone takes no free byte of the ledger, and that budget places
 /// exactly one extent and leaves the placement incomplete.
@@ -111,6 +112,7 @@ struct Outcome {
     again: Option<BeginError>,
 }
 
+#[unit_fixture]
 /// Begins `KEY`, makes the one reservation call with `funds`, reads the pool report and the fill table, runs four
 /// rounds of fill service and budgeted pool service, and reads them again. A granted fill is held across the
 /// reads and dropped last.

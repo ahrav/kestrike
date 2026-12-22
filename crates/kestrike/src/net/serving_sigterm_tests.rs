@@ -63,6 +63,7 @@ impl Action {
     }
 }
 
+#[unit_fixture]
 /// The action `sigaction` reports for SIGTERM, or `None` when the call fails.
 fn sigterm_action() -> Option<libc::sigaction> {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition
@@ -73,9 +74,11 @@ fn sigterm_action() -> Option<libc::sigaction> {
     }
 }
 
+#[unit_fixture]
 /// Stands in for a handler the process inherited; the schedule never delivers a signal to it.
 extern "C" fn inherited_handler(_: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {}
 
+#[unit_fixture]
 fn inherited_handler_address() -> libc::sighandler_t {
     inherited_handler as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
         as libc::sighandler_t
@@ -115,6 +118,7 @@ struct Observed {
     restored: Option<Action>,
 }
 
+#[unit_fixture]
 /// Runs the schedule, raising SIGTERM inside turn `signal_at` when it names one.
 fn schedule(signal_at: Option<u64>) -> Observed {
     // SAFETY: installs a handler that does nothing, with a mask `sigemptyset` initialised; a zeroed
@@ -209,6 +213,7 @@ fn schedule(signal_at: Option<u64>) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// Asserts the premises both schedules share: the planted action is the inherited one, the `Serving` took
 /// SIGTERM for its own handler, and the close waited for the chains the device held and no longer.
 fn assert_premises(seen: &Observed) {
@@ -262,6 +267,7 @@ fn assert_premises(seen: &Observed) {
     );
 }
 
+#[unit_fixture]
 /// Asserts the restored action: after the drop SIGTERM's action is the inherited one, handler, flags and mask.
 fn assert_inherited_action_restored(seen: &Observed) {
     let inherited = seen

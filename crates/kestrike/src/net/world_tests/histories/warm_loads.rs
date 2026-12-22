@@ -2914,6 +2914,7 @@ pub(crate) mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    #[unit_fixture]
     /// Relaunches the closed owner warm behind a tenure with no owner, as
     /// `relaunch_through_expired` does, whose body leaves a fill's write
     /// pending at the tenure's device, free to run, keeps the device's
@@ -2989,10 +2990,12 @@ pub(crate) mod tests {
         )
     }
 
+    #[unit_fixture]
     fn relaunch_keeping_the_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         relaunch_keeping(world, now, false)
     }
 
+    #[unit_fixture]
     fn relaunch_keeping_an_unwound_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         relaunch_keeping(world, now, true)
     }
@@ -3427,6 +3430,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[unit_fixture]
     /// Refuses the device's next submit and runs `fill_2`, whose receive
     /// takes the whole body and leaves its one segment staged. The run's
     /// ending judges what the step made of the kept fill.

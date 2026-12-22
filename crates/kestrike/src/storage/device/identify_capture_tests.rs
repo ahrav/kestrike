@@ -46,6 +46,7 @@ fn digest(fields: Fields) -> String {
         .collect()
 }
 
+#[unit_fixture]
 fn assert_holds(fields: Fields, captured: &Captured) {
     let facts = facts(fields);
     let raw = facts.identify.raw();
@@ -127,6 +128,7 @@ const CHANGES: [Change; 16] = [
     }),
 ];
 
+#[unit_fixture]
 fn assert_digest(fields: Fields, recorded: &str) {
     assert_eq!(
         digest(fields),
@@ -146,6 +148,7 @@ fn assert_digest(fields: Fields, recorded: &str) {
     }
 }
 
+#[unit_fixture]
 fn assert_made_serial(serial: &str) {
     let digits = serial.strip_prefix("AWS").expect("an AWS serial");
     assert_eq!(digits.len(), 17, "{serial}");
@@ -236,6 +239,7 @@ fn the_hdd_8061_fixture_holds_its_capture_under_its_recorded_digest() {
     );
 }
 
+#[unit_fixture]
 fn derive(fields: Fields) -> Result<PersistenceProfile, DeriveRefusal> {
     PersistenceProfile::derive(&facts(fields))
 }
@@ -311,6 +315,7 @@ fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
     }
 }
 
+#[unit_fixture]
 fn cd02_refuses_on_its_cache_bit(
     derive: impl Fn(Fields) -> Result<PersistenceProfile, DeriveRefusal>,
 ) -> Result<(), &'static str> {

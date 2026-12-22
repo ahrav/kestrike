@@ -47,6 +47,7 @@ const MANIFEST: Manifest = Manifest {
 /// One staged frame: its kind, fragment index and payload bytes.
 type Staged = (Kind, u32, Vec<u8>);
 
+#[unit_fixture]
 /// A core for two peers with a batch of 128 frames and four windows per chunk.
 fn core() -> Core<Chunk> {
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
@@ -62,6 +63,7 @@ fn started(core: &mut Core<Chunk>) -> Option<RequestId> {
     Some(id)
 }
 
+#[unit_fixture]
 /// Delivers fragment `index` of `data` as one verified chunk and returns whether the core took it.
 fn deliver(core: &mut Core<Chunk>, id: RequestId, data: &[u8], index: usize) -> bool {
     let range = index * FRAGMENT..data.len().min((index + 1) * FRAGMENT);
@@ -89,6 +91,7 @@ fn poll(core: &mut Core<Chunk>) -> Vec<Staged> {
     staged
 }
 
+#[unit_fixture]
 /// The kind and fragment index of each staged frame.
 fn kinds(staged: &[Staged]) -> Vec<(Kind, u32)> {
     staged

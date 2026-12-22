@@ -50,6 +50,7 @@ impl Image for Tracked<'_> {
     }
 }
 
+#[unit_fixture]
 fn image() -> (Vec<u8>, Vec<u64>) {
     let mut image = Vec::new();
     let mut offsets = Vec::new();
@@ -92,6 +93,7 @@ impl Scan {
         (self.report.units, self.report.candidates, self.report.valid)
     }
 
+    #[unit_fixture]
     /// The reads that do not lie inside `[start, end)`.
     fn outside(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
         self.reads
@@ -102,6 +104,7 @@ impl Scan {
     }
 }
 
+#[unit_fixture]
 fn collect(findings: &mut Vec<Finding>) -> impl FnMut(Finding) -> io::Result<()> + '_ {
     |finding| {
         findings.push(finding);
@@ -109,6 +112,7 @@ fn collect(findings: &mut Vec<Finding>) -> impl FnMut(Finding) -> io::Result<()>
     }
 }
 
+#[unit_fixture]
 fn scan(bytes: &[u8], start: u64, end: u64) -> Scan {
     let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let tracked = Tracked::new(bytes);
@@ -430,6 +434,7 @@ const TABLED: [&str; 3] = ["metadata", "mixed", "boundary"];
 /// The golden records of two units, whose payload passes the first unit's end.
 const LONG: [&str; 2] = ["mixed", "boundary"];
 
+#[unit_fixture]
 /// One unit of filler, one unit of zeros, `record` at `AT`, `record` again, one unit of filler. A window
 /// that starts at the unit of zeros and ends inside the first copy or at its end has bytes of the image on
 /// both sides, so a read outside it succeeds and the scan's reads show it.
@@ -444,6 +449,7 @@ fn bounded_image(record: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// Scans `[START, AT + cut)` of the [`bounded_image`] that holds `record`.
 fn scan_to(record: &[u8], cut: u64) -> Scan {
     let bytes = bounded_image(record);
@@ -454,6 +460,7 @@ fn scan_to(record: &[u8], cut: u64) -> Scan {
     scan(&bytes, START, AT + cut)
 }
 
+#[unit_fixture]
 /// The header bytes the fixed fields of `record` claim under the scan's configuration.
 fn claimed_header(record: &[u8]) -> u64 {
     let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
@@ -462,6 +469,7 @@ fn claimed_header(record: &[u8]) -> u64 {
         .header_bytes() as u64
 }
 
+#[unit_fixture]
 /// The bytes of `record` with the body length of its fixed fields rewritten to `CLAIMED_BODY`.
 fn rewritten(record: &Vector) -> Vec<u8> {
     let mut bytes = record.bytes.to_vec();
@@ -469,6 +477,7 @@ fn rewritten(record: &Vector) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// The finding of `record` at `AT` once its header verified, with `verdict` and the chunks checked.
 fn verified(record: &Vector, verdict: Verdict, chunk_crcs: &[u32]) -> Finding {
     Finding {

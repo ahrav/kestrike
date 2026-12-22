@@ -38,10 +38,12 @@ fn table(role: Role, nonce: [u8; 16]) -> Sessions {
 /// What a CHALLENGE says of the handshake it opens: its epoch, its client nonce and the HELLO sequence it echoes.
 type Challenged = (u64, [u8; 16], u64);
 
+#[unit_fixture]
 fn challenged(step: Bootstrap) -> (Kind, Challenged) {
     (step.kind, (step.epoch, step.client_nonce, step.sequence))
 }
 
+#[unit_fixture]
 /// A whole bootstrap of `client` toward `owner` from a fresh HELLO: the owner's CHALLENGE epoch, its activation
 /// epoch and the epoch the client admitted. A step that is refused leaves the rest `None`.
 fn bootstrap(
@@ -100,6 +102,7 @@ struct Opening {
     pending_last: Option<(u64, [u8; 16])>,
 }
 
+#[unit_fixture]
 fn opening(older: bool) -> Opening {
     let pair = rings();
     let mut owner = table(Role::Owner, OWNER_NONCE);

@@ -179,6 +179,7 @@ fn run(held: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The books of a read whose record, buffer, command and right are gone, over a slot in `state` that counts
 /// `rights`.
 fn released(rights: usize, state: SlotState) -> Books {

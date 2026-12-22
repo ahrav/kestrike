@@ -26,6 +26,7 @@ fn own() -> Pair {
     pair(2, 4, 2)
 }
 
+#[unit_fixture]
 /// The tenure's one token as the module documentation defines it: the session's shard and `(g, a)`, the own pair
 /// and lineage 1. Built here from the session, so no expected token is read back from a machine.
 fn tenure_token(session: &Session) -> Token {
@@ -39,6 +40,7 @@ fn tenure_token(session: &Session) -> Token {
     }
 }
 
+#[unit_fixture]
 /// The machines a tenure can hold before the boundary: without a token, with the gate's token and no window, and
 /// with the gate's token and a window anchored at time zero.
 fn before_the_boundary(session: &Session) -> [(&'static str, Machine); 3] {
@@ -52,6 +54,7 @@ fn before_the_boundary(session: &Session) -> [(&'static str, Machine); 3] {
     ]
 }
 
+#[unit_fixture]
 /// An own-holder Report under the tenure's lineage, certified within the Report deadline.
 fn own_report(submitted_at: u64) -> Event {
     Event::OwnHolder(OwnReport {
@@ -75,12 +78,14 @@ const OPERATIONS: [Operation; 4] = [
     Operation::Reply { lineage: 1 },
 ];
 
+#[unit_fixture]
 /// Times inside, at the end of and past the window a Report at time 0 or 1 opens.
 fn times() -> [u64; 5] {
     let window = bounds().window();
     [0, 1, window - 1, window, window + 1]
 }
 
+#[unit_fixture]
 /// Every event column of the table with the tenure's token: own-holder Reports, both readiness kinds, expiries,
 /// terminals, a metadata submission of each kind, the three withhold inputs, the recovery withhold, withdrawals
 /// that request a flip, observe a successor and carry a deposing status, and the close.
@@ -113,6 +118,7 @@ fn table_events(token: Token) -> Vec<Event> {
     events
 }
 
+#[unit_fixture]
 /// Each admission `machine` grants under `token`, and each refusal that is not the one a state outside `Serving`
 /// and `Recovering` gives: `NotServing` with the machine's state for an operation, `MetadataRefused` with the state
 /// and the kind for a metadata submission. Empty when the machine admits nothing.
@@ -242,6 +248,7 @@ fn no_event_of_the_table_crosses_the_boundary() {
     );
 }
 
+#[unit_fixture]
 /// A machine in each state, the three before the boundary first, each paired with the outcome `cross_boundary`
 /// must give it for the gate's value of the own pair.
 fn crossings(session: &Session) -> Vec<(String, Machine, Outcome)> {

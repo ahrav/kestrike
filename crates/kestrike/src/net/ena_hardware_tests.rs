@@ -160,6 +160,7 @@ pub(super) const POOLS: [PoolSpec; 6] = [
     },
 ];
 
+#[unit_fixture]
 fn object(n: usize) -> Vec<u8> {
     payload(METADATA + BODIES[n], 0x4b50 + n as u64)
 }
@@ -998,6 +999,7 @@ impl CallerStage<TestPlatform> for Unwinds {
     }
 }
 
+#[unit_fixture]
 /// The start of the three failed-start cases, none of whose processes is
 /// certain to stop a port ahead of its exit: the case whose caller's check
 /// unwinds runs no release, the release of the case whose port's attach
@@ -1065,6 +1067,7 @@ fn the_unwind_case_starts_only_under_an_iommu() {
     );
 }
 
+#[unit_fixture]
 /// The start of the case whose port's attach refuses, on a host whose
 /// reading of its kernel's IOMMU class is `listed`: `start` runs through
 /// [`under_an_iommu`], and where that gate starts nothing the case fails
@@ -1102,6 +1105,7 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
     }
 }
 
+#[unit_fixture]
 /// The start of the case whose view refuses, on a host whose reading of
 /// its kernel's IOMMU class is `listed`: `start` runs through
 /// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
@@ -1192,6 +1196,7 @@ fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
     eprintln!("observe: failed-start caller-check unwound, no release stage ran");
 }
 
+#[unit_fixture]
 /// A client upload core in Ready over two registered source slots of `arena`,
 /// its two-fragment object supplied, with the owner's AUTHORITY and READY
 /// taken as given, so the DATA path alone is under test.
@@ -1212,6 +1217,7 @@ fn staged_upload<'a>(
     (requests, core, id)
 }
 
+#[unit_fixture]
 /// The source-backed DATA frames of one upload, staged through the client's
 /// upload core and handed to `burst` as datagrams whose payloads the device
 /// reads in place from the registered source slots: the staged slots, in
@@ -1278,6 +1284,7 @@ struct Outstanding {
     writable: usize,
 }
 
+#[unit_fixture]
 fn outstanding<P: Port>(
     burst: &Burst<'_, P>,
     arena: &BufferArena<TestPlatform>,
@@ -1309,6 +1316,7 @@ fn sources(core: &mut UploadCore<'_>, staged: &[u16]) -> (usize, usize) {
     (held, writable)
 }
 
+#[unit_fixture]
 /// The source slots after the device's access ended: every staged slot is
 /// free of device references and stays unwritable while its upload holds it;
 /// ending the session decides the upload Unknown after its sends and, with
@@ -1367,6 +1375,7 @@ fn the_port_stops_with_source_backed_put_data_and_active_rx_outstanding() {
     );
 }
 
+#[unit_fixture]
 /// The body of the outstanding-stop case over the started `dataplane`, whose
 /// port's supervisor is `contained`: it returns the port stopped, the stop's
 /// proof still the port's.
@@ -1560,6 +1569,7 @@ fn the_owner_serves() {
     });
 }
 
+#[unit_fixture]
 /// The body of [`the_owner_serves`] over the started `dataplane`: it serves
 /// for `seconds`, closes, drains and shuts down, and returns the port.
 fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) -> EnaPort<'e> {
@@ -1655,6 +1665,7 @@ struct Fetched {
     sha256: [u8; 32],
 }
 
+#[unit_fixture]
 /// `turn` must poll the client once and return monotonic time in
 /// microseconds taken after that poll.
 fn fetch_round<'m, D: Datagrams<'m>>(
@@ -1704,6 +1715,7 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[unit_fixture]
 fn poll_since<'m, D: Datagrams<'m>>(start: Instant) -> impl FnMut(&mut Client<'m, D>) -> u64 {
     move |client| {
         client.poll(now_us(start));
@@ -1767,6 +1779,7 @@ fn a_turn_is_timed_after_its_poll() {
     );
 }
 
+#[unit_fixture]
 /// Each call is one [`drive`] turn of 100 µs from turn 0.
 fn simulated<'m>(
     owner: &mut TestOwner<'_, '_, '_>,
@@ -1781,6 +1794,7 @@ fn simulated<'m>(
     }
 }
 
+#[unit_fixture]
 fn check_held(held: &[FragmentLease<'_>]) {
     assert_eq!(
         held.len(),
@@ -1797,6 +1811,7 @@ fn check_held(held: &[FragmentLease<'_>]) {
     }
 }
 
+#[unit_fixture]
 /// Resets the client's port, requires an in-place recovery with the link up,
 /// the low-latency placement unchanged and a recorded pause, then runs
 /// `round` and requires its first GET to complete with exact bytes within
@@ -1871,6 +1886,7 @@ fn the_client_fetches() {
     });
 }
 
+#[unit_fixture]
 /// The body of [`the_client_fetches`] over the started `dataplane`: the
 /// session, the rounds, with the reset round where `post_reset_bound` gives
 /// its bound, and the close; it returns the port.
@@ -1997,6 +2013,7 @@ fn the_port_recovers_in_place() {
     });
 }
 
+#[unit_fixture]
 /// The body of [`the_port_recovers_in_place`] over the started transport: it returns the port.
 fn recover_in_place<'e>(mut burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e> {
     let before = burst.port().report();

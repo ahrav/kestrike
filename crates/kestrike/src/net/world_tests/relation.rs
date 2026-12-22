@@ -356,6 +356,7 @@ pub(super) enum Judged {
     Unsupported(String),
 }
 
+#[unit_fixture]
 /// Record equality establishes the shared-input premise after normalizing
 /// `plant` and the knobs `varied` resets.
 fn fixed(side: &Settled, varied: fn(&mut Plan)) -> Vec<u8> {
@@ -372,6 +373,7 @@ fn fixed(side: &Settled, varied: fn(&mut Plan)) -> Vec<u8> {
     )
 }
 
+#[unit_fixture]
 /// The premise every relation shares: the pair's inputs equal except the
 /// knobs `varied` resets, each side settled with one writer over healed
 /// paths and drained, and neither under pressure. A harness defect is
@@ -407,6 +409,7 @@ fn settled_pair(a: &Settled, b: &Settled, varied: fn(&mut Plan)) -> Result<(), S
     Ok(())
 }
 
+#[unit_fixture]
 /// The mismatch of field `what` between `a` and `b`, digested.
 fn differs<T: PartialEq + std::fmt::Debug>(what: &str, a: &T, b: &T) -> Option<String> {
     (a != b).then(|| format!("{what}: {} against {}", digest(a), digest(b)))
@@ -418,6 +421,7 @@ fn digest<T: std::fmt::Debug>(value: &T) -> String {
     hash[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[unit_fixture]
 /// A census that failed to reconcile on either side.
 fn census_failed(a: &Settled, b: &Settled) -> Option<String> {
     [a, b].iter().find_map(|side| {
@@ -428,6 +432,7 @@ fn census_failed(a: &Settled, b: &Settled) -> Option<String> {
     })
 }
 
+#[unit_fixture]
 /// The obligations each side's checks judged: a difference, a failure
 /// both sides share, or an audit other than a pass, since equal
 /// projections of failing runs earn no credit.
@@ -445,6 +450,7 @@ fn obligations(a: &Settled, b: &Settled) -> Option<String> {
         .or(audited)
 }
 
+#[unit_fixture]
 /// Outcomes and exact bytes: the upload's outcome, each read's outcome and
 /// delivered bytes in order, every bound record, the obligations each side
 /// observed, and each side's census.
@@ -457,6 +463,7 @@ fn outcomes_and_bytes(a: &Settled, b: &Settled) -> Judged {
     first.map_or(Judged::Equal, Judged::Differs)
 }
 
+#[unit_fixture]
 fn varies<K: PartialEq>(
     a: &Settled,
     b: &Settled,
@@ -469,6 +476,7 @@ fn varies<K: PartialEq>(
     Ok(())
 }
 
+#[unit_fixture]
 /// Poll batching: the owner's batch is the one varied input.
 pub(super) fn batching(a: &Settled, b: &Settled) -> Judged {
     let premise = settled_pair(a, b, |plan| plan.batch = None)
@@ -479,6 +487,7 @@ pub(super) fn batching(a: &Settled, b: &Settled) -> Judged {
     outcomes_and_bytes(a, b)
 }
 
+#[unit_fixture]
 /// Geometry scaling: the storage geometry is the one varied input, and each
 /// side's census must reconcile against its own geometry.
 pub(super) fn scaling(a: &Settled, b: &Settled) -> Judged {
@@ -490,6 +499,7 @@ pub(super) fn scaling(a: &Settled, b: &Settled) -> Judged {
     outcomes_and_bytes(a, b)
 }
 
+#[unit_fixture]
 /// Drain-suffix idempotence: the drain length is the one varied input,
 /// both runs drain and share the prefix to the goal, the suffix runs no
 /// workload action and crosses no deadline, and contents, outcomes and
@@ -515,6 +525,7 @@ pub(super) fn idempotence(a: &Settled, b: &Settled) -> Judged {
     outcomes_and_bytes(a, b)
 }
 
+#[unit_fixture]
 /// Schedule permutation: the pair is one plan whose two runs took
 /// `swapped` in opposite orders; the bound records' key, label and content
 /// must be equal.
@@ -587,6 +598,7 @@ impl Swap {
         }
     }
 
+    #[unit_fixture]
     /// The certificate that the run took an independent pair in order at
     /// one time.
     pub(super) fn certificate(&self) -> Result<(), &'static str> {
@@ -605,6 +617,7 @@ impl Swap {
     }
 }
 
+#[unit_fixture]
 /// Whether two events commute: client polls of distinct clients, each on
 /// its own link, or a client poll and the disk service call, which shares
 /// no link with it.

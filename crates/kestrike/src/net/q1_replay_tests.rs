@@ -1133,6 +1133,7 @@ fn recorded(text: &str) -> Vec<Recorded> {
         .collect()
 }
 
+#[unit_fixture]
 /// Replays a recorded trace and returns the first divergence, or the number of actions replayed.
 fn replay(text: &str) -> Result<usize, String> {
     let mut driver = Replay::new(Rc::default());

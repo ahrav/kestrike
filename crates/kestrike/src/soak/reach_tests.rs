@@ -38,6 +38,7 @@ const WINDOW: u64 = 10_000;
 
 const SERIAL: &str = "AWS1F2E3D4C5B6A7980";
 
+#[unit_fixture]
 /// An `ebs` binding carries the serial its volume ID names, as the identity row's serial rule requires; the local
 /// kinds carry [`SERIAL`].
 fn binding(kind: DeviceKind, device: u16) -> NvmeBinding {
@@ -50,6 +51,7 @@ fn binding(kind: DeviceKind, device: u16) -> NvmeBinding {
     super::bound_tests::binding(kind, device, serial)
 }
 
+#[unit_fixture]
 fn nvme() -> NvmeBinding {
     binding(DeviceKind::Nvme, 0xcd01)
 }
@@ -87,10 +89,12 @@ impl Scene<'_, '_, '_, '_> {
         let _ = self.soak.step_with(Some(&mut *self.records));
     }
 
+    #[unit_fixture]
     fn step_at_zero_age(&mut self) {
         step_at_zero_age(&mut self.soak, Some(&mut *self.records));
     }
 
+    #[unit_fixture]
     fn until(&mut self, steps: usize, done: impl Fn(&SimSoak<'_, '_>) -> bool) -> bool {
         for _ in 0..steps {
             if done(&self.soak) {
@@ -102,11 +106,13 @@ impl Scene<'_, '_, '_, '_> {
     }
 }
 
+#[unit_fixture]
 fn lifecycle(receipt: &[u8]) -> String {
     let text = String::from_utf8(receipt.to_vec()).unwrap();
     text.lines().last().unwrap().to_owned()
 }
 
+#[unit_fixture]
 /// With `AGE_FILL` set to zero, `advance` restarts the open fill's age.
 fn step_at_zero_age(soak: &mut SimSoak<'_, '_>, records: Option<&mut Renewal<'_>>) {
     super::AGE_FILL.set(Some(std::time::Duration::ZERO));
@@ -145,6 +151,7 @@ impl crate::storage::ServingClock for Stepped {
     }
 }
 
+#[unit_fixture]
 fn run_over(
     lock: &mut OwnerLock,
     device: &Media,
@@ -154,6 +161,7 @@ fn run_over(
     run_with(lock, device, (window, None), drive)
 }
 
+#[unit_fixture]
 fn run_with(
     lock: &mut OwnerLock,
     device: &Media,
@@ -270,6 +278,7 @@ fn run_with(
     })
 }
 
+#[unit_fixture]
 fn soak_for(steps: usize) -> impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock) {
     move |scene, _| {
         for _ in 0..steps {
@@ -281,16 +290,19 @@ fn soak_for(steps: usize) -> impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerL
     }
 }
 
+#[unit_fixture]
 fn scratch(name: &str) -> (std::path::PathBuf, OwnerLock) {
     let state = state(name);
     let lock = OwnerLock::acquire(&state).unwrap();
     (state, lock)
 }
 
+#[unit_fixture]
 fn code(line: &str, reason: &str) -> bool {
     line.contains(&format!("\"reason_code\": \"{reason}\""))
 }
 
+#[unit_fixture]
 fn aborted(key: u8, failed: bool, outstanding: u32, site: AbortSite) -> Option<Aborted> {
     Some(Aborted {
         key,
@@ -300,12 +312,14 @@ fn aborted(key: u8, failed: bool, outstanding: u32, site: AbortSite) -> Option<A
     })
 }
 
+#[unit_fixture]
 fn unpublished(run: &Run, key: u8) -> bool {
     let missing = run.missing.as_ref();
     let missing = missing.expect("premise: the storage admits a reader behind the close");
     missing.contains(&key)
 }
 
+#[unit_fixture]
 fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
     line.contains(&format!("\"failure\": \"{failure:?}\", "))
 }
@@ -609,6 +623,7 @@ fn a_volume_loaded_but_never_live_reads_the_open_outcome_and_no_acceptance_code(
     remove(&state);
 }
 
+#[unit_fixture]
 /// `writes_in` returns tokens in submission order for accepted writes whose first byte lies in `bytes`.
 fn writes_in(
     control: &crate::storage::device::sim::SimControl,
@@ -797,6 +812,7 @@ fn the_loop_reads_the_shard_record_once_a_report_period_of_the_serving_clock() {
     remove(&state);
 }
 
+#[unit_fixture]
 fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: MetadataOutcome) -> Run {
     let before = device.borrow().clone();
     let record = shard_now_or_none(lock);
@@ -818,11 +834,13 @@ fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: Metadata
     run
 }
 
+#[unit_fixture]
 fn shard_now_or_none(lock: &OwnerLock) -> Option<ShardRecord> {
     let dir = lock.state_dir().join(super::STORE_DIR);
     dir.join("shard-1").exists().then(|| shard_now(lock))
 }
 
+#[unit_fixture]
 fn formatted(name: &str) -> (std::path::PathBuf, OwnerLock, Media) {
     let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
@@ -872,6 +890,7 @@ fn a_wiped_device_under_a_kept_soak_store_ends_blank_device_with_no_device_write
     remove(&state);
 }
 
+#[unit_fixture]
 fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     super::bound_tests::store_files(state).expect("the soak store")
 }
@@ -1203,12 +1222,14 @@ fn begin_replay_on_a_live_volume_answers_a_refusal_with_no_store_write() {
 
 const PERIOD: u64 = 100;
 
+#[unit_fixture]
 fn shard_mode(lock: &OwnerLock, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let shard = lock.state_dir().join(super::STORE_DIR).join("shard-1");
     std::fs::set_permissions(shard, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+#[unit_fixture]
 fn refuse_the_next_label_write(lock: &OwnerLock) {
     use std::os::unix::fs::PermissionsExt;
     let shard = lock.state_dir().join(super::STORE_DIR).join("shard-1");
@@ -1218,10 +1239,12 @@ fn refuse_the_next_label_write(lock: &OwnerLock) {
     super::open::AT_LABEL_WRITE.with_borrow_mut(|hook| *hook = Some(Box::new(refuse)));
 }
 
+#[unit_fixture]
 fn the_label_write_was_reached() -> bool {
     super::open::AT_LABEL_WRITE.with_borrow(Option::is_none)
 }
 
+#[unit_fixture]
 fn paused_for_fifty_turns(
     scene: &mut Scene<'_, '_, '_, '_>,
     close: impl FnOnce(&mut Scene<'_, '_, '_, '_>),
@@ -1503,6 +1526,7 @@ fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_tha
     remove(&other_state);
 }
 
+#[unit_fixture]
 fn staged_fill(scene: &mut Scene<'_, '_, '_, '_>) -> Option<crate::storage::device::CommandToken> {
     let control = scene.soak.device.clone().unwrap();
     for _ in 0..400 {
@@ -1517,6 +1541,7 @@ fn staged_fill(scene: &mut Scene<'_, '_, '_, '_>) -> Option<crate::storage::devi
     None
 }
 
+#[unit_fixture]
 /// Returns the token of a staged fill that has exactly one outstanding command.
 fn staged_fill_of_one_write(
     scene: &mut Scene<'_, '_, '_, '_>,
@@ -1538,6 +1563,7 @@ fn staged_fill_of_one_write(
     None
 }
 
+#[unit_fixture]
 fn close_by_an_unavailable_read(scene: &mut Scene<'_, '_, '_, '_>, lock: &OwnerLock) {
     shard_mode(lock, 0o644);
     scene.now.set(PERIOD);
@@ -1776,6 +1802,7 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     remove(&state);
 }
 
+#[unit_fixture]
 /// Returns `[held, second]` for two writes of the same fill. The caller must release `held`.
 fn fill_with_two_writes(
     scene: &mut Scene<'_, '_, '_, '_>,
@@ -2160,6 +2187,7 @@ fn a_fill_the_pause_held_for_its_write_is_aborted_when_the_window_renews_first()
     remove(&state);
 }
 
+#[unit_fixture]
 /// The next turn that draws an action selects a read of key `n`.
 fn feed_read(soak: &mut SimSoak<'_, '_>, n: u8) {
     let read = crate::sim::action::ActionKind::Read;
@@ -2170,6 +2198,7 @@ fn feed_read(soak: &mut SimSoak<'_, '_>, n: u8) {
     soak.chooser = chooser;
 }
 
+#[unit_fixture]
 fn accepted_and_pending(control: &crate::storage::device::sim::SimControl) -> [usize; 3] {
     [
         control.accepted(Operation::Read),
@@ -2340,6 +2369,7 @@ fn an_own_store_check_whose_client_read_fails_ends_the_turn_records_ahead_of_any
     remove(&state);
 }
 
+#[unit_fixture]
 /// The returned `ReadOp` identifies the read admitted before the window closed.
 fn a_read_behind_a_renewed_closure(
     scene: &mut Scene<'_, '_, '_, '_>,
@@ -3209,6 +3239,7 @@ fn a_handle_whose_store_holds_another_active_volume_at_the_enrolled_version_ends
     remove(&state);
 }
 
+#[unit_fixture]
 fn unformatted_under_an_open_window(scene: &mut Scene<'_, '_, '_, '_>) {
     let unformatted =
         |soak: &SimSoak<'_, '_>| soak.volume.metadata_outcome() == MetadataOutcome::Unformatted;
@@ -3228,6 +3259,7 @@ fn unformatted_under_an_open_window(scene: &mut Scene<'_, '_, '_, '_>) {
     assert!(scene.soak.volume.record_window_open(), "premise: open");
 }
 
+#[unit_fixture]
 /// Returns the later tenure's open and the handle's `sent_at`. The scene stands unformatted under an open window
 /// inside the report period, and the format's read of the shard record has answered for the later tenure.
 fn superseded_inside_the_period(
@@ -3495,6 +3527,7 @@ fn a_format_retried_during_the_reset_and_at_loaded_refuses_ahead_of_the_label_wr
     }
 }
 
+#[unit_fixture]
 fn readings_of_one_window_sample(scene: &mut Scene<'_, '_, '_, '_>) -> u32 {
     const ARMED: u32 = 1_000;
     STEP_AT.set(Some((ARMED, 0)));
@@ -3507,10 +3540,12 @@ fn readings_of_one_window_sample(scene: &mut Scene<'_, '_, '_, '_>) -> u32 {
     ARMED - left
 }
 
+#[unit_fixture]
 fn label_write_armed() {
     super::open::AT_LABEL_WRITE.with_borrow_mut(|hook| *hook = Some(Box::new(|| {})));
 }
 
+#[unit_fixture]
 fn label_write_reached() -> bool {
     super::open::AT_LABEL_WRITE
         .with_borrow_mut(Option::take)
@@ -3614,10 +3649,12 @@ fn a_window_that_closes_behind_the_first_sample_commits_no_label() {
     }
 }
 
+#[unit_fixture]
 fn failed_write(kind: i32) -> crate::storage::device::sim::Fault {
     crate::storage::device::sim::Fault::Status(crate::storage::DeviceStatus::Kernel(kind))
 }
 
+#[unit_fixture]
 fn a_marked_fill_behind_a_renewal(
     scene: &mut Scene<'_, '_, '_, '_>,
     lock: &OwnerLock,
@@ -3919,6 +3956,7 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
     remove(&state);
 }
 
+#[unit_fixture]
 fn an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(old: bool) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch(&format!("reach-unmarked-close-poll-{old}"));
@@ -3984,6 +4022,7 @@ fn an_aged_fill_whose_queued_failure_the_close_s_first_poll_collects_fails_the_r
     an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(true);
 }
 
+#[unit_fixture]
 fn a_record_basis_close_behind_a_refused_write(site: AbortSite) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     super::ABORTED.set(None);
@@ -4016,6 +4055,7 @@ fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_
     a_record_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
+#[unit_fixture]
 fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
     super::ABORTED.set(None);
     let mut open = None;
@@ -4229,6 +4269,7 @@ fn a_record_window_that_closes_at_the_close_s_fourth_clock_reading_counts_the_wr
     assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
 }
 
+#[unit_fixture]
 /// Stages a fill of one outstanding write on the record basis, arms `STEP_AT` to close the record window at the
 /// close's `reading`th serving-clock reading, and runs the close. It returns the run, the fill's key and the write
 /// ends read ahead of the close.
@@ -4252,6 +4293,7 @@ fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u6
     (run, key, ends)
 }
 
+#[unit_fixture]
 /// `open_write` searches at most `CONFIG.keys.get()` staged fills for one with exactly one outstanding command. It
 /// steps a fill staged with more commands to its end before it stages the next.
 fn open_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_>>) -> u8 {
@@ -4276,11 +4318,13 @@ fn open_write(soak: &mut SimSoak<'_, '_>, mut records: Option<&mut Renewal<'_>>)
     fill.key
 }
 
+#[unit_fixture]
 fn write_ends(soak: &SimSoak<'_, '_>) -> (u64, u64) {
     let report = soak.volume.report();
     (report.writes_failed, report.writes_done)
 }
 
+#[unit_fixture]
 fn refused_write(
     soak: &mut SimSoak<'_, '_>,
     records: Option<&mut Renewal<'_>>,
@@ -4321,6 +4365,7 @@ fn refused_write(
     (key, write_ends(soak))
 }
 
+#[unit_fixture]
 fn aborted_unfailed(
     failure: Option<SoakFailure>,
     line: &str,
@@ -4420,6 +4465,7 @@ impl Closed {
     }
 }
 
+#[unit_fixture]
 fn report_basis<T>(
     drive: impl FnOnce(SimSoak<'_, '_>, &crate::storage::device::sim::SimControl) -> T,
 ) -> T {
@@ -4443,6 +4489,7 @@ fn report_basis<T>(
     drive(soak, &control)
 }
 
+#[unit_fixture]
 fn report_basis_closed(
     drive: impl FnOnce(&mut SimSoak<'_, '_>, &crate::storage::device::sim::SimControl),
 ) -> Closed {
@@ -4476,6 +4523,7 @@ fn report_basis_closed(
     })
 }
 
+#[unit_fixture]
 /// `staged_write` returns the open fill's key and the first write token added during the turn. Callers pass the
 /// token to `control.hold` to keep that write pending.
 fn staged_write(
@@ -4497,12 +4545,14 @@ fn staged_write(
     panic!("premise: a staged fill's write");
 }
 
+#[unit_fixture]
 fn aged(soak: &mut SimSoak<'_, '_>) {
     let past = std::time::Instant::now().checked_sub(2 * soak.config.patience);
     let fill = soak.filling.as_mut().expect("premise: an open fill");
     fill.begun = past.expect("premise: the monotonic clock reads past twice the patience");
 }
 
+#[unit_fixture]
 fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
     use History::{FailedBeforeTheClose, FailedInTheClose, Pending};
     let mut key = None;
@@ -4594,6 +4644,7 @@ fn a_report_basis_close_fails_the_run_fill_for_a_write_outstanding_at_its_bound(
     a_report_basis_close_with_an_open_fill(History::Pending, false);
 }
 
+#[unit_fixture]
 fn whole_fill_held(
     soak: &mut SimSoak<'_, '_>,
     mut records: Option<&mut Renewal<'_>>,
@@ -4628,6 +4679,7 @@ fn whole_fill_held(
     (fill.key, held)
 }
 
+#[unit_fixture]
 fn resident_keys(soak: &SimSoak<'_, '_>) -> Vec<u8> {
     let resident = |n: &u8| {
         let publication = soak.published[usize::from(*n)].as_ref();
@@ -4636,6 +4688,7 @@ fn resident_keys(soak: &SimSoak<'_, '_>) -> Vec<u8> {
     (0..CONFIG.keys.get()).filter(resident).collect()
 }
 
+#[unit_fixture]
 fn an_unmarked_fill_whose_writes_the_close_s_first_poll_collects(old: bool) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch(&format!("reach-unmarked-close-written-{old}"));
@@ -4694,6 +4747,7 @@ fn an_aged_fill_whose_queued_successes_the_close_s_first_poll_collects_ends_with
     an_unmarked_fill_whose_writes_the_close_s_first_poll_collects(true);
 }
 
+#[unit_fixture]
 fn a_report_basis_close_whose_first_poll_collects_an_open_fill_s_successes(old: bool) {
     let (mut key, mut published) = (None, Vec::new());
     let closed = report_basis_closed(|soak, control| {
@@ -4749,6 +4803,7 @@ fn a_report_basis_close_ends_an_aged_fill_whose_queued_successes_it_collects_wit
     a_report_basis_close_whose_first_poll_collects_an_open_fill_s_successes(true);
 }
 
+#[unit_fixture]
 fn at_the_next_two_advances(
     mut first: impl FnMut() + 'static,
     mut second: impl FnMut() + 'static,
@@ -4767,6 +4822,7 @@ fn at_the_next_two_advances(
     ran
 }
 
+#[unit_fixture]
 fn budget_ending_between_two_close_polls(
     soak: &mut SimSoak<'_, '_>,
     token: crate::storage::device::CommandToken,
@@ -5101,10 +5157,12 @@ fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leave
     assert_eq!(ended.failure, None);
 }
 
+#[unit_fixture]
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
     remapped_as(setup, (DeviceKind::Nvme, (0x1d0f, 0xcd01)), None, serial);
 }
 
+#[unit_fixture]
 fn remapped_as(
     setup: &crate::bind::authority_tests::Setup,
     (kind, pci): (DeviceKind, (u16, u16)),

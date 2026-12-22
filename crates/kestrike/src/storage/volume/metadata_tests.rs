@@ -29,6 +29,7 @@ impl ServingClock for Reading {
     }
 }
 
+#[unit_fixture]
 fn reading(time: Rc<Cell<Option<u64>>>) -> Box<dyn ServingClock> {
     Box::new(Reading(time))
 }
@@ -107,6 +108,7 @@ fn settle<D: Disk>(
     panic!("the bootstrap reaches {what} within 64 ticks");
 }
 
+#[unit_fixture]
 /// Samples the deadlines two microseconds past the later of the window's start and the latest sample, stages one
 /// command through `stage`, and checks that command's submissions against the clock: the staged-command premise,
 /// each refused reading, then `admitted`.
@@ -206,6 +208,7 @@ fn rechecks_its_own_reading<D: Disk>(
     );
 }
 
+#[unit_fixture]
 /// Stages the command the volume's own metadata step stages, a bootstrap phase's command or an open volume's sealed
 /// suffix block: a step with a quota of zero stages it and submits nothing.
 fn by_the_step<D: Disk>(volume: &mut Tested<'_, '_, D>) {
@@ -225,6 +228,7 @@ enum Stage {
 /// Builds the volume's serving clock over the test's cell, whose value the test sets.
 type ClockOver = fn(Rc<Cell<Option<u64>>>) -> Box<dyn ServingClock>;
 
+#[unit_fixture]
 /// Attaches a volume over the reserving driver under a tenure whose Report window is [`WINDOW`] long and whose
 /// serving clock `clock` builds over the test's cell, drives it to `stage` and checks that stage's command.
 fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: ClockOver) {
@@ -404,6 +408,7 @@ fn negative_control_a_probe_admitted_on_the_deadline_sample_fails_its_own_readin
     );
 }
 
+#[unit_fixture]
 /// A cold tenure over the simulated device with no reservation commands, so no Report renews its window, opens its
 /// suffix log, publishes one object and seals the block that records it; the next metadata step stages that block's
 /// write in the journal cell.
@@ -479,6 +484,7 @@ fn a_staged_suffix_block_write_is_submitted_only_on_its_own_reading_inside_the_w
     a_sealed_suffix_block(Arrival::Retained);
 }
 
+#[unit_fixture]
 /// A successor takes the volume over from a tenure that left a named checkpoint and loads it warm over the reserving
 /// driver, under a Report window [`WINDOW`] long; once the first read of the named slot ended, the next metadata step
 /// stages the slot's next read.

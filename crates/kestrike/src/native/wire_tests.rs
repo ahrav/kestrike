@@ -28,10 +28,12 @@ const OTHER: Station = Station {
 const GOOD: u64 = (sys::RTE_MBUF_F_RX_IP_CKSUM_GOOD | sys::RTE_MBUF_F_RX_L4_CKSUM_GOOD) as u64;
 const PTYPE: u32 = sys::RTE_PTYPE_L2_ETHER | sys::RTE_PTYPE_L3_IPV4 | sys::RTE_PTYPE_L4_UDP;
 
+#[unit_fixture]
 fn frame(port: u16, payload: &[u8]) -> (RxMeta, Vec<u8>) {
     frame_from(CLIENT, port, payload)
 }
 
+#[unit_fixture]
 fn frame_from(source: Station, port: u16, payload: &[u8]) -> (RxMeta, Vec<u8>) {
     let client = Wire::new(source, &[OWNER], &mut EngineBudget::unlimited()).unwrap();
     let mut headers = [0; FRAME_OVERHEAD];
@@ -623,12 +625,14 @@ fn pair(first: Ports, second: Ports) -> [Station; 2] {
     [peer(2, first.0, first.1), peer(3, second.0, second.1)]
 }
 
+#[unit_fixture]
 /// Whether some port is in both ranges, counted port by port.
 fn share_a_port(a: Ports, b: Ports) -> bool {
     let ports = |(first, count): Ports| u32::from(first)..u32::from(first) + u32::from(count);
     ports(a).any(|port| ports(b).contains(&port))
 }
 
+#[unit_fixture]
 /// Asserts the premises of a table of range pairs: each row's first range starts no later than its second, and
 /// its last column says whether the two ranges share a port, counted port by port in either order.
 fn recounted(cases: &[(Ports, Ports, bool)]) {
@@ -647,6 +651,7 @@ fn recounted(cases: &[(Ports, Ports, bool)]) {
     }
 }
 
+#[unit_fixture]
 /// A budget with 1000 bytes already charged, so a budget a refusal left unchanged is not an empty one.
 fn charged() -> EngineBudget {
     let mut budget = EngineBudget::new(usize::MAX);
@@ -654,6 +659,7 @@ fn charged() -> EngineBudget {
     budget
 }
 
+#[unit_fixture]
 /// Whether `Wire::new` refuses `peers`, configured in the order given, as an overlap, charging `budget`. An
 /// accepted pair holds both peers under their configured ids and adds exactly two peers' charge to the budget,
 /// with its limit unchanged; a refused pair leaves the budget as it was.

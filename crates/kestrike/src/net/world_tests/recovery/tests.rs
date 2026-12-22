@@ -126,6 +126,7 @@ fn every_planned_cut_is_reached_activated_recovered_and_checked() {
     }
 }
 
+#[unit_fixture]
 /// The index, among `bytes`' records, of each persistence-domain decision's
 /// identity record, and of each `LEDGER` event of `stage`.
 fn positions(bytes: &[u8], stage: Stage) -> (Vec<usize>, Vec<usize>) {
@@ -363,6 +364,7 @@ fn a_recovery_that_revives_unadmitted_evidence_fails_its_check() {
     assert!(!ran.restarted);
 }
 
+#[unit_fixture]
 /// The outcome of a complete terminal; an infrastructure terminal fails the
 /// test.
 fn complete(terminal: Terminal) -> Outcome {
@@ -372,6 +374,7 @@ fn complete(terminal: Terminal) -> Outcome {
     }
 }
 
+#[unit_fixture]
 /// The applied turns of `ran` whose event is `turn`'s.
 fn applied(ran: &super::Ran, turn: super::Turn) -> u64 {
     let event = turn.candidate();
@@ -451,6 +454,7 @@ fn an_unreadable_table_after_a_relaunch_ends_the_run_unsuccessful() {
     assert_eq!(ran.report.end, End::Done);
 }
 
+#[unit_fixture]
 fn planted_run(recovery: Recovery, plant: super::Plant) -> (super::Ran, Ledger, Result<(), Gap>) {
     let table = recovery.table();
     let manifest = manifest(name(recovery), table.len() as u64);
@@ -468,10 +472,12 @@ fn planted_run(recovery: Recovery, plant: super::Plant) -> (super::Ran, Ledger, 
     (ran, ledger, credit)
 }
 
+#[unit_fixture]
 fn planted_credit(recovery: Recovery, plant: super::Plant) -> Result<(), Gap> {
     planted_run(recovery, plant).2
 }
 
+#[unit_fixture]
 fn gaps(rows: &[window::Row]) -> Vec<&str> {
     rows.iter()
         .filter(|r| r.status == window::Status::Gap)

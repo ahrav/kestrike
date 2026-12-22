@@ -59,6 +59,7 @@ pub(super) fn storage(units: usize) -> Storage<TestPlatform> {
     storage_with(units, 1, THREE)
 }
 
+#[unit_fixture]
 /// A storage of `units` units whose largest object has two extents.
 fn small(units: usize) -> Storage<TestPlatform> {
     storage_with(units, 1, TWO)
@@ -80,6 +81,7 @@ pub(super) fn promise(
     storage.promise(Some(0), Some(body), &mut budget())
 }
 
+#[unit_fixture]
 /// The charge of an object of `body` bytes, from a promise on a roomy
 /// storage.
 fn charge(body: usize) -> u64 {
@@ -104,6 +106,7 @@ fn counts(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// The promise census: the escrow is the builders' remaining charge, the
 /// units promised and not placed fit in the free units, and the report
 /// shows the same escrow.
@@ -130,6 +133,7 @@ fn census(storage: &Storage<TestPlatform>, builders: &[Owned<'_, '_>]) -> Result
     Ok(())
 }
 
+#[unit_fixture]
 /// The physical census: each builder's block holds its placed extents,
 /// the free set sums to the free units, and those plus the builders'
 /// placed units and `direct` claimed units are the volume.
@@ -162,6 +166,7 @@ fn physical(
     assert_eq!(free + placed + direct, units as u64, "units are conserved");
 }
 
+#[unit_fixture]
 /// Every unit and slot is free, the arena is whole and nothing is promised.
 fn assert_whole(storage: &Storage<TestPlatform>, units: usize) {
     let live = storage.live_pool().unwrap();
@@ -189,6 +194,7 @@ pub(super) fn snapshot(storage: &Storage<TestPlatform>) -> (usize, usize, Vec<(u
     )
 }
 
+#[unit_fixture]
 /// Service calls until one returns nothing; each visit returns one extent,
 /// so a three-extent object takes at most three.
 fn serve_out(storage: &Storage<TestPlatform>) {
@@ -201,6 +207,7 @@ fn serve_out(storage: &Storage<TestPlatform>) {
     panic!("service kept returning past three extents");
 }
 
+#[unit_fixture]
 fn two_short_runs(storage: &Storage<TestPlatform>) -> super::ExtentReservation<'_, TestPlatform> {
     let first = direct(storage, 40);
     let pin = direct(storage, 1);
@@ -583,6 +590,7 @@ fn a_waiting_builder_refunds_once_on_every_exit() {
     }
 }
 
+#[unit_fixture]
 fn run_bound(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
@@ -1059,6 +1067,7 @@ fn a_promise_whose_take_panics_poisons_the_gate_even_during_unwinding() {
     }
 }
 
+#[unit_fixture]
 /// Runs `step` from a destructor that catches its panic, directly or while
 /// the thread unwinds from an unrelated panic, and returns whether the step
 /// panicked.
@@ -1091,6 +1100,7 @@ fn panics_in_a_destructor(unwinding: bool, step: impl FnOnce()) -> bool {
     panicked.get()
 }
 
+#[unit_fixture]
 /// The lowest reserved bit of a slot word.
 fn reserved_bit(word: u64) -> u64 {
     word | 1 << super::word::RESERVED.trailing_zeros()
@@ -1193,6 +1203,7 @@ pub(super) fn marks(storage: &Storage<TestPlatform>, slot: usize) -> (usize, u64
 /// free set and the arena's free bytes.
 type Snapshot = (usize, usize, Vec<(u64, u64)>, u64);
 
+#[unit_fixture]
 /// A three-extent builder on an empty storage with its first extent placed
 /// and charge remaining, and the empty storage's snapshot.
 fn partly_placed(storage: &Storage<TestPlatform>) -> (Builder<'_, TestPlatform>, Snapshot) {

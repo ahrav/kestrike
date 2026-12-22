@@ -274,6 +274,7 @@ fn run(site: Site, drain: Option<DrainStage>, latch: Latch) -> Result<Outcome, S
     ran
 }
 
+#[unit_fixture]
 fn judge_witness(
     (site, drain): (Site, Option<DrainStage>),
     latch: Latch,
@@ -379,6 +380,7 @@ fn status_of(spec: Spec, request: u64) -> u16 {
     }
 }
 
+#[unit_fixture]
 fn seen_of(spec: Spec, request: u64) -> Seen {
     Seen {
         peer: spec.peer,
@@ -603,10 +605,12 @@ fn scripted(
     })
 }
 
+#[unit_fixture]
 fn run_scripted(specs: &[Spec], script: &[Step], latch: Latch) -> Result<Sent, String> {
     run_from(specs, script, latch, None)
 }
 
+#[unit_fixture]
 fn run_from(
     specs: &[Spec],
     script: &[Step],
@@ -620,16 +624,19 @@ fn run_from(
     ran
 }
 
+#[unit_fixture]
 fn numbered(specs: &[Spec], requests: &[u64]) -> Vec<Seen> {
     (requests.iter())
         .map(|&request| seen_of(specs[request as usize - 1], request))
         .collect()
 }
 
+#[unit_fixture]
 fn every(specs: &[Spec]) -> Vec<u64> {
     (1..=specs.len() as u64).collect()
 }
 
+#[unit_fixture]
 fn refusals(specs: &[Spec]) -> Vec<u64> {
     (specs.iter().zip(1..))
         .filter(|(spec, _)| matches!(spec.kind, Kind::Error | Kind::PutError) && !spec.stale)
@@ -637,6 +644,7 @@ fn refusals(specs: &[Spec]) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 fn resent_as_offered(sent: &Sent) -> bool {
     let mut sequences = std::collections::HashMap::new();
     (sent.offered.iter().zip(&sent.sequences))
@@ -1150,6 +1158,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
 
 type Replied = (Option<(usize, usize)>, u32, usize);
 
+#[unit_fixture]
 fn replies_under_batch_two(latch: Latch) -> Result<Replied, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     let config = OwnerConfig {
@@ -1191,6 +1200,7 @@ fn a_reply_dropped_behind_a_loss_spends_the_control_half_and_leaves_the_send_bud
 
 type Batched = (Vec<Kind>, Vec<(Kind, u64, u16)>, u32);
 
+#[unit_fixture]
 fn batch_with_a_refusal(batch: u32, latch: Latch) -> Result<Batched, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     let config = OwnerConfig {
@@ -1270,6 +1280,7 @@ const FIRST: u64 = 1_000;
 
 type Claimed = (Vec<u64>, bool, Result<u64, SessionReject>, usize);
 
+#[unit_fixture]
 fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
@@ -1298,10 +1309,12 @@ fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
     ran
 }
 
+#[unit_fixture]
 fn pair_of(withheld: Kind) -> [Spec; 2] {
     [withheld, Kind::Error].map(on)
 }
 
+#[unit_fixture]
 fn run_two_polls(
     specs: &[Spec],
     script: &[Step],
@@ -1582,6 +1595,7 @@ type Windowed = (
     Result<u64, SessionReject>,
 );
 
+#[unit_fixture]
 fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
@@ -1754,6 +1768,7 @@ const QUIET: Trial<'static> = Trial {
     moves_at_pull: false,
 };
 
+#[unit_fixture]
 fn settled(trial: Trial<'_>) -> Result<Settled, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {

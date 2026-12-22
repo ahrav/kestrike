@@ -100,6 +100,7 @@ fn fragment(storage: &Storage<TestPlatform>) -> super::ExtentReservation<'_, Tes
     pin
 }
 
+#[unit_fixture]
 fn promise(storage: &Storage<TestPlatform>) -> Builder<'_, TestPlatform> {
     storage.promise(Some(0), Some(TWO), &mut budget()).unwrap()
 }

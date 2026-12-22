@@ -133,6 +133,7 @@ struct Read {
 }
 
 impl Read {
+    #[unit_fixture]
     fn verify(&self) -> Option<HeaderMismatch> {
         verify_header(Crc32c::detect(), &config(), &self.bytes, &self.expected).err()
     }
@@ -149,11 +150,13 @@ impl Read {
         check_header(crc, &self.bytes, &layout, &self.expected, running.finish()).err()
     }
 
+    #[unit_fixture]
     fn u32_at(&self, at: usize) -> u32 {
         u32::from_le_bytes(self.bytes[at..at + 4].try_into().expect("four bytes"))
     }
 }
 
+#[unit_fixture]
 /// The valid record: one extent of `METADATA + BODY` payload bytes written under `IDENTITY`, read by a
 /// reader of the writer's own session.
 fn valid() -> Read {
@@ -186,6 +189,7 @@ fn valid() -> Read {
     }
 }
 
+#[unit_fixture]
 /// The crc over the header the lengths in `bytes` derive.
 fn sealing(bytes: &[u8]) -> u32 {
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
@@ -194,12 +198,14 @@ fn sealing(bytes: &[u8]) -> u32 {
     header_crc(Crc32c::detect(), &bytes[..header])
 }
 
+#[unit_fixture]
 /// The valid record with every check of `checks` forged, resealed, and its stored header crc then damaged
 /// when `checks` holds `HeaderCrc`.
 fn forged(checks: &[Check]) -> Read {
     forged_from(valid(), checks)
 }
 
+#[unit_fixture]
 /// `read` with every check of `checks` forged as [`forged`] forges the valid record.
 fn forged_from(mut read: Read, checks: &[Check]) -> Read {
     let mut put = |at: usize, value: &[u8]| read.bytes[at..at + value.len()].copy_from_slice(value);
@@ -229,6 +235,7 @@ fn forged_from(mut read: Read, checks: &[Check]) -> Read {
     read
 }
 
+#[unit_fixture]
 /// The valid record with every check of `checks` forged under seal. `seal_header` writes a forged key,
 /// allocation, session, cache version, extent index and offset, so the context crc and the header crc both
 /// cover them; the forged session is `EARLIER_SESSION`. A forged context crc is the sealed one with its low
@@ -273,6 +280,7 @@ fn forged_under_seal(checks: &[Check]) -> Read {
     forged_from(read, &over)
 }
 
+#[unit_fixture]
 /// The mismatch that names `check` in `read`, a record [`forged`] made whose earliest forged check is
 /// `check`, with the values the forgery wrote.
 fn mismatch_of(check: Check, read: &Read) -> HeaderMismatch {
@@ -330,6 +338,7 @@ fn mismatch_of(check: Check, read: &Read) -> HeaderMismatch {
     }
 }
 
+#[unit_fixture]
 /// [`mismatch_of`] for a record [`forged_under_seal`] made: the session and the context crc carry the values
 /// that forgery wrote.
 fn mismatch_under_seal(check: Check, read: &Read) -> HeaderMismatch {

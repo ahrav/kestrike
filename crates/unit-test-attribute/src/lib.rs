@@ -14,6 +14,11 @@
 //! `unit_test!` unchanged and in order. A kept test therefore has the path,
 //! the source location and the `#[ignore]` and `#[should_panic]` attributes it
 //! was written with, and a dropped test leaves no item behind.
+//!
+//! [`macro@unit_fixture`] hands an item that only its module's own tests use
+//! to the same `unit_test!` behind the marker `@fixture`. The root macro that
+//! keeps the module's tests keeps the item as it was written, and a root that
+//! drops those tests drops the item with them, ahead of parsing.
 
 use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
@@ -31,6 +36,31 @@ pub fn test(_arguments: TokenStream, item: TokenStream) -> TokenStream {
         TokenTree::Ident(Ident::new("unit_test", site)),
         TokenTree::Punct(Punct::new('!', Spacing::Alone)),
         TokenTree::Group(Group::new(Delimiter::Brace, item)),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Replaces `#[unit_fixture] ITEM` with `unit_test! { @fixture ITEM }`.
+///
+/// A fixture goes where its module's tests go: the root macro that keeps
+/// those tests keeps the item as it stands, and every other root drops it
+/// ahead of parsing, as it drops the tests. The item is one that only tests
+/// of that root's target use, so a root that drops it holds no use of it.
+#[proc_macro_attribute]
+pub fn unit_fixture(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    let site = Span::call_site();
+    let mut marked: TokenStream = [
+        TokenTree::Punct(Punct::new('@', Spacing::Alone)),
+        TokenTree::Ident(Ident::new("fixture", site)),
+    ]
+    .into_iter()
+    .collect();
+    marked.extend(item);
+    [
+        TokenTree::Ident(Ident::new("unit_test", site)),
+        TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+        TokenTree::Group(Group::new(Delimiter::Brace, marked)),
     ]
     .into_iter()
     .collect()

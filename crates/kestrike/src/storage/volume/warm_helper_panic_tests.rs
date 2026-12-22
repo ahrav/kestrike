@@ -184,6 +184,7 @@ fn attached(a: &TenureA, plant: Plant, read: Option<u8>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Asserts what must hold of an attempt whose helper job panicked: it ended `MetadataFailed`
 /// inside the tick bound with admission closed at `readiness`, and nothing was written or installed.
 fn assert_contained(seen: &Seen, readiness: Readiness) {

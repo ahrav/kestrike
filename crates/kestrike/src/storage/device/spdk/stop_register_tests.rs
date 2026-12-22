@@ -56,6 +56,7 @@ const COMMANDS: usize = 3;
 /// answer of zeros.
 const DISABLED: (u32, u32) = (0x0046_0000, 0x0000_0008);
 
+#[unit_fixture]
 /// The register pairs of a failed access: all ones in CC, in CSTS and in both. The first two are the
 /// owner's (`stop_tests::unproven_registers`).
 fn failed_accesses() -> [(u32, u32); 3] {
@@ -218,6 +219,7 @@ fn kept(stop: &Stop) -> bool {
         && !stop.proof
 }
 
+#[unit_fixture]
 /// The premises the table tests share: the failed pick delivered nothing and left the three commands
 /// accepted with no staged terminal, and the first stop call, which started the disable, read no
 /// register, proved nothing and kept everything.
@@ -242,6 +244,7 @@ fn require_outstanding(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// The proving call's judgment, shared by the table tests under `label`: the valid CC.EN = 0,
 /// CSTS.RDY = 0 read is the certificate, and the call that made it ends each command once.
 fn require_proven_stop(seen: &Seen, label: &str) {

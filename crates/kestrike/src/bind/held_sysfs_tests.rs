@@ -65,6 +65,7 @@ fn a_held_base_that_is_not_the_selected_mount_s_root_certifies_no_miss() {
     );
 }
 
+#[unit_fixture]
 fn missed_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), IdentityError> {
     let planted = fixture.host.sys.join(".mount-id");
     let id = fs::read(&planted).unwrap();
@@ -105,10 +106,12 @@ fn a_listing_replaced_behind_the_scan_is_not_the_held_base_s_listing() {
     );
 }
 
+#[unit_fixture]
 fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
     missed_with_second_records(Some(&mountinfo(&format!("{TABLE}{cover}"), "/")))
 }
 
+#[unit_fixture]
 fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError> {
     let fixture = Fixture::new(4096);
     fixture.mounts(TABLE);
@@ -193,6 +196,7 @@ fn a_mount_in_the_devices_tree_in_the_second_table_alone_certifies_no_miss() {
     }
 }
 
+#[unit_fixture]
 fn missed_with_the_base_moved(second: Option<&str>) -> (Result<(), IdentityError>, u32) {
     let mut fixture = Fixture::new(4096);
     let link = fixture.root.join("sysalias");
@@ -247,6 +251,7 @@ fn a_base_placed_elsewhere_in_the_second_table_certifies_no_miss() {
     );
 }
 
+#[unit_fixture]
 fn false_misses(decoy_has_listing: bool) -> usize {
     let mut fixture = Fixture::new(4096);
     let decoy = fixture.root.join("decoy");
@@ -298,6 +303,7 @@ fn a_linked_base_redirected_during_the_lookup_certifies_no_miss() {
     );
 }
 
+#[unit_fixture]
 fn missed_under(root: &Path) -> i32 {
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -326,6 +332,7 @@ fn missed_under(root: &Path) -> i32 {
     }
 }
 
+#[unit_fixture]
 fn missed_on_a_mounted_base(root: &Path, kind: &CStr) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS | libc::CLONE_NEWNET) {
         return refused;

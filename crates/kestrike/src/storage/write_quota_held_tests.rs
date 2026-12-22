@@ -37,6 +37,7 @@ struct Seen {
     failed: bool,
 }
 
+#[unit_fixture]
 /// The units of the write commands among `tokens` that the device accepted and has not delivered
 /// a completion for. Each command counts the length of the device range the device accepted it
 /// with, read from the device's capture, so the sum owes nothing to the set's progress.
@@ -92,6 +93,7 @@ struct Case {
     ended: Seen,
 }
 
+#[unit_fixture]
 /// One fill of a three-buffer object over the simulated device. The device holds the fill's
 /// `held`th write command through `HELD_TICKS` ticks, each of which lets the volume apply the
 /// terminals of the others; then the hold ends and every terminal is applied.
@@ -153,6 +155,7 @@ fn fill_holding(held: Option<usize>) -> Case {
     case
 }
 
+#[unit_fixture]
 /// The premises every case shares: the fill took the whole object in several commands the device
 /// accepted, none failed, and after the hold every command reached its terminal.
 fn premises(case: &Case) {
@@ -192,6 +195,7 @@ fn premises(case: &Case) {
     );
 }
 
+#[unit_fixture]
 /// At every observation of `case`: while a command of the set is pending the set charges
 /// exactly the units of its pending commands, and it charges nothing once the last terminal is
 /// applied.

@@ -1134,6 +1134,7 @@ mod tests {
     /// payload, one chunk under two.
     const TAILED: [(u32, u32); 2] = [(METADATA, BODY), (0, 3_000)];
 
+    #[unit_fixture]
     /// Seals a header alone, and encodes a whole record, of `lengths` into
     /// buffers whose every byte is `fill`: both leave every chunk-table
     /// entry past the chunk count zero, and the encoded record verifies.
@@ -1205,6 +1206,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     /// `image`, a record under `chunk_len`-byte windows, with the first
     /// table entry past the chunk count its header names set to a nonzero
     /// value that differs from the one it held, under a fresh header crc32c

@@ -29,15 +29,18 @@ const WIDE: ClientConfig = ClientConfig {
     ..CONFIG
 };
 
+#[unit_fixture]
 /// A receive pool of 112 buffers with 24 reserved for control, so 88 data buffers back [`WIDE`]'s 64 boxes.
 fn wide_pool() -> PacketPool<'static> {
     super::super::packet::test_pool(112, 24).unwrap()
 }
 
+#[unit_fixture]
 fn wide_releases() -> Releases {
     Releases::new(32, &mut EngineBudget::new(1 << 20)).unwrap()
 }
 
+#[unit_fixture]
 /// A client under [`WIDE`] over a table of 32 request slots, with `sources` and boot nonce `[0x0C; 16]`.
 fn wide_client<'m, D: Datagrams<'m>>(
     pool: &'m PacketPool<'m>,
@@ -94,6 +97,7 @@ fn opened<'m, D: Datagrams<'m>>(
     turn
 }
 
+#[unit_fixture]
 /// Admits `count` GETs of key `[1; 32]` at `now`, which take table slots 0 up of a fresh client, in admission order.
 fn gets<'m, D: Datagrams<'m>>(client: &mut Client<'m, D>, count: u16, now: u64) -> Vec<RequestId> {
     let ids: Vec<_> = (0..count)
@@ -225,6 +229,7 @@ struct Answered<'m, D> {
 }
 
 impl<'m, D: Datagrams<'m>> Answered<'m, D> {
+    #[unit_fixture]
     /// Admits one more GET of the owner's object at `now`.
     fn get(&mut self) -> RequestId {
         self.client
@@ -233,6 +238,7 @@ impl<'m, D: Datagrams<'m>> Answered<'m, D> {
     }
 }
 
+#[unit_fixture]
 fn eight_answered<'m, D: Datagrams<'m>>(
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
@@ -284,6 +290,7 @@ fn eight_answered<'m, D: Datagrams<'m>>(
     }
 }
 
+#[unit_fixture]
 /// Cancels the requests at `cancelled`, sends their CANCELs in one poll, which leaves the cursor at slot 0 when slot 7
 /// is among them, and retires them in the listed order, so the next GETs take the retired slots in reverse order.
 fn cancel_and_retire<'m, D: Datagrams<'m>>(answered: &mut Answered<'m, D>, cancelled: &[usize]) {
@@ -394,6 +401,7 @@ fn an_ack_or_cancel_handed_out_between_gets_follows_the_get_block() {
     );
 }
 
+#[unit_fixture]
 /// A client of [`WIDE`] with `sources` over a [`Throttled`] end of a fresh link, its session open with `owner`, with
 /// the limits, the owner's link end, the link and the turn.
 fn throttled<'m>(
@@ -625,6 +633,7 @@ fn a_poll_that_holds_a_frame_allocates_nothing() {
     );
 }
 
+#[unit_fixture]
 /// The fetch report's GET counters.
 fn counters<D>(client: &Client<'_, D>) -> ([u64; MAX_PACKED_GETS], u64, [u64; FIRST_SEND_BUCKETS]) {
     let report = client.fetch_report();
@@ -635,6 +644,7 @@ fn counters<D>(client: &Client<'_, D>) -> ([u64; MAX_PACKED_GETS], u64, [u64; FI
     )
 }
 
+#[unit_fixture]
 /// `counts` as a full `first_sends` array.
 fn buckets(counts: &[(usize, u64)]) -> [u64; FIRST_SEND_BUCKETS] {
     let mut buckets = [0; FIRST_SEND_BUCKETS];
@@ -904,6 +914,7 @@ fn the_test_owner_admits_both_gets_of_a_packed_datagram() {
     assert_eq!(owner.serve.report().requests, 2);
 }
 
+#[unit_fixture]
 /// Four source slots over `shared`.
 fn four_sources(
     shared: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,

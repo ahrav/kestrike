@@ -52,6 +52,7 @@ fn storage(units: usize, body_cap: usize) -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn promise(storage: &Storage<TestPlatform>, body: usize) -> Builder<'_, TestPlatform> {
     storage.promise(Some(0), Some(body), &mut budget()).expect(
         "premise: the free units hold the charge and the clean reserve, so the promise succeeds",
@@ -82,6 +83,7 @@ struct Kept {
     remaining: u64,
 }
 
+#[unit_fixture]
 fn free_set(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
@@ -111,6 +113,7 @@ fn kept(storage: &Storage<TestPlatform>, builder: &Builder<'_, TestPlatform>) ->
     }
 }
 
+#[unit_fixture]
 /// Service calls until one returns nothing.
 fn serve_out(storage: &Storage<TestPlatform>) {
     for _ in 0..6 {
@@ -122,6 +125,7 @@ fn serve_out(storage: &Storage<TestPlatform>) {
     panic!("premise: service ends within the object's extents");
 }
 
+#[unit_fixture]
 /// An 82-unit volume whose free units are a 40-unit run and a 41-unit run around one pinned unit.
 fn two_short_runs(storage: &Storage<TestPlatform>) -> ExtentReservation<'_, TestPlatform> {
     let first = direct(storage, 40);
@@ -137,6 +141,7 @@ fn two_short_runs(storage: &Storage<TestPlatform>) -> ExtentReservation<'_, Test
     pin
 }
 
+#[unit_fixture]
 /// The promised units are not claimable: with the builder's unplaced charge in escrow, a direct
 /// claim one unit larger than the free units outside the escrow and the clean reserve refuses
 /// `CleanReserve` and changes nothing.

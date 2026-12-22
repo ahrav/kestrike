@@ -198,6 +198,7 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
 /// A volume ID that the fixture's host lists no controller for.
 const UNLISTED: &str = "vol-0fedcba9876543210";
 
+#[unit_fixture]
 /// Sets the modification time of the entry at `path`, a file, a directory or
 /// a FIFO, to a fixed past instant: a write of the entry in place would move
 /// its modification time off that instant.
@@ -1740,14 +1741,17 @@ fn a_device_another_owner_records_refuses() {
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 
+#[unit_fixture]
 fn refused_at_the_link(error: &MappingsError) -> bool {
     matches!(error, MappingsError::Io(error) if error.raw_os_error() == Some(libc::ELOOP))
 }
 
+#[unit_fixture]
 fn refused_as_invalid_data(error: &MappingsError) -> bool {
     matches!(error, MappingsError::Io(error) if error.kind() == io::ErrorKind::InvalidData)
 }
 
+#[unit_fixture]
 /// Holding the returned file keeps a writer on the FIFO at `path`, so a blocking open of it for reading
 /// returns at once.
 fn held_fifo(path: &Path) -> fs::File {
@@ -1770,10 +1774,12 @@ pub(super) fn not_utf8(record: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+#[unit_fixture]
 fn bounded_record(path: &Path) -> Option<Vec<u8>> {
     Mappings::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()
 }
 
+#[unit_fixture]
 fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
     [
         binder.kernel.writes.borrow().len(),
@@ -2008,6 +2014,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     );
 }
 
+#[unit_fixture]
 fn record_changed(state_dir: &Path) -> String {
     format!("RecordChanged {{ state_dir: {state_dir:?} }}")
 }
@@ -2015,6 +2022,7 @@ fn record_changed(state_dir: &Path) -> String {
 /// The bind runbook, from the crate's directory.
 const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
+#[unit_fixture]
 /// The bind runbook's text with each run of whitespace as one space, so a
 /// quoted diagnostic matches across the runbook's line breaks.
 fn runbook_words() -> String {
@@ -2074,6 +2082,7 @@ fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
     );
 }
 
+#[unit_fixture]
 fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
     match result {
         Ok(_) => "Ok".to_owned(),
@@ -2944,6 +2953,7 @@ fn a_locked_device_refuses_the_bind_and_a_bind_holds_its_locks_through_the_moves
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
 }
 
+#[unit_fixture]
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
 fn without_effects(binder: &Binder<FakeKernel>) -> bool {
@@ -2973,6 +2983,7 @@ fn request<'r>(
     }
 }
 
+#[unit_fixture]
 /// Replaces `bdf`'s IOMMU group member listing with a regular file, so opening
 /// it fails with an error other than `NotFound` whatever the caller's
 /// privileges.
@@ -3438,6 +3449,7 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+#[unit_fixture]
 fn carrier(path: &Path, owner: u32) -> &Path {
     use std::os::unix::fs::MetadataExt;
     path.ancestors()
@@ -3445,6 +3457,7 @@ fn carrier(path: &Path, owner: u32) -> &Path {
         .unwrap()
 }
 
+#[unit_fixture]
 fn aliased(owner: u32) -> Vec<u32> {
     let mut ids = vec![owner];
     if owner != 0 {
@@ -3453,11 +3466,13 @@ fn aliased(owner: u32) -> Vec<u32> {
     ids
 }
 
+#[unit_fixture]
 fn euid() -> u32 {
     // SAFETY: `geteuid` has no caller preconditions.
     unsafe { libc::geteuid() }
 }
 
+#[unit_fixture]
 fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
     let base = std::env::var_os("HOME")
         .map_or_else(
@@ -3691,6 +3706,7 @@ fn a_pid_namespace_other_than_the_initial_one_is_recognized() {
     assert!(Host::system().in_initial_pid_namespace().is_ok());
 }
 
+#[unit_fixture]
 /// The fixture's IOMMU mode: a guest IOMMU unit, VFIO's no-IOMMU mode off,
 /// and a posture without the allowlist.
 fn iommu_mode(fixture: &Fixture) -> VfioPosture {
@@ -4181,6 +4197,7 @@ pub(super) fn between_checks(
     binder.kernel.on_settle.borrow_mut().push(Box::new(edit));
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone through `metadata`.
 fn bind_eni_through(
     binder: &Binder<FakeKernel>,
@@ -4934,6 +4951,7 @@ fn bind_takes_its_override_back_from_a_device_whose_driver_its_rollback_cannot_r
     );
 }
 
+#[unit_fixture]
 /// Moves `bdf` onto `driver` as another actor would, through a kernel of its
 /// own: an unbind from its current driver, an override naming `driver`, and
 /// a bind.
@@ -4951,6 +4969,7 @@ fn rebind(host: &Host, bdf: &str, driver: &str) {
     probe.write(&host.bind_file(driver), bdf).unwrap();
 }
 
+#[unit_fixture]
 /// A private root and a shared directory, mode `0o777`, that the root
 /// reaches through the link `n1`, for a detour that steps out of the root
 /// after a missing level. Both sit in a fresh directory below the home
@@ -5052,6 +5071,7 @@ fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
     );
 }
 
+#[unit_fixture]
 /// `answer_reads` replaces the file at `path` with a FIFO that holds `first` and has a writer, so the first read's
 /// open returns at once.
 fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::JoinHandle<()> {
@@ -5091,6 +5111,7 @@ const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
+#[unit_fixture]
 /// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
 fn wait_until(
     child: &mut std::process::Child,
@@ -5107,6 +5128,7 @@ fn wait_until(
     }
 }
 
+#[unit_fixture]
 /// Runs test `id` alone in a child of this executable, with `base` in [`RELEASE_BASE`] and the child's output in
 /// files under `base`. If the wait up to `deadline` returns `Ok(None)`, [`one_test_child`] calls `kill`
 /// on `child` and waits up to [`REAP`] for its exit status. `Ok` means the child exited
@@ -5121,6 +5143,7 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
     one_test_child_polled(id, base, deadline, std::process::Child::try_wait, REAP)
 }
 
+#[unit_fixture]
 fn one_test_child_polled(
     id: &str,
     base: &Path,
@@ -5142,6 +5165,7 @@ struct Started {
 }
 
 impl Started {
+    #[unit_fixture]
     fn passed_one_test(&self) -> bool {
         let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
         matches!(&self.ended, Ok(status) if status.success())
@@ -5149,11 +5173,13 @@ impl Started {
             && self.stdout.lines().any(|line| line.starts_with(summary))
     }
 
+    #[unit_fixture]
     fn entered_by_its_base(&self, id: &str) -> bool {
         let entered = format!("entered {id}");
         self.stdout.lines().any(|line| line.ends_with(&entered))
     }
 
+    #[unit_fixture]
     fn credited(&self, id: &str) -> bool {
         self.passed_one_test() && self.entered_by_its_base(id)
     }
@@ -5164,6 +5190,7 @@ impl Started {
     }
 }
 
+#[unit_fixture]
 fn start_one_test_polled(
     id: &str,
     base: &Path,
@@ -5219,6 +5246,7 @@ fn start_one_test_polled(
     })
 }
 
+#[unit_fixture]
 fn assert_exited_children_wait() {
     // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
     // one in `current`.
@@ -5238,6 +5266,7 @@ fn assert_exited_children_wait() {
     );
 }
 
+#[unit_fixture]
 /// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
 /// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
@@ -5246,6 +5275,7 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
     });
 }
 
+#[unit_fixture]
 fn child_or_parent(
     id: &str,
     prefix: &str,
@@ -5615,6 +5645,7 @@ const LEFT_CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(10
 /// harness.
 const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[unit_fixture]
 fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Path)) {
     let parent = |base: &Path| {
         parent(base);
@@ -5623,10 +5654,12 @@ fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Pa
     child_or_parent(id, "supervision-case", child, parent);
 }
 
+#[unit_fixture]
 fn sleep_past_the_deadline(_: &Path) {
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
 
+#[unit_fixture]
 /// The failed-wait case's child returns once its parent has made `released` under `base`, so a kill the supervision
 /// sent on its failed wait would reach a running child.
 fn return_once_released(base: &Path) {
@@ -5646,6 +5679,7 @@ fn return_once_released(base: &Path) {
     }
 }
 
+#[unit_fixture]
 fn outcome_text<T: std::fmt::Debug>(caught: &std::thread::Result<T>) -> String {
     match caught {
         Ok(returned) => format!("returned {returned:?}"),
@@ -5656,6 +5690,7 @@ fn outcome_text<T: std::fmt::Debug>(caught: &std::thread::Result<T>) -> String {
     }
 }
 
+#[unit_fixture]
 fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
     match caught {
         Ok(returned) => panic!("the supervision returned {returned:?}"),
@@ -5666,6 +5701,7 @@ fn panic_text<T: std::fmt::Debug>(caught: std::thread::Result<T>) -> String {
     }
 }
 
+#[unit_fixture]
 /// `pid` names an unreaped child of this process that no other code waits for.
 fn reap_left(pid: u32) -> std::process::ExitStatus {
     use std::os::unix::process::ExitStatusExt;
@@ -6141,6 +6177,7 @@ fn a_bind_moves_a_device_only_under_a_record_its_reader_admits() {
     assert_eq!(observed(&fixture, WIDE), (Some("nvme".into()), None));
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over `routes` as its IPv4 route listing and a
 /// second address, `10.0.3.5/24`, then releases, and returns the commands
 /// each `ip` process of the release read, processes and commands in order.
@@ -6148,6 +6185,7 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
     released_processes_beside(routes, "")
 }
 
+#[unit_fixture]
 /// [`released_processes`] with `host` as the complete route listing the
 /// release's route read prints, where the bind's captures listed no route
 /// of another device.
@@ -6181,6 +6219,7 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+#[unit_fixture]
 /// The first route command, among the commands each `ip` process read, whose
 /// protocol, scope, realm or type of service `ip` writes as another value
 /// than the word names. A route command is a `route replace` or a
@@ -6530,6 +6569,7 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
     assert_eq!(first_misread_name(&pairs), Some(&pairs[0][2]));
 }
 
+#[unit_fixture]
 /// Binds the fixture's volume alone, running `change` once as the record's
 /// rename is reached: after the first check and before the second. Returns
 /// the bind's result and whether the kernel's write log is empty. `change`

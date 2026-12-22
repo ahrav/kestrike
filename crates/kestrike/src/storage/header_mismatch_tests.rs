@@ -93,6 +93,7 @@ fn run(damaged: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The bytes a read that ended `HeaderMismatch` handed out, `None` for any other ending.
 fn exposed_before_header_mismatch(ending: Ending) -> Option<usize> {
     match ending {

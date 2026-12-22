@@ -87,6 +87,7 @@ struct Seen {
     service_moved_reports: bool,
 }
 
+#[unit_fixture]
 /// Publishes [`KEYS`], registers through the facade, leases [`LEASED`] through it, drops the facade between
 /// two samples, and then lets the owner run close service, returning what it saw once every fixture is gone.
 fn scenario() -> Seen {

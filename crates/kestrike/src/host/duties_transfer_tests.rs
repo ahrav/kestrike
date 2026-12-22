@@ -91,6 +91,7 @@ enum Outage {
     VolumeUnread,
 }
 
+#[unit_fixture]
 /// Runs `body` with the thread-local `cell` set to `value`, and clears it after.
 fn with_cell<C: Copy + Default + 'static, T>(
     cell: &'static std::thread::LocalKey<Cell<C>>,
@@ -153,6 +154,7 @@ fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
     out
 }
 
+#[unit_fixture]
 /// The binding of the last request the intake decoded; the read clears every recorded binding.
 fn last_bound() -> Option<Binding> {
     bindings().last().copied()
@@ -208,6 +210,7 @@ fn own_alone() -> crate::storage::gate_fixture::Control {
     )])
 }
 
+#[unit_fixture]
 /// One seed's handoff: the owner's tenure serves the warm objects, mutates, accepts a transfer to its named standby
 /// and transfers; the standby's tenure then serves exactly the objects the owner held. Returns the records before the
 /// owner's tenure, after its transfer and after the standby's tenure.
@@ -473,6 +476,7 @@ fn transfer_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Transfer { target }, 1)
 }
 
+#[unit_fixture]
 fn restart_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Restart, 1)
 }
@@ -800,6 +804,7 @@ fn requested_with(
 /// The object the harness fills after a resume, which no warm object and no cycle key names.
 const FRESH: u8 = 77;
 
+#[unit_fixture]
 /// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
 /// the first object or step that failed.
 fn standby_serves(left: &Requested) -> Result<(), String> {
@@ -1766,6 +1771,7 @@ fn a_takeover_that_races_the_transfer_leaves_one_successor() {
     standby_serves(&left).unwrap_or_else(|failure| panic!("{failure}"));
 }
 
+#[unit_fixture]
 /// Ends C's latest attach entry in `store`'s volume record by one exact-version write, keeping its pair recorded.
 fn end_c(store: &crate::storage::store::sim::Shared) {
     use crate::failover::records::{EventKind, Record, VolumeRecord};
@@ -1986,6 +1992,7 @@ fn a_request_whose_capture_cannot_publish_resumes_cut_before_any_drain() {
     }
 }
 
+#[unit_fixture]
 /// Whether the capture pass of `duties` is idle.
 fn pass_idle<S: crate::storage::store::Store>(
     duties: &super::Duties<
@@ -1999,6 +2006,7 @@ fn pass_idle<S: crate::storage::store::Store>(
     (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
 }
 
+#[unit_fixture]
 /// Makes a publication due on each turn until a capture pass walks, and from then lets [`over_a_pass`] deliver the
 /// request, so the duties accept it over a pass under way.
 fn walk_a_pass(duties: &mut TestDuties<'_>) {
@@ -2014,6 +2022,7 @@ fn walk_a_pass(duties: &mut TestDuties<'_>) {
     }
 }
 
+#[unit_fixture]
 fn over_a_pass(_: bool) -> bool {
     PASS_WALKS.with(Cell::get)
 }
@@ -2029,6 +2038,7 @@ struct OverPass {
     no_slot: u32,
 }
 
+#[unit_fixture]
 /// A restart request the duties accept over an idle capture pass or, with `pass`, over a pass under way. When the
 /// roll requests a start and the capture pass is idle, the harness returns `Published::NoSlot` to model a full
 /// checkpoint set.
@@ -2104,6 +2114,7 @@ fn a_requested_restart_waits_for_the_pass_and_a_reconciled_read() {
     }
 }
 
+#[unit_fixture]
 /// A restart request on duties whose publication is due again on every turn from the acceptance until the machine
 /// starts, as under writes that pass the capture's byte trigger during each pass; with `pass`, the duties accept
 /// the request over a pass under way. Returns the requested tenure and the passes that published from the
@@ -2184,6 +2195,7 @@ enum AtStart {
     Opening,
 }
 
+#[unit_fixture]
 /// What a restart request met under `case`: the requested tenure, whether a capture pass was under way on the turn
 /// it resumed, and whether its machine started early: on a turn that began with no read and adopted no view, or on
 /// a turn that ran with the open at `Opening`.
@@ -2544,6 +2556,7 @@ fn the_transfer_conditions_on_the_certified_version_whatever_later_views_read() 
     );
 }
 
+#[unit_fixture]
 /// A transfer request whose own deadline, 3 ms from receipt, falls after the harness's withdrawal and before the
 /// held transfer's outcome.
 fn transfer_by_3_ms(record: &ShardRecord) -> Vec<u8> {
@@ -2727,6 +2740,7 @@ struct Beside {
     exit: Exit,
 }
 
+#[unit_fixture]
 /// A planned exit beside a published wire fill whose first PUT RESULT waits behind blocked sends: the client uploads
 /// an empty object, sends toward it block once it holds the owner's READY, the fill publishes, and the owner then
 /// receives the request `asked` names under a cap of `cap_us`. With `refused` set, the planned capture's Publish is
@@ -2752,6 +2766,7 @@ fn exit_beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused:
     }
 }
 
+#[unit_fixture]
 fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool) -> Beside {
     use super::capture::STALE_EPOCH;
     use super::cover_tests::{entry, key_on, pages};
@@ -3063,6 +3078,7 @@ fn control_a_transfer_that_reads_no_queued_result_leaves_stage_one_beside_it() {
     }
 }
 
+#[unit_fixture]
 /// A transfer whose first turn in `Sealed` runs with the capture mutex held: each check of
 /// [`BusySeal`](super::roll_tests::BusySeal) that failed, and a failure when the tenure does not end `Stopped` with
 /// the record naming the standby owner.
@@ -3279,6 +3295,7 @@ fn control_an_owner_that_emits_after_its_transfer_fails_the_queued_result_case()
     );
 }
 
+#[unit_fixture]
 /// One tenure of the warm volume that accepts a transfer request under a cap of `cap_us` and loses its store from
 /// the first turn its drain reads `state`: `outage` says how the store fails, and the outage ends when the tenure
 /// resumes. The client keeps up to two GETs of warm objects live throughout, and after the resume the harness
@@ -3408,6 +3425,7 @@ fn control_a_driver_that_withdraws_at_the_deadline_of_a_store_outage_ends_the_te
     );
 }
 
+#[unit_fixture]
 /// Attaches and enrolls B, a third host, on the warm volume's record by one exact-version write, as the standby
 /// enrollment of a second standby leaves it.
 fn enroll_b(store: &crate::storage::store::sim::Shared) {
@@ -3434,6 +3452,7 @@ fn enroll_b(store: &crate::storage::store::sim::Shared) {
     );
 }
 
+#[unit_fixture]
 /// Gives C's live attach on the warm volume the form `Reconciler::end_attach` ends (KEY-PER-ATTACH, BIND-AT-ATTACH),
 /// as `record_standby` and `enroll_standby` write it: C's entry takes the record's next number and binds C's
 /// instance, and C's recorded pair carries that entry's key. The fixture's other pairs keep their keys.
@@ -3465,6 +3484,7 @@ fn key_c_attach(store: &crate::storage::store::sim::Shared) {
     );
 }
 
+#[unit_fixture]
 /// Names `host` the standby of the test shard through the reconciler's production steps: a census reservation of the
 /// shard's slot for `host`, with every other host shown lost, then `Reconciler::designate` on the active volume.
 fn designate_through_the_reconciler(
@@ -3498,6 +3518,7 @@ fn designate_through_the_reconciler(
     designated.expect("the designation passes serving on the owner's ended entry");
 }
 
+#[unit_fixture]
 /// The volume record the store holds for the warm volume.
 fn volume_of(store: &crate::storage::store::sim::Shared) -> crate::failover::records::VolumeRecord {
     use crate::failover::records::Record;
@@ -3553,6 +3574,7 @@ struct EndedTarget {
     left: Requested,
 }
 
+#[unit_fixture]
 /// The history the transfer's two requests admit, each write through production code but
 /// the two designations, which are the fixtures' raw designation write. B is attached and enrolled beside A and C,
 /// and the shard record names B standby. The reclaim ([`Reconciler::end_attach`]) reads the shard record, which
@@ -3606,6 +3628,7 @@ fn ended_between_the_transfer_s_requests() -> EndedTarget {
     EndedTarget { ended, left }
 }
 
+#[unit_fixture]
 /// The third host B's takeover of the tenure the record names, through a fencer on the reservation table the
 /// outgoing owner left: its result, and the reservation commands it issued.
 fn third_takes_over(
@@ -3617,6 +3640,7 @@ fn third_takes_over(
     third_takes_over_on(&left.volume, &left.registry)
 }
 
+#[unit_fixture]
 /// [`third_takes_over`] over `volume` and the reservation table `registry`.
 fn third_takes_over_on(
     volume: &Volume,
@@ -3795,6 +3819,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     }
 }
 
+#[unit_fixture]
 /// One seed's handoff to a target whose host is lost after the committed transfer and before its device steps:
 /// the owner A serves the warm objects, mutates, accepts a transfer to its named
 /// standby C and transfers. C never runs. The reconciler's designation names the attached, enrolled third host B
@@ -3877,6 +3902,7 @@ fn a_target_lost_after_the_committed_transfer_is_succeeded_warm_by_a_designated_
     );
 }
 
+#[unit_fixture]
 /// A transfer after a published wire fill whose first PUT RESULT the transport took and the link then lost
 /// (the case RESULT-BEFORE-WITHDRAWAL leaves). The client of the owner's stage uploads an empty
 /// object over the wire; once it holds the owner's READY the link toward it loses every datagram when `lost`, so the
@@ -4542,6 +4568,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
 /// The warm object the held-INVALIDATE history invalidates.
 const INVALIDATED: u8 = 3;
 
+#[unit_fixture]
 /// The entry of [`INVALIDATED`]'s INVALIDATE: its key over the interval of version 0, the version of every warm
 /// object.
 fn held_entry() -> crate::storage::page_coverage::Entry {
@@ -4554,6 +4581,7 @@ fn held_entry() -> crate::storage::page_coverage::Entry {
     )
 }
 
+#[unit_fixture]
 /// The warm objects without [`INVALIDATED`]: what a successor serves once the INVALIDATE's object is excluded.
 fn warm_after_the_invalidate() -> super::step_tests::Held {
     let mut objects = super::step_tests::warm_objects();
@@ -4598,6 +4626,7 @@ struct HeldAtStop {
 /// drain issues, a view period or more apart, before it stops mutations.
 const LATER_PAGE_WRITES: usize = 8;
 
+#[unit_fixture]
 /// The outgoing tenure of the held-INVALIDATE history: the owner's tenure of the warm volume, with the standby
 /// holding no registration and the stage's store behind [`Paged`](super::cover_tests::Paged), receives one transfer
 /// request once its duties are open. On the first turn of the fills-stopped stage that finds the drain's capture
@@ -4734,6 +4763,7 @@ struct Succeeded {
     recovery: crate::storage::RecoveryReport,
 }
 
+#[unit_fixture]
 /// The prefix units that the read commands captured in `capture` touch where a read overlaps the area of `layout`'s
 /// checkpoint slots, each once, ascending. A read that overlaps the area reports every unit it touches, those ahead
 /// of the area's first unit or behind its last included, so a read that runs out of the area shows; a read that
@@ -4766,6 +4796,7 @@ fn slot_units_read(
     units
 }
 
+#[unit_fixture]
 /// The successor of the held-INVALIDATE history: the standby's restart and warm load over the volume and the
 /// reservation table `left` holds, with the replay's exclusion as production runs it or, without `excluding`, under
 /// the replay's plant `NoExclusion`, set around the tenure, whose load alone replays. The tenure is sent one GET of
@@ -4814,6 +4845,7 @@ fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
     })
 }
 
+#[unit_fixture]
 /// A reading of a held-INVALIDATE cell, judged after the successor's serve passed: `Err` names the premise, what
 /// the cell read and what the premise wants.
 fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Result<(), String> {
@@ -4825,6 +4857,7 @@ fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Re
     }
 }
 
+#[unit_fixture]
 /// One cell of the held-INVALIDATE history, driven by one thread with the recovery helpers inline, each tenure's
 /// warm load joining the scoped workers of its shares that hold work before it goes on: the outgoing tenure of
 /// [`held_at_the_stop`], whose coverage write applied when `committed`, then the successor of [`succeeded`], with

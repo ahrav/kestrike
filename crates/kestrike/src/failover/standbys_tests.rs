@@ -35,6 +35,7 @@ pub(crate) fn roomy(writer: Host) -> HostReport {
     report_of(writer, Gauge::known(2, 3), Gauge::known(0, 1))
 }
 
+#[unit_fixture]
 /// A candidate with 64 free attachment slots and one free recovery slot.
 fn plenty(writer: Host) -> HostReport {
     report_of(writer, Gauge::known(0, 64), Gauge::known(0, 1))
@@ -212,10 +213,12 @@ fn an_ended_owner_or_standby_counts_as_lost() {
     }
 }
 
+#[unit_fixture]
 fn shard(n: u32) -> Shard {
     Shard::new(n).unwrap()
 }
 
+#[unit_fixture]
 /// The census of zone 1 after admitting host 30 for each of `records` in order under `cap`.
 fn census_of(cap: usize, records: &[ShardRecord]) -> Census {
     let mut census = Census::empty(Zone(1));
@@ -753,6 +756,7 @@ fn the_census_codec_accepts_exactly_its_encodings() {
     );
 }
 
+#[unit_fixture]
 fn write_check(census: &Census) -> Result<(), CodecError> {
     census.clone().lend().map(drop)
 }
@@ -851,6 +855,7 @@ fn a_census_passes_the_write_check_exactly_when_its_encoding_decodes() {
     assert_eq!(Census::decode(&disordered.encode()), Err(CodecError::Field));
 }
 
+#[unit_fixture]
 fn encoding_of(shards: &[u32]) -> Vec<u8> {
     let mut bytes = Census::empty(Zone(1)).encode();
     bytes[8..10].copy_from_slice(&(shards.len() as u16).to_be_bytes());

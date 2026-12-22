@@ -36,6 +36,7 @@ fn named(name: &str) -> Scenario {
     found.unwrap()
 }
 
+#[unit_fixture]
 fn fires(scenario: &Scenario, ran: &Ran, name: &str) -> Result<(), Failure> {
     let mut w = Witnesses::new(WITNESS_LIMIT);
     let required = REQUIRED.iter().find(|required| required.name == name);

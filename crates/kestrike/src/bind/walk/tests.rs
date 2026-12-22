@@ -9,6 +9,7 @@ use super::super::fixture::Fixture;
 use super::refused_attributes_tests::walked;
 use super::{Directory, Node, Os, Procfs, read_count};
 
+#[unit_fixture]
 fn procfs(fixture: &Fixture) -> Procfs<'_> {
     let path = CString::new(fixture.host.proc.as_os_str().as_encoded_bytes()).unwrap();
     Procfs {

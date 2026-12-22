@@ -76,6 +76,7 @@ struct Expected {
     witnesses: BTreeSet<&'static str>,
 }
 
+#[unit_fixture]
 /// The shared credit rule: an exhaustive search at `expected`'s totals that applied exactly its kinds, reached exactly
 /// its decisions and observed exactly its witnesses.
 fn earns(report: &Report<Action>, expected: &Expected) -> bool {
@@ -87,6 +88,7 @@ fn earns(report: &Report<Action>, expected: &Expected) -> bool {
         && seen.witnesses == expected.witnesses
 }
 
+#[unit_fixture]
 /// The record world's names at [`BOUND`]: the eight action kinds, the nine decisions and the thirteen witnesses.
 fn record_world() -> Expected {
     Expected {
@@ -97,6 +99,7 @@ fn record_world() -> Expected {
     }
 }
 
+#[unit_fixture]
 /// The credit rule of the record world at [`BOUND`].
 fn credited(report: &Report<Action>) -> bool {
     earns(report, &record_world())
@@ -666,6 +669,7 @@ fn an_unplanted_world_fails_on_a_reply_outside_its_contract() {
     );
 }
 
+#[unit_fixture]
 /// The ledger's existence check: a declaration of `function` as a direct item of an inherent impl of `owner`. An
 /// impl header opens the scope when the line starts with `impl` at column 0, holds no ` for `, ends with the brace
 /// that opens the body, and its self type, after `impl` and its generic parameters, is `owner` followed by `<` or
@@ -909,6 +913,7 @@ fn a_replay_stops_at_a_disabled_action_or_one_outside_the_alphabet() {
     assert_eq!((outside.events.len(), outside.world), (1, 1));
 }
 
+#[unit_fixture]
 /// The transfer instance: A's planned transfer as one more step of the record world at [`TRANSFER_BOUND`].
 fn transfer_records(plant: Plant) -> Records {
     Records {
@@ -936,6 +941,7 @@ const TRANSFER_KEEPS_E: [Action; 4] = [
     TRANSFER_A,
 ];
 
+#[unit_fixture]
 /// The transfer instance's names: the record world's action kinds without `Release`, which no parked write enables,
 /// and with `Transfer`; the record world's decisions and `Client::transfer`; and the eight transfer witnesses.
 fn transfer_instance() -> Expected {
@@ -952,6 +958,7 @@ fn transfer_instance() -> Expected {
     }
 }
 
+#[unit_fixture]
 /// The credit rule of the transfer instance at [`TRANSFER_BOUND`].
 fn transfer_credited(report: &Report<Action>) -> bool {
     earns(report, &transfer_instance())

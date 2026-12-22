@@ -15,6 +15,7 @@ fn bytes(rng: &mut SplitMix64, len: usize) -> Vec<u8> {
     (0..len).map(|_| rng.next_u64() as u8).collect()
 }
 
+#[unit_fixture]
 /// The body lengths the tag tests cover: every length through four blocks past the label, which crosses each
 /// padding boundary, the lengths around later block boundaries, and a report's lengths at 0, 1 and 128 entries.
 fn lengths() -> Vec<usize> {

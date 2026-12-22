@@ -50,12 +50,14 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// Whether no medium command reached the driver or the device.
     fn no_medium(&self) -> bool {
         self.captured == 0 && self.submitted == 0
     }
 }
 
+#[unit_fixture]
 fn seen(volume: &Gated<'_, '_>, control: &SimControl, registry: &Control) -> Seen {
     let registry = registry.borrow();
     Seen {
@@ -69,6 +71,7 @@ fn seen(volume: &Gated<'_, '_>, control: &SimControl, registry: &Control) -> See
     }
 }
 
+#[unit_fixture]
 /// Attaches under `authority`, lets `plant` set the registry, ticks the volume `rounds` times and reads it.
 fn gate_run(authority: ServingAuthority, plant: impl FnOnce(&Control), rounds: usize) -> Seen {
     let arena = arena();
@@ -157,6 +160,7 @@ struct Refused {
     refusal: GateRefusal,
 }
 
+#[unit_fixture]
 fn foreign_row(holder: bool) -> Registrant {
     Registrant {
         cntlid: 20,

@@ -51,12 +51,14 @@ fn unjudged(scene: &Scene<'_, '_>) -> Holder {
     }
 }
 
+#[unit_fixture]
 /// The shard record that names the own volume active under the scene's tenure.
 fn confirming(scene: &Scene<'_, '_>) -> ShardRecord {
     let token = token(scene);
     shard_at(token, token.generation.get(), token.epoch.get() / 2)
 }
 
+#[unit_fixture]
 /// One observation of the two reads, each `None` when the read returned no value.
 fn observation(
     scene: &mut Scene<'_, '_>,

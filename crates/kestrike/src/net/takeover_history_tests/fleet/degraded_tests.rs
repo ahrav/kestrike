@@ -28,6 +28,7 @@ use crate::storage::store::sim::{Arm, Counts, Faulted, Sent, Shared};
 const H0: u64 = 1001;
 const H5: u64 = 1006;
 
+#[unit_fixture]
 /// The shared run of `config`, which passes with every named verdict passing.
 fn passing(config: &Config) -> Report {
     let report = super::volume_tests::passing(config);
@@ -37,6 +38,7 @@ fn passing(config: &Config) -> Report {
     report
 }
 
+#[unit_fixture]
 fn plane(report: &Report) -> &Plane {
     match report.degraded.planes.as_slice() {
         [plane] => plane,
@@ -71,6 +73,7 @@ fn reconciler() -> u32 {
     Placing::SMALL_PARTITIONS.len() as u32
 }
 
+#[unit_fixture]
 /// Adds `reads` reads and `writes` writes on `key` to tick `at` of `report` and to the counts of the store window's
 /// span that holds the tick's round, so the tick's requests and the span's stay equal.
 fn send(report: &mut Report, at: usize, key: Key, (reads, writes): (u64, u64)) {
@@ -112,6 +115,7 @@ fn send(report: &mut Report, at: usize, key: Key, (reads, writes): (u64, u64)) {
     }
 }
 
+#[unit_fixture]
 /// Fits the reconcilers' log of `report` to its ticks after an alteration that removed ticks: the outcome rows of
 /// the removed ticks leave the log, and its reservations and releases are the rows left that advanced.
 fn relog(report: &mut Report) {
@@ -130,6 +134,7 @@ fn relog(report: &mut Report) {
     report.recon.releases = advanced(report, Kind::Release);
 }
 
+#[unit_fixture]
 /// What the unplanned rule names when the dependency-fault judgment of `report` fails by it.
 fn unplanned(report: &Report) -> Option<String> {
     match oracles::degraded(report) {
@@ -138,12 +143,14 @@ fn unplanned(report: &Report) -> Option<String> {
     }
 }
 
+#[unit_fixture]
 /// Tick `at` of `report` as the unplanned rule names it.
 fn place(report: &Report, at: usize) -> String {
     let tick = &report.degraded.ticks[at];
     format!("round {} actor {}", tick.round, tick.actor)
 }
 
+#[unit_fixture]
 /// The positions in the reconcilers' log of the outcome rows of tick `at` of `report`: those of its round and actor.
 fn rows_of(report: &Report, at: usize) -> Vec<usize> {
     let tick = &report.degraded.ticks[at];
@@ -226,6 +233,7 @@ fn refuse(report: &mut Report, at: usize, shard: u32) {
     });
 }
 
+#[unit_fixture]
 /// Removes each step of `kind` for shard `shard` from the ticks of `report` that satisfy `of`, with the outcome rows
 /// of those steps.
 fn unplan(report: &mut Report, step: (Kind, u32), of: impl Fn(&Tick) -> bool) {
@@ -237,12 +245,14 @@ fn unplan(report: &mut Report, step: (Kind, u32), of: impl Fn(&Tick) -> bool) {
     }
 }
 
+#[unit_fixture]
 /// The index of the first tick of `report` that satisfies `found`.
 fn tick_at(report: &Report, found: impl Fn(&Tick) -> bool) -> usize {
     let at = report.degraded.ticks.iter().position(found);
     at.expect("a tick of the run")
 }
 
+#[unit_fixture]
 /// Asserts that each tick of `report` sent on each key exactly the reads and writes [`Tick::allowed`] gives it, and,
 /// when its survey's census read passed its reach, on every key of its zone's census and of its shards' records,
 /// volume records, receipts and coverage page 0, so the table of intended operations holds no request the production
@@ -324,6 +334,7 @@ fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_r
     a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal_on(
     root: u64,
 ) {
@@ -448,6 +459,7 @@ fn a_reconciler_store_outage_names_store_unavailable_and_repairs_after_the_heal(
     a_reconciler_store_outage_names_store_unavailable_and_repairs_after_the_heal_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn a_reconciler_store_outage_names_store_unavailable_and_repairs_after_the_heal_on(
     root: u64,
 ) {
@@ -558,6 +570,7 @@ fn reconciler_store_latency_defers_its_ticks_and_the_repair_completes_later() {
     reconciler_store_latency_defers_its_ticks_and_the_repair_completes_later_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn reconciler_store_latency_defers_its_ticks_and_the_repair_completes_later_on(
     root: u64,
 ) {
@@ -754,6 +767,7 @@ fn extra_reconciler_requests_during_a_store_outage_or_after_its_heal_fail_their_
     );
 }
 
+#[unit_fixture]
 /// Control of the bounds over a store outage that never heals: with the heal dropped the window closes with the
 /// counts at the end of the run and has no first recovery window, the reconciler's requests of the whole span stop
 /// at its reach, the run fails the recovery judgment, and one more census read on a tick of the span fails the fault
@@ -784,6 +798,7 @@ pub(super) fn a_store_outage_that_never_heals_is_bounded_to_the_end_of_the_run_o
     assert_eq!(judged(&over), Some(during));
 }
 
+#[unit_fixture]
 /// Control of the recovery judgment over an outage that never heals, on `root`: with the heal of the control-plane
 /// outage dropped, the loss's needs stay unrepaired to the end of the run, and the recovery judgment fails by its
 /// rule text. The open window is judged over the requests up to the end of the run, where its closing reading is
@@ -980,6 +995,7 @@ fn each_control_plane_outage_rule_and_the_recovery_judgment_fail_on_an_altered_r
     assert_eq!(credited(&unread), Some(status));
 }
 
+#[unit_fixture]
 /// Control of the plane-attempt rule's sent half on `root`: with one attach call at the loop's effect boundary on
 /// each tick the loop actuates while zone 1's plane is down, the outage fails each call unknown before the zone
 /// double, the window counts one refused call a tick, and the run fails by `rule`, the plane-attempt rule's text.
@@ -1274,6 +1290,7 @@ fn a_tick_s_requests_are_bounded_by_its_survey_and_its_own_steps() {
     assert_eq!(replacing.over(), Err(()));
 }
 
+#[unit_fixture]
 fn episode(at: u64, scope: Vec<usize>, action: Action, heal: Option<u64>) -> Episode {
     Episode {
         trigger: Trigger::AtTime(at),
@@ -1569,6 +1586,7 @@ fn a_request_a_dead_incarnation_refuses_counts_as_passed_and_does_not_reach_the_
     assert_eq!(counts.borrow().get(&key), Some(&1));
 }
 
+#[unit_fixture]
 /// H5, standby of s2 and s4, crashes, and the loop reserves H4 as s4's standby and records its attach. From that
 /// round H4's store requests fail for [`STUCK_ROUNDS`](super::degraded::STUCK_ROUNDS) rounds: the loop's attach
 /// request lands, each period of H4's enrollment wait ends at its role read's first request, which the outage stops,
@@ -1675,6 +1693,7 @@ pub(super) fn a_store_outage_of_an_attached_host_holds_its_enrollment_and_the_lo
     enroll_outage_controls(&report, (detach, release), bound);
 }
 
+#[unit_fixture]
 /// The controls of the stuck-enrollment judgment over the passing run `report`, whose ticks at `detach` and `release`
 /// first plan the detach and the release: a request of H4 that passed its reach, more requests of H4 than the ticks
 /// of its outage, and a designation of H4 for the shard inside the outage each fail the enrollment rule by its
@@ -2021,6 +2040,7 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     assert_eq!(judged(&widened), Some(oracles::FAULT_BOUND));
 }
 
+#[unit_fixture]
 /// The report of the store-outage run with an entry that the zone's reconciler refuses to end, the entry's `End`
 /// and its volume record's key. The run is seeded with a retained attach entry on s1's volume that binds no
 /// instance, of a host the zone's directory does not list, and runs 60 rounds past its script's end, so the entry
@@ -3080,6 +3100,7 @@ fn drawn_store_windows_are_judged_against_their_drawn_kinds_and_targets() {
     }
 }
 
+#[unit_fixture]
 /// The drawn cycles of the `large` layout with the restart under a store outage of the host's owner processes among
 /// their kinds (`Kinds::DRAWN` with `Kind::RestartOutage`). Root 1 draws a restart under such an outage in round 5.
 /// Root 53 draws a control-plane outage of zone 1 in round 10 and of zone 2 in round 14, and neither zone's loop
@@ -3304,6 +3325,7 @@ fn a_control_plane_outage_s_first_recovery_window_holds_the_listings_of_its_tick
     assert_eq!(failed_at(&scripted), (oracles::UNCOUNTED, at));
 }
 
+#[unit_fixture]
 /// The control-plane outage of `zone` in `report`.
 fn plane_of(report: &Report, zone: u16) -> &Plane {
     let mut planes = report.degraded.planes.iter();
@@ -3387,6 +3409,7 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
     assert_eq!(judged(&held), Some(oracles::HEAL_BOUND));
 }
 
+#[unit_fixture]
 /// The store window that episode `episode` of the script fired in `report`.
 fn window_of(report: &Report, episode: usize) -> &faults::Window {
     let mut windows = report.degraded.windows.iter();
@@ -3394,6 +3417,7 @@ fn window_of(report: &Report, episode: usize) -> &faults::Window {
     window.expect("the episode's window")
 }
 
+#[unit_fixture]
 /// The first tick the log of `report` holds in the first recovery window of episode `episode`'s store window, as
 /// its index in the log, with its row of its zone's census, as actor and key. The window faults serving duties
 /// alone, so no bound of a faulted reconciler reads the tick. The tick lies in the first [`RECOVERY_ROUNDS`] rounds
@@ -3417,6 +3441,7 @@ fn recovering_tick(report: &Report, episode: usize) -> (usize, (u32, Key)) {
     (at, (tick.actor, Key::Standbys(Zone(tick.zone))))
 }
 
+#[unit_fixture]
 /// The count of `row` in the later snapshot of episode `episode`'s store window in `report`: with the snapshot of
 /// the heal it gives the first recovery window's count of that actor and key.
 fn later_count(report: &mut Report, episode: usize, row: (u32, Key)) -> &mut Sent {
@@ -3431,6 +3456,7 @@ fn later_count(report: &mut Report, episode: usize, row: (u32, Key)) -> &mut Sen
     after.get_mut(&row).expect("the tick's counted row")
 }
 
+#[unit_fixture]
 /// Asserts that `counted` passes the dependency-fault judgment, and that it fails [`oracles::UNCOUNTED`] at `row`
 /// once `lower` has changed the count of `row` in the later snapshot of episode `episode`'s store window. The
 /// first recovery window of `counted` holds on `row` the requests its ticks logged and no other, so the failure
@@ -3648,6 +3674,7 @@ fn a_logged_firing_holds_the_read_its_episodes_trigger_gives() {
     }
 }
 
+#[unit_fixture]
 /// The unfired rule with the place of its failure at the store window of episode `episode` of `report`.
 fn unfired_at(report: &Report, episode: usize) -> (&'static str, String) {
     let mut windows = report.degraded.windows.iter();
@@ -3660,6 +3687,7 @@ fn unfired_at(report: &Report, episode: usize) -> (&'static str, String) {
     (oracles::UNFIRED, at)
 }
 
+#[unit_fixture]
 /// The unfired rule with the place of its failure at zone `zone`'s control-plane window of `report`, whose outage is
 /// the one episode the driver logged firing in the window's round with a read other than a count.
 fn unfired_plane(report: &Report, zone: u16) -> (&'static str, String) {
@@ -3953,6 +3981,7 @@ fn an_unnamed_wait_inside_a_control_plane_outage_counts_the_check_its_host_s_han
     assert_eq!(fleet.volume_now(at).enrolled(standby), None);
 }
 
+#[unit_fixture]
 /// `report` with the store window of episode `episode` `by` rounds later: its firing and its heal, the driver's logged
 /// firing of that episode and the hosts' round of that episode.
 fn moved_window(report: &Report, episode: usize, by: u64) -> Report {
@@ -3972,6 +4001,7 @@ fn moved_window(report: &Report, episode: usize, by: u64) -> Report {
     moved
 }
 
+#[unit_fixture]
 /// Rewrites each store window's snapshots of the owner processes' actors it reaches to the requests of their
 /// incarnations that began before them: before the firing, before the heal and before the end of the first recovery
 /// window. A cell's request bounds read a window's spans against the incarnations inside them, so after an
@@ -4471,6 +4501,7 @@ fn a_window_held_on_a_plan_step_fires_in_the_round_after_its_first_tick() {
     assert_eq!(judged(&unsent), unfired);
 }
 
+#[unit_fixture]
 /// The unserved shards of `report` when its run ended, each with the blocker it carried.
 fn unserved(report: &Report) -> Vec<(u32, Option<Blocker>)> {
     let ended = report.evidence.settled.iter();
@@ -4480,6 +4511,7 @@ fn unserved(report: &Report) -> Vec<(u32, Option<Blocker>)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The recovery judgment and F5 over `report` after `edit` altered a copy of it.
 fn excused(report: &Report, edit: impl FnOnce(&mut Report)) -> (Option<Verdict>, Verdict) {
     let mut report = report.clone();
@@ -4678,6 +4710,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(rewritten, fails("shard 10 CorrelatedHold"));
 }
 
+#[unit_fixture]
 /// The `large` drawn cycles of `root` over a set of kinds the two cases above name for themselves: the eleven of
 /// `Kinds::ELEVEN`, the link drop, the timed impairment, the released volume loss, the reconciler crash and the
 /// restart with an unknown bump reply. A kind that joins `Kinds::DRAWN` leaves the tapes of roots 3 and 4 as they
@@ -4821,6 +4854,7 @@ fn a_reconciler_run_s_settled_rows_are_one_for_each_shard_row() {
     assert_eq!(judged(&restart), None);
 }
 
+#[unit_fixture]
 /// Asserts that `report` fails the fault bound by a tick's survey scope.
 #[track_caller]
 fn unscoped(report: &Report) {
@@ -4898,6 +4932,7 @@ fn a_tick_s_survey_scope_is_the_zone_of_its_reconciler() {
     assert_eq!(judged(&second), Some(oracles::UNSCRIPTED));
 }
 
+#[unit_fixture]
 /// Splits tick `at` of `report`, whose requests are reads of one key, into one tick a read, each in the tick's
 /// round and place in the log, with the stopped requests on the first of them: the ticks' requests sum to the
 /// tick's, so a store window's counts stay as they are.
@@ -4922,6 +4957,7 @@ fn split(report: &mut Report, at: usize) {
     }
 }
 
+#[unit_fixture]
 /// A copy of tick `at` of `report` with no step and no request, logged right after it.
 fn repeat(report: &mut Report, at: usize) -> &mut Tick {
     let again = Tick {
@@ -4933,12 +4969,14 @@ fn repeat(report: &mut Report, at: usize) -> &mut Tick {
     &mut report.degraded.ticks[at + 1]
 }
 
+#[unit_fixture]
 /// The failure of a report that logs a second tick of the `small` layout's reconciler in `round`.
 fn twice(round: u64) -> (&'static str, String) {
     let place = format!("round {round} actor {}: logged twice", reconciler());
     (oracles::TICKED_TWICE, place)
 }
 
+#[unit_fixture]
 /// Asserts that `report` fails `bound` by two ticks of one reconciler inside a tick period.
 #[track_caller]
 fn crowded(report: &Report, bound: &'static str) {
@@ -5316,6 +5354,7 @@ fn a_tick_that_names_another_zone_than_its_reconciler_s_fails_the_stray_tick_rul
     }
 }
 
+#[unit_fixture]
 /// A copy of `report`, whose shape runs one reconciler in its one zone, with each of that reconciler's ticks that
 /// `of` holds for logged under `actor`, its outcome rows with it, on a shape of `reconcilers` reconcilers a zone.
 fn relogged(

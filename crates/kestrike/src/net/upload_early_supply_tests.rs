@@ -275,6 +275,7 @@ fn played(early: bool) -> Vec<Seen> {
 /// and the control frames its poll stages.
 type Expected = (&'static str, Option<bool>, &'static [u32], &'static [Kind]);
 
+#[unit_fixture]
 /// The phases before READY as they must read: each with the opening step's flag and the staged control
 /// frames listed here, every supply refused `NotReady` when `early`, no slot holding a fragment, and no
 /// DATA staged.
@@ -310,6 +311,7 @@ fn before_ready(early: bool) -> Vec<Seen> {
         .collect()
 }
 
+#[unit_fixture]
 /// The phase after READY as it must read: each fragment supplied at its length, the three slots holding
 /// the three fragments, no control frame due, and the three fragments' DATA staged in order.
 fn after_ready() -> Seen {

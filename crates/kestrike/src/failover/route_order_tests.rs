@@ -31,15 +31,18 @@ fn tenure(generation: u64, epoch: u32, host: u8) -> Tenure {
     }
 }
 
+#[unit_fixture]
 fn frame(tenure: Tenure, kind: FrameKind) -> HolderFrame {
     HolderFrame { tenure, kind }
 }
 
+#[unit_fixture]
 /// The agreed order of two tenures: generation first, activated epoch second.
 fn order(left: Tenure, right: Tenure) -> Ordering {
     (left.generation.get(), left.epoch.get()).cmp(&(right.generation.get(), right.epoch.get()))
 }
 
+#[unit_fixture]
 /// The route the property requires after a Candidate or Ready frame of `incoming` reaches a Candidate or
 /// Bound route `old` of another `(g, a)`: a higher tenure replaces the route, bound by a Ready frame and a
 /// Candidate otherwise, and a lower tenure leaves it.
@@ -56,6 +59,7 @@ fn held() -> Tenure {
     tenure(5, 10, 0xA1)
 }
 
+#[unit_fixture]
 /// The two routes a merge starts from, at `held`.
 fn starts(held: Tenure) -> [HighWater; 2] {
     [HighWater::Candidate(held), HighWater::Bound(held)]
@@ -71,6 +75,7 @@ struct Merged {
     answers_held: bool,
 }
 
+#[unit_fixture]
 fn merged(old: HighWater, held: Tenure, incoming: Tenure, kind: FrameKind) -> Merged {
     let route = HighWater::merge(Some(old), frame(incoming, kind));
     Merged {

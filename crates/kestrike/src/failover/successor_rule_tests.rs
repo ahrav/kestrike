@@ -31,6 +31,7 @@ fn session(epoch: u32) -> u64 {
     session_of(G, epoch)
 }
 
+#[unit_fixture]
 fn suffix(epoch: u32, start: u64, certified: u64, end: u64) -> Suffix {
     Suffix {
         session: session(epoch),
@@ -40,6 +41,7 @@ fn suffix(epoch: u32, start: u64, certified: u64, end: u64) -> Suffix {
     }
 }
 
+#[unit_fixture]
 fn chain(suffixes: &[Suffix]) -> Ancestry {
     Ancestry::new(suffixes).expect("premise: the chain is within MAX_CHAIN")
 }
@@ -61,6 +63,7 @@ fn named(epoch: u32, capture: u32) -> NamedCheckpoint {
     }
 }
 
+#[unit_fixture]
 /// A shard record of generation 3 at `E = 5` that names checkpoint `((3, 10), 9)` at cut 100 over two suffixes: one
 /// of session `(3, 8)` over `[90, 140)` and one of the current session `(3, 10)` over `[140, 160)` certified to 150.
 fn shard() -> ShardRecord {
@@ -135,6 +138,7 @@ fn volume() -> VolumeRecord {
 /// One row of a table: what the next value changes, the value, and the verdict the rules give.
 type Row<R> = (&'static str, R, Result<(), SuccessorRule>);
 
+#[unit_fixture]
 /// Every row of `table` whose verdict from `succeeds` over `prior` differs from the row's.
 fn disagreements<R: Record>(prior: &R, table: &[Row<R>]) -> Vec<String> {
     table
@@ -931,6 +935,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
     );
 }
 
+#[unit_fixture]
 /// The verdicts of `rule` on four successors of the volume record, each of which also appends a detach: a record
 /// that names no shard names shard 7, and a record that names shard 7 keeps it, names shard 8 in its place, and names
 /// none.
@@ -954,6 +959,7 @@ fn shard_verdicts(rule: impl Fn(&VolumeRecord, &VolumeRecord) -> bool) -> [bool;
     ]
 }
 
+#[unit_fixture]
 fn assert_a_named_shard_stays(rule: impl Fn(&VolumeRecord, &VolumeRecord) -> bool) {
     assert_eq!(
         shard_verdicts(rule),

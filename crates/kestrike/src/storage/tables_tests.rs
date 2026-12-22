@@ -22,6 +22,7 @@ use super::{ExtentLocator, RetireOutcome, ReturnOutcome, SlotIndex, SlotState, S
 /// body, which the ledger counts together.
 const PAYLOAD: usize = 24;
 
+#[unit_fixture]
 /// The ledger's reserved and resident terms.
 fn terms(storage: &Storage<TestPlatform>) -> (usize, usize) {
     let raw = storage.pool_report().unwrap().ledger.unwrap().raw;

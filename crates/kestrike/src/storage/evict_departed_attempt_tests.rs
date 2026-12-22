@@ -183,6 +183,7 @@ fn history(departure: Departure, kept: Kept, lookup_between: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 fn undeparted(records: &[Record]) -> usize {
     let current = |record: &&Record| {
         matches!(
@@ -197,6 +198,7 @@ fn undeparted(records: &[Record]) -> usize {
     records.iter().filter(current).count()
 }
 
+#[unit_fixture]
 /// Occupied records whose owner departed and that no invalidation or publication revoked.
 fn left_behind(records: &[Record]) -> usize {
     let left = |record: &&Record| {
@@ -212,12 +214,14 @@ fn left_behind(records: &[Record]) -> usize {
     records.iter().filter(left).count()
 }
 
+#[unit_fixture]
 fn judge(departure: Departure, kept: Kept) {
     for lookup_between in [true, false] {
         judge_history(departure, kept, lookup_between);
     }
 }
 
+#[unit_fixture]
 fn judge_history(departure: Departure, kept: Kept, lookup_between: bool) {
     let seen = history(departure, kept, lookup_between);
     assert_eq!(

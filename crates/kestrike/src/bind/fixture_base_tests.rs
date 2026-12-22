@@ -24,6 +24,7 @@ impl Drop for Own {
     }
 }
 
+#[unit_fixture]
 fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
     let dir = parent.join(name);
     fs::create_dir(&dir).unwrap();
@@ -31,6 +32,7 @@ fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
     dir
 }
 
+#[unit_fixture]
 fn read_overflow() -> Option<String> {
     fs::read_to_string(OVERFLOW_UID).ok()
 }
@@ -335,6 +337,7 @@ fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_ow
     );
 }
 
+#[unit_fixture]
 fn private_home_base() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
     let private = home.join(HOME_BASE);
@@ -354,6 +357,7 @@ fn identity_of(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 fn reports_at(at: &Path, kind: Magic) -> impl Fn(BorrowedFd<'_>) -> std::io::Result<Magic> {
     let at = identity_of(at);
     move |file| {
@@ -637,15 +641,18 @@ fn a_fallback_level_whose_open_fails_is_refused_at_that_level() {
     );
 }
 
+#[unit_fixture]
 fn reports_tmpfs(_: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
     found.f_type = libc::TMPFS_MAGIC;
     0
 }
 
+#[unit_fixture]
 fn reports_success_alone(_: &std::ffi::CStr, _: &mut libc::statfs) -> libc::c_int {
     0
 }
 
+#[unit_fixture]
 fn granted(_: &std::ffi::CStr) -> bool {
     true
 }
@@ -682,6 +689,7 @@ fn asked(path: &std::ffi::CStr) -> Result<(), Option<i32>> {
     }
 }
 
+#[unit_fixture]
 /// `effective_access` treats `ENOSYS` and `EPERM` as access denials. When [`asked`] returns
 /// `Ok(())`, `effective_access` grants access to the effective user's `0o700` directory.
 fn tmpfs_probe_rows() {

@@ -281,6 +281,7 @@ fn num(v: &Value, what: &str) -> Result<u64, String> {
     v.as_u64().ok_or_else(|| format!("model {what}"))
 }
 
+#[unit_fixture]
 fn flag(v: &Value, what: &str) -> Result<bool, String> {
     v.as_bool().ok_or_else(|| format!("model {what}"))
 }
@@ -349,6 +350,7 @@ type Slotted = (bool, u64, u64, u64, u64);
 
 const NO_SLOT: Slotted = (false, 0, 0, 0, 0);
 
+#[unit_fixture]
 /// The [`Slotted`] of a model entry.
 fn slotted(entry: &Value) -> Result<Slotted, String> {
     Ok((
@@ -360,6 +362,7 @@ fn slotted(entry: &Value) -> Result<Slotted, String> {
     ))
 }
 
+#[unit_fixture]
 /// The [`Slotted`] of a production entry that holds `target` for `host`.
 fn held_slot(target: &Target, host: Host) -> Slotted {
     (
@@ -383,6 +386,7 @@ struct Seen {
     held: bool,
 }
 
+#[unit_fixture]
 fn modeled(st: &Value) -> Result<Seen, String> {
     let shards = keys(&st["shards"], "shards")?;
     let mut census = Vec::new();
@@ -707,6 +711,7 @@ impl Replay<'_> {
         Ok(held)
     }
 
+    #[unit_fixture]
     fn seed(&mut self, st: &Value) -> Result<(), String> {
         for &s in &self.shards {
             let r = at(&st["shards"], s, "shard")?;
@@ -778,6 +783,7 @@ impl Replay<'_> {
         Ok(())
     }
 
+    #[unit_fixture]
     fn seen(&self) -> Result<Seen, String> {
         let mut census = Vec::new();
         for z in ZONES {
@@ -1264,6 +1270,7 @@ impl Replay<'_> {
         run.op.write_of(&self.key_of(written, run.shard)?).map(drop)
     }
 
+    #[unit_fixture]
     /// Requires the decided end to be the one the model's `en.ending` holds at `state`, with its volume write
     /// pending.
     fn decided(&self, state: &Value) -> Result<(), String> {
@@ -1293,10 +1300,12 @@ impl Replay<'_> {
         }
     }
 
+    #[unit_fixture]
     fn crash(&mut self, r: usize) {
         self.procs[r] = Proc::default();
     }
 
+    #[unit_fixture]
     /// Starts `end_attach` of host `h`'s attach of shard `s`'s volume and answers its shard and volume reads. The
     /// end's result is `named` or `unnamed` by [`AttachEnded::named`](crate::failover::reconcile::AttachEnded::named).
     fn end_read(&mut self, s: u64, h: u64) -> Result<(), String> {
@@ -1334,6 +1343,7 @@ impl Replay<'_> {
         Ok(())
     }
 
+    #[unit_fixture]
     /// Answers the decided end's volume write and, when it lands, its shard reread, requiring the reread's role bit
     /// to equal `named`, the model's shard record naming the host owner or standby; then runs the cleanup the model's
     /// one step holds.
@@ -1422,6 +1432,7 @@ impl Replay<'_> {
         Ok(())
     }
 
+    #[unit_fixture]
     /// Counts one commit of shard `s`'s volume record that the model's end step holds within its one version: the
     /// owner's pair drop, or `release_attach`'s gone mark, each one exact-version write.
     fn merge(&mut self, s: u64) {
@@ -1481,6 +1492,7 @@ impl Replay<'_> {
     }
 }
 
+#[unit_fixture]
 /// The slot model process `r` holds at `state`: its shard, 0 for none, and the entry.
 fn slot_of(state: &Value, r: u64) -> Result<(u64, Slotted), String> {
     let p = at(&state[PROCS], r, "procs")?;
@@ -1498,6 +1510,7 @@ fn order(op: &str) -> &'static [&'static str] {
     }
 }
 
+#[unit_fixture]
 /// The choice of the model's `step` that a state's event `act` and `mbt::actionTaken` name.
 fn leaf(act: &str, taken: &str) -> Option<&'static str> {
     Some(match (act, taken) {
@@ -1530,6 +1543,7 @@ struct Replayed {
     requests: Vec<(usize, &'static str, Key)>,
 }
 
+#[unit_fixture]
 fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     let (states, meta) = states(json, MODEL, "standbys")?;
     let limits = &meta["limits"];

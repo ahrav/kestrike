@@ -44,6 +44,7 @@ struct Left {
     recorded: bool,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone over a neighbor table with a stale gateway, which answers the solicitations
 /// when `gateway_answers`.
 fn bind_over_a_stale_gateway(gateway_answers: bool) -> Left {

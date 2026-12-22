@@ -984,6 +984,7 @@ fn a_copy_serves_without_allocating() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
+#[unit_fixture]
 /// Whether `action` on a copy of `base` leaves `base`'s canonical form as
 /// it was.
 fn sibling_unaffected<C>(base: &Node<C>, action: Action, chunk: impl FnOnce(u64) -> C) -> bool

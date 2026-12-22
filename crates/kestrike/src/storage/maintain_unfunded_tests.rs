@@ -30,6 +30,7 @@ use super::test_platform::TestPlatform;
 /// Stages of the cycle.
 const STAGES: usize = MaintainStage::ALL.len();
 
+#[unit_fixture]
 /// `ready(2)` of `storage::maintain_tests`, whose headroom keeps two free units and one free slot, filled
 /// with one-unit objects down to its one-unit clean reserve.
 fn full_storage() -> Storage<TestPlatform> {
@@ -38,6 +39,7 @@ fn full_storage() -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn set_cursor(storage: &Storage<TestPlatform>, stage: MaintainStage) {
     storage
         .maintain
@@ -50,6 +52,7 @@ fn after(stage: MaintainStage, steps: usize) -> MaintainStage {
     MaintainStage::ALL[(stage as usize + steps) % STAGES]
 }
 
+#[unit_fixture]
 /// One open call with `allowance` steps; `Err` carries what the call returned instead of an open report.
 fn call(storage: &Storage<TestPlatform>, allowance: usize) -> Result<MaintainReport, String> {
     match storage.maintain(&mut WorkBudget::new(allowance)) {
@@ -67,6 +70,7 @@ thread_local! {
     static BUSY: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
 }
 
+#[unit_fixture]
 /// Records the boundary and, in front of any stage but Headroom, opens the held gate.
 fn record_boundary(stage: MaintainStage) {
     if let Some(storage) = WATCHED.with(Cell::get) {
@@ -92,6 +96,7 @@ struct FromHeadroom {
     after: MaintainStage,
 }
 
+#[unit_fixture]
 /// A generously funded call from Headroom on a full storage while `held` is held. The gate opens again at
 /// the boundary of the next stage, so the count is Headroom's alone.
 fn from_headroom(held: Held) -> Result<FromHeadroom, String> {
@@ -119,6 +124,7 @@ fn from_headroom(held: Held) -> Result<FromHeadroom, String> {
     })
 }
 
+#[unit_fixture]
 /// The judgment of a Headroom call that found `held` busy, against its counterpart that found every gate open.
 fn judge_busy(held: Held, busy: &FromHeadroom, open: &FromHeadroom) -> Result<(), String> {
     let report = &busy.report;

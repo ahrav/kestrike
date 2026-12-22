@@ -24,6 +24,7 @@ const N: usize = LEN as usize;
 const BLOCK: u64 = LEN as u64;
 const CAPACITY: u64 = 1 << 20;
 
+#[unit_fixture]
 /// A modeled device whose script reserves `damage` damage records.
 fn with_damage(seed: u64, damage: u32) -> (SimDisk, SimControl) {
     sim(SimConfig {
@@ -45,6 +46,7 @@ fn fill(byte: u8) -> Vec<u8> {
     vec![byte; N]
 }
 
+#[unit_fixture]
 fn success(raw: u64) -> Completion {
     Completion {
         token: token(raw),
@@ -158,6 +160,7 @@ fn a_gray_delay_reports_its_earliest_future_time() {
     assert!(arena.release().is_ok());
 }
 
+#[unit_fixture]
 /// Submits one read and delays it to time 1, for the direct-seam tests.
 fn delayed(disk: &mut SimDisk, control: &SimControl, buffer: &Buffer<'_>) {
     submit(disk, Operation::Read, 1, block(0), buffer).unwrap();
@@ -571,6 +574,7 @@ const OTHER: u8 = 0x22;
 const OTHER_BLOCK: u64 = 2;
 const _: () = assert!(OLD != NEW && NEW != OTHER && OTHER != OLD);
 
+#[unit_fixture]
 /// Runs one `op` of block 0 under `fault`, or ordinarily under `None`, on a modeled device, and returns the delivered completion's status, if any, with the tag derived from what the device did: lying exactly when that status classifies as success while the host shadow or the media differ from an ordinary execution's.
 /// An ordinary read leaves the old media in the buffer and changes nothing else; an ordinary write leaves the new bytes at block 0 and changes nothing else.
 fn observed_report(op: Operation, fault: Option<Fault>) -> (Option<DeviceStatus>, Report) {
@@ -614,11 +618,13 @@ fn observed_report(op: Operation, fault: Option<Fault>) -> (Option<DeviceStatus>
     (delivered, report)
 }
 
+#[unit_fixture]
 /// Whether `delivered` is a completion whose status classifies as success for the command's length.
 fn succeeded(delivered: Option<DeviceStatus>) -> bool {
     delivered.is_some_and(|status| status.classify(LEN) == Classification::Success)
 }
 
+#[unit_fixture]
 /// Submits one `op` of block 0 on a modeled device and returns admission's answer to `fault` on it, before any effect.
 fn admission(op: Operation, fault: Fault) -> Result<(), ScriptRefusal> {
     let arena = arena();
@@ -824,6 +830,7 @@ const SCRIPTED: Script = Script {
     inject: true,
 };
 
+#[unit_fixture]
 /// Drives five commands through the selection seam, the executions, posts and admissions drawn by `chooser`: a misdirected read and write, a gray delay, an ordinary write and an omission, beside a raw sector damage.
 /// It then injects a duplicate of the first command's report, ends the omitted command with a reset, and returns the bundle digest of the run.
 fn faulted_bundle(chooser: &mut Chooser, script: Script) -> [u8; 32] {
@@ -888,6 +895,7 @@ fn faulted_bundle(chooser: &mut Chooser, script: Script) -> [u8; 32] {
     bundle_digest(chooser.recorded(), &control, &delivered, &omitted, &hosts)
 }
 
+#[unit_fixture]
 /// Closes a bundle over the run's choices, its delivered completions, every device event, the attributed damage, the omissions and hostile count, the media and every buffer's host bytes, with the device clock as its virtual time, and returns its semantic digest.
 fn bundle_digest(
     tape: &[u8],

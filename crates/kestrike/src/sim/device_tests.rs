@@ -23,6 +23,7 @@ struct Namespace {
 }
 
 impl Namespace {
+    #[unit_fixture]
     fn register(&mut self, attachment: u8, host: Exhid, key: Key) {
         let record = Record {
             attachment,
@@ -45,6 +46,7 @@ impl Namespace {
         }
     }
 
+    #[unit_fixture]
     /// The self Preempt-and-Abort of `attachment`: every attachment sharing its host ID is re-registered as a
     /// co-holder under the preempting key.
     fn self_preempt(&mut self, attachment: u8) {
@@ -62,6 +64,7 @@ impl Namespace {
         }
     }
 
+    #[unit_fixture]
     fn reset(&mut self, attachment: u8) {
         for record in self
             .records
@@ -87,6 +90,7 @@ impl Namespace {
     }
 }
 
+#[unit_fixture]
 /// The extended Report of the visible records: a type-2 header naming their count, then the controller entries.
 fn report_bytes(namespace: &Namespace) -> Vec<u8> {
     let entries = namespace.report();

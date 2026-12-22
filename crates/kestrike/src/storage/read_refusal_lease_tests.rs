@@ -59,6 +59,7 @@ struct Second {
     read: Option<(Vec<u8>, ReadStatus)>,
 }
 
+#[unit_fixture]
 /// Publishes two objects, reads the first through a looked-up lease and takes its chunk, then reads the
 /// second through its publisher's lease. With `hold_chunk` the chunk is still held at that read, so the
 /// pool's one response buffer is with the caller; without it the chunk is dropped first. A lease the

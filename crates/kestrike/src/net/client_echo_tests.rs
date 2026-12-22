@@ -29,6 +29,7 @@ use crate::storage::EngineBudget;
 
 const PEER: PeerId = PeerId(0);
 
+#[unit_fixture]
 /// The owner's key ring and the client's, each holding the client principal's key under key epoch 1.
 fn rings() -> (KeyRing, KeyRing) {
     let mut budget = EngineBudget::new(1 << 20);
@@ -42,6 +43,7 @@ fn rings() -> (KeyRing, KeyRing) {
     (ring(), ring())
 }
 
+#[unit_fixture]
 /// The client's bootstrap state for the peer and its count of stale replies.
 fn client_state(client: &Sessions) -> (super::session::PeerView, u64) {
     (client.view(PEER), client.report().stale)
@@ -120,6 +122,7 @@ fn a_ready_to_an_earlier_confirm_of_the_pending_handshake_activates_it_once() {
     }
 }
 
+#[unit_fixture]
 /// The exchange of [`a_ready_to_an_earlier_confirm_of_the_pending_handshake_activates_it_once`] for a first
 /// CONFIRM that the client repeated `repeats` times before it read a READY.
 fn a_ready_to_the_first_confirm_behind(repeats: u32) {
@@ -430,6 +433,7 @@ fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() 
     );
 }
 
+#[unit_fixture]
 /// Delivers `ready` to `client` and requires that it is refused as a `Mismatch`, counted as one, and leaves
 /// the client's handshakes, its bootstrap count and every other count of its report as they were.
 fn refused_as_a_mismatch(

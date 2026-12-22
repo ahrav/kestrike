@@ -21,6 +21,7 @@ fn open(path: &Path, state: &Path) -> Result<File, String> {
     open_receipt(path, &lock)
 }
 
+#[unit_fixture]
 /// Runs `body` as test `id` in a fresh child. After [`ExactChild::spawn`](crate::exact_child::ExactChild::spawn)
 /// returns, `in_child` waits up to ten seconds for the child's result. Once the child passes `id`, `in_child`
 /// writes each line of the child's standard error that begins with `not run` to its own standard error.
@@ -45,6 +46,7 @@ fn in_child(id: &str, body: impl FnOnce()) {
     }
 }
 
+#[unit_fixture]
 /// The entries of `state` beside the owner lock's file.
 fn records(state: &Path) -> usize {
     let lock = std::ffi::OsStr::new("bind.lock");
@@ -54,15 +56,18 @@ fn records(state: &Path) -> usize {
         .count()
 }
 
+#[unit_fixture]
 fn looped() -> String {
     let error = std::io::Error::from_raw_os_error(libc::ELOOP);
     format!("soak-store/looped: {error}")
 }
 
+#[unit_fixture]
 fn cannot(receipt: &Path) -> String {
     format!("{} cannot be created", receipt.display())
 }
 
+#[unit_fixture]
 /// `staging` returns the result of `call` with the number of `Entry::stage` calls it made on this thread.
 fn staging<T>(call: impl FnOnce() -> T) -> (T, usize) {
     let before = STAGE_CALLS.get();
@@ -72,6 +77,7 @@ fn staging<T>(call: impl FnOnce() -> T) -> (T, usize) {
 
 type Seen = std::rc::Rc<std::cell::Cell<Option<usize>>>;
 
+#[unit_fixture]
 /// The hook snapshots the entry count in `directory` so tests can inspect it after `open` returns.
 fn counting(directory: &Path) -> (Seen, impl FnOnce() + 'static) {
     let seen = Seen::default();
@@ -413,6 +419,7 @@ const GROUP_WRITES: [u8; 28] = [
     255, 255, 255,
 ];
 
+#[unit_fixture]
 fn default_acl(directory: &Path, acl: &[u8]) -> io::Result<()> {
     let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
     // SAFETY: `path` and the attribute's name are NUL-terminated strings and `acl` is readable for its length;
@@ -536,6 +543,7 @@ fn the_umask_is_read_from_one_whole_line_of_a_tab_and_octal_digits_up_to_0777_an
     );
 }
 
+#[unit_fixture]
 fn looped_store_entry(state: &Path) {
     let store = state.join(STORE_DIR);
     fs::create_dir(&store).unwrap();
@@ -757,6 +765,7 @@ fn shut(directory: &Path) {
     fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).unwrap();
 }
 
+#[unit_fixture]
 /// The refusal tests require mode 0o500 to block the caller from unlinking an entry.
 fn unlink_binds() -> bool {
     let probe = state("receipt-unlink-probe");
@@ -775,6 +784,7 @@ fn unlink_binds() -> bool {
     refused
 }
 
+#[unit_fixture]
 /// The unread-name row requires mode 0o000 to block the caller's lookup of an entry.
 fn lookup_binds() -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -820,6 +830,7 @@ fn a_receipt_whose_guard_cannot_look_up_the_store_directory_is_refused_and_creat
     );
 }
 
+#[unit_fixture]
 fn no_store_directory() -> String {
     format!(
         "receipt: the soak-store directory: {}",
@@ -1071,6 +1082,7 @@ fn a_receipt_naming_a_store_item_is_refused_where_an_empty_directory_stood_for_t
     assert_eq!(kept, b"a shard record", "the store entry keeps its bytes");
 }
 
+#[unit_fixture]
 fn store_moved() -> String {
     format!("receipt: the {STORE_DIR} name resolves otherwise than at the alias scan")
 }
@@ -2331,6 +2343,7 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
     );
 }
 
+#[unit_fixture]
 fn other_case(name: &str, prefix: &str) -> String {
     assert!(name[..prefix.len()].eq_ignore_ascii_case(prefix));
     format!("{prefix}{}", &name[prefix.len()..])
@@ -2370,6 +2383,7 @@ fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
     }
 }
 
+#[unit_fixture]
 fn reserved_names() -> Vec<String> {
     let mut names = Vec::new();
     for record in ["mappings", "host.key", "assignment", "authority", REFUSAL] {
@@ -2803,12 +2817,14 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
 
+#[unit_fixture]
 fn make_fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
 
+#[unit_fixture]
 /// `make_socket` creates a filesystem-only socket inode at `path`.
 fn make_socket(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -2911,6 +2927,7 @@ fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
     );
 }
 
+#[unit_fixture]
 fn write_only(path: &Path) -> Result<(), Option<i32>> {
     (fs::OpenOptions::new().write(true))
         .custom_flags(libc::O_NONBLOCK)
@@ -2970,6 +2987,7 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
     );
 }
 
+#[unit_fixture]
 /// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
 /// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
 /// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
@@ -3005,6 +3023,7 @@ fn read_lease(file: &fs::File) -> std::io::Result<bool> {
     Ok(true)
 }
 
+#[unit_fixture]
 /// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
 fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
     // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
@@ -3202,6 +3221,7 @@ fn fifo_or_socket_answers_false_where_its_lookup_fails() {
     );
 }
 
+#[unit_fixture]
 /// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
 fn noted(notes: &mut impl Read) -> Result<char, std::io::ErrorKind> {
     let mut note = [0];
@@ -3310,6 +3330,7 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
     );
 }
 
+#[unit_fixture]
 /// A state directory whose store holds the record `shard-1`, and a directory beside it that holds `receipt`, a
 /// hard link to that record. Returns the state directory, the store and the directory of the link.
 fn linked_record(name: &str) -> [std::path::PathBuf; 3] {
@@ -3324,12 +3345,14 @@ fn linked_record(name: &str) -> [std::path::PathBuf; 3] {
     [state, store, outside]
 }
 
+#[unit_fixture]
 fn held_otherwise() -> String {
     format!(
         "receipt: the {STORE_DIR} name resolves otherwise at the alias scan than at this run's first open of it"
     )
 }
 
+#[unit_fixture]
 /// Puts the store back under its name from `aside`, removes a directory that stands in for it, and returns the
 /// bytes of its record.
 fn record_of_the_store_put_back(store: &Path, aside: &Path) -> Vec<u8> {
@@ -4115,6 +4138,7 @@ const ONE_MOUNT: i32 = 44;
 const UNREMOVED: i32 = 45;
 const UNPLACED: i32 = 46;
 
+#[unit_fixture]
 /// The forked copy returns [`REFUSED`] even if writing the refusal text to `note` fails.
 fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
     match open_receipt(receipt, lock) {
@@ -4126,6 +4150,7 @@ fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
     }
 }
 
+#[unit_fixture]
 /// With `dead`, `covered_open` removes the covering directory behind the bind, so the mount's root lists no entry
 /// and its listing fails with `ENOENT`.
 fn covered_open(
@@ -4242,6 +4267,7 @@ const AHEAD: &str = "ahead of the run, and unbound behind its first open";
 const BEHIND_FIRST: &str = "behind the run's first open";
 const BEHIND_SCAN: &str = "behind the alias scan";
 
+#[unit_fixture]
 fn unbound(over: &Path) -> Result<(), i32> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
@@ -4252,12 +4278,14 @@ fn unbound(over: &Path) -> Result<(), i32> {
     Ok(())
 }
 
+#[unit_fixture]
 fn two_mounts(store: &Path, state: &Path) -> io::Result<bool> {
     let [named, above] =
         [store, state].map(|path| HeldDirectory::open(path).and_then(|held| held.place()));
     Ok(named?.mount != above?.mount)
 }
 
+#[unit_fixture]
 fn bound_open(state: &Path, receipt: &Path, when: &str, note: &Path) -> i32 {
     use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {

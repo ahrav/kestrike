@@ -104,6 +104,7 @@ fn run(refuse: Option<(usize, OsCode)>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The retained record of the mapping at `position` of the two the storage mapped,
 /// refused with `code`.
 fn assert_retained(seen: &Seen, position: usize, region: Region, code: OsCode) {

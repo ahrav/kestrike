@@ -83,6 +83,7 @@ fn positions(storage: &Storage<TestPlatform>, shard: usize) -> usize {
     (geometry.base + geometry.overflow) * PAIRS
 }
 
+#[unit_fixture]
 fn shard_gate(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
     let index = storage.index().unwrap();
     let image = index.image.shard(ShardIndex(shard)).unwrap();
@@ -90,6 +91,7 @@ fn shard_gate(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
     unsafe { image.gate(&index.mapping) }
 }
 
+#[unit_fixture]
 /// Poisons `shard`'s gate the way a holder that panics does.
 fn poison(storage: &Storage<TestPlatform>, shard: usize) {
     let gate = shard_gate(storage, shard);
@@ -163,6 +165,7 @@ enum Sweep {
     RestartsOnBusy,
 }
 
+#[unit_fixture]
 /// One close-service history on [`fixture`] with allowance `b`, run until the check holds, with a call after the stop reporting complete when no shard is poisoned and the interference stops, or call `limit` ends: the poisoned shard poisoned before the first call when `poisoned`, one ordinary service call moving the shared slot cursors after the first call, and the busy shard's gate as `interference` holds it.
 /// Returns the call that met the check and every report, or every report and the shard the index stage visits next when call `limit` ended first.
 fn drain(
@@ -276,6 +279,7 @@ fn drain(
     Err((reports, cursor.index_position().0))
 }
 
+#[unit_fixture]
 /// [`drain`], which must meet the check by call `limit`; `bound` names the bound in the failure, and `missed` inspects the history before the failure panics.
 fn drain_by(
     b: usize,
@@ -451,6 +455,7 @@ enum Between {
     PlantedCredit,
 }
 
+#[unit_fixture]
 /// Credit across a foreign move: an ordinary service call between two budget-split close calls moves the shared slot cursor past a leased slot, so the close pass's own calls must examine that slot again before the volume stage completes.
 /// `between` selects that call, its planted credit, or no call at all; without the call the pass's own calls reach the leased slot in cursor order, under the same checks.
 ///

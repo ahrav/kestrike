@@ -42,6 +42,7 @@ const NEXT_CLIENT_NONCE: [u8; 16] = [0x0D; 16];
 const PEERS: u16 = 2;
 const PEER: PeerId = PeerId(0);
 
+#[unit_fixture]
 /// One end's ring over the one principal, under [`KEY`] and key epoch 1.
 fn ring() -> KeyRing {
     KeyRing::load(
@@ -56,6 +57,7 @@ fn ring() -> KeyRing {
     .expect("premise: the ring loads one key")
 }
 
+#[unit_fixture]
 /// The datagram of bootstrap `step`, encoded with its body and tagged under `sender`'s current keys and key
 /// epoch, as its kind's direction sends it.
 fn datagram(sender: &KeyRing, step: &Bootstrap) -> Vec<u8> {
@@ -86,6 +88,7 @@ fn datagram(sender: &KeyRing, step: &Bootstrap) -> Vec<u8> {
     sealed(sender, PEER, &header, &body, step.kind.direction())
 }
 
+#[unit_fixture]
 /// Tags `step` under `sender`'s keys and hands the frame, authenticated under `receiver`'s, to `handle`.
 fn delivered<T>(
     sender: &KeyRing,
@@ -113,6 +116,7 @@ struct Scene {
     pending_confirm: Bootstrap,
 }
 
+#[unit_fixture]
 /// The scene: a whole bootstrap to an active session of epoch 1, then a second HELLO and its CHALLENGE, which
 /// leave a pending handshake of epoch 2 on both ends, then the client's CONFIRM repeats for it, all spent
 /// and none delivered.
@@ -184,6 +188,7 @@ fn scene() -> Scene {
     }
 }
 
+#[unit_fixture]
 /// Re-keys the quiescent `table` and its `ring` to [`FRESH_KEY`] under key epoch 2 and boot `nonce`.
 fn rekey(table: &mut Sessions, ring: &mut KeyRing, nonce: [u8; 16]) {
     let entries = [KeyEntry {
@@ -227,6 +232,7 @@ struct OwnerRecord {
     after_active: Vec<Option<Admitted>>,
 }
 
+#[unit_fixture]
 /// Sends the owner the two CONFIRMs of the scene, tagged under the client ring's current keys, and records
 /// its answers.
 fn confirm_both(scene: &mut Scene) -> OwnerRecord {

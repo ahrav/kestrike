@@ -97,11 +97,13 @@ fn attach() -> Value {
     attach_at(0)
 }
 
+#[unit_fixture]
 /// The line of an attach whose driver stated no facts, as the attach numbered `number` of a record.
 fn bare_attach(number: u64) -> Value {
     hold::attached(number, None)
 }
 
+#[unit_fixture]
 /// The summary of the profile that [`attach`] states, as a replay and a report repeat it.
 fn attached_profile() -> Value {
     hold::summary(Some(&profile()))
@@ -125,6 +127,7 @@ fn armed(regions: (u64, u64)) -> Value {
     json!({ "armed": { "instant": HELD.name(), "delta": regions.0, "payload": regions.1 } })
 }
 
+#[unit_fixture]
 /// [`record`] of a tenure that armed its hold by `regions`: the line that states them stands behind the
 /// header, ahead of the attach's line, so a case's first line is the record's fourth.
 fn record_under(regions: (u64, u64), lines: &[Value]) -> Vec<u8> {
@@ -153,6 +156,7 @@ fn write(number: u64, start: u64, bytes: &[u8]) -> Value {
     })
 }
 
+#[unit_fixture]
 fn completed(number: u64, ok: bool) -> Value {
     json!({ "completed": number, "status": { "nvme": u16::from(!ok) << 1 }, "ok": ok })
 }
@@ -161,6 +165,7 @@ fn refused(number: u64) -> Value {
     json!({ "refused": number, "reason": "QueueFull" })
 }
 
+#[unit_fixture]
 fn piece(fill: u8) -> Vec<u8> {
     vec![fill; PIECE]
 }
@@ -174,6 +179,7 @@ const FILL: u64 = FIRST_SLOT_UNIT * UNIT;
 /// payload write of such a tenure.
 const PAYLOAD_AT_FILL: (u64, u64) = (FILL, FILL);
 
+#[unit_fixture]
 /// A medium's bytes: `head` from byte 0, `behind` from the byte `at` on, and bytes of another content
 /// between the two.
 fn medium_with(head: &[u8], at: u64, behind: &[u8]) -> Vec<u8> {
@@ -184,6 +190,7 @@ fn medium_with(head: &[u8], at: u64, behind: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// The piece of `bytes` at `start` as the line of the write numbered `write` states it.
 fn stated_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
     Settled {
@@ -350,6 +357,7 @@ fn the_replay_derives_each_attach_s_profile_from_its_facts_and_takes_no_summary_
     );
 }
 
+#[unit_fixture]
 /// A piece that the completed write numbered `write` settles with `bytes`, under no later write. The
 /// most bytes a write names there are that write's.
 fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
@@ -1330,6 +1338,7 @@ fn taken(
     reading::taken(dir, &under, read)
 }
 
+#[unit_fixture]
 /// A report of the start 2 through the kernel's node over the record of nine settled pieces: `read` of them
 /// read, with the first failed piece and the reason the reads ended. It keeps the reads a road leaves of
 /// the first `read` pieces over a medium that holds each write's bytes and gives, at the failed piece, the
@@ -1368,6 +1377,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
     }
 }
 
+#[unit_fixture]
 /// The counts and the failed piece of `observed` with the reads it keeps left out: what a case holds a
 /// reading's verdict to where it writes that verdict by hand.
 fn unseen(observed: &Observed) -> Observed {
@@ -1377,6 +1387,7 @@ fn unseen(observed: &Observed) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// `report` with the reads it keeps left out: what its line alone states.
 fn lined(report: &Report) -> Report {
     Report {
@@ -1385,6 +1396,7 @@ fn lined(report: &Report) -> Report {
     }
 }
 
+#[unit_fixture]
 fn whole_report() -> Report {
     observing(9, None, None)
 }
@@ -1392,6 +1404,7 @@ fn whole_report() -> Report {
 /// What the writes record of the reports above states when a check replays it: the start 1, nine pieces.
 const DECLARED: Option<(u64, u64)> = Some((1, 9));
 
+#[unit_fixture]
 /// The reports a reading can leave beside the whole one, each with the fact it fails for the start 2.
 fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
     let whole = whole_report();
@@ -1672,6 +1685,7 @@ fn words<'s>(state: &'s Path, arm: Option<&'static str>) -> impl Fn(&str) -> Opt
 /// reads that fact's code in this one's place.
 const WHOLE: (bool, &str) = (false, UNHELD);
 
+#[unit_fixture]
 /// A result of the cell's check that passes, with the open record's format version as the number it holds.
 fn passing_cell() -> Value {
     json!({
@@ -1681,6 +1695,7 @@ fn passing_cell() -> Value {
     })
 }
 
+#[unit_fixture]
 /// Publishes in `state` the report the cell's check leaves of the start `ordinal` of `(run, cycle)` with the
 /// result `cell`.
 fn check_reported_of(state: &Path, (run, cycle): (&str, u64), ordinal: u64, cell: &Value) {
@@ -1692,11 +1707,13 @@ fn check_reported_of(state: &Path, (run, cycle): (&str, u64), ordinal: u64, cell
     state::publish(state, &name, format!("{report}\n").as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 /// Publishes in `state` the report the cell's check leaves of the start `ordinal` with the result `cell`.
 fn check_reported(state: &Path, ordinal: u64, cell: &Value) {
     check_reported_of(state, (RUN, CYCLE), ordinal, cell);
 }
 
+#[unit_fixture]
 /// A stand-in for the cell's check over `state` whose result is `cell`: as the cell's check does, it publishes
 /// the check report of the directory's last start ahead of its two lines, and ends 0. Its invocation judges
 /// `state`, and notes it so, as the seams of the cell's own check do.
@@ -1710,6 +1727,7 @@ fn celled<'c>(state: &'c Path, cell: &'c Value) -> impl FnOnce(&mut Vec<u8>, &Wi
     }
 }
 
+#[unit_fixture]
 /// `checked` runs the gated check over [`celled`], the cell's result `cell`, under the words of `state`, and
 /// returns the one `RESULT` object it printed with the tags of its lines in their order.
 fn checked(state: &Path, arm: Option<&'static str>, cell: &Value) -> (Value, Vec<String>) {
@@ -1720,6 +1738,7 @@ fn checked(state: &Path, arm: Option<&'static str>, cell: &Value) -> (Value, Vec
     lines_of(out)
 }
 
+#[unit_fixture]
 /// The one `RESULT` object among the lines `out` that a gated check printed, held to the cell's six members
 /// with the format version as text, with the tags of the lines in their order.
 fn lines_of(out: Vec<u8>) -> (Value, Vec<String>) {
@@ -1760,6 +1779,7 @@ fn verdict(result: &Value) -> (bool, &str) {
     (ok.as_bool().unwrap(), reason.as_str().unwrap())
 }
 
+#[unit_fixture]
 /// The writes record of the start 1 that the reports of [`observing`] state: nine whole writes of one piece.
 fn nine_pieces() -> Vec<u8> {
     let lines: Vec<Value> = (0..9)
@@ -2158,12 +2178,14 @@ fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_read
     assert_eq!(verdict(&lines_of(out).0), (true, "Warm"));
 }
 
+#[unit_fixture]
 /// Makes at `path` a state directory as the cell's commands admit one: of mode 0700.
 fn state_dir(path: &Path) {
     std::fs::create_dir(path).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[unit_fixture]
 /// Lays at `path` a state directory of mode 0700 with what a cycle's second start leaves ahead of a check: the
 /// records of the start 1 and its tenure, the record of the start 2, the writes record of nine pieces and,
 /// where one is given, the reading's report.
@@ -2955,6 +2977,7 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
     assert_eq!(verdict(&result), (false, UNREAD));
 }
 
+#[unit_fixture]
 /// The bytes of `pieces` pieces, each filled with its own byte from `first` on.
 fn pieces_of(first: u8, pieces: u8) -> Vec<u8> {
     (0..pieces).flat_map(|at| piece(first + at)).collect()
@@ -2964,6 +2987,7 @@ fn pieces_of(first: u8, pieces: u8) -> Vec<u8> {
 /// that fails, by its write and its place, or none.
 type ReadBack<'r> = (&'r str, &'r [Value], &'r [u8], Option<(u64, u64)>);
 
+#[unit_fixture]
 /// `read_back` makes the reading of the start 2 in `dir` over a medium that holds `image` from the byte `from`
 /// on and gives no read of the unit at `refused`, and returns its report with the gated check's verdict.
 fn read_back(
@@ -3910,6 +3934,7 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
 /// The byte the medium holds in the payload area ahead of the cycle's first tenure.
 const OLD: u8 = 0xa5;
 
+#[unit_fixture]
 /// The layout that the record of the fixture's volume states. The payload follows the layout's units, the
 /// metadata prefix, which holds the root area, the activation record, the checkpoint slots and, behind the
 /// slots, the delta region, where a mutation suffix goes.
@@ -3935,6 +3960,7 @@ enum Region {
     Payload,
 }
 
+#[unit_fixture]
 /// `region` is where the piece at byte `start` lies by `layout`.
 fn region(layout: &Layout, start: u64) -> Region {
     let (units, slots) = ({ layout.units }, u64::from(layout.slots));
@@ -3947,6 +3973,7 @@ fn region(layout: &Layout, start: u64) -> Region {
     }
 }
 
+#[unit_fixture]
 /// `interrupted` runs one cycle over the simulated disk as far as its interruption: a medium that reads other
 /// than zero in the payload area, the cycle's first tenure recorded under an instant, filled and cut by
 /// a kill, and the custody mark and the start record of a second start in a second boot. It returns the pieces
@@ -4180,10 +4207,12 @@ enum Fault {
     Padded,
 }
 
+#[unit_fixture]
 fn hosted(scratch: &Scratch) -> Host {
     hosted_at(scratch.path())
 }
 
+#[unit_fixture]
 /// The host of a case whose scratch directory is `dir`: its entries stand under `dir`'s `host`.
 fn hosted_at(dir: &Path) -> Host {
     let mappings = crate::bind::mappings_tests::sample(None);
@@ -4191,6 +4220,7 @@ fn hosted_at(dir: &Path) -> Host {
     Host::rooted(&root, &mappings.instance, &mappings.boot)
 }
 
+#[unit_fixture]
 /// What the kernel answers a direct read whose unit is not one aligned piece at a piece's offset: the node's
 /// doubles refuse such a read as the node would.
 fn direct_unit(into: &[u8], start: u64) -> io::Result<()> {
@@ -4237,12 +4267,14 @@ fn the_reading_opens_the_kernel_s_node_as_the_cell_s_own_read_does() {
     assert_eq!(refused, Some(libc::ELOOP), "a link at the node's name");
 }
 
+#[unit_fixture]
 /// `prebind` is a start's reading through a double of the kernel's node over a copy of `medium`, with the
 /// entries of `host` that name the node as the block device of the volume's serial.
 fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
     prebind_asked(host, medium, fault).0
 }
 
+#[unit_fixture]
 /// [`prebind`], with the start of each read the node's double was asked for, in the order of the asking.
 fn prebind_asked(host: &Host, medium: &[u8], fault: Fault) -> (Prebind, Arc<Mutex<Vec<u64>>>) {
     let entry = host.sys().join("block").join(NODE);
@@ -4506,6 +4538,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
     unbound_free(&cased, &manifest(scratch))
 }
 
+#[unit_fixture]
 /// `read_free` makes the reading of `prebind` over `state` behind an earlier reading or bind step of the
 /// same directory, whose admission can still be held: by the earlier reading's thread, until it has let its
 /// node go, and for a moment behind the release, by a child that another thread of the test's process
@@ -4552,6 +4585,7 @@ fn unbound_free<S: Steps + ?Sized>(step: &S, manifest: &Manifest) -> Unbound {
     }
 }
 
+#[unit_fixture]
 /// The whole report of the start 2 by `road` over the record that stands in `dir`, which settles `settled`.
 fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
     let count = settled.len() as u64;
@@ -4942,6 +4976,7 @@ struct Asked {
     starts: Arc<Mutex<Vec<u64>>>,
 }
 
+#[unit_fixture]
 /// `three_pieces` is a start's reading of three pieces through a double of the kernel's node over `medium`,
 /// whose read of the second piece does as `second` says. For an outstanding and for a slow read the start's
 /// wait is a seam of the case: its first part ends, with no answer, once the reads have observed the first
@@ -5364,6 +5399,7 @@ fn mark(marks: &Path, name: &str, text: &str) {
     std::fs::rename(staged, marks.join(name)).unwrap();
 }
 
+#[unit_fixture]
 /// Waits up to two minutes for the mark `name` in `marks` and returns its text.
 fn mark_of(marks: &Path, name: &str) -> String {
     let until = std::time::Instant::now() + Duration::from_secs(120);
@@ -5376,6 +5412,7 @@ fn mark_of(marks: &Path, name: &str) -> String {
     }
 }
 
+#[unit_fixture]
 /// What the mark of a start's bind step states: whether the start took the cell's lifecycle lock, whether
 /// its bind entered the binder, the count of the reads its reading asked the node for, and the reason its
 /// bind step gave.
@@ -5404,6 +5441,7 @@ impl Drop for Gone {
     }
 }
 
+#[unit_fixture]
 /// One start's bind step, in a child of [`ADMISSION_CASE`] under the case's directory `dir`. The start
 /// holds the cell's lifecycle lock across its bind step and gives it up behind it, as the cell's launch
 /// does, and then leaves its mark: whether it took that lock, whether its bind entered the binder, the
@@ -5794,6 +5832,7 @@ impl<'a> Tenure<'a, Sim<'a>> for By<'_> {
     }
 }
 
+#[unit_fixture]
 /// `owing` runs a cycle over the simulated disk as far as the owner of its second start that owes the reading:
 /// a first tenure over `arena` that a kill cut, and the second start's reading at its bind step through a
 /// kernel node that refuses each read. It returns a second boot's rig over `fresh`, the first tenure's
@@ -6890,6 +6929,7 @@ fn a_failed_piece_outside_the_pieces_a_report_states_read_is_no_report_of_the_re
     }
 }
 
+#[unit_fixture]
 /// `judged_over` lays `lines` as the writes record of the start 1 in a scratch directory of its own, makes
 /// the reading of the start 2 over a medium that holds `image` from byte 0 and gives only `count` bytes of
 /// the unit at `start` where `short` states them, and returns its report with the gated check's verdict.
@@ -7051,6 +7091,7 @@ fn a_failed_qualified_write_and_its_identical_retry_are_judged_as_one_unit() {
     assert!(refused.contains(SHARES), "{refused}");
 }
 
+#[unit_fixture]
 /// The facts of a second attach whose profile qualifies a write of 6,144 bytes: a unit of 12 sectors at a
 /// granularity of 3.
 fn odd_facts() -> AttachFacts {
@@ -8413,6 +8454,7 @@ struct Hung {
     doubled: Doubled,
 }
 
+#[unit_fixture]
 /// The lines of the writes record of `dir` behind its header, each whole. The record is read through the
 /// cell's bounded reader, which follows no link at the name, waits on no pipe and takes no byte past the
 /// bound: an entry that is no regular file, and one past the bound, fail the case.
@@ -8428,6 +8470,7 @@ fn lines_behind(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[unit_fixture]
 /// The names of the entries of `dir`, in their order.
 fn entries_of(dir: &Path) -> Vec<String> {
     let named = |entry: io::Result<std::fs::DirEntry>| entry.unwrap().file_name().into_string();
@@ -8438,6 +8481,7 @@ fn entries_of(dir: &Path) -> Vec<String> {
     names
 }
 
+#[unit_fixture]
 /// `hung` runs the cycle's first tenure over the simulated disk, recorded under `instant`, with the hold
 /// of that instant armed where `armed`, over a medium that reads other than zero in the payload area. A
 /// state of a fill is reached by the cell's fill of the cases' pattern, on a client's thread; a state of
@@ -8529,6 +8573,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     }
 }
 
+#[unit_fixture]
 /// The custody mark and the start record of the cycle's second start, in a second boot.
 fn restarted(state: &Path) {
     marked(state, SECOND_BOOT).unwrap();
@@ -8536,6 +8581,7 @@ fn restarted(state: &Path) {
     started(state, 2);
 }
 
+#[unit_fixture]
 /// [`checked`] under no arm's word, with `instant` as the instant's word.
 fn checked_at(state: &Path, instant: Instant, cell: &Value) -> (Value, Vec<String>) {
     let held = words(state, None);
@@ -8549,6 +8595,7 @@ fn checked_at(state: &Path, instant: Instant, cell: &Value) -> (Value, Vec<Strin
     lines_of(out)
 }
 
+#[unit_fixture]
 /// The first fact that fails `report` for the start 2 over the writes record and the trip record of `dir`:
 /// the verdict the gated check prints behind its own tie, by the one function that composes it.
 fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
@@ -8843,6 +8890,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
     }
 }
 
+#[unit_fixture]
 /// `armed_beside` lays, behind the header of the writes record of `dir` and under the header's instant,
 /// the line in which a tenure states the regions its hold was armed by, the first byte of the delta
 /// region and of the payload.
@@ -8857,6 +8905,7 @@ fn armed_beside(dir: &Path, (delta, payload): (u64, u64)) {
     std::fs::write(dir.join(WRITES), format!("{head}\n{armed}\n{behind}")).unwrap();
 }
 
+#[unit_fixture]
 /// `held_beside` states a hold of the `len` bytes at `start`, kept or landed, as the last line of the
 /// writes record of `dir`, and returns that hold's trip record with no digest yet. One descriptor reads
 /// the record's header and takes the hold's line, opened with no link followed and no wait on a pipe, so
@@ -8903,6 +8952,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
     }
 }
 
+#[unit_fixture]
 /// `kept_beside` states a kept hold of the piece at `start` as the last line of the writes record of `dir`
 /// and publishes the trip record of that hold: the piece's old image is what `medium` holds there, and its
 /// new image is another. A recorded tenure that a kill cut is so one whose hold stood when the kill came.
@@ -9248,6 +9298,7 @@ fn a_trip_record_put_at_its_name_between_the_two_roads_is_none_the_second_road_r
     }
 }
 
+#[unit_fixture]
 /// A cycle held at `activation-write` in a state directory that holds no entry of an earlier cycle, over
 /// the device as an earlier cycle left it: that cycle activated the volume, formatted the head and was
 /// held in its fill. A wipe clears the state directory and writes nothing to the device, and every cycle
@@ -9378,6 +9429,7 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
     }
 }
 
+#[unit_fixture]
 /// The line of an arming that ended with no hold at the write of the piece at `start`.
 fn unheld_at(start: u64) -> Value {
     json!({ "unheld": {
@@ -10412,6 +10464,7 @@ const DELTA_AT_21: Layout = Layout {
     entries: 1,
 };
 
+#[unit_fixture]
 /// `landed_behind` runs the first tenure of a cycle under `instant`, a landed state, through the wrapper
 /// over the simulated disk, its hold armed by [`DELTA_AT_21`] ([`landed_under`]).
 fn landed_behind(
@@ -10422,6 +10475,7 @@ fn landed_behind(
     landed_under(&DELTA_AT_21, instant, script, lose)
 }
 
+#[unit_fixture]
 /// `landed_under` runs the first tenure of a cycle under `instant`, a landed state, through the wrapper
 /// over the simulated disk, with its hold armed by `layout` and the record stating that hold's regions:
 /// it submits the writes of `script` in their order, each under a token and from
@@ -11066,6 +11120,7 @@ impl Medium for Turned {
     }
 }
 
+#[unit_fixture]
 /// The record of the start 1 under `instant`, with `lines` behind its attach's line and the hold of the
 /// `len` bytes at `start` as its last line, and the trip record of that hold with `old` and `new` as its
 /// two images, both published in `dir`.
@@ -11073,6 +11128,7 @@ fn held_under(dir: &Path, instant: Instant, lines: &[Value], held: (u64, &[u8], 
     held_within(dir, instant, record(lines), held)
 }
 
+#[unit_fixture]
 /// [`held_under`] over the record `stated`, which may state the regions its hold was armed by
 /// ([`record_under`]); a record that states none gets those of [`held_beside`].
 fn held_within(

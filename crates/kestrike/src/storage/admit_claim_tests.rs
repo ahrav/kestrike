@@ -59,6 +59,7 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// Enough for one reservation: the gate try, the update, a slot take and the extent search.
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 10)
@@ -73,6 +74,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    #[unit_fixture]
     /// The free payload bytes of the pool ledger, zero when the report holds no ledger.
     fn free(&self) -> usize {
         self.pool.ledger.map_or(0, |ledger| ledger.raw.free)
@@ -90,6 +92,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     }
 }
 
+#[unit_fixture]
 /// The decision for `candidate`, when it is an Admit.
 fn admit(storage: &Storage<TestPlatform>, candidate: (usize, usize)) -> Option<Admitted> {
     match storage.decide_admission(Some(candidate.0), Some(candidate.1)) {
@@ -98,6 +101,7 @@ fn admit(storage: &Storage<TestPlatform>, candidate: (usize, usize)) -> Option<A
     }
 }
 
+#[unit_fixture]
 /// The reservation with the lengths of `candidate`, which an Admit was decided for: the units it holds, cancelled
 /// again before the return, or its refusal. `kept` receives the snapshot taken while a granted reservation is held,
 /// and whether its cancel then succeeded.
@@ -192,6 +196,7 @@ struct Followed {
     after: Snapshot,
 }
 
+#[unit_fixture]
 /// Holds `holding` one-unit allocations, decides [`LARGE`], closes the storage when `close` says so, then reserves
 /// with the lengths the decision was made for.
 fn followed(holding: usize, close: bool) -> Followed {

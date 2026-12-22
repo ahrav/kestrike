@@ -21,6 +21,7 @@ const OLDEST_NS: u64 = 1_000_000_000;
 /// An uncertified bound no test's head reaches.
 const UNBOUNDED: u64 = 1 << 40;
 
+#[unit_fixture]
 fn limits(queue_blocks: usize, uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: FLUSH_NS,
@@ -45,6 +46,7 @@ fn append(log: &mut SuffixLog, now: u64, record: &Record) -> Result<u64, SuffixR
     log.record(now, record.change(), frame)
 }
 
+#[unit_fixture]
 /// The blocks `widest` spans past the block it starts in when that block is empty, measured on a log
 /// whose bounds are all far away.
 fn widest_span() -> u64 {

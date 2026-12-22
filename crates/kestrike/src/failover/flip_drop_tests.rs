@@ -16,6 +16,7 @@ fn key() -> Key {
     Key::Shard(shard())
 }
 
+#[unit_fixture]
 fn named_record() -> ShardRecord {
     let suffix = Suffix {
         session: NAMED.session,
@@ -41,12 +42,14 @@ fn stored(store: &Shared) -> ShardRecord {
     crate::storage::store_tests::stored(store).1
 }
 
+#[unit_fixture]
 fn named_store() -> Shared {
     let store = seeded();
     put(&store, named_record());
     store
 }
 
+#[unit_fixture]
 fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>, Session) {
     let mut owner = client(store);
     let read = owner.read::<ShardRecord>(key()).unwrap();
@@ -54,6 +57,7 @@ fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>, Sess
     (owner, committed, session)
 }
 
+#[unit_fixture]
 fn activated_by<L: crate::storage::store::WatermarkLog>(
     owner: &mut Client<Shared, L>,
     read: &Read<ShardRecord>,
@@ -64,6 +68,7 @@ fn activated_by<L: crate::storage::store::WatermarkLog>(
     (committed, session)
 }
 
+#[unit_fixture]
 fn cleared_of(read: &ShardRecord) -> ShardRecord {
     ShardRecord {
         checkpoint: None,
@@ -88,6 +93,7 @@ impl Drop for Planted {
     }
 }
 
+#[unit_fixture]
 fn the_drop_clears_the_refused_manifest_and_keeps_every_other_field() -> Result<(), String> {
     let read = ShardRecord {
         attempts: 2,
@@ -333,6 +339,7 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
     }
 }
 
+#[unit_fixture]
 fn floor_holds() -> Result<(), String> {
     let store = named_store();
     let log = MemLog::default();
@@ -461,6 +468,7 @@ fn negative_control_an_adopted_entry_erased_on_admission_lets_an_older_checkpoin
     assert!(failed.contains("behind the clear"), "{failed}");
 }
 
+#[unit_fixture]
 fn an_unnamed_record_at_the_capturing_tenure_regresses() -> Result<(), String> {
     let store = seeded();
     let mut owner = client(&store);
@@ -528,6 +536,7 @@ fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back
     );
 }
 
+#[unit_fixture]
 /// The owner publishes `NAMED` at attempt 1, so the published record is the owner's last observation.
 fn published_at_attempt_one() -> (Shared, Client<Shared, MemLog>, ShardRecord) {
     let store = seeded();
@@ -546,6 +555,7 @@ fn published_at_attempt_one() -> (Shared, Client<Shared, MemLog>, ShardRecord) {
     (store, owner, *published.value())
 }
 
+#[unit_fixture]
 /// The first `put` advances the store version while preserving the published checkpoint.
 fn a_read_above_the_capturing_tenure(
     candidate: impl Fn(ShardRecord) -> ShardRecord,
@@ -561,6 +571,7 @@ fn a_read_above_the_capturing_tenure(
     (read, owner.alarm())
 }
 
+#[unit_fixture]
 /// One write raises `E` from 1 to 2 and clears the checkpoint. [`bumped`] keeps the checkpoint and [`dropped`]
 /// keeps `E`, so raising `E` and clearing the checkpoint takes at least two commits.
 fn a_read_of_a_clear_one_version_above_the_named_record() -> Observed {
@@ -683,6 +694,7 @@ fn a_checkpoint_of_an_epoch_no_session_holds_is_neither_dropped_nor_cleared_for_
 
 type Observed = (Result<(), StoreError>, Alarm);
 
+#[unit_fixture]
 fn a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(
     clears_first: bool,
 ) -> Observed {
@@ -789,6 +801,7 @@ fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presen
     );
 }
 
+#[unit_fixture]
 fn a_clear_read_behind_a_newer_observed_checkpoint(attempts: u32) -> Observed {
     let store = named_store();
     let (mut owner, committed, _) = restarted(&store);
@@ -834,6 +847,7 @@ fn an_unnamed_record_at_the_capturing_attempt_of_a_newer_observed_checkpoint_wit
     );
 }
 
+#[unit_fixture]
 fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     clears_first: bool,
 ) -> Observed {
@@ -946,6 +960,7 @@ fn a_plain_replace_over_a_flipped_record_names_no_checkpoint_of_the_generation_b
 
 type Cleared = Result<Option<NamedCheckpoint>, StoreError>;
 
+#[unit_fixture]
 fn a_capture_at_generation(generation: u32) -> (Result<(), StoreError>, Cleared, Cleared) {
     let generation = ShardGeneration::new(u64::from(generation)).unwrap();
     let captured = NamedCheckpoint {
@@ -1103,6 +1118,7 @@ fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_sessi
     assert_eq!(stored(&store), naming(own));
 }
 
+#[unit_fixture]
 /// One open client commits the clear of `NAMED` at attempt 2. Another writer then moves the record twice at that
 /// attempt: a designation, and the record `candidate` returns for it. The client's next read finds that record two
 /// versions above its acknowledged clear, at the same generation and `E`.
@@ -1187,6 +1203,7 @@ const NEWER: NamedCheckpoint = NamedCheckpoint {
     ..NAMED
 };
 
+#[unit_fixture]
 /// The client adopts `NAMED` by its own bump to attempt 2 and then reads a record another writer committed, which
 /// names `NEWER`. `then` writes the store's next state from the record that named `NEWER` and the store's state
 /// before that record, and the client reads once more.
@@ -1209,6 +1226,7 @@ fn a_read_behind_an_observed_newer_checkpoint(
     (read, owner.alarm())
 }
 
+#[unit_fixture]
 /// `NAMED` again, on the record that named `NEWER`, under another standby.
 fn older_again(renamed: ShardRecord) -> ShardRecord {
     ShardRecord {
@@ -1355,6 +1373,7 @@ struct History {
 }
 
 impl History {
+    #[unit_fixture]
     fn behind_an_acknowledged_clear() -> Self {
         let store = named_store();
         let (mut observer, committed, session) = restarted(&store);
@@ -1371,6 +1390,7 @@ impl History {
         }
     }
 
+    #[unit_fixture]
     fn behind_an_observed_name() -> Self {
         let store = named_store();
         let (observer, cleared, _) = restarted(&store);
@@ -1389,6 +1409,7 @@ impl History {
         self.writer.read::<ShardRecord>(key()).unwrap()
     }
 
+    #[unit_fixture]
     fn flip(&mut self) {
         let read = self.written();
         self.writer.flip(&read).unwrap();
@@ -1431,6 +1452,7 @@ impl History {
         *read.value()
     }
 
+    #[unit_fixture]
     fn gain(&self) -> u64 {
         let item = self.store.0.borrow().current(&key()).cloned().unwrap();
         item.version.get() - self.mark.version().get()
@@ -1448,6 +1470,7 @@ impl History {
     }
 }
 
+#[unit_fixture]
 fn naming(capture: NamedCheckpoint) -> impl FnOnce(ShardRecord) -> ShardRecord {
     move |unnamed| ShardRecord {
         checkpoint: Some(capture),
@@ -1455,6 +1478,7 @@ fn naming(capture: NamedCheckpoint) -> impl FnOnce(ShardRecord) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn withdrawn() -> Observed {
     (
         Err(StoreError::Regression(Regression::Checkpoint(shard()))),
@@ -2022,6 +2046,7 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
     }
 }
 
+#[unit_fixture]
 /// The single-reach format encodes a record whose standby and spare are unset, so `single_reach` clears both.
 fn single_reach(record: ShardRecord) -> ShardRecord {
     ShardRecord {
@@ -2195,6 +2220,7 @@ enum OddName {
     AlreadyStanding,
 }
 
+#[unit_fixture]
 fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddName) -> Observed {
     let odd = NamedCheckpoint {
         session: (3 << 32) | 3,

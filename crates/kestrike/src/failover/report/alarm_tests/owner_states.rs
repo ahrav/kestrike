@@ -207,6 +207,7 @@ const READS: [(&str, &[&str], &[Named]); 5] = [
     ),
 ];
 
+#[unit_fixture]
 /// Every value the report field `field` can read: each label of its table, or the two values of a flag, and null.
 fn domain(field: &str) -> Vec<Value> {
     let report = &PINNED["report"];

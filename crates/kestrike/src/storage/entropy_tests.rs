@@ -16,6 +16,7 @@ fn keys() -> impl Iterator<Item = Key> {
     (1..=8u8).map(key)
 }
 
+#[unit_fixture]
 /// A two-shard indexed storage keyed by `hasher`.
 fn keyed(hasher: KeyHasher) -> Storage<TestPlatform> {
     let mut storage = storage(SLOTS, &index_config(&LIMITS, (1, 1), 1));
@@ -23,6 +24,7 @@ fn keyed(hasher: KeyHasher) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn routes(storage: &Storage<TestPlatform>) -> Vec<KeyRoute> {
     keys()
         .map(|key| storage.route(&key).expect("an indexed storage routes"))

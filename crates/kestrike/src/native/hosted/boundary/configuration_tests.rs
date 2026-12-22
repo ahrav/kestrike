@@ -136,6 +136,7 @@ pub(super) fn stated(config: &Config) -> Stated {
 const WIDE: u64 = 1 << 32;
 const BROAD: u32 = 1 << 16;
 
+#[unit_fixture]
 /// The C client of the place `at` in a list, and the handle's client that record states: each member holds a number no other member of any place holds, the 64-bit ones above the 32-bit numbers and the 32-bit ones above the 16-bit numbers.
 fn client_at(at: u32) -> (Client, ClientConfig) {
     let (wide, broad) = (WIDE + u64::from(at) * 100, BROAD + at * 100);

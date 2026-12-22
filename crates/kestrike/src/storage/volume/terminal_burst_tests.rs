@@ -128,6 +128,7 @@ fn history(terminal_burst: u32) -> Outcome {
     outcome
 }
 
+#[unit_fixture]
 /// Premises shared by both tests. Six commands reached the device, one each read, and the device
 /// posted all six before the first call while the table still owned all six. Every call had
 /// ample output room. Every read ended `Complete`, and the calls together applied each command's
@@ -167,6 +168,7 @@ fn premises(outcome: &Outcome) {
     }
 }
 
+#[unit_fixture]
 /// The bound: no call applies more than `burst` terminals, by the call's own report
 /// and by the commands the volume counts as ended in the call.
 fn judge(outcome: &Outcome, burst: u32) {

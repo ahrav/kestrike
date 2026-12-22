@@ -105,6 +105,7 @@ fn run(residents: u8, sequence: Sequence, removal: Removal) -> Shown {
     }
 }
 
+#[unit_fixture]
 /// What a removal that makes the shard terminal leaves, for `residents` before it.
 fn terminal_transition(residents: u8, committed: Option<u64>) -> Shown {
     let kept = usize::from(residents) - 1;
@@ -122,6 +123,7 @@ fn terminal_transition(residents: u8, committed: Option<u64>) -> Shown {
     }
 }
 
+#[unit_fixture]
 /// What the same removal leaves in a shard that stays open.
 fn open_removal(residents: u8, committed: Option<u64>) -> Shown {
     Shown {

@@ -3354,6 +3354,7 @@ pub(crate) fn admitted(report: &Report) -> Result<(), String> {
     Err([report.lines(), vec![guarded]].concat().join("\n"))
 }
 
+#[unit_fixture]
 /// The actual-volume-loss control, kept apart from every host-loss cycle: a standby takes the volume over warm and
 /// serves the cut; the volume is then lost, every unit after unit 0 zeroed, and the owner restarts and attaches
 /// with no warm source. Unit 0 is root slot A's block at a 4096-byte unit and keeps the root a tenure of the shard
@@ -3380,6 +3381,7 @@ fn owned(world: &World) -> Verdict {
     }
 }
 
+#[unit_fixture]
 /// The world of the actual-volume-loss control and how many objects each tenure served.
 fn volume_loss_world(recorded: bool) -> (World, [usize; 2]) {
     let mut world = World::new(6, false);
@@ -3397,6 +3399,7 @@ fn volume_loss_world(recorded: bool) -> (World, [usize; 2]) {
     (world, [warm, cold])
 }
 
+#[unit_fixture]
 /// The safety and retention verdicts of the actual-volume-loss control's world. The history rows are judged first
 /// and keep their routing; when they pass, the ownership monitor's verdict is the safety verdict and retention stays
 /// unrun.

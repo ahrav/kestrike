@@ -132,6 +132,7 @@ struct Cutting<'t, D> {
 }
 
 impl<D> Cutting<'_, D> {
+    #[unit_fixture]
     /// Whether the send that just returned its prefix set aside the frame behind it.
     fn set_aside(&self) -> bool {
         self.poisoned
@@ -254,6 +255,7 @@ impl Gate {
         state.1 = false;
     }
 
+    #[unit_fixture]
     /// Shuts the gate and returns once the polling thread waits at it. The gate stays shut until [`open`](Self::open) or the drop of the returned [`Shut`], whichever comes first.
     fn stall(&self) -> Shut<'_> {
         // The guard stands ahead of the wait, whose bound fails the case with the gate shut.
@@ -345,6 +347,7 @@ impl Gate {
         !withheld
     }
 
+    #[unit_fixture]
     /// The replies the armed cut passed and the replies it withheld, each kind and index once.
     fn noted(&self) -> (Replies, Replies) {
         let cut = self.cut.lock().unwrap();
@@ -389,6 +392,7 @@ impl Scripted {
     }
 }
 
+#[unit_fixture]
 /// A get of `key` whose deadline no case reaches.
 fn get(handle: &Handle, key: [u8; 32]) -> Ticket {
     let submitted = handle.get(key, 0, handle.now_us() + FAR_US);
@@ -419,6 +423,7 @@ fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
     );
 }
 
+#[unit_fixture]
 /// The configuration of a runtime over the simulated link: the client the link's owner admits, eight entries of the scenario's caps, and an arena of packet buffers for the client's batch beside eight `ReadResponse` buffers.
 fn link_config() -> Config {
     let (client, key, key_epoch) = linked_client(8);
@@ -464,6 +469,7 @@ enum Custody {
     Unproven,
 }
 
+#[unit_fixture]
 /// A runtime from `config` over the simulated link beside an owner: the polling thread builds the link, the owner and the driver's side, runs the runtime's body over the lent end, and turns the owner between two turns unless `gate` says it is silent. The link has no stage to release, so the thread reports a release of the port's proven stop alone, or of no stage under [`Custody::Unproven`].
 fn link_start(
     config: Config,
@@ -600,6 +606,7 @@ fn link_start(
     })
 }
 
+#[unit_fixture]
 /// A start over the scripted stages with every owner dark, under `plant`: it gives a runtime.
 fn dark_start(scene: &Scripted, plant: Option<Plant>) -> Runtime {
     (scene.start(config(), None, plant)).expect("the start returned with no owner reachable")
@@ -940,6 +947,7 @@ fn one_byte_of_room_in_either_byte_limit_starts() {
     }
 }
 
+#[unit_fixture]
 /// A configuration whose one client has `batch`, with a reserve and a receive pool that hold every batch the row's cases try, so the endpoint's own check of the batch against the reserve passes and the row on the batch alone decides.
 fn batched(batch: u32) -> Config {
     let mut config = config();
@@ -1360,6 +1368,7 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
 }
 
 impl Scripted {
+    #[unit_fixture]
     /// A start from `config` over the process's scripted stages whose release meets the bring-up's planted fault `fault`.
     fn faulted(&self, config: Config, fault: bringup_tests::Plant) -> Result<Runtime, StartError> {
         let gate = Arc::clone(&self.gate);
@@ -1373,6 +1382,7 @@ impl Scripted {
     }
 }
 
+#[unit_fixture]
 /// A stop of a runtime over the scripted stages whose release meets `fault`, with one get that no turn took: the stop's report, and the outcome the get's ticket reads behind it, at once where the stop wrote one and at the get's own deadline where it wrote none.
 fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
     let scene = Scripted::new();
@@ -1525,6 +1535,7 @@ fn waited(handle: &Handle, key: [u8; 32]) -> (Completion, u64, u64) {
     (completion, submitted.attempted_us, deadline_us)
 }
 
+#[unit_fixture]
 /// [`waited`] with the completion's instants in order.
 fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
     let (completion, attempted_us, deadline_us) = waited(handle, key);
@@ -1532,6 +1543,7 @@ fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
     completion
 }
 
+#[unit_fixture]
 /// Waits until the link's session serves: the start awaited no session, so this waits, by gets of a key nothing holds that `read` waits for, until the owner answers one.
 fn session_opens(handle: &Handle, read: impl Fn(&Handle, [u8; 32]) -> Completion) {
     let began = Instant::now();
@@ -1541,11 +1553,13 @@ fn session_opens(handle: &Handle, read: impl Fn(&Handle, [u8; 32]) -> Completion
     }
 }
 
+#[unit_fixture]
 /// A runtime over the simulated link whose session serves: the start awaited no session, so the case waits here, by gets of a key nothing holds, until the owner answers one.
 fn link_up(plant: Option<Plant>, gate: &Arc<Gate>, custody: Custody) -> Runtime {
     link_up_over(link_config(), plant, gate, custody)
 }
 
+#[unit_fixture]
 /// [`link_up`] from `config`.
 fn link_up_over(
     config: Config,
@@ -1651,6 +1665,7 @@ fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+#[unit_fixture]
 /// A runtime from `config` over the simulated link, once its owner's READY came in: the start awaited no session, so the case waits here until the driver's transport handed in a READY frame of the owner, and two passes of the polling thread more, so the turn whose poll took that READY has ended. Returns the runtime and the READY frames handed in by then.
 fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
     let runtime = link_start(config, None, gate, Custody::Lent).expect("the link starts");
@@ -1663,6 +1678,7 @@ fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
     (runtime, gate.readies.load(Ordering::SeqCst))
 }
 
+#[unit_fixture]
 /// The shard every owner of the fixtures announces in its READY, as the request driver's own scenes declare it for their one slot.
 fn announced() -> u32 {
     crate::storage::store_tests::shard().get()
@@ -1739,6 +1755,7 @@ fn an_owner_whose_ready_names_another_shard_is_offered_no_request_of_the_hosted_
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+#[unit_fixture]
 /// Hands the link's owner side `order` and returns once the polling thread's hook carried it out and two passes more went by, so what the order left on the link has reached a turn of the driver.
 fn ordered(gate: &Gate, order: Order) {
     *gate.order.lock().unwrap() = Some(order);
@@ -1751,6 +1768,7 @@ fn ordered(gate: &Gate, order: Order) {
     gate.passed(2);
 }
 
+#[unit_fixture]
 /// Returns once the driver's transport handed in a READY frame beyond the `heard` it had handed in, and two passes of the polling thread more, so the turn whose poll took that READY has ended.
 fn ready_beyond(gate: &Gate, heard: usize) {
     let began = Instant::now();
@@ -1761,6 +1779,7 @@ fn ready_beyond(gate: &Gate, heard: usize) {
     gate.passed(2);
 }
 
+#[unit_fixture]
 /// The declared shard behind two shards its slot does not declare, at the hosted client, whose route table holds two routes: a place for the declared shard, which the driver's build holds, and one spare place. The slot declares the number above the shard that the link's first owner announces, so that owner's READY names an undeclared shard, and the number two above it is declared by no slot either.
 ///
 /// With `holder`, the first owner takes no turn at first, so no session is bound: the client takes a HOLDER of the second undeclared shard, sealed under the owner's key, and then the first owner's READY. Without it, the first owner's READY comes in, that owner ends, and an owner of the second undeclared shard starts, whose READY answers the session the client opens behind a get that passed the faulted owner over. In both the table has then heard two undeclared shards. The owner ends and an owner of the declared shard starts; a get that passes the faulted owner over ends `OwnerUnavailable` with no endpoint, and the session behind it brings the READY of the declared shard. A put is then published and a get reads its bytes, each by endpoint 0. A build that holds no place for the declared shard leaves the two undeclared shards the table's two places, and the put ends `OwnerUnavailable`.
@@ -1835,11 +1854,13 @@ fn a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_hosted_clie
     the_declared_shard_behind_two_others_of_the_hosted_client(true);
 }
 
+#[unit_fixture]
 /// A put of one byte over a link whose polling thread does `custody`: the put publishes, every `ReadResponse` buffer of the arena the receive view stands over is out of its pool as a source slot of the runtime's one uploading client, and a get reads the byte back.
 fn one_byte_publication(custody: Custody) {
     one_byte_publication_from(SOURCES, custody);
 }
 
+#[unit_fixture]
 /// A put of one byte and its read-back over a link whose arena holds `sources` `ReadResponse` buffers: every one of them is a source slot of the one client while the runtime serves.
 fn one_byte_publication_from(sources: u32, custody: Custody) {
     let gate: Arc<Gate> = Arc::default();
@@ -2061,6 +2082,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     );
 }
 
+#[unit_fixture]
 /// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put.
 fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
@@ -2118,6 +2140,7 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
+#[unit_fixture]
 /// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once the link took a PUT DATA frame of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the PUT DATA frames the link took from the driver. The link carried no other put, so each such frame is this put's.
 fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
@@ -2191,6 +2214,7 @@ struct History {
     held: u32,
 }
 
+#[unit_fixture]
 /// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
 fn stopped_get(history: &History, plant: Option<Plant>) {
     let gate: Arc<Gate> = Arc::default();
@@ -2343,6 +2367,7 @@ fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_
     stopped_get(&history, Some(Plant::DriverKept));
 }
 
+#[unit_fixture]
 /// A miss over the link under `plant`. The gets that wait for the session are read by their outcome alone, so a planted defect that stands from the start decides nothing there; the get of `KEY` is then read as `Missing` with an admission, and only then are its completion's instants judged by [`in_order`].
 fn timed_miss(plant: Option<Plant>) {
     let gate = Arc::default();
@@ -2382,12 +2407,14 @@ fn negative_control_a_completion_stamped_with_its_deadline() {
     timed_miss(Some(Plant::DeadlineStamped));
 }
 
+#[unit_fixture]
 /// One get over the link under `plant`, waited for to its completion, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count.
 fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
     let (outcome, refused, _) = keyed_get_until(plant, if plant.is_some() { 2 } else { 0 });
     (outcome, refused)
 }
 
+#[unit_fixture]
 /// [`keyed_get`] that waits until the table has refused `refusals` reports, and also gives the starts the table took back from the polling side.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     let gate: Arc<Gate> = Arc::default();
@@ -2577,6 +2604,7 @@ fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_co
 /// The contract's period of a polling thread that holds a request, in microseconds, as the guide states it; the cases hold it apart from the runtime's own constant.
 const HELD_PERIOD_US: u64 = 100;
 
+#[unit_fixture]
 /// A runtime over the link whose idle sleep is `idle_sleep_us`, with its session up and every entry free again: the turns behind the session's first answer retired it.
 fn settled(idle_sleep_us: u64, gate: &Arc<Gate>) -> Runtime {
     let mut config = link_config();
@@ -2896,12 +2924,14 @@ impl Drop for Bound {
 }
 
 impl Scripted {
+    #[unit_fixture]
     /// A start from `config` on the public start's own path over the process's scripted stages, with the transport the public start's rig names where that rig was built.
     fn public(&self, config: Config) -> (Result<Runtime, StartError>, Option<Wire>) {
         let gate = Arc::clone(&self.gate);
         self.public_with(config, move || Box::new(move |_| gate.pass()))
     }
 
+    #[unit_fixture]
     /// [`public`](Self::public) with `between` as the maker of what the polling thread runs between two turns.
     fn public_with(
         &self,
@@ -2924,6 +2954,7 @@ impl Scripted {
     }
 }
 
+#[unit_fixture]
 /// Asserts that `started` was refused ahead of any native step as the configuration's own, naming `mappings`.
 fn refused_as_mappings(started: Result<Runtime, StartError>, what: &str) {
     match started.err() {
@@ -2978,6 +3009,7 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     assert!(!bound.held(), "a whole release gives the lock back");
 }
 
+#[unit_fixture]
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));
@@ -2998,6 +3030,7 @@ fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     runtime
 }
 
+#[unit_fixture]
 /// Stops `runtime`, whose polling thread unwound: the stop resumes that panic on its caller behind the thread's join.
 fn resumed(runtime: Runtime) {
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.stop()));

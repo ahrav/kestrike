@@ -102,6 +102,7 @@ struct Judged {
     read_under_owner_lock: bool,
 }
 
+#[unit_fixture]
 fn past_the_bound(record: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(record).ok()?;
     let short = u64::try_from(text.len()).ok()?;
@@ -112,6 +113,7 @@ fn past_the_bound(record: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Planted {
+    #[unit_fixture]
     fn plant(self, name: &Path, root: &Path, record: &[u8]) -> Option<Vec<u8>> {
         let planted = match self {
             Self::Record => Ok(()),
@@ -141,6 +143,7 @@ impl Planted {
         planted.ok().map(|()| record.to_vec())
     }
 
+    #[unit_fixture]
     fn link_target(self, root: &Path) -> Option<PathBuf> {
         match self {
             Self::LinkToRecord => Some(root.join(KEPT)),
@@ -149,11 +152,13 @@ impl Planted {
         }
     }
 
+    #[unit_fixture]
     fn pins_io_error(self) -> bool {
         matches!(self, Self::Fifo | Self::LinkToRecord)
     }
 }
 
+#[unit_fixture]
 fn released(result: Result<(), BindError>, planted: Planted) -> Outcome {
     match result {
         Ok(()) => Outcome::Released,
@@ -168,6 +173,7 @@ fn released(result: Result<(), BindError>, planted: Planted) -> Outcome {
     }
 }
 
+#[unit_fixture]
 fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option<Behind>) {
     let (host, state_dir) = (fixture.host.clone(), fixture.state_dir());
     let name = mappings_path(&state_dir);
@@ -235,6 +241,7 @@ fn snapshot(path: &Path) -> Option<Vec<u8>> {
     Mappings::read_bytes(path, SNAPSHOT_BYTES, |_| true).ok()
 }
 
+#[unit_fixture]
 fn target_at(target: &Path, bound: &[u8]) -> Target {
     match fs::symlink_metadata(target) {
         Err(error) if error.kind() == ErrorKind::NotFound => Target::Absent,
@@ -245,6 +252,7 @@ fn target_at(target: &Path, bound: &[u8]) -> Target {
     }
 }
 
+#[unit_fixture]
 fn entry_at(name: &Path, planted: &[u8], bound: &[u8], planted_target: Option<&Path>) -> Entry {
     let meta = match fs::symlink_metadata(name) {
         Ok(meta) => meta,
@@ -284,6 +292,7 @@ fn listing(state_dir: &Path) -> Option<Vec<std::ffi::OsString>> {
     Some(names)
 }
 
+#[unit_fixture]
 fn release_with(planted: Planted) -> (Premises, Judged) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
@@ -426,6 +435,7 @@ fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_w
     );
 }
 
+#[unit_fixture]
 fn released_the_eni(judged: &Judged) -> bool {
     let logs = judged.logs.unwrap_or_default();
     judged.released == Outcome::Released

@@ -32,6 +32,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
     }
 }
 
+#[unit_fixture]
 /// `tenure` two activated epochs higher, the next activation of its generation.
 fn two_above(tenure: Tenure) -> Tenure {
     Tenure {
@@ -105,6 +106,7 @@ pub(crate) fn session_header(
     }
 }
 
+#[unit_fixture]
 fn inject_sealed(scene: &mut Scene<'_, '_>, header: &Header, body: &[u8], authentic: bool) {
     inject_sealed_from(scene, 0, header, body, authentic);
 }
@@ -247,6 +249,7 @@ fn reads(
     (shard_read, volume_read)
 }
 
+#[unit_fixture]
 /// Direct observation updates the ownership view while preserving the authority's report.
 fn observe_view(
     scene: &mut Scene<'_, '_>,
@@ -267,6 +270,7 @@ fn observe_view(
     )
 }
 
+#[unit_fixture]
 fn view_bits(scene: &Scene<'_, '_>) -> u8 {
     let token = token(scene);
     let owner = &scene.owner;
@@ -330,10 +334,12 @@ fn holder(scene: &mut Scene<'_, '_>, queries: usize) -> Holder {
     }
 }
 
+#[unit_fixture]
 fn withdrawn(scene: &Scene<'_, '_>) -> bool {
     scene.owner.authority_report().withdrawal.is_some()
 }
 
+#[unit_fixture]
 fn pending<P: Platform, D: Disk, T>(owner: &Owner<'_, '_, '_, P, D, T>) -> u32 {
     for (at, slot) in owner.ownership.iter().enumerate() {
         assert_eq!(
@@ -356,6 +362,7 @@ fn pending<P: Platform, D: Disk, T>(owner: &Owner<'_, '_, '_, P, D, T>) -> u32 {
     occupied
 }
 
+#[unit_fixture]
 fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64) -> u64 {
     let owner = &mut scene.owner;
     let frame = Out {
@@ -386,6 +393,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
     owner.report.sent - sent
 }
 
+#[unit_fixture]
 fn ready_for(scene: &Scene<'_, '_>, tenure: Tenure) -> Bootstrap {
     let peer = PeerId(0);
     let active = scene.owner.sessions.active(peer).unwrap();
@@ -1606,6 +1614,7 @@ enum Flaw {
 }
 
 impl Flaw {
+    #[unit_fixture]
     /// How the transport reports the datagram, when the flaw is the transport's report of it.
     fn relabel(self) -> Option<crate::net::owner_tests::Relabel> {
         use crate::net::owner_tests::Relabel;
@@ -1618,6 +1627,7 @@ impl Flaw {
     }
 }
 
+#[unit_fixture]
 /// The datagram of a question of `kind` from `peer` about the owner's shard, with `flaw`, and the sequence it carries.
 fn question(scene: &mut Scene<'_, '_>, peer: usize, kind: Kind, flaw: Flaw) -> (Vec<u8>, u64) {
     let body = query_body(kind, token(scene).shard, None);
@@ -1936,6 +1946,7 @@ fn ownership_and_bootstrap_replies_alternate_in_a_one_send_control_half() {
     });
 }
 
+#[unit_fixture]
 fn inject_reply(
     scene: &mut Scene<'_, '_>,
     peer: usize,
@@ -1953,6 +1964,7 @@ fn inject_reply(
     inject_reply_under(scene, peer, &header, &body, authentic);
 }
 
+#[unit_fixture]
 /// Delivers an ownership reply of `header` and `body` to client `peer`.
 fn inject_reply_under(
     scene: &mut Scene<'_, '_>,
@@ -2237,6 +2249,7 @@ fn a_response_below_the_high_water_is_discarded_at_its_last_byte() {
     }
 }
 
+#[unit_fixture]
 /// Client 0, bound at the owner's tenure, asks for the absent key 9, and the owner's answer, which alone decides the
 /// GET, waits at the client's end of the link. With `raise`, another session's admission then binds the shard's route
 /// two activated epochs above the session's tenure. Returns the GET and the report of the deciding poll, which
@@ -2270,6 +2283,7 @@ fn answer_in_flight(
     (id, report)
 }
 
+#[unit_fixture]
 /// The refusals of a later `get`, `put` and `invalidate` on client 0's session, `None` for an admitted request. An
 /// admitted GET and PUT stay live together, inside the session's request slots.
 fn later_requests(
@@ -2445,6 +2459,7 @@ fn heartbeat_and_probe_reply_raise_the_high_water() {
     }
 }
 
+#[unit_fixture]
 /// The owner acknowledges client 0's INVALIDATE of versions 3 to 5 of the stored key 5, and the INVALIDATED waits,
 /// undelivered, at the client's end of the link.
 fn invalidated_in_flight(scene: &mut Scene<'_, '_>) {
@@ -2726,12 +2741,14 @@ fn a_recovered_owner_rebinds_its_tenure_for_every_sharing_client() {
     });
 }
 
+#[unit_fixture]
 /// An authenticated invalid-flag WrongOwner naming peer 0's session and tenure `own`, under the owner's next send
 /// sequence of that session.
 fn session_withdrawal(scene: &mut Scene<'_, '_>, own: Tenure) -> (Header, Vec<u8>) {
     peer_withdrawal(scene, 0, own)
 }
 
+#[unit_fixture]
 /// [`session_withdrawal`] for client `peer`'s session.
 fn peer_withdrawal(scene: &mut Scene<'_, '_>, peer: usize, own: Tenure) -> (Header, Vec<u8>) {
     let reply = OwnershipBody {
@@ -2754,6 +2771,7 @@ fn peer_withdrawal(scene: &mut Scene<'_, '_>, peer: usize, own: Tenure) -> (Head
     (header, body)
 }
 
+#[unit_fixture]
 /// The route after the owner seals a not-serving WrongOwner at sequence `n` of client 0's session, answers a GET
 /// under later sequences, and the WrongOwner reaches the client after that answer.
 fn overtaken_withdrawal(scene: &mut Scene<'_, '_>) -> Option<crate::failover::route::HighWater> {
@@ -3380,6 +3398,7 @@ fn a_shard_read_alone_naming_the_next_activation_grants_no_bit_to_the_new_tenure
     );
 }
 
+#[unit_fixture]
 /// The ownership frames queued toward client 0, as kind and validity bits, left queued for the client.
 fn queued_ownership(scene: &mut Scene<'_, '_>) -> Vec<(Kind, u8)> {
     let crc = scene.owner.crc;

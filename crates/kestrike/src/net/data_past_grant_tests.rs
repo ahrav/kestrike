@@ -53,6 +53,7 @@ fn poll(core: &mut Core<Chunk>) -> Vec<Sent> {
     sent
 }
 
+#[unit_fixture]
 fn kinds(sent: &[Sent]) -> Vec<(Kind, u32)> {
     sent.iter().map(|frame| (frame.kind, frame.index)).collect()
 }
@@ -134,6 +135,7 @@ fn history(window: u32, grant: u32, acks: &[(u32, u32)]) -> (Seen, Vec<u8>) {
     (seen, data)
 }
 
+#[unit_fixture]
 /// The premises of a history: the command ahead was admitted, both commands' bytes are in the
 /// request's buffer before the first poll, and each fragment of `data` differs from every other.
 fn premises(seen: &Seen, data: &[u8]) {

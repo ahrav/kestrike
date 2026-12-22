@@ -118,6 +118,7 @@ impl<'a> Driven<'a> for Sequence<'_, 'a> {
     }
 }
 
+#[unit_fixture]
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, String> {
     let storage = storage_of(MAX_READ_AHEAD, 2, EXTENTS as usize);
     let buffers = arena_sized(DEEP_BUFFERS, EXTENT_SPAN, 4);
@@ -142,6 +143,7 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
+#[unit_fixture]
 /// The most commands any state of `json` holds outstanding.
 fn peak(json: &str) -> usize {
     let trace: Value = serde_json::from_str(json).unwrap();
@@ -154,6 +156,7 @@ fn peak(json: &str) -> usize {
         .unwrap()
 }
 
+#[unit_fixture]
 /// Whether some terminal of `json` hands off a command, issues one command for a grant kept before it and ends the
 /// read `DeviceError`.
 fn issues_for_a_kept_grant_before_a_failed_command(json: &str) -> bool {

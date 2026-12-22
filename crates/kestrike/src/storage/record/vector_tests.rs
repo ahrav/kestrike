@@ -129,10 +129,12 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+#[unit_fixture]
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 
+#[unit_fixture]
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
 }
@@ -312,6 +314,7 @@ fn the_boundary_record_ends_on_the_second_window() {
     assert_eq!(layout.chunk(2), None);
 }
 
+#[unit_fixture]
 /// The pinned records whose last unit has a tail past the record's end and whose metadata the
 /// storage `narrow` builds admits.
 fn with_a_tail() -> Vec<&'static Vector> {
@@ -327,6 +330,7 @@ fn with_a_tail() -> Vec<&'static Vector> {
     tailed
 }
 
+#[unit_fixture]
 /// Fills and publishes `vector`'s record on a device of 0xEE bytes and checks the extent the device
 /// holds: the header, the payload, then zeros to the end of its last unit, with the stored header
 /// verifying and recording the pinned chunk crcs and the volume reading the payload back. With

@@ -245,6 +245,7 @@ impl Store for Misreports {
     }
 }
 
+#[unit_fixture]
 /// Bumps the shard record through `client` after `fault` ran, asserts that the bump returned `error` behind a
 /// commit and left the client withdrawn on `alarm`, and then parks over that client. The park ends
 /// `Rerun(Records)` at its first view period, and its role read issues no store request: the withdrawn client
@@ -318,6 +319,7 @@ fn a_park_over_a_client_whose_bump_returned_regression_ends_at_its_first_role_re
     );
 }
 
+#[unit_fixture]
 /// The volume record each of `periods` view periods' role reads returned to the wait of `host` over `client`
 /// ([`wait_with`], the loop [`wait`] and `stand_by` share). `script` runs at each view period, before its read, with
 /// the period's number.

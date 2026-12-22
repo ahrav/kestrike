@@ -164,6 +164,7 @@ fn bumped_target() -> Target {
     Target::of(&shard_record(ATTEMPTS + 1))
 }
 
+#[unit_fixture]
 /// A local record that fails its checksum: the sample record's bytes with one bit flipped.
 fn torn() -> Local {
     let mut bytes = local_record()
@@ -175,6 +176,7 @@ fn torn() -> Local {
     )
 }
 
+#[unit_fixture]
 /// The sample record's pair under a binding of the same instance to another volume.
 fn another_volume() -> LocalRecord {
     bound(Binding {
@@ -183,6 +185,7 @@ fn another_volume() -> LocalRecord {
     })
 }
 
+#[unit_fixture]
 /// The sample record's pair under a binding to another instance of the same volume.
 fn another_instance() -> LocalRecord {
     bound(Binding {
@@ -191,6 +194,7 @@ fn another_instance() -> LocalRecord {
     })
 }
 
+#[unit_fixture]
 /// The volume record with no pair enrolled for this host's live attach.
 fn enrolls_nothing() -> VolumeRecord {
     VolumeRecord {
@@ -199,6 +203,7 @@ fn enrolls_nothing() -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// The own host ID under another key: the pair an altered enrollment names.
 fn altered_pair() -> Pair {
     Pair {
@@ -207,6 +212,7 @@ fn altered_pair() -> Pair {
     }
 }
 
+#[unit_fixture]
 /// The volume record with another pair enrolled for this host's live attach.
 fn enrolls_another() -> VolumeRecord {
     VolumeRecord {
@@ -218,6 +224,7 @@ fn enrolls_another() -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// The standby's registration as a Report lists it: registered, not holding.
 fn standby_registrant() -> Registrant {
     Registrant {
@@ -231,6 +238,7 @@ fn standby_registrant() -> Registrant {
 /// raise, so the two rewrites that remove the own enrollment raise the fence to it.
 const RAISED_FENCE: u64 = (1 << 32) | 10;
 
+#[unit_fixture]
 /// `with_standby` after a fence writer dropped the own pair: this host's live attach enrolls nothing.
 fn reread_enrolls_nothing() -> VolumeRecord {
     let held = with_standby();
@@ -241,6 +249,7 @@ fn reread_enrolls_nothing() -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `with_standby` after a fence writer enrolled another pair for this host's live attach.
 fn reread_enrolls_another() -> VolumeRecord {
     let held = with_standby();
@@ -269,6 +278,7 @@ enum Reread {
 }
 
 impl Reread {
+    #[unit_fixture]
     /// The card that sends the restart to this step's reread, with the volume record replaced by `rewrite`
     /// after the Report's bytes when one is given.
     fn card(self, rewrite: Option<VolumeRecord>) -> Card {
@@ -288,6 +298,7 @@ impl Reread {
         card
     }
 
+    #[unit_fixture]
     /// The device commands a restart issued when it refuses after this step's Report.
     fn commands(self) -> &'static [&'static str] {
         match self {

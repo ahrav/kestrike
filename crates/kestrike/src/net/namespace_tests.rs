@@ -44,6 +44,7 @@ fn record(operation: Operation, wire: RequestId) -> Tagged {
     }
 }
 
+#[unit_fixture]
 /// Record builder for refused admissions; calling it fails the test.
 fn unbuilt() -> Tagged {
     panic!("a refused admission builds no record")
@@ -396,6 +397,7 @@ fn negative_control_a_release_that_forgets_the_watermark_readmits_a_released_ide
     released_generations_preserve_evidence(ForgetfulRelease(namespace()));
 }
 
+#[unit_fixture]
 fn released_generations_preserve_evidence(mut names: impl Names) {
     let peer = PeerId(0);
     let old = wire(0, 3);
@@ -658,6 +660,7 @@ const ABOVE: u64 = 5;
 
 const OPERATIONS: [Operation; 2] = [Operation::Get, Operation::Put];
 
+#[unit_fixture]
 fn other(operation: Operation) -> Operation {
     match operation {
         Operation::Get => Operation::Put,
@@ -691,6 +694,7 @@ fn landed(route: Route<Tagged>) -> Landed {
     }
 }
 
+#[unit_fixture]
 /// Wire slot [`SLOT`] of [`PEER`] as (watermark, binding, refused generation, retained row's outcome).
 fn slot_state(
     names: &Namespace<Tagged, Tagged>,
@@ -713,6 +717,7 @@ enum Free {
     Release,
 }
 
+#[unit_fixture]
 /// Frees `held`'s binding on [`SLOT`] by `free`.
 fn free_binding(names: &mut Namespace<Tagged, Tagged>, held: RequestId, free: Free) {
     match free {
@@ -738,6 +743,7 @@ fn free_binding(names: &mut Namespace<Tagged, Tagged>, held: RequestId, free: Fr
     }
 }
 
+#[unit_fixture]
 /// Admits the request of `operation` at [`HELD`] on a new namespace and returns both.
 fn held_request(operation: Operation) -> (Namespace<Tagged, Tagged>, RequestId) {
     let mut names = namespace();
@@ -749,6 +755,7 @@ fn held_request(operation: Operation) -> (Namespace<Tagged, Tagged>, RequestId) 
     (names, held)
 }
 
+#[unit_fixture]
 /// Runs the history of an identity refused under a held binding, for each pairing of the bound request's
 /// operation with the refused identity's and for the generation next to [`HELD`] and the one a gap above it.
 ///

@@ -29,10 +29,12 @@ const DEADLINE: u64 = 100 * 1_000_000_000;
 /// The lowest reserved bit.
 const BIT: u64 = RESERVED & RESERVED.wrapping_neg();
 
+#[unit_fixture]
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
+#[unit_fixture]
 /// Runs `step` expecting a panic whose message contains `reason`, and
 /// checks that it poisoned the pool gate.
 fn poisons(storage: &Storage<TestPlatform>, reason: &str, step: impl FnOnce()) {
@@ -244,6 +246,7 @@ fn a_flag_on_a_free_record_poisons_service() {
     });
 }
 
+#[unit_fixture]
 /// Runs service over one published record whose word is edited to carry
 /// the state `encoding` and `flags`, with its parked bit set and one
 /// pending mark counted, and returns the report when service returned
@@ -514,6 +517,7 @@ fn a_reserved_bit_beside_a_stale_parked_bit_poisons_service() {
     }
 }
 
+#[unit_fixture]
 /// Runs `step` from a destructor that catches its panic, directly or while
 /// the thread unwinds from an unrelated panic, and returns whether the step
 /// panicked.

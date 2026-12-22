@@ -153,6 +153,7 @@ fn submit(
     });
 }
 
+#[unit_fixture]
 /// What the submits in `seen` show against I1, as one line for each failed expectation.
 fn judge(seen: &[Seen], write: bool) -> Vec<String> {
     let mut wrong = Vec::new();
@@ -189,6 +190,7 @@ fn judge(seen: &[Seen], write: bool) -> Vec<String> {
 
 const GONE: Expected = Err((RefusalReason::DeviceGone, None));
 
+#[unit_fixture]
 /// The submits of an accepted command during which the driver turns gone, and the submit after each.
 fn turned_gone(write: bool) -> Vec<Seen> {
     let mut bytes = backing();
@@ -323,6 +325,7 @@ fn refused(write: bool) -> Vec<Seen> {
     seen
 }
 
+#[unit_fixture]
 /// The sibling's submits: an accepted command on a healthy controller, and the submit after it.
 fn healthy(write: bool) -> Vec<Seen> {
     let mut bytes = backing();
@@ -339,6 +342,7 @@ fn healthy(write: bool) -> Vec<Seen> {
     seen
 }
 
+#[unit_fixture]
 /// Runs `cases` for a read and for a write and returns every failed expectation.
 fn both(cases: fn(bool) -> Vec<Seen>) -> Vec<String> {
     [false, true]

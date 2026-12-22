@@ -38,6 +38,7 @@ struct Idle {
     commands: (u32, usize),
 }
 
+#[unit_fixture]
 fn held_read_after_close(kept: Kept) -> Idle {
     let storage = storage_reading_ahead(2);
     let buffers = if matches!(kept, Kept::NoBuffer) { 1 } else { 2 };
@@ -85,6 +86,7 @@ fn held_read_after_close(kept: Kept) -> Idle {
     }
 }
 
+#[unit_fixture]
 /// The premises each scene shares: the held command is still the only one at the device, the four calls
 /// submitted nothing, pushed no event and each returned the empty report.
 fn nothing_was_done(idle: &Idle) -> bool {

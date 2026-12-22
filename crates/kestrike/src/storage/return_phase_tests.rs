@@ -194,6 +194,7 @@ fn returned(before: (RawPartition, SlotPartition), phase: Phase) -> (RawPartitio
     (raw, slots)
 }
 
+#[unit_fixture]
 /// After the victim's return the raw partition and the slot ledger are exactly what
 /// `returned` derives, the victim's slot is free, and the holder and the bystander are where they were.
 fn check_return(

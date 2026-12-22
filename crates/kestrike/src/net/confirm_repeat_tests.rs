@@ -21,6 +21,7 @@ const PEER: PeerId = PeerId(0);
 /// departed from the property, empty when it held.
 type Verdict = Result<Vec<String>, String>;
 
+#[unit_fixture]
 /// The far end's answer to bootstrap `step`, whose refusal is a premise that did not form.
 fn took<R>(step: &Bootstrap, answer: Result<R, SessionReject>) -> Result<R, String> {
     answer.map_err(|refused| {
@@ -31,6 +32,7 @@ fn took<R>(step: &Bootstrap, answer: Result<R, SessionReject>) -> Result<R, Stri
     })
 }
 
+#[unit_fixture]
 /// The client's HELLO, the owner's CHALLENGE to it and the CONFIRM the client's `on_challenge` returns.
 fn challenged(
     owner: &mut Sessions,
@@ -57,6 +59,7 @@ fn challenged(
     Ok((hello, challenge, confirm))
 }
 
+#[unit_fixture]
 /// One pending handshake whose CONFIRMs are all lost: the client is challenged, repeats the CONFIRM while the
 /// table allows it and asks once more. Returns the handshake's epoch and the sequence of the last bootstrap frame
 /// the client sent. `after` is the last sequence an earlier handshake sent before its refusal.
@@ -121,6 +124,7 @@ fn spent_handshake(
     Ok((challenge.epoch, last))
 }
 
+#[unit_fixture]
 /// Two pending handshakes in turn, each with every CONFIRM lost, then one more HELLO.
 fn two_spent_handshakes() -> Verdict {
     let pair = rings();
@@ -161,6 +165,7 @@ fn two_spent_handshakes() -> Verdict {
     Ok(departures)
 }
 
+#[unit_fixture]
 /// The same handshake with nothing lost: the owner takes the first CONFIRM and the client takes its READY.
 fn handshake_with_nothing_lost() -> Verdict {
     let pair = rings();

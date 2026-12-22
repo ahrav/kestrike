@@ -83,6 +83,7 @@ pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot:
     store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
 }
 
+#[unit_fixture]
 pub(super) fn block_at(store: &Media, start: u64) -> Vec<u8> {
     store.borrow()[start as usize..start as usize + IO_UNIT].to_vec()
 }
@@ -128,6 +129,7 @@ impl Seen {
     }
 }
 
+#[unit_fixture]
 fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> {
     let store = media(MEDIA);
     let reset = |generation| {
@@ -197,6 +199,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
     }
 }
 
+#[unit_fixture]
 fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     let store = media(MEDIA);
     let images = slot_images();
@@ -283,6 +286,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     reopened(&mut volume, &control)
 }
 
+#[unit_fixture]
 fn reopened(
     volume: &mut super::super::volume_fixture::TestVolume<'_, '_>,
     control: &SimControl,
@@ -293,6 +297,7 @@ fn reopened(
     }
 }
 
+#[unit_fixture]
 fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
@@ -443,6 +448,7 @@ pub(super) fn another_version(block: &mut [u8]) {
     block[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
 }
 
+#[unit_fixture]
 fn another_layout(block: &mut [u8]) {
     block[16..24].copy_from_slice(&8u64.to_le_bytes());
 }
@@ -1154,6 +1160,7 @@ fn sealed(store: &Media, slot: Slot, state: Sealed) {
     }
 }
 
+#[unit_fixture]
 fn beside_wide(a: Sealed, b: Sealed, at: Option<(u64, bool)>) -> Media {
     let store = media(MEDIA);
     sealed(&store, Slot::A, a);
@@ -1830,6 +1837,7 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
     }
 }
 
+#[unit_fixture]
 fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
     Ok((
         FORMAT,
@@ -1841,6 +1849,7 @@ fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
     ))
 }
 
+#[unit_fixture]
 fn invalid_probe() -> Result<(FormatId, Root), Undecodable> {
     Err(Undecodable::Invalid)
 }
@@ -1884,6 +1893,7 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     }
 }
 
+#[unit_fixture]
 /// `held` indexes the read the device holds. `reads` lists the read starts of a sealed cold attach over `store` that
 /// ends `Unformatted`.
 fn format_refused_while_held(store: Media, reads: &[u64], held: usize) {

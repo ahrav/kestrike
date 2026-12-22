@@ -27,6 +27,7 @@ enum Removal {
     DropWith,
 }
 
+#[unit_fixture]
 /// Removes the record `(slot, generation)` names through `removal`,
 /// returning whether a record left, the drops during the call and the
 /// `drop_with` reader's calls.
@@ -51,6 +52,7 @@ fn removed(
     (left, drops.get() - before, calls.get())
 }
 
+#[unit_fixture]
 /// The live, free and retired slot counts.
 fn census(records: &Records<Counted>) -> (u32, u32, u32) {
     let free = records.len() - records.live() - records.retired();

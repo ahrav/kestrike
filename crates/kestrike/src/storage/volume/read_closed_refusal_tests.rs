@@ -140,6 +140,7 @@ fn run(expire: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The premises of both runs: no `Done` before the grant, the first command's chunks delivered with a later
 /// command remaining, one read waiting, the volume open, and the grant added.
 fn premises(run: &Run) -> (Option<ReadStatus>, bool, usize, bool, Option<Grant>) {

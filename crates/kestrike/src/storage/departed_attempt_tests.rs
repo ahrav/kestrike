@@ -24,6 +24,7 @@ enum Exit {
     Drop,
 }
 
+#[unit_fixture]
 /// A same-key `begin_fill` refuses `InProgress` and changes no record, in a table that holds a
 /// Free record.
 fn refuses_in_progress(storage: &Storage<TestPlatform>, key: &crate::index::Key, when: &str) {
@@ -46,6 +47,7 @@ fn refuses_in_progress(storage: &Storage<TestPlatform>, key: &crate::index::Key,
     }
 }
 
+#[unit_fixture]
 /// An attempt on a key departs by `exit`. Until a service pass frees its record, a same-key
 /// `begin_fill` refuses `InProgress` and changes no record, while another key is granted; after
 /// the pass the key is granted with a new serial.

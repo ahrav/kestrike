@@ -45,11 +45,13 @@ pub(super) fn ready(slots: usize) -> Storage<TestPlatform> {
     storage(slot_count, &index_config(&limits, (1, 1), 1))
 }
 
+#[unit_fixture]
 /// An indexed storage with `L = lease_limit` and `C = object_rights`.
 fn ready_with(lease_limit: usize, object_rights: usize) -> Storage<TestPlatform> {
     ready_sized(lease_limit, object_rights, 8)
 }
 
+#[unit_fixture]
 fn ready_sized(lease_limit: usize, object_rights: usize, slots: usize) -> Storage<TestPlatform> {
     let slot_count = slots;
     let limits = [8usize];
@@ -187,10 +189,12 @@ pub(super) fn samples(storage: &Storage<TestPlatform>) -> usize {
     storage.platform.samples_taken()
 }
 
+#[unit_fixture]
 fn rejected() -> usize {
     REJECTED_BEFORE_ACCESS.with(std::cell::Cell::get)
 }
 
+#[unit_fixture]
 fn sequence(storage: &Storage<TestPlatform>) -> u64 {
     storage.shard_report(ShardIndex(0)).unwrap().sequence
 }
@@ -1397,6 +1401,7 @@ fn a_refusal_skips_a_lender_whose_bit_a_sweep_cleared() {
     assert_eq!(storage.leases().reserved.load(Ordering::Relaxed), 0);
 }
 
+#[unit_fixture]
 fn three_words(limit: usize) -> Storage<TestPlatform> {
     let config = super::config::StorageConfig {
         lease_limit: limit,
@@ -1414,6 +1419,7 @@ fn three_words(limit: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn map_bits(storage: &Storage<TestPlatform>) -> Vec<u64> {
     storage
         .parked()
@@ -1422,6 +1428,7 @@ fn map_bits(storage: &Storage<TestPlatform>) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 fn sweep_counts(storage: &Storage<TestPlatform>) -> Vec<u64> {
     storage
         .parked()
@@ -1552,6 +1559,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[unit_fixture]
 fn sweep_step(after_clear: bool) {
     SWEEP_STEP.with(|step| {
         if let Some(step) = step.borrow_mut().as_mut() {
@@ -1617,6 +1625,7 @@ fn a_reservation_inside_a_sweep_window_refuses_as_contended() {
     assert_eq!(storage.leases().reserved.load(Ordering::Relaxed), 0);
 }
 
+#[unit_fixture]
 fn handed_off<'s>(
     storage: &'s Storage<TestPlatform>,
     n: u8,
@@ -1919,12 +1928,14 @@ fn lost_reservation_attempts_are_charged_counted_and_refunded() {
     assert_eq!((refs(&storage, id), reserved(&storage)), (1, 0));
 }
 
+#[unit_fixture]
 /// Undoes one `steal` on `id`'s counter.
 fn unsteal(storage: &Storage<TestPlatform>, id: AllocationId) {
     let pool = storage.live_pool().unwrap();
     pool.set_refs(id.slot_index(), pool.refs(id.slot_index()) - 1);
 }
 
+#[unit_fixture]
 fn lookup_with<'s>(
     reader: &mut Registration<'s, TestPlatform>,
     key: &Key,

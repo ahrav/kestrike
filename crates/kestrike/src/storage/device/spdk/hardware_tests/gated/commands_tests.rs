@@ -294,6 +294,7 @@ pub(super) fn judge(
     judge_behind(dir, Some(call), open, (false, event))
 }
 
+#[unit_fixture]
 /// The cell's judgment of the refused open `open`, behind which no owner answers.
 pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event, Arm)) -> Judged {
     judge_behind(dir, None, open, (false, event))
@@ -345,6 +346,7 @@ pub(super) fn rebooted<'a>(
     rig
 }
 
+#[unit_fixture]
 fn planted_cold(open: &Opening) -> Opening {
     Opening {
         open: Opened::Cold,
@@ -353,6 +355,7 @@ fn planted_cold(open: &Opening) -> Opening {
     }
 }
 
+#[unit_fixture]
 fn raised(open: &Opening) -> Opening {
     let generation = open.generation.unwrap() + 1;
     Opening {
@@ -377,6 +380,7 @@ impl Call for Resessioned<'_> {
     }
 }
 
+#[unit_fixture]
 fn reason(result: &serde_json::Value) -> &str {
     result["reason_code"].as_str().unwrap()
 }
@@ -557,6 +561,7 @@ fn the_cache_s_three_open_codes_are_what_its_open_reason_prints() {
     assert_eq!(printed, [OPENED_WARM, OPENED_COLD, OPENED_FRESH]);
 }
 
+#[unit_fixture]
 fn gated_line(open: &str, code: &str, (owner_file, fallback): (bool, Option<&str>)) -> String {
     let session = (1_u64 << 32) | 2;
     let accepted = open != "refused";
@@ -692,6 +697,7 @@ fn hit(bytes: Vec<u8>) -> Replied {
 
 const SESSION: u64 = (3 << 32) + 2;
 
+#[unit_fixture]
 fn warm() -> Opening {
     let line = gated_line("warm", OPENED_WARM, (false, None));
     let line = line.replace(&format!("{}", (1_u64 << 32) | 2), &SESSION.to_string());
@@ -702,6 +708,7 @@ fn warm() -> Opening {
 
 type Answered = (serde_json::Value, u64);
 
+#[unit_fixture]
 fn answered_under(
     open: &Opening,
     recorded: usize,
@@ -710,6 +717,7 @@ fn answered_under(
     answered_behind(open, recorded, change, (false, (Event::Plain, Arm::Event))).unwrap()
 }
 
+#[unit_fixture]
 fn answered_behind(
     open: &Opening,
     recorded: usize,
@@ -736,6 +744,7 @@ fn answered_behind(
     judge_behind(&setup.state, Some(&mut call), open, judged)
 }
 
+#[unit_fixture]
 fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
     assert_eq!((reason(result), *missed), expected, "{row}: {result}");
 }
@@ -1215,6 +1224,7 @@ fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_b
     );
 }
 
+#[unit_fixture]
 fn readied(
     setup: &Setup,
     publish: super::commands::Publishing,
@@ -1561,6 +1571,7 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
+#[unit_fixture]
 fn unlocked() -> std::path::PathBuf {
     use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata("/proc/self").unwrap().uid();
@@ -2030,6 +2041,7 @@ pub(super) mod custody {
             Reader(&self.var()).base().unwrap()
         }
 
+        #[unit_fixture]
         /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
         pub(in super::super) fn manifested(&self) {
             let manifest = format!(
@@ -2067,6 +2079,7 @@ pub(super) mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
+        #[unit_fixture]
         pub(in super::super) fn kind(
             &self,
             log: &Log,
@@ -2081,6 +2094,7 @@ pub(super) mod custody {
             }
         }
 
+        #[unit_fixture]
         pub(in super::super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
             Records {
                 host,
@@ -2163,6 +2177,7 @@ fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_k
     );
 }
 
+#[unit_fixture]
 fn every_stop_row_of_the_gated_owner() {
     use super::commands::tenure_stopped_by;
     use crate::storage::test_platform::Op::Unmap;
@@ -2207,6 +2222,7 @@ fn every_stop_row_of_the_gated_owner() {
     }
 }
 
+#[unit_fixture]
 fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
@@ -2363,6 +2379,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
     );
 }
 
+#[unit_fixture]
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
@@ -2459,6 +2476,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
     unclaimed(&cycle.state, 3, "behind the successor's refusal");
 }
 
+#[unit_fixture]
 fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
     for kind in ["tenure", "open", "ready", "took", "end"] {
         let name = super::super::cell::exercise::record_name(kind, ordinal);
@@ -2470,6 +2488,7 @@ fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
     }
 }
 
+#[unit_fixture]
 /// `one_write_pipe` returns `[reader, writer]` of a packet pipe sized to one buffer, which the filler byte occupies.
 /// Each later write blocks until the reader has taken the write ahead of it.
 fn one_write_pipe() -> [std::fs::File; 2] {
@@ -2504,6 +2523,7 @@ fn one_write_pipe() -> [std::fs::File; 2] {
 /// `packet` polls with this timeout, in milliseconds.
 const POLL_MS: libc::c_int = 5;
 
+#[unit_fixture]
 /// `packet` polls `reader` with a `POLL_MS`-millisecond timeout and reads up to `PIPE_BUF` bytes on `POLLIN`. It
 /// returns `Ok(None)` when the poll times out.
 ///
@@ -2575,6 +2595,7 @@ enum Cut {
     Stream(std::io::Error),
 }
 
+#[unit_fixture]
 fn read_serving(
     owner: Served,
     reader: &std::fs::File,
@@ -2636,6 +2657,7 @@ struct Row {
 }
 
 impl Row {
+    #[unit_fixture]
     fn prompt(unwinds: bool) -> Self {
         Self {
             unwinds,
@@ -2645,6 +2667,7 @@ impl Row {
     }
 }
 
+#[unit_fixture]
 fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     use std::os::fd::AsFd;
 
@@ -2809,6 +2832,7 @@ enum Serves {
     Closes,
 }
 
+#[unit_fixture]
 fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -3032,6 +3056,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     assert!(out.is_empty(), "no OPEN line");
 }
 
+#[unit_fixture]
 fn gated_started(
     cycle: &custody::Cycle,
     host: &super::super::cell::binding::Host,

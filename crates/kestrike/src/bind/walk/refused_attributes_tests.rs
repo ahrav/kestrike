@@ -112,6 +112,7 @@ impl Holder {
     }
 }
 
+#[unit_fixture]
 /// The process table at `/proc`, as `Host::opened` reads it.
 fn procfs() -> Procfs<'static> {
     let proc = Path::new("/proc");
@@ -122,6 +123,7 @@ fn procfs() -> Procfs<'static> {
     }
 }
 
+#[unit_fixture]
 fn target(fixture: &Fixture) -> (PathBuf, Node) {
     fixture.file("dev/held", "");
     let target = fixture.root.join("dev/held");
@@ -129,6 +131,7 @@ fn target(fixture: &Fixture) -> (PathBuf, Node) {
     (target, node)
 }
 
+#[unit_fixture]
 /// Whether `statx` through `table` reports `ENOENT` for descriptor `name`.
 /// Each case requires `statx` to return `ENOENT` for the open `fd`
 /// directory after its process exits. For any result other than `ENOENT`,

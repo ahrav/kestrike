@@ -6,6 +6,7 @@ use crate::storage::store::{Client, Item, Key, Outcome, Read, Store, Unavailable
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[unit_fixture]
 fn rendered(request: &Request) -> String {
     let key = |key: &Key| match key {
         Key::Shard(_) => "shard".to_owned(),
@@ -67,6 +68,7 @@ struct Traced {
     moved: bool,
 }
 
+#[unit_fixture]
 fn traced(
     store: &Shared,
     run: impl FnOnce(&mut Client<Moving, MemLog>) -> Read<ShardRecord>,
@@ -87,6 +89,7 @@ fn traced(
     }
 }
 
+#[unit_fixture]
 fn stored_now(store: &Shared, read: &Read<ShardRecord>) -> (Version, ShardRecord) {
     let item = (store.0.borrow())
         .current(&Key::Shard(read.value().shard))
@@ -95,6 +98,7 @@ fn stored_now(store: &Shared, read: &Read<ShardRecord>) -> (Version, ShardRecord
     (item.version, ShardRecord::decode(&item.value).unwrap())
 }
 
+#[unit_fixture]
 fn warm_store(volume: VolumeRecord) -> Shared {
     store(takeover_tests::shard_record(), volume)
 }

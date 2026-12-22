@@ -67,6 +67,7 @@ fn sent(client: &mut Fetcher<'_>, now_us: u64) -> Vec<Header> {
     frames
 }
 
+#[unit_fixture]
 /// Delivers DATA fragment `index` of `start`'s manifest as an encoded datagram in a lease of `pool`.
 fn deliver<'p>(
     client: &mut Fetcher<'p>,
@@ -96,6 +97,7 @@ fn deliver<'p>(
     client.data(SESSION, &header, lease_of(pool, &bytes), now_us);
 }
 
+#[unit_fixture]
 /// Brings a GET admitted at time zero to the held-back state: START bound, fragments 0 and 1 (the whole grant)
 /// received and not taken, fragments 2 and 3 still owed, the receipt ACK sent. Returns the request, its START
 /// and that ACK's `(kind, index, grant)`.

@@ -17,6 +17,7 @@ use crate::index::Key;
 /// The tag and base bucket the seams cut from a key: the low word of the seam's value.
 const TAG_BITS: u64 = 0xFFFF_FFFF;
 
+#[unit_fixture]
 /// A storage with one shard whose chain holds every key of these tests, routed by `seam`.
 fn seamed(seam: crate::index::Seam) -> Storage<TestPlatform> {
     // `N = 32` exceeds the chain's 28 pairs, so the chain bound binds first.
@@ -26,6 +27,7 @@ fn seamed(seam: crate::index::Seam) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// Keys whose first byte is 0x10: the seams give them one base bucket and one tag.
 fn colliding(n: u8) -> Key {
     let mut k = key(0x10);
@@ -48,6 +50,7 @@ fn invalidate(storage: &Storage<TestPlatform>, key: &Key) -> Option<AllocationId
         .map(|(id, _)| id)
 }
 
+#[unit_fixture]
 /// Two residents and an absent key under `one_chain`: one tag, one chain, three fingerprints; the
 /// first resident stands ahead of the second in the chain.
 fn one_tag_three_fingerprints() -> (Storage<TestPlatform>, [Key; 3], [AllocationId; 2]) {

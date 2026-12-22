@@ -36,6 +36,7 @@ use super::super::writable_tests::{bytes, wide};
 use super::volume_tests::{CHUNK, SESSION, TICK, attach, place, queue_full, record, storage};
 use super::{ReadRefusal, ReadStatus};
 
+#[unit_fixture]
 /// The refusal of a first command that is not a full read share, table or device queue.
 fn invalid_range() -> SubmitRefusal {
     SubmitRefusal {
@@ -75,6 +76,7 @@ struct Observed {
     next: Result<(Vec<u8>, ReadStatus), ReadRefusal>,
 }
 
+#[unit_fixture]
 /// Publishes one object, scripts `answer` for the device's next submit and reads the object through its
 /// publisher's lease; then reads it again through a looked-up lease. Returns the observation and the
 /// object's bytes.
@@ -130,6 +132,7 @@ fn lease_read(answer: Option<SubmitRefusal>) -> (Observed, Vec<u8>) {
     (observed, payload)
 }
 
+#[unit_fixture]
 /// Places one record on the device of a volume with one read record, scripts `answer` for the device's next
 /// submit and reads the record raw; then reads it raw again. Returns the observation and the record's
 /// payload.

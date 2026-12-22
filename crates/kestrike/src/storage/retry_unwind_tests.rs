@@ -38,6 +38,7 @@ const METADATA: usize = 24;
 /// The extents of the promised object.
 const EXTENTS: usize = 6;
 
+#[unit_fixture]
 /// A storage of `units` units and eight slots with one sequence arena root and two fill records, whose
 /// caps admit an object of `EXTENTS` extents.
 fn storage_admitting(units: usize) -> Storage<TestPlatform> {
@@ -82,6 +83,7 @@ struct Observed {
     serviced: String,
 }
 
+#[unit_fixture]
 /// Promises the object, plants the ledger when `plant` is set, retries the placement once and reads the
 /// records around it. The placement is dropped by the unwind or after the reads, the storage last.
 fn retried(plant: bool) -> Observed {

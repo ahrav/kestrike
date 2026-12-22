@@ -36,6 +36,7 @@ struct Answers {
     relative_link: Result<WcManifest, WcError>,
 }
 
+#[unit_fixture]
 /// Writes the fixture host's manifest to a file of `mode`, links it both ways and reads all three
 /// names. The fixture's tree is removed before the answers return.
 fn answers_at(mode: u32) -> Answers {
@@ -97,6 +98,7 @@ fn answers_at(mode: u32) -> Answers {
     }
 }
 
+#[unit_fixture]
 /// The refusal of a path whose final component is a symbolic link.
 fn refused_as_a_link() -> Result<WcManifest, WcError> {
     Err(WcError::Manifest("file"))

@@ -103,6 +103,7 @@ fn poll(core: &mut Core<Tx>, now_us: u64, budget: usize) -> Vec<(Kind, u32, u16)
     sent
 }
 
+#[unit_fixture]
 /// Runs one request that retains two chunks, the second read by a device when `device_reads` is set, sends
 /// START and the first fragment, ends the request as `end` says, polls three times, and then lets the device
 /// return its chunk.
@@ -215,6 +216,7 @@ fn episode(end: End, device_reads: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises every episode shares: the request retains both chunks, each shared with the scenario's
 /// flag, and the poll before the end sends START and the first fragment only.
 fn premises(seen: &Seen) {
@@ -236,6 +238,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// What a logical end with a device reading the second chunk shows: only `error` is sent after it, the
 /// chunk no device reads is dropped at the end, and the device-held chunk stays and keeps the request
 /// draining until the device returns it and a reap drops it.

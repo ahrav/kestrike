@@ -77,12 +77,14 @@ impl<'a, C: Chunk + Retained<'a>> Read<C> {
         self.core.wants_grant(self.id)
     }
 
+    #[unit_fixture]
     /// Grants the read's next command, as the owner does after `wants_grant` answered true.
     fn grant(&mut self) {
         self.core.granted(self.id);
         self.commands += 1;
     }
 
+    #[unit_fixture]
     /// Hands the oldest outstanding command's chunk to the core.
     fn hand_off(&mut self, chunk: C) {
         let start = self.chunks * CHUNK;
@@ -95,11 +97,13 @@ impl<'a, C: Chunk + Retained<'a>> Read<C> {
         self.chunks += 1;
     }
 
+    #[unit_fixture]
     /// Retained chunks plus outstanding or granted commands: the backing buffers the read holds.
     fn buffers(&self) -> u32 {
         self.core.retained(self.id) as u32 + self.commands
     }
 
+    #[unit_fixture]
     /// Sends every due frame, then takes the client's ACK with receipt base `base` and cumulative grant
     /// `grant`.
     fn receipt(&mut self, base: u32, grant: u32) {

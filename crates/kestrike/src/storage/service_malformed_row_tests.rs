@@ -63,11 +63,13 @@ struct Seen {
     cursor: usize,
 }
 
+#[unit_fixture]
 /// A failure word whose cause byte no writer stores.
 fn unformed() -> u64 {
     row::failed(FillFailure::Closed) & !(0xFF << 8) | 0xEE << 8
 }
 
+#[unit_fixture]
 /// Departs one fill, after another departed fill when `prior`, plants `planted` as its row's terminal
 /// when one is given, and runs one service pass under `allowance`.
 fn pass_over(prior: bool, planted: Option<u64>, allowance: usize) -> Seen {

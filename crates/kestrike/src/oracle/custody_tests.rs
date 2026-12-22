@@ -191,6 +191,7 @@ fn an_unproven_stop_retains_its_custody() {
     );
 }
 
+#[unit_fixture]
 fn funded_interval(funded: u32, hit: bool) -> Recorder {
     let mut r = Recorder::new(1);
     r.checkpoint(Checkpoint::Qualified { funded, limit: 266 });
@@ -406,6 +407,7 @@ fn a_visibility_end_must_return_held_custody() {
     }
 }
 
+#[unit_fixture]
 fn with_outcome(r: &Recorder, op: OpId, outcome: Outcome) -> History {
     Recorder::rebuilt(r.rows().iter().cloned().map(|mut row| {
         if row.op == op {
@@ -1291,6 +1293,7 @@ fn an_unmatched_return_counts_as_a_mismatch() {
 const SHARE: (ResourceKind, u32, u64) = (ResourceKind::RequestShare, 0, 0);
 const HEALTHY_SHARE: (ResourceKind, u32, u64) = (ResourceKind::RequestShare, 1, 0);
 
+#[unit_fixture]
 fn two_owners(returned: bool, turns: u32, hit: bool) -> Recorder {
     let mut r = Recorder::new(1);
     r.published(K, A, META, BODY, ID);
@@ -1697,6 +1700,7 @@ mod remote_put_writes {
         r
     }
 
+    #[unit_fixture]
     /// The custody rows up to the writes' cancel, close or first terminal,
     /// then the upload's per-key rows, then the rest, so the attempt ends and
     /// its key is looked up while its writes are held; the attempt precedes
@@ -2365,6 +2369,7 @@ pub(super) mod remote_put_sources {
         assert!(verdict.satisfies(&[Obligation::Custody]), "{verdict:?}");
     }
 
+    #[unit_fixture]
     fn without_information(history: &History, kind: ActionKind, outcome: Outcome) -> History {
         let mut rows = history.rows().to_vec();
         let at = rows

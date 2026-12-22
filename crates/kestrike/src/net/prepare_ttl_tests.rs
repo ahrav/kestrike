@@ -43,6 +43,7 @@ fn refused<T>(field: Field) -> Result<T, FrameError> {
     })
 }
 
+#[unit_fixture]
 /// The canonical PREPARE and its encoded bytes. The premises: the golden set holds it, it states the
 /// manifest above with a nonzero time to live, the encoder writes it, and the parser reads back the
 /// header that was encoded.
@@ -82,6 +83,7 @@ fn canonical_prepare() -> (Header, [u8; HEADER_LEN]) {
     (header, bytes)
 }
 
+#[unit_fixture]
 /// `bytes` with the big-endian `value` written at `at` and the header checksum recomputed, so the
 /// written field is the only difference from the canonical frame.
 fn resealed<const N: usize>(

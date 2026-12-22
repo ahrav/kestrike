@@ -441,6 +441,7 @@ fn every_qualified_control_fits_both_bounds_with_twice_the_margin() {
     assert!(malformed.rows().len() * 2 <= HISTORY_BOUND);
 }
 
+#[unit_fixture]
 /// Root 1 names A and root 2 names B and omits A, so root 2's exclusion row for A follows its own binding row of B, each under its own command; a restart, then a recovered lookup answering `outcome`.
 fn root_omission(
     outcome: super::outcome::Outcome,

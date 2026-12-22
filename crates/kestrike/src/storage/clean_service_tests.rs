@@ -32,6 +32,7 @@ const DEADLINE: u64 = 100 * 1_000_000_000;
 const RESIDENTS: usize = 3;
 const GENEROUS: usize = 1 << 16;
 
+#[unit_fixture]
 /// An indexed storage of `SLOTS` slots and `UNITS` units whose watermarks ask for two free units and one free
 /// slot, with `residents` published one-unit objects and the clock at 1.
 fn scene(residents: usize) -> (Storage<TestPlatform>, Vec<(Key, AllocationId)>) {
@@ -72,6 +73,7 @@ fn scene(residents: usize) -> (Storage<TestPlatform>, Vec<(Key, AllocationId)>) 
     (storage, published)
 }
 
+#[unit_fixture]
 /// `(resident slots, retired slots, pending marks)` as the ledger and the pending-mark counter hold them.
 fn obligations(storage: &Storage<TestPlatform>) -> (usize, usize, usize) {
     let slots = storage
@@ -98,6 +100,7 @@ fn serve(storage: &Storage<TestPlatform>, steps: usize) -> (ServiceReport, WorkB
     (report, budget)
 }
 
+#[unit_fixture]
 /// The judgments for a call that found no obligation: the report says none was pending, nothing was
 /// examined or returned, no pass was cut short, and the call debited its controls alone.
 fn judge_idle(report: &ServiceReport, budget: &WorkBudget, steps: usize, context: &str) {

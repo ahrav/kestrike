@@ -22,6 +22,7 @@ const APPLICATION: u8 = 1;
 const STORAGE: u8 = 2;
 const CANCELLED: u8 = 6;
 
+#[unit_fixture]
 fn block(index: u64) -> DeviceRange {
     DeviceRange::new(index * u64::from(BUFFER), BUFFER).unwrap()
 }
@@ -32,6 +33,7 @@ fn table<'a>(arena: &'a BufferArena<TestPlatform>, disk: SimDisk) -> CommandTabl
         .unwrap()
 }
 
+#[unit_fixture]
 /// A fixture device over `arena` that moves bytes against a host shadow of the arena's backing and touches no memory.
 fn modeled(arena: &BufferArena<TestPlatform>, seed: u64) -> (SimDisk, SimControl) {
     attached(SimConfig {
@@ -42,6 +44,7 @@ fn modeled(arena: &BufferArena<TestPlatform>, seed: u64) -> (SimDisk, SimControl
     })
 }
 
+#[unit_fixture]
 /// What a call of the check must leave as it was: the footprint, the event ring, the capture, the outstanding count and the generator state.
 fn device_state(control: &SimControl) -> impl PartialEq + std::fmt::Debug {
     (
@@ -204,6 +207,7 @@ fn an_unproven_stop_and_a_dropped_table_leave_each_held_buffer_in_storage_custod
     assert_eq!(judged(&control, &arena), (2, tokens));
 }
 
+#[unit_fixture]
 /// What `observe` reads after a table over a modeled device submits a read and then a write, cancels the read when `cancel` holds, and quiesces under `mode`, with an output whose spare capacity holds both stopped terminals, which the table delivers as stopped; and the read's token.
 fn stopped_by<R>(
     mode: QuiesceMode,

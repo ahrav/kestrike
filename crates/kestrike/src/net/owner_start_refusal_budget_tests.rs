@@ -42,6 +42,7 @@ const SHORT_KEY: [u8; 31] = [0x6D; 31];
 /// the property, empty when it held.
 type Verdict = Result<Vec<String>, String>;
 
+#[unit_fixture]
 /// A budget of `limit` bytes that already carries [`PRIOR`].
 fn charged(limit: usize) -> Result<EngineBudget, String> {
     let mut budget = EngineBudget::new(limit);
@@ -51,6 +52,7 @@ fn charged(limit: usize) -> Result<EngineBudget, String> {
     Ok(budget)
 }
 
+#[unit_fixture]
 /// Two simulated peer links behind one transport.
 fn ends<'a>() -> Mux<'a> {
     let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
@@ -58,6 +60,7 @@ fn ends<'a>() -> Mux<'a> {
     Mux::new(vec![a, b])
 }
 
+#[unit_fixture]
 /// The parts an owner consumes, over `storage` and `buffers`.
 fn bundle<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -88,6 +91,7 @@ struct Refusal<'k> {
     expected: fn(&OwnerError) -> bool,
 }
 
+#[unit_fixture]
 /// The bytes an owner's start charges over a fresh stack, with nothing refused before it.
 fn first_charge() -> Result<usize, String> {
     let receive = pool();
@@ -135,6 +139,7 @@ fn first_charge() -> Result<usize, String> {
         .ok_or_else(|| format!("premise: a first start charges the budget: {budget:?}"))
 }
 
+#[unit_fixture]
 /// The five refusals in turn over one stack, then a start with the bundle and transport the last one returned.
 fn refusals_then_a_start(charge: usize) -> Verdict {
     let receive = pool();

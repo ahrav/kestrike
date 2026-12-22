@@ -113,6 +113,7 @@ impl Fake {
         self.clock_queue(ClockId::Boottime, &[mono + BOOT_OFFSET]);
     }
 
+    #[unit_fixture]
     /// Queues one image per later segment read.
     pub(super) fn then(&mut self, images: impl IntoIterator<Item = Option<Vec<u8>>>) {
         self.images.extend(images);
@@ -162,6 +163,7 @@ pub(super) const LIMIT: u64 = 50_000;
 /// The monotonic instant of a reader's construction, ten seconds before every snapshot's `as_of`.
 const CONSTRUCTED: u64 = MONO - 11 * NANOS_PER_SECOND;
 
+#[unit_fixture]
 /// A reader built over a segment the daemon wrote before construction, then advanced to `fields`, which the daemon wrote after.
 fn reader(fields: Fields) -> Reader<Fake> {
     let mut host = Fake::holding(before_construction(fields));
@@ -169,6 +171,7 @@ fn reader(fields: Fields) -> Reader<Fake> {
     Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
 }
 
+#[unit_fixture]
 /// `fields` at generation 2, written one second before construction.
 fn before_construction(fields: Fields) -> Fields {
     Fields {
@@ -178,6 +181,7 @@ fn before_construction(fields: Fields) -> Fields {
     }
 }
 
+#[unit_fixture]
 fn cause(reading: Reading) -> Option<Untrusted> {
     match reading.trust {
         Trust::Trusted => None,
@@ -298,10 +302,12 @@ fn each_snapshot_condition_reads_untrusted_by_its_cause() {
     assert_eq!(cause(absent.read()), Some(Untrusted::MarkerUnavailable));
 }
 
+#[unit_fixture]
 fn absent_marker(reader: &mut Reader<Fake>) {
     reader.host_mut().marker = None;
 }
 
+#[unit_fixture]
 /// Planted `TrustDisrupted`: a reader that trusts a disrupted status fails the disruption check by name.
 fn disruption_check() -> Result<(), &'static str> {
     match cause(
@@ -644,6 +650,7 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
 }
 
+#[unit_fixture]
 /// A scratch directory of one case's own, for this user alone: mode 0o700 under the suite's checked base.
 fn scratch_dir(prefix: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&crate::bind::fixture::temp_base(), prefix, 0o700)
@@ -714,6 +721,7 @@ fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     }
 }
 
+#[unit_fixture]
 fn production_reading_of_a_fresh_segment() -> Reading {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
@@ -1132,6 +1140,7 @@ fn a_refused_consistent_body_leaves_no_older_snapshot_to_trust() {
     );
 }
 
+#[unit_fixture]
 /// A reader whose daemon wrote `image` after construction, as [`reader`] builds one from fields.
 fn reader_over(image: Vec<u8>) -> Reader<Fake> {
     let mut host = Fake::holding(before_construction(SYNCED));

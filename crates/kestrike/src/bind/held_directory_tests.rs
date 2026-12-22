@@ -16,6 +16,7 @@ use super::held_directory::{HeldDirectory, Place};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
+#[unit_fixture]
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&super::fixture::temp_base(), &format!("held-{name}"), 0o700)
 }
@@ -469,6 +470,7 @@ fn a_place_is_taken_only_from_an_answer_that_holds_the_mount_id_and_the_inode() 
     );
 }
 
+#[unit_fixture]
 fn statx_error(path: &Path, flags: libc::c_int) -> Option<i32> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
@@ -485,6 +487,7 @@ fn statx_error(path: &Path, flags: libc::c_int) -> Option<i32> {
     (result != 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap())
 }
 
+#[unit_fixture]
 /// Installs a seccomp filter that returns `EIO` for every `statx` of the calling thread whose flags lack
 /// `AT_STATX_DONT_SYNC`. The filter lasts for the thread's life.
 fn fail_a_statx_without_dont_sync() {
@@ -561,6 +564,7 @@ const ANOTHER_FILE: i32 = 20;
 const ONE_MOUNT: i32 = 21;
 const EQUAL_PLACES: i32 = 22;
 
+#[unit_fixture]
 fn bound_places(first: &Path, second: &Path) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;

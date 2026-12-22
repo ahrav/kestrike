@@ -93,6 +93,7 @@ fn sample() -> Measured {
     measured
 }
 
+#[unit_fixture]
 /// The sample, run once a process; both tests read the one result. A premise that fails inside the sample
 /// leaves the cell empty, so each test that asks runs the sample and reports the failure itself.
 fn measure() -> &'static Measured {

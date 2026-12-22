@@ -34,6 +34,7 @@ const RECORD: Failure = Failure::Violation(
     "a bound slot's record fails its header or chunk checks",
 );
 
+#[unit_fixture]
 /// The registry of a fresh scene: the one object its owner published.
 fn registry() -> Registry {
     let mut registry = Registry::new(64);
@@ -41,6 +42,7 @@ fn registry() -> Registry {
     registry
 }
 
+#[unit_fixture]
 fn checked(scene: &Scene<'_, '_>, registry: &Registry) -> Result<usize, Failure> {
     boundary(&scene.media(), registry, &mut Lenses::default())
 }
@@ -89,6 +91,7 @@ pub(super) fn flip(scene: &Scene<'_, '_>, at: usize) {
     scene.control.write_device(media.start + at, &[byte ^ 0x5a]);
 }
 
+#[unit_fixture]
 /// Publishes a fresh object under key `name` through a live upload,
 /// recording its rows; returns the recorder and the object.
 fn uploaded(scene: &mut Scene<'_, '_>, name: u8, label: Label) -> (Recorder, Vec<u8>) {
@@ -346,6 +349,7 @@ fn warm_lenses_are_passive_and_allocate_nothing() {
     });
 }
 
+#[unit_fixture]
 /// The slot the scene's index binds, and a slot holding nothing.
 fn bound_and_free(scene: &Scene<'_, '_>) -> (usize, usize) {
     let (mut bindings, mut facts) = (Vec::new(), Vec::new());
@@ -580,6 +584,7 @@ fn the_rule_is_unsuccessful_over_a_live_storage_without_an_index() {
     assert_eq!(lenses.judgments(), 0, "the binding read refused first");
 }
 
+#[unit_fixture]
 /// The pending operations of a cut through `rows` after row `fed`: every
 /// operation invoked before the cut with rows after it, at its first
 /// invocation.

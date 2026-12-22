@@ -20,6 +20,7 @@ const H3: u64 = 1004;
 const H5: u64 = 1006;
 const SHARD: u32 = hosts::TAKEN as u32 + 1;
 
+#[unit_fixture]
 fn of_shard(report: &Report) -> Vec<&Incarnation> {
     let incarnations = report.degraded.restarts.incarnations.iter();
     incarnations.filter(|of| of.shard == SHARD).collect()
@@ -32,6 +33,7 @@ fn served(of: &Incarnation) -> Option<Tenure> {
     }
 }
 
+#[unit_fixture]
 /// Sets `report`'s whole-run request counts to the sums of its incarnations' requests, and the snapshots of its store
 /// windows to the requests of the incarnations before them (`respan`), after an alteration that changed a request
 /// or removed an incarnation, so the alteration alone decides the judgment.
@@ -50,6 +52,7 @@ fn retotal(report: &mut Report) {
     super::degraded_tests::respan(report);
 }
 
+#[unit_fixture]
 /// Whether `witness` reads unreached in `report`, whatever the judgment says of it.
 fn unreached(report: &Report, witness: &'static str) -> bool {
     let cell = report.config.scenario.successive_cell();
@@ -57,6 +60,7 @@ fn unreached(report: &Report, witness: &'static str) -> bool {
     oracles::successive_witnesses(report, cell).contains(&(false, witness))
 }
 
+#[unit_fixture]
 /// Exchanges the stories of shards `a` and `b` in `report`: their record versions with their store versions,
 /// activations, incarnations with
 /// their requests and the replies to their reads, logged takeovers with the witnesses addressed for them, and
@@ -131,6 +135,7 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
     retotal(report);
 }
 
+#[unit_fixture]
 /// One read of a record, as an altered report adds it to an incarnation's requests.
 fn foreign_read() -> crate::storage::store::sim::Sent {
     crate::storage::store::sim::Sent {
@@ -166,6 +171,7 @@ fn activated(report: &Report) -> Vec<(Tenure, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// s2's record versions as owner and attempt count.
 fn owners(report: &Report) -> Vec<(u64, u32)> {
     let histories = report.evidence.histories.iter();
@@ -181,6 +187,7 @@ fn owners(report: &Report) -> Vec<(u64, u32)> {
     owners
 }
 
+#[unit_fixture]
 /// Every recovery of s2 after its boot tenure swept its whole retained set: its host and its sweep.
 fn warm(report: &Report) -> Vec<u64> {
     let recoveries = report.shards[hosts::TAKEN].recoveries.iter().skip(1);
@@ -204,6 +211,7 @@ fn taken(report: &Report) -> Vec<(u32, u64)> {
     taken
 }
 
+#[unit_fixture]
 /// One turn of a tenure's serving duties that names `Exit::Stopped` where its duties acknowledged a key and named
 /// no exit of their own: a turn that acknowledges and ends its tenure.
 fn acknowledging_turn_ends(serving: &mut super::super::Serving<'_>) -> Option<crate::host::Exit> {
@@ -261,6 +269,7 @@ fn an_isolated_old_owners_deposed_tenures_meet_reservation_conflict_and_acknowle
     isolated_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn isolated_on(root: u64) {
     let report = passing(&Config::successive(root, Cell::Isolated));
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
@@ -310,6 +319,7 @@ pub(super) fn isolated_on(root: u64) {
     assert_eq!(withdrawn, [1, 2, 3]);
 }
 
+#[unit_fixture]
 /// The deposed-stale-view cell on `root`: each deposed tenure's serving loop polls its owner before each duties
 /// turn, and its duties act on the record view they took before the successor's write, with no shard-record read
 /// and no Report over the offer, and the coverage write of the INVALIDATE they hold meets the page fence its
@@ -370,6 +380,7 @@ pub(super) fn stale_view_on(root: u64) {
     assert_eq!(closed, exits);
 }
 
+#[unit_fixture]
 /// The live control of the acknowledgment half of the deposed rule, on `root`: with each of the shard's coverage
 /// pages written back to the fence it held before the successor's, every deposed tenure's coverage write commits, its
 /// INVALIDATE is acknowledged, and the run fails `SUCCESSIVE_DEPOSED_ACK`.
@@ -630,6 +641,7 @@ fn a_stale_view_run_under_the_dropped_fence_plant_reads_planted() {
     assert!(pages.any(|fences| !fences.is_sorted()));
 }
 
+#[unit_fixture]
 /// The fences of the committed versions of page 0 of shard number `shard`, oldest first, from `report`'s evidence.
 fn page_fences(report: &Report, shard: u32) -> &[u64] {
     let mut fences = report.evidence.fences.iter();
@@ -639,6 +651,7 @@ fn page_fences(report: &Report, shard: u32) -> &[u64] {
     &pages[0]
 }
 
+#[unit_fixture]
 /// The tenure shard number `shard` activated after its first, from `report`'s activations.
 fn successor_of(report: &Report, shard: u32) -> Tenure {
     let mut activated = (report.evidence.activations.iter()).filter(|(at, ..)| at.get() == shard);
@@ -646,6 +659,7 @@ fn successor_of(report: &Report, shard: u32) -> Tenure {
     *tenure
 }
 
+#[unit_fixture]
 /// A report of the deposed-stale-view cell built from the isolated cell's legal run `isolated`: its scenario names the
 /// stale-view cell, and each deposed tenure held its INVALIDATE, sent one read and one write of its shard's coverage
 /// page 0 and no request on its record, met no Reservation Conflict, saw no Report of its owner go out over the
@@ -776,6 +790,7 @@ fn an_old_host_that_returns_before_the_takeover_commits_keeps_its_shard_and_one_
     returning_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn returning_on(root: u64) {
     let report = passing(&Config::successive(root, Cell::Returning));
     let all = of_shard(&report);
@@ -823,6 +838,7 @@ fn a_successor_stopped_after_its_ownership_write_on_either_side_of_its_preempt_r
     }
 }
 
+#[unit_fixture]
 pub(super) fn stopped_on(root: u64, preempted: bool) {
     let report = passing(&Config::successive(root, Cell::Interrupted { preempted }));
     let all = of_shard(&report);
@@ -960,6 +976,7 @@ fn a_third_host_recovers_the_volume_warm_after_its_first_two_owners_are_lost() {
     third_host_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn third_host_on(root: u64) {
     let report = passing(&Config::successive(root, Cell::ThirdHost));
     let hosts: Vec<u64> = activated(&report).iter().map(|(_, host)| *host).collect();
@@ -3957,6 +3974,7 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
 }
 
+#[unit_fixture]
 /// The live planted controls of the successive cells, each run judged by the rule its plant breaks: a competing write
 /// the store's `DoubleWin` arm commits beside the winner's, a deposed device whose commands meet no Reservation
 /// Conflict, a preempt that keeps the deposed registration, a Report the table logs after each refused incarnation,
@@ -4038,6 +4056,7 @@ pub(super) fn successive_controls_on(root: u64) {
     }
 }
 
+#[unit_fixture]
 /// The ownership monitor's reading of the `StaleDeviceEffect` control: the deposed tenure's FILL write, which the
 /// device executes once the plant drops the Reservation Conflict script, follows its successor's `Fenced` step, which
 /// the takeover emits where its compare-and-swap committed, so the shard's history fails O1 and the retained-set
@@ -4145,6 +4164,7 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
     }
 }
 
+#[unit_fixture]
 /// The verdicts of `report` under each of `alterations` that are not `witness` `Unrun`, each with its alteration's
 /// name: a pass, or a failure by a rule judged ahead of the witness.
 fn not_unrun(
@@ -4162,11 +4182,13 @@ fn not_unrun(
         .collect()
 }
 
+#[unit_fixture]
 /// The shard of `r`'s first deposed tenure, s0.
 fn s0(r: &Report) -> u32 {
     r.degraded.successive.deposed[0].shard
 }
 
+#[unit_fixture]
 /// The versions of s0's record.
 fn s0_record(r: &mut Report) -> &mut Vec<crate::failover::records::ShardRecord> {
     let shard = s0(r);
@@ -4177,6 +4199,7 @@ fn s0_record(r: &mut Report) -> &mut Vec<crate::failover::records::ShardRecord> 
     versions
 }
 
+#[unit_fixture]
 /// The takeover that deposed s0's boot tenure.
 fn s0_takeover(r: &mut Report) -> &mut Incarnation {
     let shard = s0(r);
@@ -4185,6 +4208,7 @@ fn s0_takeover(r: &mut Report) -> &mut Incarnation {
     taken.expect("s0's takeover")
 }
 
+#[unit_fixture]
 /// s0's first activation alone on H5, another host than the seeded owner's.
 fn first_elsewhere(r: &mut Report) {
     let shard = s0(r);
@@ -4194,6 +4218,7 @@ fn first_elsewhere(r: &mut Report) {
     first.2 = crate::failover::records::Host::new(H5).expect("a host");
 }
 
+#[unit_fixture]
 /// A third activation of s0, one attempt above its second and on that activation's host.
 fn third_activation(r: &mut Report) {
     let shard = s0(r);
@@ -4206,6 +4231,7 @@ fn third_activation(r: &mut Report) {
     r.evidence.activations.push((at, next, host));
 }
 
+#[unit_fixture]
 /// s0's takeover on its boot host H0, with its store actor, its returned target, the record versions at its attempt
 /// and s0's second activation moved there; with `named`, the record it read names H0 standby.
 fn on_boot_host(r: &mut Report, named: bool) {
@@ -4229,6 +4255,7 @@ fn on_boot_host(r: &mut Report, named: bool) {
     retotal(r);
 }
 
+#[unit_fixture]
 /// Every version of s0's record at the count its takeover read names the takeover's host owner and no standby.
 fn owner_read(r: &mut Report) {
     let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
@@ -4240,6 +4267,7 @@ fn owner_read(r: &mut Report) {
     reread(r, s0(r));
 }
 
+#[unit_fixture]
 /// The last version of s0's record at the count its takeover read is of another generation, its spare on the
 /// takeover's host, and names no checkpoint, as the first record of a generation does.
 fn other_generation(r: &mut Report) {
@@ -4254,6 +4282,7 @@ fn other_generation(r: &mut Report) {
     reread(r, s0(r));
 }
 
+#[unit_fixture]
 /// s0's takeover from the seeded count: it returns the boot tenure's own attempt, with its target, the record's
 /// later versions and its reply one attempt lower and s0's second activation at the boot tenure.
 fn from_the_seeded_count(r: &mut Report) {
@@ -4572,6 +4601,7 @@ fn a_returning_reply_that_is_no_version_of_the_record_reads_its_witness_unrun() 
     assert_eq!(missing(&waited), Some(hosts::RETURN_AFTER_COMMIT));
 }
 
+#[unit_fixture]
 /// Appends to shard `shard`'s record history, under the next store version, a later version at `target` that names
 /// another standby than the version that first wrote `target`, and returns it with that store version.
 fn restandbyed(
@@ -4695,6 +4725,7 @@ fn a_returning_reply_of_a_later_version_at_the_bumps_target_reads_its_witness_un
     }
 }
 
+#[unit_fixture]
 /// Rewrites shard `shard`'s story as one whose bump to `target` committed one store version later than it did:
 /// inserts, before the version that first wrote `target` and under that version's store version, a version at
 /// `target` that names another standby, moves each later version to the next store version, and moves with them the
@@ -4836,6 +4867,7 @@ fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun
     }
 }
 
+#[unit_fixture]
 /// H3's takeover of s0 in the returning cell's report, the one that served.
 fn s0_taker(r: &mut Report) -> &mut Incarnation {
     let mut log = r.degraded.restarts.incarnations.iter_mut();

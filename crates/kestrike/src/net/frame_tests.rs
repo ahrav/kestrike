@@ -645,6 +645,7 @@ fn length_claims_are_checked_against_received_bytes_before_the_crc() {
     ));
 }
 
+#[unit_fixture]
 /// Expects `bytes` to fail on `field` of `kind`.
 fn fails(bytes: &[u8], kind: Kind, field: Field) {
     assert_eq!(
@@ -1673,6 +1674,7 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
     }
 }
 
+#[unit_fixture]
 /// Every golden frame encodes, with its body split at the start, after one byte, at the middle and at the end, into a header placed at every alignment within a 16-byte line, to the bytes assembled with the bitwise crc, parses from every alignment to its own fields and body, and with the low bit of any one sequence byte flipped parses to a header crc refusal whose computed value is the bitwise crc of the flipped bytes.
 fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
     let crc = crc();

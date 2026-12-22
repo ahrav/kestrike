@@ -41,11 +41,13 @@ struct Scene<'s, 'm> {
     turn: u64,
 }
 
+#[unit_fixture]
 /// The objects a scene serves, key `n` holding `object(n)`.
 fn object(n: u8) -> Vec<u8> {
     payload(BODY, u64::from(n))
 }
 
+#[unit_fixture]
 /// Runs `body` over a fresh scene whose objects hold `rights` rights each; the client's 24 receive buffers cover six windows, so its four request slots fill before its boxes do.
 fn scene(rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
     let storage = storage(rights);
@@ -126,6 +128,7 @@ impl<'m> Scene<'_, 'm> {
         panic!("the owner kept a live request");
     }
 
+    #[unit_fixture]
     fn issue(&mut self, n: u8) -> Result<RequestId, GetRefused> {
         self.client
             .get(key(n), 0, 1 << 20, self.turn * 100, 30_000_000)
@@ -152,6 +155,7 @@ impl<'m> Scene<'_, 'm> {
         outcome
     }
 
+    #[unit_fixture]
     /// GETs key `n` to its outcome and checks a success against the object's exact bytes.
     fn get(&mut self, n: u8) -> Option<Outcome> {
         let id = self.issue(n).expect("the client admits the GET");
@@ -163,6 +167,7 @@ impl<'m> Scene<'_, 'm> {
         outcome
     }
 
+    #[unit_fixture]
     fn hold_read(&mut self) -> CommandToken {
         let (token, turn) = hold_next_read(
             &mut self.client,
@@ -175,12 +180,14 @@ impl<'m> Scene<'_, 'm> {
         token
     }
 
+    #[unit_fixture]
     /// Closes the owner and turns it until it shuts down.
     fn shut_down(self) {
         shut_down(self.owner, &self.control, self.turn);
     }
 }
 
+#[unit_fixture]
 /// Closes `owner` at `turn` and turns it with its device, one controller round per turn, until it shuts down.
 fn shut_down(mut owner: TestOwner<'_, '_, '_>, control: &SimControl, turn: u64) {
     let _ = owner.close(turn * 100);

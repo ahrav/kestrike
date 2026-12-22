@@ -204,6 +204,7 @@ fn reserve(
     (placed, run.1 == u64::from(units))
 }
 
+#[unit_fixture]
 /// Returns the held extent `(start, len)`, whose empty payload sits in `phase`, follows it in the model,
 /// and runs the placeable check.
 fn give_back(
@@ -247,6 +248,7 @@ fn fill(allocator: &mut ExtentAllocator<'_>, model: &mut Model) {
     assert_eq!(allocator.placeable(), 0, "a full volume places nothing");
 }
 
+#[unit_fixture]
 /// The fourteen returns of the joining history, after the fill. They leave and join free runs in every way:
 /// alone, with a free run below, with one above, and with one on each side, each with neighbours of at
 /// least one charge and of fewer units. The placeable check runs after each, and the count is also compared

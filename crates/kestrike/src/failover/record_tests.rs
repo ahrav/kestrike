@@ -1,6 +1,7 @@
 use super::assignment_tests::{other_record, record};
 use super::record::{LocalRecord, RECORD_BYTES, RecordError};
 
+#[unit_fixture]
 fn resealed(mut sector: [u8; RECORD_BYTES]) -> [u8; RECORD_BYTES] {
     let crc = crate::storage::Crc32c::detect().checksum(&sector[..RECORD_BYTES - 4]);
     sector[RECORD_BYTES - 4..].copy_from_slice(&crc.to_le_bytes());
@@ -80,6 +81,7 @@ fn local_record_layout_is_fixed() {
     );
 }
 
+#[unit_fixture]
 /// The crc-first witness over `decode`: each of seven field edits refuses `Torn` under the stored crc and `Field`
 /// once the crc is resealed over it.
 fn field_checks_follow_the_crc(decode: impl Fn(&[u8]) -> Result<LocalRecord, RecordError>) {

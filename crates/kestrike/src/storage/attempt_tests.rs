@@ -135,6 +135,7 @@ pub(super) fn plant_serial(storage: &Storage<TestPlatform>, value: u64) {
         .set_for_test(value);
 }
 
+#[unit_fixture]
 fn plant_custody(storage: &Storage<TestPlatform>, record: usize) {
     let table = table(storage);
     // SAFETY: `table` returned, so the storage is live and its root mapping is owned and initialized; the shared
@@ -314,6 +315,7 @@ fn a_shard_without_a_table_refuses_full_and_services_nothing() {
     );
 }
 
+#[unit_fixture]
 /// Plants the serial maximum, takes the last serial for `k1` through `issue`, and asserts that `issue` then refuses `k2` and `k1` again `AttemptExhausted` with the counter one past the maximum; returns the attempt holding the last serial.
 fn the_last_serial_issues_once<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -373,6 +375,7 @@ fn a_planted_serial_maximum_exhausts_issuance_permanently_but_not_cleanup() {
     assert_eq!(state.load(Ordering::Relaxed), fill::FREE);
 }
 
+#[unit_fixture]
 /// An issuer whose counter wraps: where `begin` refuses `AttemptExhausted` it returns the counter to the first serial and begins again.
 fn wrapping_begin<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -562,6 +565,7 @@ type Observable = (
     usize,
 );
 
+#[unit_fixture]
 fn observable(storage: &Storage<TestPlatform>, key: &Key) -> Observable {
     let report = report(storage, 0);
     let pool = storage.pool_report().unwrap();
@@ -803,6 +807,7 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
     assert_eq!(records(&storage), [live(1), Record::Free]);
 }
 
+#[unit_fixture]
 /// Every root field and fill-table array in declaration order, placed by
 /// hand: each array starts at the next multiple of its element alignment and
 /// spans its count times its element size. Control sizes come from
@@ -868,17 +873,20 @@ fn root_fields(
     (fields, end)
 }
 
+#[unit_fixture]
 /// `end` rounded up to a whole page, at least one: the extent of a root
 /// whose fields end there.
 fn rounded(end: usize) -> usize {
     end.next_multiple_of(PAGE).max(PAGE)
 }
 
+#[unit_fixture]
 /// The page-rounded root extent of [`root_fields`] with every field present.
 fn root_oracle(readers: usize, fills: &[usize]) -> usize {
     rounded(root_fields(readers, fills, None).1)
 }
 
+#[unit_fixture]
 /// The production root layout's fields in declaration order, each as its
 /// name, offset and count, and the unrounded end its last field reaches. The
 /// image is destructured without `..`, so a field added to `RootImage` fails
@@ -2466,6 +2474,7 @@ fn a_fill_stage_panic_poisons_the_shard_gate_also_during_unwinding() {
 /// The record count of the shard's fill table.
 const RECORDS: usize = 6;
 
+#[unit_fixture]
 /// A table of [`RECORDS`] records whose record `free` is its first Free
 /// record and whose other records up to record `free + 4` hold the live
 /// attempts of the keys `1 + record`; returns those attempts by record.
@@ -2618,6 +2627,7 @@ struct Seen {
     closed: bool,
 }
 
+#[unit_fixture]
 fn seen(storage: &Storage<TestPlatform>) -> Seen {
     Seen {
         pool: storage.pool_report(),

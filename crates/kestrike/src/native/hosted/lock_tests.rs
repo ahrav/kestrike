@@ -37,6 +37,7 @@ fn lock(entries: u32) -> Lock {
     Arc::new(Shared::new(Table::new(entries, LIMITS), Monotonic::start()))
 }
 
+#[unit_fixture]
 /// A get marked `marker` whose deadline is `wait_us` after the call.
 fn get(lock: &Lock, marker: u64, wait_us: u64) -> Result<Ticket, Refused> {
     let deadline_us = lock.now_us() + wait_us;
@@ -45,6 +46,7 @@ fn get(lock: &Lock, marker: u64, wait_us: u64) -> Result<Ticket, Refused> {
     Ok(submitted.ticket)
 }
 
+#[unit_fixture]
 /// If at least `wait_us` elapses between the clock read and the submission, `submit` returns `Refusal::Invalid` and `get_due` retries with a fresh deadline.
 fn get_due(lock: &Lock, marker: u64, wait_us: u64) -> (Ticket, u64) {
     loop {
@@ -63,6 +65,7 @@ fn done(taken: Taken) -> Done {
     }
 }
 
+#[unit_fixture]
 /// A polling thread that answers every request it starts `Complete` in the turn that took it, and ends once admission is closed. It sleeps a minute between turns, so only a signal brings its next turn in time.
 fn polling(lock: &Lock) -> JoinHandle<()> {
     let lock = Arc::clone(lock);
@@ -429,6 +432,7 @@ fn at_one_byte_of_room_two_terminals_under_each_other_s_live_keys_come_back() {
     }
 }
 
+#[unit_fixture]
 /// Two requests of a table of `limits` driven in one turn, their terminals reported under each other's live keys and then under their own.
 fn transposed_terminals_come_back(limits: Limits) {
     let lock: Lock = Arc::new(Shared::new(Table::new(2, limits), Monotonic::start()));
@@ -890,6 +894,7 @@ fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
 const WAITERS: usize = 3;
 type Parked<R = Outcome> = (mpsc::Receiver<Option<R>>, Vec<JoinHandle<()>>);
 
+#[unit_fixture]
 /// A lock over `entries` entries under `timer`, with one get queued for each entry and due at `deadline_us`; the gets are marked from 1, in the order of the returned tickets.
 fn queued_gets<T: Timer>(
     entries: u32,
@@ -908,17 +913,20 @@ fn queued_gets<T: Timer>(
 
 /// A lock over one entry whose clock reads zero and moves by hand, with one get queued whose deadline is `DUE_US`.
 const DUE_US: u64 = 10;
+#[unit_fixture]
 fn signalled() -> (Arc<Shared<Signalled>>, Arc<Hand>, Ticket) {
     let hand = Arc::new(Hand::default());
     let (lock, tickets) = queued_gets(1, Signalled(Arc::clone(&hand)), DUE_US);
     (lock, hand, tickets[0])
 }
 
+#[unit_fixture]
 /// [`parked_readers`] under the hand-moved clock, each waiter sending its request's outcome.
 fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) -> Parked {
     parked_readers(lock, hand, ticket, |done| done.terminal().outcome)
 }
 
+#[unit_fixture]
 /// Starts [`WAITERS`] waiters of `ticket`, under a timer whose waits `hand` counts, and returns once each is parked on its entry's condition: the hand counts that many waits begun, and the entry's own count of parked callers, read under the table's lock, holds them all. A wait that a waiter of another entry began again counts for the hand alone, so it stands for no waiter of this ticket. Each wait began under the table's lock, and the read this call makes last holds the lock only once the last of them released it into its wait. A waiter returns its terminal and sends what `own` read of it.
 fn parked_readers<T: Timer, R: Send + 'static>(
     lock: &Arc<Shared<T>>,
@@ -955,6 +963,7 @@ fn parked_readers<T: Timer, R: Send + 'static>(
     (reads, waiters)
 }
 
+#[unit_fixture]
 /// What the parked waiters read, each within the case's time bound: how many read `Gone`, and what the others read. A waiter that no call woke fails the case here, with its thread left parked and not joined, so that a lost wake fails the case and does not hang it.
 fn woken<R>(parked: Parked<R>, woke: &str) -> (usize, Vec<R>) {
     let (reads, waiters) = parked;
@@ -1021,6 +1030,7 @@ fn a_published_terminal_wakes_its_request_s_parked_waiters() {
     assert_eq!(lock.counters().entries_in_use, 0);
 }
 
+#[unit_fixture]
 /// The starts of a turn's work, each with the terminal that answers its request `Complete` at `now_us`.
 fn completions(work: Vec<Work>, now_us: u64) -> Vec<(Started, Terminal)> {
     work.into_iter()

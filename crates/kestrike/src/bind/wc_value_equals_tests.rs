@@ -53,6 +53,7 @@ fn parsed(values: [&str; 6]) -> WcManifest {
     }
 }
 
+#[unit_fixture]
 /// `VALUES` with an `=` put into value `field`: in its middle, at its end, or doubled in its middle. The
 /// value keeps its first byte, so a module's file stays absolute and no value is empty before the `=`.
 fn with_equals(field: usize, placement: usize) -> [String; 6] {
@@ -67,6 +68,7 @@ fn with_equals(field: usize, placement: usize) -> [String; 6] {
     values
 }
 
+#[unit_fixture]
 /// Parses the manifest that holds an `=` in value `field` at each placement.
 fn refusals(field: usize) -> Vec<Result<WcManifest, WcError>> {
     (0..3)

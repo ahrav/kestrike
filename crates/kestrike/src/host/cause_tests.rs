@@ -22,6 +22,7 @@ use crate::storage::store::sim::Shared;
 use crate::storage::warm_sim::storage;
 use crate::storage::{AttachError, EngineBudget, OpenReason, SpdkAttachError};
 
+#[unit_fixture]
 /// The rule of ONE-CODE over `print`: each kind of refusal prints its exact text, whose first word is its code.
 fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
     let target = crate::failover::retire::Target {
@@ -110,6 +111,7 @@ fn control_the_debug_form_of_a_cause_fails_the_code_rule() {
     );
 }
 
+#[unit_fixture]
 /// The first word of a cause, the text ahead of its first space.
 fn first_word(cause: &Cause) -> String {
     let text = cause.to_string();
@@ -138,6 +140,7 @@ fn a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause() {
 /// refusal and whether its fencer released unconnected.
 type Refused = (Exit, Option<Cause>, Option<RecoveryRefusal>, bool);
 
+#[unit_fixture]
 /// A recovery of `role`'s owner over `store` whose connect returns `refused` in place of a driver. With `ahead`
 /// the connect ran at a start ahead of the recovery, so the sequence meets a fencer that already kept the error.
 fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: bool) -> Refused {
@@ -163,6 +166,7 @@ fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: boo
     (ended.exit, ended.cause, ended.refusal, unconnected)
 }
 
+#[unit_fixture]
 /// [`refused_over`] the warm volume for a restart and a record at `E = 0` for a fresh role, with the connect run
 /// by the sequence: its exit, its cause and whether its fencer released unconnected.
 fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option<Cause>, bool) {

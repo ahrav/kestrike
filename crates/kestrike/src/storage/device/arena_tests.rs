@@ -46,10 +46,12 @@ const METADATA: usize = SHARED + 258 * 20;
 /// Everything initialization charges for the fixture.
 const CHARGE: usize = BACKING + METADATA;
 
+#[unit_fixture]
 fn node_mask(nodes: &[usize]) -> NodeMask {
     NodeMask::from_nodes(nodes).unwrap()
 }
 
+#[unit_fixture]
 fn config(nodes: NodeMask) -> BufferConfig<'static> {
     BufferConfig {
         hugepage: HugepageSize::TwoMiB,
@@ -58,12 +60,14 @@ fn config(nodes: NodeMask) -> BufferConfig<'static> {
     }
 }
 
+#[unit_fixture]
 fn heap() -> (TestPlatform, Log) {
     let platform = TestPlatform::heap(BASE_PAGE);
     let log = platform.log();
     (platform, log)
 }
 
+#[unit_fixture]
 /// A budget that already carries an unrelated charge, so a test can tell a
 /// written budget from a replaced one.
 fn budget(headroom: usize) -> EngineBudget {
@@ -72,10 +76,12 @@ fn budget(headroom: usize) -> EngineBudget {
     budget
 }
 
+#[unit_fixture]
 fn call(op: Op, base: usize, len: usize) -> Call {
     Call { op, base, len }
 }
 
+#[unit_fixture]
 /// The complete successful bring-up of a `backing`-byte arena at `base` on a
 /// platform whose base page is `base_page` bytes.
 fn bring_up_log(base: usize, backing: usize, base_page: usize) -> Vec<Call> {
@@ -97,6 +103,7 @@ fn bring_up_log(base: usize, backing: usize, base_page: usize) -> Vec<Call> {
     calls
 }
 
+#[unit_fixture]
 fn mapped_base(log: &Log) -> usize {
     let mapped = log.mapped();
     assert_eq!(mapped.len(), 1, "{:?}", log.all());
@@ -648,10 +655,12 @@ const ONE_GIB_POOL: &str = "/sys/kernel/mm/hugepages/hugepages-1048576kB";
 /// would change another's preconditions; each holds this for its whole run.
 static NATIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[unit_fixture]
 fn read_count(path: &str) -> Option<usize> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+#[unit_fixture]
 /// Takes the native-test lock, then samples the host.
 fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
     let guard = NATIVE
@@ -693,6 +702,7 @@ fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
     (guard, host)
 }
 
+#[unit_fixture]
 /// Fails, loudly, on a host that cannot exercise the claim, so an unmet
 /// precondition is never reported as a pass.
 fn require(met: bool, what: &str, host: &HugepageHost) {
@@ -702,11 +712,13 @@ fn require(met: bool, what: &str, host: &HugepageHost) {
     );
 }
 
+#[unit_fixture]
 /// Metadata charged for [`native_pools`] over `pages` backing pages: the shared allocation, and 512 buffers per page, 20 bytes each.
 fn native_metadata(pages: usize) -> usize {
     SHARED + pages * 512 * 20
 }
 
+#[unit_fixture]
 /// Three pools that fill exactly `pages` 2 MiB backing pages.
 fn native_pools(pages: usize) -> [PoolSpec; 3] {
     let unit = |kind| PoolSpec {
@@ -724,6 +736,7 @@ fn native_pools(pages: usize) -> [PoolSpec; 3] {
     ]
 }
 
+#[unit_fixture]
 fn native_config(nodes: NodeMask, pools: &[PoolSpec]) -> BufferConfig<'_> {
     BufferConfig {
         hugepage: HugepageSize::TwoMiB,

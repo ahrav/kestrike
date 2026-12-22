@@ -22,6 +22,7 @@ use super::Volume;
 use super::journal_tests::storage_with;
 use super::volume_tests::{CHUNK, SESSION, arena, attach, place, record, storage};
 
+#[unit_fixture]
 /// The attached volume starts on fresh media.
 fn attach_unpolled<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -43,6 +44,7 @@ fn attach_unpolled<'s, 'a>(
     (volume, control)
 }
 
+#[unit_fixture]
 /// Formatting leaves fill admission gated on `begin_replay`.
 fn poll_unsubscribed(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
@@ -174,6 +176,7 @@ fn withdrawal_closes_fills_and_keeps_granted_rights() {
     }
 }
 
+#[unit_fixture]
 /// The check of [`withdrawal_closes_fills_and_keeps_granted_rights`] for an in-flight fill that received `before` bytes of its payload ahead of the withdrawal and receives the rest after it.
 fn withdrawal_closes_fills_around_a_fill_that_received(before: usize) {
     let case = format!("{before} payload bytes received before the withdrawal");

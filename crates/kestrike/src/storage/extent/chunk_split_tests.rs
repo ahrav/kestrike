@@ -35,6 +35,7 @@ const WIDE_UNITS: u64 = (1 << 24) + CHUNK;
 struct Units(Vec<bool>);
 
 impl Units {
+    #[unit_fixture]
     fn free(volume: u64) -> Self {
         Self(vec![true; volume as usize])
     }
@@ -147,6 +148,7 @@ fn reserve(
     extent
 }
 
+#[unit_fixture]
 /// Returns `extent` and judges the summaries.
 fn release(allocator: &mut ExtentAllocator<'_>, units: &mut Units, extent: ExtentLocator) {
     allocator
@@ -183,6 +185,7 @@ fn fill(
     held
 }
 
+#[unit_fixture]
 fn max_of(allocator: &ExtentAllocator<'_>, level: usize, node: u64) -> u64 {
     allocator.decode(level, node).max
 }
@@ -467,6 +470,7 @@ fn an_inside_update_counts_one_chunk_s_recomputation_and_settles_every_summary()
     );
 }
 
+#[unit_fixture]
 /// The chunk-level words of chunk `chunk`'s recomputation, then the children read under each of its ancestors,
 /// from the volume's size alone.
 fn level_by_level(volume: u64, levels: usize, chunk: u64) -> Vec<u64> {
@@ -551,6 +555,7 @@ fn a_one_chunk_refresh_counts_the_level_by_level_visits_below_and_at_the_edge() 
     }
 }
 
+#[unit_fixture]
 /// The judgment after one call on the seven-level volume, whose units the test does not read one at a time: the
 /// longest-run accessor equals the longest run of `free_set()`, and the module's `check` compares every stored
 /// summary with the bitmap's free runs.

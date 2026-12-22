@@ -85,6 +85,7 @@ struct Owners<'m> {
     turn: u64,
 }
 
+#[unit_fixture]
 /// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches; no owner stands until the case launches one. The driver routes by [`key_number`], each of its clients is the fixtures' client under a boot nonce of its own, and its shard route table holds the routes its build asks for. Every owner's device is made through the builder's controls, so a device control that a body keeps past the builder holds no pending command.
 fn owners(
     seed: u64,
@@ -315,6 +316,7 @@ impl Owners<'_> {
         next
     }
 
+    #[unit_fixture]
     /// Rounds until `met` holds of the scene, at most `rounds`.
     fn until(&mut self, rounds: u64, what: &str, met: impl Fn(&Self) -> bool) {
         for _ in 0..rounds {
@@ -331,6 +333,7 @@ impl Owners<'_> {
         self.driver.peers().collect()
     }
 
+    #[unit_fixture]
     /// Whether `endpoint` holds an active session that its slot admitted.
     fn serves(&self, endpoint: usize) -> bool {
         let row = self.rows()[endpoint];
@@ -423,6 +426,7 @@ fn put_of(version: u64, bytes: &[u8]) -> Request {
     }
 }
 
+#[unit_fixture]
 /// A two-slot list, one endpoint a slot, under the scenes' shards.
 fn two_slots() -> [Slot<'static>; 2] {
     [0, 1].map(|at| Slot {
@@ -441,6 +445,7 @@ fn serve(scene: &mut Owners<'_>, key: [u8; 32], bytes: &[u8]) -> [Terminal; 3] {
     [put, get, scene.end(invalidate, 4_000)]
 }
 
+#[unit_fixture]
 /// The two-slot history. Slot 1 is dark at first: its get, its put and its invalidate each end `OwnerUnavailable` by no endpoint, and no frame that carries their key reaches slot 0's owner. Then slot 1's owner starts, both owners hold a session at once, each admitted under its slot's declared shard, and a put, a get of its bytes and an invalidate of each slot's key end by that slot's endpoint, with each key's frames on its own slot's link alone. The key function is the production one: keys of first byte 100 and 102 go to slot 0, of 101 and 103 to slot 1.
 fn the_two_slot_history() {
     owners(0x2510, &two_slots(), 2, 2, |mut scene| {
@@ -537,6 +542,7 @@ fn negative_control_a_router_that_tries_the_next_slot_serves_a_dark_slots_reques
     the_two_slot_history();
 }
 
+#[unit_fixture]
 /// One slot of two endpoints under shard 7, and beside it a slot of one endpoint under shard 9.
 fn a_pair_and_one() -> [Slot<'static>; 2] {
     [
@@ -551,6 +557,7 @@ fn a_pair_and_one() -> [Slot<'static>; 2] {
     ]
 }
 
+#[unit_fixture]
 /// Whether the policy's record of `endpoint` reads down.
 fn down(scene: &Owners<'_>, endpoint: usize) -> Option<u64> {
     match scene.driver.record_of(endpoint).standing {
@@ -559,6 +566,7 @@ fn down(scene: &Owners<'_>, endpoint: usize) -> Option<u64> {
     }
 }
 
+#[unit_fixture]
 /// The takeover with the former owner still answering. Slot 0 lists the owner and a standby; the standby's address is dark while the owner serves, so its openings fail and its backoff stands above one opening time. The standby then starts under a higher tenure of the slot's shard, and the former owner goes on answering. While the standby's opening is in flight, a get of a 200,000-byte object (`get`) and a put of one (`put`) are sent to the former owner. The standby's READY raises the shared route above the former owner's tenure: the get its session held ends `Failed` and the put `Unknown`, each by no endpoint, and neither is sent again, so the get's key reaches the standby in no frame and the put leaves under one request field, toward the former owner alone. The slot's next put is refused unsent by the former owner's client, goes to the standby and ends `Published` by it, with no frame of its key toward the former owner, and its get returns its bytes.
 fn the_takeover(get: bool, put: bool) {
     owners(0x7A4E, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -684,6 +692,7 @@ fn a_slot_whose_first_endpoint_is_dark_serves_through_its_second() {
     });
 }
 
+#[unit_fixture]
 /// The owner leaves. Slot 0 lists the owner and a standby, slot 1 one endpoint, and the addresses of the standby and of slot 1's endpoint are dark, so three openings of each have failed and each waits the ceiling of four opening times for its next. In the turn of the standby's third failure the standby starts under a higher tenure and the former owner stops taking turns. A get admitted there ends by its wait of 2 ms with its first frame taken and no datagram since, which is silence: one floor past its admission the policy opens the former owner's session again, so its record leaves up. In that turn the standby's record, and no other, is hastened: its count of failed openings is zero and its next opening stands one opening time behind the turn, where slot 1's endpoint keeps its three failures and its time. The standby's READY then comes within twice the opening time of the former owner's leaving, and the slot's next put ends `Published` by the standby. `record` says whether the hastened record is read; the control reads the bound alone.
 fn the_owner_leaves(record: bool) {
     owners(0x1EF7, &a_pair_and_one(), 3, 2, |mut scene| {
@@ -1014,6 +1023,7 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
+#[unit_fixture]
 /// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
@@ -1253,6 +1263,7 @@ fn an_endpoint_that_names_another_shard_again_keeps_its_fault_and_is_opened_once
     });
 }
 
+#[unit_fixture]
 /// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, reaches the table by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals that the client takes while no session is bound and no owner stands; it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault, the table refuses it a route, and its put ends `OwnerUnavailable`. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`.
 fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
     use crate::failover::route::HighWater;
@@ -1452,6 +1463,7 @@ fn a_strangers_datagrams_reach_no_client_and_are_counted() {
     });
 }
 
+#[unit_fixture]
 /// The hub over two links, with no driver: one datagram stands on each link. The turn's one receive takes both. Port 0's receive is handed the datagram of link 0 alone, as from peer 0, and port 1 is not polled, so the hub still holds link 1's datagram; the end of the turn drops it, and the hub holds no lease and the pool no buffer. In the next turn port 1 is handed link 1's datagram, as from peer 0 as well, and port 0 nothing.
 fn the_hub_behind_its_turns() {
     let packets = test_arena(16, 16384);
@@ -1611,6 +1623,7 @@ fn a_control_kept_past_a_scene_of_several_owners_holds_no_pending_command() {
     }
 }
 
+#[unit_fixture]
 /// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A table of those four routes in which three other shards hold a route ahead of the build is refused as `Routes` behind both clients' nonces, since the claim is the build's last refusal and the two declared shards do not fit the one place left, and one in which two do builds. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
 ///
 /// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`.
@@ -1724,6 +1737,7 @@ fn a_driver_for_several_owners_refuses_each_row_of_its_build_and_charges_nothing
     the_build_of_a_driver_for_several_owners();
 }
 
+#[unit_fixture]
 /// The stand and the slots of the two cases on a refused build's route table: a pool for two clients, a table of the four routes that two slots of one endpoint each ask, and the slots of shards 7 and 9.
 fn a_table_of_four_for_two_slots() -> (Stand, [Slot<'static>; 2]) {
     let stand = Stand {
@@ -1819,6 +1833,7 @@ const STORED: [(u8, [u32; 6]); 10] = [
     (255, [0, 1, 2, 3, 1, 3]),
 ];
 
+#[unit_fixture]
 /// The key function gives each stored key and slot count its stored slot. A key of the vector holds its first byte, thirty bytes of `0xEE` and a last byte of seven times the first, so a function that read any byte but the first would leave the vector. For every key the cluster profiles' fixture builds, key number `k` as the key of first byte `100 + k`, the slot is `k` modulo the count, which is the profiles' declared contract; and with no slot the function names none.
 fn the_key_function_over_its_vector() {
     for (first, slots) in STORED {

@@ -176,6 +176,7 @@ const fn case(name: &'static str, run: fn()) -> Case {
     }
 }
 
+#[unit_fixture]
 /// Runs `case` on its own thread, with that thread's own script, and returns
 /// once it passes within its deadline. A failed check fails with that
 /// check's panic; a run past the deadline fails as missing evidence.
@@ -198,6 +199,7 @@ fn witness(case: &Case) {
     }
 }
 
+#[unit_fixture]
 fn run_case(name: &str) {
     let case = CASES
         .iter()

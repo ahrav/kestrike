@@ -35,6 +35,7 @@ struct Outcome {
     recorded: bool,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone with `attribute` planted before the first
 /// capture, or with nothing planted, and returns what the bind left. The
 /// gateway's neighbor entry is stale and the fake kernel answers its
@@ -81,6 +82,7 @@ fn bind_with(attribute: Option<&Attribute>) -> Outcome {
     outcome
 }
 
+#[unit_fixture]
 fn record_exists(state_dir: &Path) -> bool {
     mappings_path(state_dir).exists()
 }

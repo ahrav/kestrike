@@ -45,6 +45,7 @@ const LITERAL: [(u16, Status); 28] = [
     (28, Status::ConflictingData),
 ];
 
+#[unit_fixture]
 /// A GET ERROR carrying `status` on the golden GET's session and request.
 fn get_error(status: u16) -> Raw {
     let mut error = Raw::get();
@@ -57,6 +58,7 @@ fn get_error(status: u16) -> Raw {
     error
 }
 
+#[unit_fixture]
 /// The committed seed of status `code` whose file name starts with `prefix`,
 /// and the frame it holds: the GET ERROR for a GET status, the PUT ERROR
 /// under serial 5 for a PUT-only one.

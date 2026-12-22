@@ -81,6 +81,7 @@ fn reply(mut stream: TcpStream, answer: &Answer) {
     }
 }
 
+#[unit_fixture]
 /// An `Imds` session with the server at `address` inside `limits`.
 fn session(address: SocketAddr, limits: Limits) -> Imds {
     Imds::open(address, limits, 60).unwrap()
@@ -381,6 +382,7 @@ fn ib_http_framing_admits_only_complete_supported_responses() {
     }
 }
 
+#[unit_fixture]
 /// The admitted grammar written over bytes alone, for the generated cases:
 /// the version, one space, three digits and a space or the line's end; then
 /// CRLF-ended header lines up to the first blank line, each `name:value`

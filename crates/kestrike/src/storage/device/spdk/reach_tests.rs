@@ -39,6 +39,7 @@ fn limits() -> ReservationLimits {
     ReservationLimits::new(2, 2, 10, 10).unwrap()
 }
 
+#[unit_fixture]
 fn ready_reads(count: usize) {
     SCRIPT.with_borrow_mut(|script| {
         script.registers.clear();
@@ -67,6 +68,7 @@ fn attach<'l>(
     )
 }
 
+#[unit_fixture]
 /// `device_commands` counts read, write and reservation submissions in the native call log.
 fn device_commands(log: &[Call]) -> usize {
     let commands = [Call::Submit, Call::Register, Call::Report, Call::Acquire];
@@ -624,6 +626,7 @@ struct Gated {
     fenced: bool,
 }
 
+#[unit_fixture]
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
     let pools = [
         PoolKind::ReadResponse,
@@ -650,6 +653,7 @@ fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::Te
     .unwrap()
 }
 
+#[unit_fixture]
 fn gate_over(falsified: Falsified, index: usize) -> Gated {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::{ServingAuthority, Volume};
@@ -914,6 +918,7 @@ fn an_attach_whose_identity_kernel_driver_or_device_lock_fails_leaves_no_driver_
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+#[unit_fixture]
 fn second_open(bdf: &str, planted: bool) {
     let owner = recorded_attach(1, Live::Recorded, bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
@@ -982,6 +987,7 @@ type Run<'l> = (
     Option<SpdkDisk<'l, Scripted>>,
 );
 
+#[unit_fixture]
 fn restart_over_native<'l>(
     store: &crate::storage::store::sim::Shared,
     connect: impl FnOnce(
@@ -1179,6 +1185,7 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
     assert!(!attached().contains(bdf));
 }
 
+#[unit_fixture]
 /// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
 fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
@@ -1189,6 +1196,7 @@ fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
 
 type Probe = std::rc::Rc<std::cell::Cell<Option<Result<(), std::io::ErrorKind>>>>;
 
+#[unit_fixture]
 fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
     let (bdf, probe) = (bdf.to_owned(), Probe::default());
@@ -1302,6 +1310,7 @@ enum StepB {
     SkipsRelease,
 }
 
+#[unit_fixture]
 fn relock(bdf: &str, step_b: StepB) {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1810,6 +1819,7 @@ fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed
     }
 }
 
+#[unit_fixture]
 /// A restart whose shard record holds `Instance` over the hdd identity row of `Attached` reach the mappings file
 /// now records, through the attach that takes the record's reach when `single` holds and the plain one otherwise,
 /// while the test holds the device's lock, so a refusal behind the lock reads `DeviceLock`. It returns the run's
@@ -1894,6 +1904,7 @@ fn remapped_restart(
     (run, log, relock)
 }
 
+#[unit_fixture]
 fn refused_before_the_device_lock(
     (run, log, relock): (
         Result<(), crate::failover::single_reach::SingleReachCheck>,
@@ -2205,6 +2216,7 @@ struct FreshRun {
     relock: Result<(), std::io::ErrorKind>,
 }
 
+#[unit_fixture]
 fn fresh_over_native(
     rewrite: Rewrite,
     config: super::disk::SpdkConfig,
@@ -2593,6 +2605,7 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
+#[unit_fixture]
 fn fresh_crosses(
     kind: DeviceKind,
     pci: (u16, u16),
@@ -2799,6 +2812,7 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_or_the_all_names
     }
 }
 
+#[unit_fixture]
 fn entry_points_refuse_namespace(nsid: u32, supplied: bool, [restart_bdf, fresh_bdf]: [&str; 2]) {
     use super::checks::IdentityPart;
     use super::connect::admit_fresh;
@@ -2974,6 +2988,7 @@ fn the_fresh_admission_refuses_a_mapping_its_connect_refuses_on_the_build_or_the
     );
 }
 
+#[unit_fixture]
 fn restart_crosses(
     row: usize,
     kind: DeviceKind,
@@ -3263,6 +3278,7 @@ const T0: u64 = 7_000_000_000;
 const BOUND: u64 = crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
 
+#[unit_fixture]
 fn native_driver<'l>(
     setup: &'l Setup,
     registration: &mut ArenaRegistration<'_>,
@@ -3278,6 +3294,7 @@ fn native_driver<'l>(
     (disk, super::limits::completion_cap(entries))
 }
 
+#[unit_fixture]
 fn overdue_probe(
     bdf: &str,
     body: impl FnOnce(
@@ -3496,6 +3513,7 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
     });
 }
 
+#[unit_fixture]
 /// The native fake returns zeros for unmapped sectors.
 fn copy_into_fake(media: &crate::storage::device::sim::Media) {
     SCRIPT.with_borrow_mut(|script| {
@@ -3530,6 +3548,7 @@ fn copy_into_fake(media: &crate::storage::device::sim::Media) {
     });
 }
 
+#[unit_fixture]
 fn root_reads() -> Vec<u64> {
     READS.with_borrow(|reads| {
         (reads.iter())
@@ -3539,6 +3558,7 @@ fn root_reads() -> Vec<u64> {
     })
 }
 
+#[unit_fixture]
 fn released_driver<'l>(mut volume: NativeVolume<'_, '_, 'l>) -> SpdkDisk<'l, Scripted> {
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
     let mut attempts = 0;
@@ -3556,6 +3576,7 @@ fn released_driver<'l>(mut volume: NativeVolume<'_, '_, 'l>) -> SpdkDisk<'l, Scr
     }
 }
 
+#[unit_fixture]
 /// `body` runs with a sealed warm attempt on the native fake. The attempt submitted its slot read at `T0`, the native
 /// layer owes that read's success, and elapsed time since `T0` exceeds the bound. `body` receives a snapshot of the
 /// fake's sector map after `copy_into_fake` copies tenure A's medium.
@@ -3709,6 +3730,7 @@ fn warm_overdue(
     finish(released_driver(volume), registration);
 }
 
+#[unit_fixture]
 fn account(volume: &NativeVolume<'_, '_, '_>) -> impl PartialEq + std::fmt::Debug + use<> {
     (
         volume.recovery_report().warm,
@@ -3717,6 +3739,7 @@ fn account(volume: &NativeVolume<'_, '_, '_>) -> impl PartialEq + std::fmt::Debu
     )
 }
 
+#[unit_fixture]
 fn custody(
     volume: &NativeVolume<'_, '_, '_>,
 ) -> (Vec<u64>, u32, u32, crate::storage::device::Admission) {
@@ -3747,6 +3770,7 @@ const NARROW: Qpair = Qpair {
     limit_to_cap: std::cmp::Ordering::Greater,
 };
 
+#[unit_fixture]
 fn spent_tick(volume: &mut NativeVolume<'_, '_, '_>, overdue: Overdue, qpair: Qpair) -> Ticked {
     let Qpair {
         entries,
@@ -3792,6 +3816,7 @@ fn spent_tick(volume: &mut NativeVolume<'_, '_, '_>, overdue: Overdue, qpair: Qp
     spent
 }
 
+#[unit_fixture]
 fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
     use crate::storage::{IO_UNIT, MetadataOutcome, Readiness};
     let entries = qpair.entries;
@@ -3913,6 +3938,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
     });
 }
 
+#[unit_fixture]
 fn ends_held_behind_a_proved_empty_poll(bdf: &str, qpair: Qpair) {
     use crate::storage::{MetadataOutcome, Readiness};
     let entries = qpair.entries;

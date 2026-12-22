@@ -24,10 +24,12 @@ const LAYOUT: Layout = Layout {
 };
 const FORMAT: FormatId = FormatId([7; 16]);
 
+#[unit_fixture]
 fn one_block() -> PersistenceProfile {
     PersistenceProfile::derive(&facts(NVME_CD01)).expect("the capture derives a profile")
 }
 
+#[unit_fixture]
 fn area(block_write: BlockWrite) -> Area {
     let profile = match block_write {
         BlockWrite::Sealed => one_block(),
@@ -36,6 +38,7 @@ fn area(block_write: BlockWrite) -> Area {
     Area::new(profile, LAYOUT.metadata_units, block_write).expect("the area admits the prefix")
 }
 
+#[unit_fixture]
 fn profile(awupf: u16) -> PersistenceProfile {
     PersistenceProfile::derive(&facts(super::super::device::identify_fixture::Fields {
         awupf,
@@ -44,6 +47,7 @@ fn profile(awupf: u16) -> PersistenceProfile {
     .expect("the fixture derives a profile")
 }
 
+#[unit_fixture]
 fn probe(
     crc: Crc32c,
     area: &Area,
@@ -93,6 +97,7 @@ fn landings<'a>(old: &'a [u8], new: &'a [u8]) -> impl Iterator<Item = (u32, Vec<
         .chain((1..SECTORS).map(move |sector| (MIXES + sector as u32, kept(new, sector))))
 }
 
+#[unit_fixture]
 fn garbage(seed: u64) -> Vec<u8> {
     let mut words = SplitMix64::new(seed);
     (0..UNIT_LEN / 8)
@@ -108,6 +113,7 @@ fn root(generation: u64) -> Root {
     )
 }
 
+#[unit_fixture]
 fn continuation(generation: u64, history: u64) -> Root {
     Root {
         history,
@@ -116,12 +122,14 @@ fn continuation(generation: u64, history: u64) -> Root {
     }
 }
 
+#[unit_fixture]
 fn root_block(layout: Layout, root: &Root, slot: Slot) -> Vec<u8> {
     let mut bytes = vec![0; layout.unit as usize];
     encode(Crc32c::detect(), layout, FORMAT, root, slot, &mut bytes);
     bytes
 }
 
+#[unit_fixture]
 fn sectored_root(root: &Root, slot: Slot) -> Vec<u8> {
     let mut bytes = vec![0; UNIT_LEN];
     let sealed = area(BlockWrite::Sealed);
@@ -139,6 +147,7 @@ pub(crate) fn reseal(bytes: &mut [u8]) {
     bytes[64..68].copy_from_slice(&sum.to_le_bytes());
 }
 
+#[unit_fixture]
 fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
     let crc = Crc32c::detect();
     let sealed = area(BlockWrite::Sealed);
@@ -225,6 +234,7 @@ pub(crate) fn unit_read(
     }
 }
 
+#[unit_fixture]
 fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
     let images = slot_images();
     let mut seen = [0; 2];
@@ -242,6 +252,7 @@ fn slot_checkpoint(capture: u32) -> Checkpoint {
     super::checkpoint_tests::checkpoint(capture)
 }
 
+#[unit_fixture]
 fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
     let old = match zeroed {
         true => vec![0; UNIT_LEN],
@@ -285,6 +296,7 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
     }
 }
 
+#[unit_fixture]
 fn read_block(lsn: u64, bytes: &mut [u8]) -> Result<Vec<(super::delta::Head, Vec<u8>)>, BlockHole> {
     let crc = Crc32c::detect();
     let parts = open_block(
@@ -301,6 +313,7 @@ fn read_block(lsn: u64, bytes: &mut [u8]) -> Result<Vec<(super::delta::Head, Vec
         .collect())
 }
 
+#[unit_fixture]
 fn first_sector_splits() -> Result<u32, String> {
     let crc = Crc32c::detect();
     let (sealed, atomic) = (area(BlockWrite::Sealed), area(BlockWrite::Atomic));
@@ -337,6 +350,7 @@ fn first_sector_splits() -> Result<u32, String> {
     Ok(refused_atomic)
 }
 
+#[unit_fixture]
 fn area_table() -> Result<(), String> {
     let units = LAYOUT.metadata_units;
     let cells = [
@@ -423,11 +437,13 @@ impl Planted {
     }
 }
 
+#[unit_fixture]
 /// Arms [`Plant::FoldCapped`] on the calling thread until the returned guard drops.
 pub(crate) fn fold_capped() -> Planted {
     Planted::arm(Plant::FoldCapped)
 }
 
+#[unit_fixture]
 pub(crate) fn skips_identity() -> Planted {
     Planted::arm(Plant::SkipsIdentity)
 }
@@ -574,6 +590,7 @@ fn area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_o
     assert!(Area::new(profile(3), LAYOUT.metadata_units, BlockWrite::Sealed).is_ok());
 }
 
+#[unit_fixture]
 fn recording(unit: u32) -> Vec<u8> {
     let mut first = root_block(LAYOUT, &root(9), Slot::A);
     first[12..16].copy_from_slice(&unit.to_le_bytes());
@@ -902,6 +919,7 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
     }
 }
 
+#[unit_fixture]
 /// `wider` shares the metadata prefix with [`area`].
 fn wider() -> Area {
     let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
@@ -910,6 +928,7 @@ fn wider() -> Area {
     wider
 }
 
+#[unit_fixture]
 fn panics_at(case: &str, file: &str, text: &str, feed: impl FnOnce() -> Probe) {
     match crate::sim::unwind::caught(feed) {
         Err(panic) => assert!(

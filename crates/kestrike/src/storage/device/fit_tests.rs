@@ -61,6 +61,7 @@ fn table(arena: &BufferArena<TestPlatform>) -> (CommandTable<'_, SimDisk>, SimCo
     (table, control)
 }
 
+#[unit_fixture]
 fn extent(start: u64) -> DeviceRange {
     DeviceRange::new(start, LEN).unwrap()
 }

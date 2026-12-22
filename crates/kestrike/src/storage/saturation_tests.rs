@@ -17,6 +17,7 @@ use crate::storage::recovery::suffix_tests::take;
 use crate::storage::recovery::{CaptureError, reusable};
 use crate::storage::volume::PlacementRefusal;
 
+#[unit_fixture]
 /// The message `run` panics with, or `None` when it returns.
 fn panic_message(run: impl FnOnce()) -> Option<String> {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
@@ -28,6 +29,7 @@ fn panic_message(run: impl FnOnce()) -> Option<String> {
     })
 }
 
+#[unit_fixture]
 /// Whether `run` panics with the checkpoint module's `plant` set and a message containing `expected`, the assertion
 /// the plant must fail; the plant is cleared either way.
 fn fails_under(plant: Plant, expected: &str, run: impl FnOnce()) -> bool {
@@ -37,6 +39,7 @@ fn fails_under(plant: Plant, expected: &str, run: impl FnOnce()) -> bool {
     message.is_some_and(|message| message.contains(expected))
 }
 
+#[unit_fixture]
 /// Whether `run` panics with the flag `plant` set and a message containing `expected`, the assertion the plant must
 /// fail; the flag is cleared either way.
 fn fails_with(
@@ -62,6 +65,7 @@ fn wide() -> Layout {
     }
 }
 
+#[unit_fixture]
 fn image(layout: &Layout) -> Vec<u8> {
     vec![0; layout.units as usize * IO_UNIT]
 }
@@ -70,6 +74,7 @@ fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
 
+#[unit_fixture]
 /// The refusal of a stage of capture `capture` for 50 entries, which must reserve nothing.
 fn stage_refusal(possible: &mut PossiblyNamed, capture: u32) -> StageRefusal {
     let checkpoint = Checkpoint {
@@ -90,10 +95,12 @@ fn stage_refusal(possible: &mut PossiblyNamed, capture: u32) -> StageRefusal {
 const NO_SLOT: StageRefusal =
     StageRefusal::Reserve(ReserveRefusal::Placement(PlacementRefusal::NoFreeSlot));
 
+#[unit_fixture]
 fn known(used: u64, limit: u64) -> Gauge {
     Gauge::known(used, limit)
 }
 
+#[unit_fixture]
 /// Load limits with room for the 50 checkpoint entries of `landed` and the suffix inserts of [`fresh`].
 fn recovery_limits() -> LoadLimits {
     let mut limits = load_limits(50);
@@ -102,11 +109,13 @@ fn recovery_limits() -> LoadLimits {
     limits
 }
 
+#[unit_fixture]
 /// A suffix insert of a fresh key, slot and unit past the 50 checkpoint entries.
 fn fresh(serial: usize) -> CaptureEntry {
     entry(100 + serial, 3, 8 * (100 + serial) as u64)
 }
 
+#[unit_fixture]
 /// Writes `bytes` of suffix block `lsn` into the prefix image at its delta unit.
 fn land_block(layout: &Layout, image: &mut [u8], lsn: u64, bytes: &[u8; BLOCK_LEN]) {
     let region = crate::storage::recovery::delta::blocks(layout);
@@ -114,6 +123,7 @@ fn land_block(layout: &Layout, image: &mut [u8], lsn: u64, bytes: &[u8; BLOCK_LE
     image[at..at + IO_UNIT].copy_from_slice(bytes);
 }
 
+#[unit_fixture]
 /// The load of the checkpoint, cut and ancestry the store's record names over the prefix image `bytes`, read by a
 /// reader of session `reader`.
 fn recovered_with_suffix(store: &Shared, layout: &Layout, bytes: &[u8], reader: u64) -> SlotLoad {
@@ -123,6 +133,7 @@ fn recovered_with_suffix(store: &Shared, layout: &Layout, bytes: &[u8], reader: 
     loaded_from(layout, bytes, manifest, reader)
 }
 
+#[unit_fixture]
 /// The load of the checkpoint `named` and of the suffixes of `ancestry` from `cut` over the prefix image `bytes`,
 /// read by a reader of session `reader`.
 fn loaded_from(
@@ -605,6 +616,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint() {
     );
 }
 
+#[unit_fixture]
 fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case() {
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let layout = wide();
@@ -728,6 +740,7 @@ fn the_suffix_queue_and_age_caps_hold_at_every_step_of_a_stalled_writer() {
     );
 }
 
+#[unit_fixture]
 fn the_suffix_queue_and_age_caps_hold_at_every_step_of_a_stalled_writer_case() {
     let layout = wide();
     // A stalled clock with wide records reaches the queue bound; small records under a long flush interval reach
@@ -838,6 +851,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     );
 }
 
+#[unit_fixture]
 /// Runs the ancestry case and returns whether the image with the oldest tenure's first suffix block lost recovers
 /// other than the whole history.
 fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write_case() -> bool {

@@ -63,6 +63,7 @@ impl<'w> Host<'w> {
         }
     }
 
+    #[unit_fixture]
     /// The restart runs as the host of `identity`, with its pair and its local record, in place of the first host:
     /// the named standby's restart over a record a transfer left naming it owner.
     pub(crate) fn restarting_as(self, identity: Identity) -> Self {
@@ -72,6 +73,7 @@ impl<'w> Host<'w> {
         }
     }
 
+    #[unit_fixture]
     fn failing(self, unit: u32) -> Self {
         Self {
             failing: Some(unit),
@@ -79,10 +81,12 @@ impl<'w> Host<'w> {
         }
     }
 
+    #[unit_fixture]
     fn clocked(self, physical: Box<dyn PhysicalClock>) -> Self {
         Self { physical, ..self }
     }
 
+    #[unit_fixture]
     fn changing(self, change: fn(&Control)) -> Self {
         Self { change, ..self }
     }
@@ -195,14 +199,17 @@ impl<'w> Host<'w> {
     }
 }
 
+#[unit_fixture]
 fn shard_key() -> Key {
     Key::Shard(crate::storage::store_tests::shard())
 }
 
+#[unit_fixture]
 fn requests(store: &Shared) -> u64 {
     store.0.borrow().requests(&shard_key())
 }
 
+#[unit_fixture]
 fn bumped(before: ShardRecord) -> ShardRecord {
     ShardRecord {
         attempts: before.attempts + 1,
@@ -210,6 +217,7 @@ fn bumped(before: ShardRecord) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn cleared(before: ShardRecord, attempts: u32) -> ShardRecord {
     ShardRecord {
         attempts: before.attempts + attempts,
@@ -962,6 +970,7 @@ fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
     }
 }
 
+#[unit_fixture]
 fn coverage_ahead_of_the_cold_fence(premature: bool) -> Result<(), String> {
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();

@@ -54,12 +54,14 @@ impl Inputs {
         Self { scratch, pairs }
     }
 
+    #[unit_fixture]
     pub(super) fn with(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
         self.pairs.retain(|(held, _)| *held != name);
         self.pairs.push((name, value.into()));
         self
     }
 
+    #[unit_fixture]
     pub(super) fn without(mut self, name: &str) -> Self {
         self.pairs.retain(|(held, _)| *held != name);
         self
@@ -204,6 +206,7 @@ fn the_fills_are_the_variable_s_and_the_shape_s_keys_the_population() {
     assert_eq!(drawn, [1; 8], "the one weighted class");
 }
 
+#[unit_fixture]
 fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var(), pair()).map(|given| given.batch)
 }
@@ -423,6 +426,7 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
     }
 }
 
+#[unit_fixture]
 /// The state directory of `inputs`, made with the mode the admission asks, under its owner lock, and the path of the lock's descriptor, by which the second gate lists the directory.
 fn locked(inputs: &Inputs) -> (OwnerLock, PathBuf) {
     let state = inputs.state();
@@ -435,6 +439,7 @@ fn locked(inputs: &Inputs) -> (OwnerLock, PathBuf) {
     (lock, held)
 }
 
+#[unit_fixture]
 /// One of the two inputs of a run: its variable's short name and the path [`Inputs::new`] gives it.
 fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
     let (short, name) = [
@@ -444,6 +449,7 @@ fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
     (short, inputs.dir().join(name))
 }
 
+#[unit_fixture]
 /// The refusal of both gates for the input of the variable `short`.
 fn refusal(short: &str) -> Result<(), String> {
     Err(format!("KESTRIKE_CELL_{short}"))
@@ -454,6 +460,7 @@ fn first(inputs: &Inputs) -> Result<(), String> {
     given(&inputs.var(), pair()).map(drop)
 }
 
+#[unit_fixture]
 /// What the second gate says of the file at `path`, as if the first gate had opened that file by that path for the variable `short`: `read` with the path and the file's device and inode in the input's place.
 fn second(read: &Given, held: &Path, short: &str, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
@@ -567,6 +574,7 @@ fn a_free_link_to_an_absent_target_is_followed_by_neither_gate() {
     assert_eq!(held_inputs(&read, &held), Ok(()));
 }
 
+#[unit_fixture]
 /// The inode of the entry at `path`, read with no link followed.
 fn inode(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
@@ -895,6 +903,7 @@ const ROW: i32 = 50;
 /// The rows of the mount case's table.
 const ROWS: i32 = 10;
 
+#[unit_fixture]
 /// The body of the case below, in a forked copy of the case's child, over the scratch directory of `inputs`. The copy makes the state directory with its kept and free entries and the places of its second mounts, takes a user and mount namespace of its own through the crate's fixture, binds the directories there and holds each row at both gates. It exits with the fixture's code where the namespace refuses the first bind, with [`LATER_BIND`] where a bind behind the first is refused, since a namespace that binds one directory binds the others, with 0 where every row holds, and with [`ROW`] and the place of the first row that does not. The mounts end with the copy, so the case's child removes the scratch directory behind it.
 fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
     use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};

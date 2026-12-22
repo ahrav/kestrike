@@ -29,6 +29,7 @@ const SHAPE: EndpointConfig = EndpointConfig {
     batch: 8,
 };
 
+#[unit_fixture]
 /// The scene of the first obligation. `initialize` gives the receive view and the first table, and `second`
 /// gives the second table from the validated configuration, the client's arena and the budget of both builds;
 /// a `second` that takes a receive view of its own returns the pool's refusal, and the scene fails on it. On

@@ -25,6 +25,7 @@ thread_local! {
     pub(super) static PAUSED: Cell<Option<&'static Storage<TestPlatform>>> = const { Cell::new(None) };
 }
 
+#[unit_fixture]
 /// Withdraws the paused storage's readiness, leaving its admission cutoff
 /// open, and zeroes the probe's counts for the steps that follow.
 fn withdraw(_cutoff: &AtomicBool) {

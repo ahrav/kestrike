@@ -33,6 +33,7 @@ const OTHER_RELEASES: [&str; 6] = [
     "5.10.0-wc",
 ];
 
+#[unit_fixture]
 /// Both checks the release comparison stands in, by name.
 fn checks(host: &Host, manifest: &WcManifest) -> [(&'static str, Result<(), WcError>); 2] {
     [
@@ -41,6 +42,7 @@ fn checks(host: &Host, manifest: &WcManifest) -> [(&'static str, Result<(), WcEr
     ]
 }
 
+#[unit_fixture]
 /// The premises of every case: the host prints `release` under the fixture's
 /// mount table, and `manifest` carries the digest of that release's
 /// configuration file.

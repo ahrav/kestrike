@@ -28,6 +28,7 @@ fn binding(execution: &[u8; 8]) -> TenureBinding {
     }
 }
 
+#[unit_fixture]
 fn populated(reach: Reach) -> ShardRecord {
     let base = single(reach);
     let named = NamedCheckpoint {
@@ -50,6 +51,7 @@ fn populated(reach: Reach) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn store_of(held: ShardRecord) -> Shared {
     crate::failover::single_reach::tests::created(held, |shared| {
         let store = Shared::new();
@@ -58,6 +60,7 @@ fn store_of(held: ShardRecord) -> Shared {
     })
 }
 
+#[unit_fixture]
 fn successor(volume: &str) -> Successor {
     let attached = crate::failover::fresh::tests::volume_record();
     Successor {
@@ -93,6 +96,7 @@ fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
 
+#[unit_fixture]
 fn volume_held(store: &Shared, volume: VolumeId) -> bool {
     store.0.borrow().current(&Key::Volume(volume)).is_some()
 }
@@ -118,6 +122,7 @@ fn expected(read: &ShardRecord, next: Successor) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn pages(store: &Shared, read: &ShardRecord) -> Vec<usize> {
     let held = store.0.borrow();
     (0..read.pages.get())
@@ -125,6 +130,7 @@ fn pages(store: &Shared, read: &ShardRecord) -> Vec<usize> {
         .collect()
 }
 
+#[unit_fixture]
 fn successor_checks() -> Result<(), &'static str> {
     let read = populated(Reach::Instance);
     let store = store_of(read);
@@ -213,6 +219,7 @@ fn negative_control_a_successor_write_without_its_version_condition() {
     );
 }
 
+#[unit_fixture]
 fn late_write_checks(reads_again: bool) -> Result<(), &'static str> {
     let read = populated(Reach::Instance);
     let store = store_of(read);
@@ -1269,6 +1276,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
     );
 }
 
+#[unit_fixture]
 fn attach_era(store: &Shared, volume: VolumeId) -> Vec<u32> {
     let held = client(store)
         .read::<super::records::VolumeRecord>(Key::Volume(volume))
@@ -1308,6 +1316,7 @@ fn a_decider_that_lost_its_write_leaves_the_creation_to_the_winner_of_the_same_n
     assert_eq!(attach_era(&store, winner.volume), [winner.era]);
 }
 
+#[unit_fixture]
 fn unknown(arm: Arm) -> (Shared, Result<Supersession, ReconcileError>, usize) {
     let store = store_of(populated(Reach::Instance));
     let before = commits(&store);
@@ -1778,10 +1787,12 @@ impl super::loss::Provider for Makes {
     }
 }
 
+#[unit_fixture]
 fn other_shard() -> crate::net::ownership::Shard {
     crate::net::ownership::Shard::new(8).unwrap()
 }
 
+#[unit_fixture]
 fn created_under_a_receipt(store: &Shared, next: Successor) {
     use super::loss::Health;
     use super::reconcile::StandbyGate;
@@ -1810,6 +1821,7 @@ fn created_under_a_receipt(store: &Shared, next: Successor) {
     );
 }
 
+#[unit_fixture]
 fn crashed_before_the_creation(read: ShardRecord, next: Successor) -> Shared {
     let store = store_of(read);
     let mut crashed = client(&store);
@@ -1818,6 +1830,7 @@ fn crashed_before_the_creation(read: ShardRecord, next: Successor) -> Shared {
     store
 }
 
+#[unit_fixture]
 fn writes_of(store: &Shared, next: Successor) -> [usize; 3] {
     let held = store.0.borrow();
     [
@@ -1913,6 +1926,7 @@ fn a_rerun_refuses_an_enrolled_volume_record_that_a_receipt_s_create_named_for_a
     );
 }
 
+#[unit_fixture]
 fn volume_record(store: &Shared, volume: VolumeId) -> VolumeRecord {
     let held = store.0.borrow();
     VolumeRecord::decode(&held.current(&Key::Volume(volume)).unwrap().value).unwrap()
@@ -1949,6 +1963,7 @@ impl Store for Unstamps {
     }
 }
 
+#[unit_fixture]
 fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileError>; 2] {
     let copy = |of: &Shared| Shared(Rc::new(RefCell::new(of.0.borrow().clone())));
     let moved = copy(store);
@@ -2008,6 +2023,7 @@ fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileE
     })
 }
 
+#[unit_fixture]
 fn own_record_checks(named: bool, drops: bool) -> Result<(), &'static str> {
     let read = populated(Reach::Attached);
     let next = successor("vol-0c");

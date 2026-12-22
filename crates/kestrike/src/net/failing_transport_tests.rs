@@ -97,6 +97,7 @@ struct Turn {
     deadline_us: Option<u64>,
 }
 
+#[unit_fixture]
 /// Opens one session over `link` and polls it `POLLS` times, one retry interval apart, and once more one
 /// microsecond before each of those polls after the first. Returns the state right after `Client::session`, what
 /// each poll on a retry interval left, and what each poll one microsecond early left. The client and its pool are
@@ -176,6 +177,7 @@ fn expected(taken: u32, failed: Option<Option<i32>>) -> Vec<Turn> {
         .collect()
 }
 
+#[unit_fixture]
 /// The turns of the polls one microsecond before each poll of `turns` after the first: each is the turn before it
 /// with nothing sent, since no timer is due before the deadline that turn named.
 fn expected_early(turns: &[Turn]) -> Vec<Turn> {

@@ -27,6 +27,7 @@ const KEY: &[u8] = b"srcversion=";
 /// A module file, what it shows, and whether its first `srcversion=` entry declares [`SRCVERSION`].
 type Case = (String, Vec<u8>, bool);
 
+#[unit_fixture]
 /// The rule, over the whole file: the bytes after the first `srcversion=` up to the
 /// first NUL equal `approved`. A file without the key, or without a NUL after it, declares nothing.
 fn declares(file: &[u8], approved: &[u8]) -> bool {
@@ -40,6 +41,7 @@ fn declares(file: &[u8], approved: &[u8]) -> bool {
     }
 }
 
+#[unit_fixture]
 /// `len` bytes with the high bit set, which never form the ASCII key or a NUL.
 fn filler(len: usize) -> Vec<u8> {
     (0..len).map(|at| (at % 251) as u8 | 0x80).collect()
@@ -55,6 +57,7 @@ fn entry() -> Vec<u8> {
     file(&[KEY, SRCVERSION.as_bytes(), b"\0"])
 }
 
+#[unit_fixture]
 /// The result the rule gives a file of `module` with label `passes`.
 fn ruled(module: &str, passes: bool) -> Result<(), WcError> {
     if passes {
@@ -64,6 +67,7 @@ fn ruled(module: &str, passes: bool) -> Result<(), WcError> {
     }
 }
 
+#[unit_fixture]
 /// Writes each case over the fixture host's approved module with the manifest's digest recomputed, and
 /// returns every failed premise and every case where `Host::check_wc` and the rule disagree.
 fn disagreements(cases: &[Case]) -> Vec<String> {

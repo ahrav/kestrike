@@ -29,6 +29,7 @@ use super::tools::{
 };
 use super::units::Ran;
 
+#[unit_fixture]
 fn staged_names(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -167,6 +168,7 @@ fn the_capture_s_pipe_has_a_non_blocking_reader_and_a_blocking_writer() {
     assert_eq!(flags(out.as_raw_fd()), libc::O_WRONLY);
 }
 
+#[unit_fixture]
 fn status_flags(fd: &str) -> libc::c_int {
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
     let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
@@ -250,18 +252,21 @@ const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 const OUTSTAYS: &str = "KESTRIKE_CELL_CASE_OUTSTAYS";
 
+#[unit_fixture]
 /// Restoring the default `SIGCHLD` disposition lets a process that inherited `SIG_IGN` collect its children's exit statuses.
 fn this_process_reaps() {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
 }
 
+#[unit_fixture]
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     this_process_reaps();
     crate::exact_child::run(id, Duration::from_secs(60), body);
 }
 
+#[unit_fixture]
 /// Runs only case `id` in a child with `env` and returns the lines the case reports.
 ///
 /// # Panics
@@ -282,6 +287,7 @@ pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)])
 const BODY_RAN: &str = "the case's body ran";
 const NOT_RUN: &str = "not run: this host refuses `unshare(CLONE_FILES)`";
 
+#[unit_fixture]
 /// Returns whether the body of case `id` ran in a one-case child started with `env` added to its command. The child must report exactly one of [`BODY_RAN`] and [`NOT_RUN`].
 pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> bool {
     let reports = told_by_a_child_this_process_reaps(id, env);
@@ -296,6 +302,7 @@ pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) 
     }
 }
 
+#[unit_fixture]
 /// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
 pub(crate) fn on_a_table_of_its_own_in_a_child(
     id: &str,
@@ -311,6 +318,7 @@ pub(crate) fn on_a_table_of_its_own_in_a_child(
     }
 }
 
+#[unit_fixture]
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
 fn launcher_s_signals() -> io::Result<()> {
     for signal in [libc::SIGCHLD, libc::SIGXFSZ] {
@@ -323,6 +331,7 @@ fn launcher_s_signals() -> io::Result<()> {
     masked(libc::SIG_BLOCK, libc::SIGXFSZ)
 }
 
+#[unit_fixture]
 /// Each launch starts with a fresh case environment: `launcher` clears both spellings of the inherited child marker and the `KESTRIKE_CELL_CASE_` settings.
 pub(super) fn launcher(id: &str, said: &Path) -> Command {
     let mut launched = fresh(said);
@@ -330,6 +339,7 @@ pub(super) fn launcher(id: &str, said: &Path) -> Command {
     launched
 }
 
+#[unit_fixture]
 /// `fresh` is the test executable with no word, its standard error the new file `said`, and a case environment that holds neither spelling of the child marker and no `KESTRIKE_CELL_CASE_` setting.
 pub(super) fn fresh(said: &Path) -> Command {
     let mut launched = Command::new(std::env::current_exe().unwrap());
@@ -345,6 +355,7 @@ pub(super) fn fresh(said: &Path) -> Command {
     launched
 }
 
+#[unit_fixture]
 fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Command {
     use std::os::unix::process::CommandExt;
     let mut launched = launcher(id, said);
@@ -356,6 +367,7 @@ fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Comman
     launched
 }
 
+#[unit_fixture]
 fn launched_alone(
     id: &str,
     said: &Path,
@@ -366,6 +378,7 @@ fn launched_alone(
     super::units::ran(id, launched, true, clock)
 }
 
+#[unit_fixture]
 fn launched_alone_within(
     id: &str,
     said: &Path,
@@ -376,6 +389,7 @@ fn launched_alone_within(
     super::units_tests::ran_within(id, launched, true, limit)
 }
 
+#[unit_fixture]
 pub(super) fn error_stream(said: &Path) -> String {
     match std::fs::read(said) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -393,6 +407,7 @@ const TELLING: [&str; 6] = [
     "storage::device::spdk::hardware_tests::cell::device_tests::a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration",
 ];
 
+#[unit_fixture]
 /// `selected` runs `TELLING` in one process of the test executable, selected by name and four at a time, with `flag` as a further word. It returns what the process wrote to its standard output and to its standard error.
 ///
 /// # Panics
@@ -459,6 +474,7 @@ fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_s
 
 const UNHELD: &str = "KESTRIKE_CELL_CASE_UNHELD_LINE";
 
+#[unit_fixture]
 /// The start routine of a thread that the C library makes, which holds no capture of libtest.
 extern "C" fn tells(_: *mut libc::c_void) -> *mut libc::c_void {
     super::said::written(&"a line of a thread outside libtest's capture");
@@ -554,6 +570,7 @@ fn refused(said: &str) -> bool {
         .any(|line| REFUSALS.iter().any(|code| named(line, code)))
 }
 
+#[unit_fixture]
 /// `probed` runs `probe` on its own thread and waits up to `limit` for its value. It returns `Err` for the host's seccomp refusal when `refused` holds for the probe's `String` or `&str` panic payload.
 ///
 /// # Panics
@@ -580,6 +597,7 @@ fn probed<T: Send + 'static>(
     }
 }
 
+#[unit_fixture]
 /// `filter_premise` returns `Ok` when the probe reports within `limit` that both `socketpair` and `socket` succeeded under the filter for an empty call list.
 pub(crate) fn filter_premise(limit: Duration) -> Result<(), String> {
     use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -794,6 +812,7 @@ fn a_probe_s_fault_other_than_a_refused_filter_fails_its_caller() {
     assert!(returned < Duration::from_secs(5), "{returned:?}");
 }
 
+#[unit_fixture]
 fn bound_as_word(ahead: &[&str], operand: &[&str]) -> bool {
     let [name] = operand else {
         return false;
@@ -818,6 +837,7 @@ fn bound_as_word(ahead: &[&str], operand: &[&str]) -> bool {
     })
 }
 
+#[unit_fixture]
 /// `prctl_operands` counts top-level arguments in tokenized `prctl` calls, treating nested delimiters as part of an argument.
 fn prctl_operands(text: &str) -> Vec<(usize, usize, usize)> {
     let tokens = crate::oracle::guard_tests::tokens(text);
@@ -971,6 +991,7 @@ fn a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself() {
     writeln!(stream, "{ENDS}").unwrap();
 }
 
+#[unit_fixture]
 /// `lingering` takes the process number from a complete line alone, so a line the fixture is still writing gives no number.
 fn lingering(said: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(said).ok()?;
@@ -979,6 +1000,7 @@ fn lingering(said: &Path) -> Option<u32> {
     numbers.next()?.parse().ok()
 }
 
+#[unit_fixture]
 /// `own_child` returns the state letter of process `id` when this process is its parent; `Z` marks an exited child that awaits its parent's wait. It returns `Ok(None)` when `/proc` holds no entry for `id` or the entry names another parent.
 fn own_child(id: u32) -> Result<Option<char>, String> {
     let stat = match std::fs::read_to_string(format!("/proc/{id}/stat")) {
@@ -999,6 +1021,7 @@ fn own_child(id: u32) -> Result<Option<char>, String> {
 /// `Alive` records the instant `first_line_reading` detects the fixture's first line, the process ID named by that line, and the result of `own_child` for that process at detection.
 type Alive = (Instant, u32, Result<Option<char>, String>);
 
+#[unit_fixture]
 /// `first_line_reading` calls `waited` only while `alive` is `None`. If `waited` returns `None` or reports at least `CHILD_LIMIT_S` seconds in microseconds since child start, `first_line_reading` returns `None` before polling `said`. Otherwise, it polls `said` and returns `Some(0)` while awaiting the first line. On detection, it records an `Alive` snapshot. That reading and all later readings use the snapshot's instant to return elapsed microseconds, or `None` if the count exceeds `u64::MAX`.
 fn first_line_reading(
     said: &Path,
@@ -1038,6 +1061,7 @@ fn a_first_line_that_stands_at_or_past_the_child_limit_starts_no_count() {
     assert!(counted.is_some(), "a found line counts from its reading");
 }
 
+#[unit_fixture]
 /// `unfinished_behind_its_first_line` starts the 200 ms limit for `LINGERING` when a launch clock reading detects the first line in `said`. `first_line_reading` allows `CHILD_LIMIT_S` seconds for that line.
 ///
 /// # Panics
@@ -1088,10 +1112,12 @@ fn the_wait_for_a_case_s_first_line_counts_from_its_start_behind_a_held_spawn_gu
 
 static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[unit_fixture]
 extern "C" fn noted(_signal: libc::c_int) {
     NOTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[unit_fixture]
 /// Changes the calling thread's mask for `signal` by `how`, which is `SIG_BLOCK` or `SIG_UNBLOCK`.
 pub(crate) fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -1116,6 +1142,7 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
     );
 }
 
+#[unit_fixture]
 /// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     use std::sync::Arc;
@@ -1198,10 +1225,12 @@ fn listed(field: &str, signal: libc::c_int) -> bool {
     mask & (1 << (signal - 1)) != 0
 }
 
+#[unit_fixture]
 fn ignored(signal: libc::c_int) -> bool {
     listed("SigIgn:", signal)
 }
 
+#[unit_fixture]
 /// The case sets `SIGCHLD` to ignored itself, which leaves the process as one started with that disposition: the kernel reaps a child at its exit and the wait for it finds no child. Behind `children_awaited` the disposition reads as the default, and a child that has exited stands as a zombie under its number until the wait returns its status.
 fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     // SAFETY: `SIG_IGN` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGCHLD` alone, in the one-case child.
@@ -1237,6 +1266,7 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
 }
 
+#[unit_fixture]
 /// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
 /// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
 fn unset_outputs(text: &str) -> Vec<usize> {
@@ -1263,6 +1293,7 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     unset
 }
 
+#[unit_fixture]
 fn chain_sets_stdout(before: &[&str]) -> bool {
     let mut end = before.len();
     loop {
@@ -1391,6 +1422,7 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
     );
 }
 
+#[unit_fixture]
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
     let under = std::fs::canonicalize(scratch.path()).unwrap();
     let held = std::fs::read_dir("/proc/self/fd").unwrap();
@@ -1528,6 +1560,7 @@ impl Scripted {
 
 const AMPLE: Duration = Duration::from_secs(1);
 
+#[unit_fixture]
 fn left(timely: bool) -> Duration {
     if timely { AMPLE } else { Duration::ZERO }
 }
@@ -2288,6 +2321,7 @@ fn a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no
     );
 }
 
+#[unit_fixture]
 /// The case starts from `SIGXFSZ` at its default and unblocked, which it sets itself, so a write past the limit would end the process. Under a file size limit of 4096 bytes and `limits_as_errors`, the three writes of the command's own process each return their step's error: the stage of a tool that prints 1,000,000 bytes, the copy of a tools binary into its image, and the publication of a samples text of 65,536 bytes, which leaves no samples file.
 fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     // SAFETY: `SIG_DFL` installs no handler, so the call runs no code of this process in a signal's context; it changes the disposition of `SIGXFSZ` alone, in the one-case child.
@@ -2501,17 +2535,20 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
     });
 }
 
+#[unit_fixture]
 /// `refuse_calls` installs on the calling thread a seccomp filter that answers each call of `calls` with `EPERM` and admits every other call. The filter holds for the thread, each thread it starts afterwards and each process those threads start.
 pub(crate) fn refuse_calls(calls: &[libc::c_long]) {
     let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
     filter_calls(calls, refused);
 }
 
+#[unit_fixture]
 /// `end_at_calls` installs a filter with the same scope as `refuse_calls`. When a thread invokes a syscall listed in `calls`, the kernel terminates the process with `SIGSYS` before executing the syscall.
 pub(crate) fn end_at_calls(calls: &[libc::c_long]) {
     filter_calls(calls, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
+#[unit_fixture]
 /// `coreless` sets the calling process's core file limit to zero and its dumpable attribute to 0. The kernel skips the core dump of a process whose dumpable attribute is 0, whether the core pattern names a file or a pipe.
 pub(crate) fn coreless() {
     let none = libc::rlimit {
@@ -2527,6 +2564,7 @@ pub(crate) fn coreless() {
     assert_eq!(cleared, 0, "{}", io::Error::last_os_error());
 }
 
+#[unit_fixture]
 /// `dumpable` returns the calling process's dumpable attribute, which is 0 after `coreless` returns in the same process.
 pub(crate) fn dumpable() -> libc::c_int {
     let off: libc::c_ulong = 0;
@@ -2534,6 +2572,7 @@ pub(crate) fn dumpable() -> libc::c_int {
     unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) }
 }
 
+#[unit_fixture]
 /// `ended_by` runs only case `id` in a child under `env`. It returns `Ok(None)` if the case passes or `Ok(Some(signal))` if a signal terminates the child. The `limit` interval begins after `ExactChild::spawn` returns.
 ///
 /// # Errors
@@ -2671,6 +2710,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(images.sum::<usize>(), 1);
 }
 
+#[unit_fixture]
 pub(crate) fn filter_calls(calls: &[libc::c_long], action: u32) {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
@@ -2692,16 +2732,19 @@ pub(crate) fn filter_calls(calls: &[libc::c_long], action: u32) {
     super::binding::filtered(&filter);
 }
 
+#[unit_fixture]
 fn digest_of(path: &str) -> String {
     sha256_of(&std::fs::read(path).unwrap())
 }
 
+#[unit_fixture]
 fn image_digest(tools: &Tools) -> String {
     let mut image = tools.image();
     image.seek(SeekFrom::Start(0)).unwrap();
     sha256_through(image).unwrap()
 }
 
+#[unit_fixture]
 /// Every descriptor of this process on the inode of `tools`'s image, by its `/proc/self/fd` path.
 fn descriptors_of(tools: &Tools) -> Vec<std::path::PathBuf> {
     let image = tools.image().metadata().unwrap();
@@ -2782,6 +2825,7 @@ fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since()
     }
 }
 
+#[unit_fixture]
 /// The read position of this process's one descriptor on `file`, from its `/proc/self/fdinfo` entry.
 fn position_on(file: &std::path::Path) -> u64 {
     let named = std::fs::canonicalize(file).unwrap();

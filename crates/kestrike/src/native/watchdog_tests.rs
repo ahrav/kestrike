@@ -55,6 +55,7 @@ impl Timer for Arc<Script> {
 }
 
 impl Script {
+    #[unit_fixture]
     /// Blocks until the worker has entered its `count`-th wait.
     fn until_waiting(&self, count: usize) -> Vec<Duration> {
         let waits = self.waits.lock().unwrap();
@@ -102,6 +103,7 @@ impl Script {
         );
     }
 
+    #[unit_fixture]
     /// Sets the clock without waking the worker.
     fn advance(&self, now: Duration) {
         *self.now.lock().unwrap() = now;
@@ -166,10 +168,12 @@ impl Observer {
         self.watched.set(watchdog.shared());
     }
 
+    #[unit_fixture]
     fn entries(&self) -> usize {
         self.expired_at_entry.lock().unwrap().len()
     }
 
+    #[unit_fixture]
     /// Blocks until containment has entered once.
     fn until_entered(&self) {
         let start = Instant::now();
@@ -248,6 +252,7 @@ impl Scripted {
         watchdog::running(&self.shared)
     }
 
+    #[unit_fixture]
     pub(crate) fn begun(&self) -> bool {
         watchdog::begun(&self.shared)
     }
@@ -280,6 +285,7 @@ impl Scripted {
         self.script.cross(&self.shared, self.deadline);
     }
 
+    #[unit_fixture]
     /// Sets the scripted clock to `now` and wakes the worker, then waits up to `BOUND` in real time until the worker
     /// recorded expiry or entered a wait for the rest of the deadline from `now`. Returns whether it recorded
     /// expiry.
@@ -758,6 +764,7 @@ struct Stalling {
 /// `STRAY` bounds a stall child's lifetime if its parent is killed.
 const STRAY: Duration = Duration::from_secs(600);
 
+#[unit_fixture]
 fn stall_until_killed() -> ! {
     let start = Instant::now();
     while start.elapsed() < STRAY {
@@ -819,6 +826,7 @@ struct Stall {
     outcome: Outcome,
 }
 
+#[unit_fixture]
 fn stall(scenario: &[(&str, &str)]) -> Stall {
     let mut child = ExactChild::spawn(STALL_CHILD, scenario).unwrap();
     let until = Instant::now() + BOUND;
@@ -833,6 +841,7 @@ fn stall(scenario: &[(&str, &str)]) -> Stall {
     Stall { reports, outcome }
 }
 
+#[unit_fixture]
 /// The parent requires three reports in order: the child's entry report,
 /// containment entered with expiry visible, and the blocked drop; then a
 /// stall the deadline ended.

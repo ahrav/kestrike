@@ -145,6 +145,7 @@ fn stop(table: &mut CommandTable<'_, SimDisk>, control: &SimControl) -> bool {
     false
 }
 
+#[unit_fixture]
 fn range(start: u64, len: u32) -> DeviceRange {
     DeviceRange::new(start, len).expect("premise: an aligned range of whole sectors")
 }

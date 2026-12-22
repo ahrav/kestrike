@@ -291,6 +291,7 @@ impl std::io::Write for Relayed<'_> {
     }
 }
 
+#[unit_fixture]
 /// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
 /// before setting `kill`.
 fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
@@ -339,6 +340,7 @@ fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
 }
 
+#[unit_fixture]
 /// The report that a standing check of start `ordinal` hands: the record's name and `text`.
 fn handed(ordinal: u64, text: &str) -> Handed {
     Handed {
@@ -353,6 +355,7 @@ fn tagged(out: &str, tag: &str) -> Option<Value> {
     serde_json::from_str(line).ok()
 }
 
+#[unit_fixture]
 /// The member `result` of a check report. Every report of a check states it, as a null where the cycle is no
 /// result, so a report with no such member is none of them: `result_of` panics on one, where indexing the
 /// report would read the absent member as a null.
@@ -622,6 +625,7 @@ impl<C: Call> Call for Cutting<'_, C> {
     }
 }
 
+#[unit_fixture]
 /// `past` sends one more fill of `key` at `version` over a connection of its own and returns the owner's answer.
 fn past(exercise: &Exercise, acts: &Acts, (key, version): (u64, u64)) -> Result<Replied, String> {
     let (_, opening) = last_open(exercise, WORKLOAD)?;
@@ -822,6 +826,7 @@ impl<C: Call> Call for Changing<'_, C> {
     }
 }
 
+#[unit_fixture]
 fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Value, Value) {
     let seen = Seen {
         boot: None,
@@ -1645,6 +1650,7 @@ impl<C> Drop for Behind<'_, C> {
     }
 }
 
+#[unit_fixture]
 /// `behind_a_kill` runs the first tenure of `cycle` to the end of a fill with no instant, kills it, and runs
 /// `commands` in the second tenure, which ends in a clean stop. It returns what `commands` returned.
 fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
@@ -1839,6 +1845,7 @@ fn an_owner_s_record_that_counts_more_owed_acts_than_acknowledged_ones_refuses_t
     );
 }
 
+#[unit_fixture]
 /// `check_behind` runs `check` over a connection that runs `behind` between the standing check and the judgment.
 fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let seen = Seen {
@@ -1896,6 +1903,7 @@ enum Standing {
 }
 
 impl Standing {
+    #[unit_fixture]
     fn code(self) -> Option<&'static str> {
         match self {
             Self::Holds => None,
@@ -1905,6 +1913,7 @@ impl Standing {
     }
 }
 
+#[unit_fixture]
 /// `check_reading` runs `check` over a connection that makes the standing check read `standing`, and runs
 /// `behind` between the standing check and the judgment.
 fn check_reading(
@@ -2001,6 +2010,7 @@ fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_b
     );
 }
 
+#[unit_fixture]
 /// `stood_under` runs `check`, one of the forms in which a case runs the gated check, with the hook `STOOD`
 /// installed, and returns what `check` returned beside what the hook read under the report's name of start
 /// `ordinal` in `dir`: the entry that stood there between the standing check's return and the first read of the
@@ -2020,11 +2030,13 @@ fn stood_under<T>(dir: &Path, ordinal: u64, check: impl FnOnce() -> T) -> (T, Op
     )
 }
 
+#[unit_fixture]
 /// What stands under the report's name of start `ordinal`: the entry's text, or `None` for no entry.
 fn standing_under(dir: &Path, ordinal: u64) -> Option<String> {
     state::read(dir, &record_name("check", ordinal)).unwrap()
 }
 
+#[unit_fixture]
 /// The exit of the cell's standing check over `exercise`, with its report handed to a publisher that keeps
 /// nothing, so the check writes no report. A case takes it as the premise that the standing check of its
 /// fixture passes where the gated check's own exit cannot show it.
@@ -2406,6 +2418,7 @@ fn a_check_whose_judged_start_is_unknown_publishes_no_report() {
     );
 }
 
+#[unit_fixture]
 /// Whether a holder has the ledger's lock in `dir`: a second descriptor of the ledger's file is refused it.
 fn ledger_locked(dir: &Path) -> bool {
     let ledger = std::fs::File::open(dir.join(LEDGER)).unwrap();
@@ -2428,6 +2441,7 @@ struct Way {
     free: bool,
 }
 
+#[unit_fixture]
 /// `way` runs `check`, one of the forms in which a case runs the gated check, over the state directory `dir`
 /// and reads what [`Way`] names around the publication of the report of start `ordinal`. A rename installs the
 /// report where the report's staging file stands as the rename begins; `renaming` runs as such a rename
@@ -2773,6 +2787,7 @@ fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_ea
     );
 }
 
+#[unit_fixture]
 /// `check_behind_a_written_start` runs `check` in the second tenure of `cycle`, whose standing check passes, and
 /// between the standing check and the judgment it writes, under the name of the record of start 2, what `record`
 /// makes of the record that stood there ahead of the command. It returns what `check` returned beside the entry
@@ -2851,6 +2866,7 @@ fn a_check_whose_last_start_s_record_is_another_launch_s_behind_the_standing_che
     );
 }
 
+#[unit_fixture]
 /// `check_behind_a_later_start_and_a_written_start` runs `check` in the second tenure of `cycle`, whose standing
 /// check passes with no report under the name of start 2. Between the standing check and the judgment it
 /// writes, under the name of the record of start 2, what `record` makes of the record that stood there ahead of
@@ -3230,6 +3246,7 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
     );
 }
 
+#[unit_fixture]
 /// `behind_two_kills` runs the first tenure of `cycle` to the end of a fill with no instant and kills it, kills
 /// the second tenure with no command sent, and runs `commands` in the third, which stands behind two
 /// interruptions. It returns what `commands` returned.
@@ -3258,6 +3275,7 @@ fn behind_two_kills<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send)
     done
 }
 
+#[unit_fixture]
 /// The record `answer` as a payload hold writes it: no ask's number, no act in flight, no range, no reuse and
 /// one payload write outstanding.
 fn payload_hold(mut answer: Record) -> Record {
@@ -3842,6 +3860,7 @@ fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_
     );
 }
 
+#[unit_fixture]
 fn voids_behind_a_distant_later_start() {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -3993,6 +4012,7 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
     );
 }
 
+#[unit_fixture]
 /// `later` simulates start `ordinal` opening while the check of start 2 is pending.
 fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
     opening_from(exercise, 2, opened, report)
@@ -4049,6 +4069,7 @@ fn refuse(dir: &Path, ordinal: u64) {
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 fn second_session(dir: &Path) -> u64 {
     let open = state::read(dir, &record_name("open", 2)).unwrap();
     let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
@@ -4550,6 +4571,7 @@ impl<C: Call> Call for Halting<C> {
     }
 }
 
+#[unit_fixture]
 /// `behind_a_halt` runs the first tenure of `cycle` over a fill that ends at the pattern's first invalidation,
 /// which reaches no owner, and kills it. It runs `second` in the second tenure, which stops clean, and `third`
 /// in a third tenure behind that stop. Each takes the count of the ledger's rows behind the fill, the session
@@ -4740,6 +4762,7 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
     );
 }
 
+#[unit_fixture]
 /// A reuse record of start 1 as a pass that failed at its first refill writes it: the pass read the first filled
 /// key, met the pattern's bytes, or other bytes where `other` holds, and sent a refill that left no row.
 fn failed_pass(exercise: &Exercise, other: bool) -> Reused {
@@ -5496,6 +5519,7 @@ fn a_reuse_record_with_no_keys_at_a_return_that_was_refused_as_superseded_is_pas
     );
 }
 
+#[unit_fixture]
 /// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
 fn standing_check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
@@ -6497,6 +6521,7 @@ fn a_record_of_misses_alone_behind_no_interrupted_start_is_held_to_the_ledger_th
     );
 }
 
+#[unit_fixture]
 /// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
 /// other bytes than the owner's, and returns its exit.
 fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
@@ -7474,6 +7499,7 @@ fn a_reuse_exits_2_ahead_of_its_connection_where_a_ledger_row_stands_under_a_ses
     );
 }
 
+#[unit_fixture]
 /// `behind_a_kill_and_a_killed_fill` kills the first tenure of `cycle` with no command sent, runs the second to
 /// the end of a fill with no instant and kills it, and runs `commands` in the third. The fill's start is then
 /// start 2, whose session lies above the session of start 1.
@@ -7505,6 +7531,7 @@ fn behind_a_kill_and_a_killed_fill<T: Send>(
     done
 }
 
+#[unit_fixture]
 /// `relabeled` plants, behind the kill of start 2, a ledger whose first rows stand under a session that no accepted
 /// open of the cycle names. The answer of start 2 reads as an ask behind its first fills leaves it, with each
 /// first fill acknowledged and owed, so the session's later rows stand above that count as an owner that served
@@ -7731,6 +7758,7 @@ const ONE: Stream = Stream {
     written: 1,
 };
 
+#[unit_fixture]
 fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
         seq,
@@ -7745,6 +7773,7 @@ fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     }
 }
 
+#[unit_fixture]
 /// The accepted opens of a cycle in which every row of `ledger` stands under one: each interrupted start's own,
 /// and behind them one further start for each other session that `ledger` holds a row under.
 fn opens_of(interrupted: &[Interrupted], ledger: &Ledger) -> Vec<(u64, u64)> {
@@ -7957,6 +7986,7 @@ fn armed(word: &str, rounds: Option<u64>) -> Armed {
     serde_json::from_value(record).unwrap()
 }
 
+#[unit_fixture]
 fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]]) -> Record {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
@@ -7971,6 +8001,7 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
     serde_json::from_value(record).unwrap()
 }
 
+#[unit_fixture]
 /// A reuse record of a pass over a ledger whose filled keys hold key 0: the pass read that key, met the
 /// pattern's bytes and refilled it.
 fn reuse_record(ranges: u64, covered: u64) -> Reused {
@@ -7982,6 +8013,7 @@ fn reuse_record(ranges: u64, covered: u64) -> Reused {
     serde_json::from_value(record).unwrap()
 }
 
+#[unit_fixture]
 /// A reuse record of a reuse that ended at the hit of `key` with other bytes, the first key it read: the key is
 /// read and counts as neither an exact hit nor a miss. A pass writes it over a ledger whose first filled key
 /// is `key`; the admission holds a record to the set of the ledger's filled keys and to no order of them, so a
@@ -9466,6 +9498,7 @@ impl<C: Call> Call for Unserved<C> {
     }
 }
 
+#[unit_fixture]
 /// `refilled_behind_a_clean_start` runs a cycle of five starts and returns the `check` of the fifth. Start 1
 /// fills and is killed, and its record counts no act as owed, so each of its fills stands past its owed count.
 /// Start 2 stops clean and start 3 is killed, each with no row. At start 4 a reuse reads a miss of every filled
@@ -9979,6 +10012,7 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     );
 }
 
+#[unit_fixture]
 fn connected(exercise: &Exercise) -> u64 {
     let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
     opening.session.expect("the open's session")
@@ -10738,6 +10772,7 @@ fn a_fill_behind_a_standing_pattern_record_exits_2_with_no_request_and_one_behin
     }
 }
 
+#[unit_fixture]
 /// `tallied` runs `filling` with `instant` set to `None`. The tuple it returns holds the exit, whether `filling`
 /// attempted to connect, its request count, and whether its output stayed empty.
 fn tallied(exercise: &Exercise) -> (i32, bool, u64, bool) {
@@ -11748,6 +11783,7 @@ fn a_fill_with_no_instant_publishes_no_ask_behind_its_limit() {
     );
 }
 
+#[unit_fixture]
 /// The owner's answer to ask `number` of start 1 that counts `owed` of its 4 acknowledged acts as owed.
 fn answering(number: u64, owed: u64) -> Record {
     let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
@@ -11923,6 +11959,7 @@ impl Signals for Signalled {
     }
 }
 
+#[unit_fixture]
 /// A release's answer as `kill_run` takes it: `answer` beside the device and inode of `dir`. The standing
 /// release's settle step admits the state directory under the owner lock and answers with that pair, so a
 /// stand-in that released over the directory the kill holds answers with that directory's.
@@ -11932,6 +11969,7 @@ fn released_in(dir: &Path, answer: Result<(), String>) -> (Result<(), String>, O
     (answer, Some((meta.dev(), meta.ino())))
 }
 
+#[unit_fixture]
 /// The answer of a release as `kill_run` takes it, from a settle step that admitted `dir`. A release that fails
 /// is refused as the cell's release refuses it: under the stop mark that stands in `dir` for [`FIRST_BOOT`],
 /// whose text the refusal carries, and for another cause where none stands.

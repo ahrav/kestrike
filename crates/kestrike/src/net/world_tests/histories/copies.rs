@@ -325,6 +325,7 @@ mod tests {
     use super::super::tests::manifest;
     use super::{COPIES, MOVED};
 
+    #[unit_fixture]
     /// History `name` recorded under `root`: its terminal, its violation
     /// record and the bundle.
     fn ran_at(name: &str, root: u64) -> (Terminal, Option<[u8; PAYLOAD]>, Vec<u8>) {

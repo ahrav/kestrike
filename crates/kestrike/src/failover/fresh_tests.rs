@@ -1345,6 +1345,7 @@ struct Case {
     log: Vec<&'static str>,
 }
 
+#[unit_fixture]
 fn case(name: &'static str, check: Check, flip: Flip, issued: usize) -> Case {
     let log = FULL.iter().chain(&["read"]).take(issued).copied().collect();
     Case {
@@ -1361,6 +1362,7 @@ fn case(name: &'static str, check: Check, flip: Flip, issued: usize) -> Case {
     }
 }
 
+#[unit_fixture]
 fn cases() -> Vec<Case> {
     let failed = Failed(None);
     let mut force = volume_record();
@@ -1717,10 +1719,12 @@ fn refuses_at_each_check_with_no_later_command() {
     }
 }
 
+#[unit_fixture]
 fn own_target() -> Target {
     Target::of(&shard_record(1))
 }
 
+#[unit_fixture]
 fn reconcile(store: &Shared, request: Option<Retirement>) {
     let Some(request) = request else {
         return;
@@ -1729,6 +1733,7 @@ fn reconcile(store: &Shared, request: Option<Retirement>) {
     retire_through(&mut reconciler, &request);
 }
 
+#[unit_fixture]
 fn retire_through<S: Store, L: WatermarkLog>(
     reconciler: &mut Reconciler<S, L>,
     request: &Retirement,
@@ -1801,6 +1806,7 @@ fn fresh_client(store: &Shared, local: &mut Records) -> Client<Racing, MemLog> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn racing(store: &Shared, hook: impl FnOnce(&Shared) + 'static) -> Reconciler<Racing, MemLog> {
     Reconciler::new(
         Client::open(
@@ -1876,6 +1882,7 @@ fn fresh_crash_after_the_local_record_reruns_fresh() {
     );
 }
 
+#[unit_fixture]
 /// A fresh path that stops after its bump, before Register at `stop_at` 2 or before Acquire at 4, leaves the shard
 /// record at `E = 1` with nobody holding beside its own pair. The fresh rerun requests nothing at `E = 1`, and each
 /// restart refuses `Unheld` at Report #1 (NO-HOLDER-HOLD) with no self preempt, no flip and the own target as the
@@ -2057,6 +2064,7 @@ fn an_acquire_that_ends_with_no_status_holds_at_restart_unless_the_card_took_it(
     }
 }
 
+#[unit_fixture]
 /// Runs the fresh path with a pair of another host taking the reservation behind the `loss` step and the `fail` step,
 /// when given, ending with no status, and requires the refusal `check` with the own target as its flip. The restart
 /// that follows must refuse `NotHolding(ForeignHolder)` with the same flip after its Report #1, with no self preempt
@@ -2183,6 +2191,7 @@ fn fresh_unknown_bump_retires_the_spare_in_both_arms() {
     }
 }
 
+#[unit_fixture]
 fn held_bump(log: &Log) -> (Shared, Records, Card, Refused) {
     let store = store(shard_record(0), volume_record());
     for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
@@ -2996,6 +3005,7 @@ fn an_unresolved_page_after_its_fence_steps_names_that_page() {
     assert_eq!(store.0.borrow().commit_count(&Key::Page(shard(), 1)), 1);
 }
 
+#[unit_fixture]
 /// The active volume as the flip leaves it: the owner's spare record in its fresh state.
 fn unactivated_record() -> VolumeRecord {
     VolumeRecord {

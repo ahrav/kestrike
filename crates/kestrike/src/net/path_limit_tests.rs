@@ -62,12 +62,14 @@ const TOWARD_OWNER: usize = 1;
 /// to run out, so the GET's deadline is what ends it.
 const WAIT_US: u64 = 400_000;
 
+#[unit_fixture]
 /// The object the scene's owner publishes under key 1 before it starts: one fragment, whose DATA datagram fits the
 /// limit.
 fn small() -> Vec<u8> {
     payload(1000, 1)
 }
 
+#[unit_fixture]
 /// An object of six whole fragments, the most the scene's storage holds, each a DATA datagram of [`MAX_DATAGRAM`]
 /// bytes.
 fn large(seed: u64) -> Vec<u8> {
@@ -95,11 +97,13 @@ struct Path {
 }
 
 impl Path {
+    #[unit_fixture]
     /// Carries at most `limit` bytes a datagram toward end `toward` from here on.
     fn lower(&self, toward: usize, limit: usize) {
         self.limits[toward].set(Some(limit));
     }
 
+    #[unit_fixture]
     /// Carries every length in both directions from here on.
     fn restore(&self) {
         for limit in &self.limits {
@@ -107,6 +111,7 @@ impl Path {
         }
     }
 
+    #[unit_fixture]
     /// Lengths of the datagrams lost so far toward end `toward`.
     fn lost(&self, toward: usize) -> Vec<usize> {
         self.lost[toward]
@@ -116,6 +121,7 @@ impl Path {
             .collect()
     }
 
+    #[unit_fixture]
     fn lost_frames(&self, toward: usize) -> Vec<Header> {
         self.lost[toward]
             .borrow()
@@ -245,6 +251,7 @@ fn publish(scene: &mut Scene<'_, '_>, path: &Path, name: u8, object: &[u8]) {
     retire(scene, path, id);
 }
 
+#[unit_fixture]
 /// The owner and client 0 under eight session slots. The owner keeps sixteen request slots, eight a peer, so it
 /// admits eight GETs of client 0 at once, and client 0 keeps a GET window of one fragment, so its eight live GETs
 /// reserve eight of its sixteen receive boxes.
@@ -275,6 +282,7 @@ fn eight_slots() -> (OwnerConfig, ClientConfig) {
     (owner, client)
 }
 
+#[unit_fixture]
 /// [`eight_slots`]' scene over a storage of sixteen read operation records, with client 0's template GET ended.
 fn eight_slot_scene(body: impl FnOnce(Scene<'_, '_>, ClientConfig)) {
     let (owner, client) = eight_slots();
@@ -308,6 +316,7 @@ struct Burst {
     gets: Vec<(usize, Vec<u64>, bool)>,
 }
 
+#[unit_fixture]
 /// Admits `count` GETs of key 1 at client 0 at one time, each ending 30 seconds later, and turns the scene over
 /// `path` until each has an outcome.
 fn burst(scene: &mut Scene<'_, '_>, path: &Path, count: usize) -> Burst {
@@ -352,6 +361,7 @@ fn burst(scene: &mut Scene<'_, '_>, path: &Path, count: usize) -> Burst {
     panic!("the GETs ended within 20,000 turns");
 }
 
+#[unit_fixture]
 /// `requests` in ascending order.
 fn sorted(requests: &[u64]) -> Vec<u64> {
     let mut requests = requests.to_vec();
@@ -467,6 +477,7 @@ struct LargeGet {
     beside: (Terminal, Vec<u8>),
 }
 
+#[unit_fixture]
 /// Publishes a six-fragment object under key 6 and starts a GET of it at client 0 that ends [`WAIT_US`] later. Once
 /// the GET handed out its first bytes, the path's limit toward end `toward` falls to [`PATH_LIMIT`] and client 0
 /// admits a GET of key 1. Turns the scene until both GETs have an outcome and the client retired them.
@@ -594,6 +605,7 @@ struct LargePut {
     beside: (Option<Outcome>, Vec<u8>),
 }
 
+#[unit_fixture]
 /// Starts client 0's upload of a six-fragment object under key 6, ending [`WAIT_US`] later, and supplies its
 /// fragments as source slots free. Once the owner's receipt covers a fragment, the path's limit toward end `toward`
 /// falls to [`PATH_LIMIT`] and client 0 admits a GET of key 1. Turns the scene until the upload has an outcome and

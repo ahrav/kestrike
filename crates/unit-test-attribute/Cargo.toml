@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
 
-# The crate holds one attribute and no test of its own: the crates that use
-# the attribute list and run their tests through it.
+# The crate holds the test attribute and the fixture attribute and no test of
+# its own: the crates that use them list and run their tests through them.
 [lib]
 proc-macro = true
 test = false

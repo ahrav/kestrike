@@ -71,6 +71,7 @@ fn metadata_units(allocator: &ExtentAllocator<'_>) -> u64 {
     (allocator.ledger().metadata / IO_UNIT) as u64
 }
 
+#[unit_fixture]
 /// Reserves `EXTENTS` in order from an empty volume, returns the one at `RETURNED`, checks the premises and
 /// hands the allocator and the four locators to `scenario`.
 fn with_held(scenario: impl FnOnce(&mut ExtentAllocator<'_>, [ExtentLocator; 4])) {
@@ -127,6 +128,7 @@ fn refused(
     allocator.check(metadata_units(allocator));
 }
 
+#[unit_fixture]
 /// Premise of the held-check cases: the ledger's terms cover a return of `locator` with `payload` reserved
 /// bytes, so the ledger would not refuse the call.
 fn ledger_covers(allocator: &ExtentAllocator<'_>, locator: ExtentLocator, payload: usize) {

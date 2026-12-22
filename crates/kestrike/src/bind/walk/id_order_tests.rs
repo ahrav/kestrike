@@ -200,6 +200,7 @@ struct Walked {
     end: BTreeMap<u32, Node>,
 }
 
+#[unit_fixture]
 /// One walker's walk, in the rounds of [`settled`], over a bystander and a
 /// process holding the device, with `relays` applied.
 fn walk(relays: &[Relay]) -> Walked {
@@ -233,6 +234,7 @@ fn walk(relays: &[Relay]) -> Walked {
     }
 }
 
+#[unit_fixture]
 /// The holder forks the child and exits after the first listing, before the
 /// walk reads the holder's table. The child, the device's holder when the
 /// second listing begins, forks `grandchild` and exits after that listing's
@@ -252,6 +254,7 @@ fn handed_on_twice(grandchild: u32) -> [Relay; 2] {
     ]
 }
 
+#[unit_fixture]
 /// Judges a walk over `relays`, each of which must run: the device was held
 /// at every instant, by the holder or by a descendant that inherited it at
 /// its fork, so the walk fails or reports it.

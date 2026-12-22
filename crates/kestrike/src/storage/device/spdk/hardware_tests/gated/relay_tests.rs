@@ -56,6 +56,7 @@ fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss
     });
 }
 
+#[unit_fixture]
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));

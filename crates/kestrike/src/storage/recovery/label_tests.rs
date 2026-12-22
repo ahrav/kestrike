@@ -33,18 +33,22 @@ fn tied(format: FormatId) -> Probed {
     probed
 }
 
+#[unit_fixture]
 fn above(format: FormatId) -> Probed {
     valid(format, session().get())
 }
 
+#[unit_fixture]
 fn higher() -> Probed {
     valid(OWN, session().get() - 1)
 }
 
+#[unit_fixture]
 fn lower() -> Probed {
     valid(OWN, session().get() - 2)
 }
 
+#[unit_fixture]
 fn invalid() -> Probed {
     Some(Err(Undecodable::Invalid))
 }
@@ -55,10 +59,12 @@ fn layout() -> Probed {
     Some(Err(Undecodable::ForeignLayout))
 }
 
+#[unit_fixture]
 fn unsupported() -> Probed {
     Some(Err(Undecodable::Unsupported { version: 9 }))
 }
 
+#[unit_fixture]
 fn foreign() -> Probed {
     Some(Err(Undecodable::Foreign { version: 0x8003 }))
 }
@@ -67,6 +73,7 @@ fn refused(outcome: MetadataOutcome) -> Decision {
     Decision::Refused(outcome)
 }
 
+#[unit_fixture]
 fn reset(format: FormatId, first: Slot) -> Decision {
     Decision::Reset {
         format,
@@ -314,6 +321,7 @@ fn every_row_of_the_warm_label_table_holds() {
     }
 }
 
+#[unit_fixture]
 fn pairs() -> Vec<(Probed, Probed)> {
     let slots = || {
         [
@@ -405,6 +413,7 @@ fn the_warm_gate_s_refusals_stand_and_no_recognizable_root_reads_blank_under_a_l
     }
 }
 
+#[unit_fixture]
 fn blank_device_refuses_the_format() {
     let decided = decide_under(&invalid(), &invalid(), &session(), Labeled::Committed(OWN));
     assert_eq!(
@@ -426,6 +435,7 @@ fn negative_control_a_gate_that_ignores_the_label_formats_a_blank_device() {
     blank_device_refuses_the_format();
 }
 
+#[unit_fixture]
 fn blank_device_refuses_the_warm_load() {
     let gated = warm_gate_under(&invalid(), &invalid(), Labeled::Committed(OWN));
     assert_eq!(
@@ -450,6 +460,7 @@ fn negative_control_a_warm_gate_that_ignores_the_label_loads_a_blank_device() {
 pub(crate) struct Reset;
 
 impl Reset {
+    #[unit_fixture]
     pub(crate) fn plant() -> Self {
         root::PLANT.with(|plant| plant.set(Some(root::Plant::IgnoreLabel)));
         Self

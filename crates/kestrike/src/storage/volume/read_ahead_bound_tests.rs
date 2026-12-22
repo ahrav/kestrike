@@ -30,6 +30,7 @@ struct Outcome {
     budget_unchanged: bool,
 }
 
+#[unit_fixture]
 /// Attaches a test volume over the default storage whose `read_ahead` is `read_ahead`.
 fn attach_with(read_ahead: u8) -> Outcome {
     let storage = storage_changed(2, |volume| volume.read_ahead = read_ahead)

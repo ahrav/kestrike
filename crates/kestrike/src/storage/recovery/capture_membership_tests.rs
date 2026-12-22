@@ -44,6 +44,7 @@ impl Table {
         }
     }
 
+    #[unit_fixture]
     /// Inserts a member with `words` extent words into the empty `slot` at the next step, which is also its
     /// incarnation, so a slot's second member differs from its first.
     fn insert(&mut self, slot: usize, words: usize) -> CaptureEntry {
@@ -117,6 +118,7 @@ impl Pass {
         }
     }
 
+    #[unit_fixture]
     /// Whether the table's rule puts `slot`'s member in the snapshot and the walk has not passed it.
     fn expects_save(&self, slot: usize) -> bool {
         self.table.slots[slot]
@@ -135,6 +137,7 @@ impl Pass {
         (member, asked)
     }
 
+    #[unit_fixture]
     /// A removal the table's rule expects in the side list, checked against the core's answer.
     fn remove_saved(&mut self, slot: usize) {
         assert!(
@@ -149,6 +152,7 @@ impl Pass {
         self.saved.push(member);
     }
 
+    #[unit_fixture]
     /// A removal the table's rule keeps out of the side list, checked against the core's answer.
     fn remove_unsaved(&mut self, slot: usize) {
         assert!(
@@ -207,6 +211,7 @@ impl Pass {
         self.cursor = end;
     }
 
+    #[unit_fixture]
     /// The end of a walk that passed every slot: the side list holds the saved removals in order, and emitted
     /// plus saved is the snapshot, each entry once.
     fn judge_membership(mut self) {
@@ -245,6 +250,7 @@ impl Pass {
         );
     }
 
+    #[unit_fixture]
     /// The state after an overflow: every progress call refuses `Abandoned`, a later removal is not saved, and
     /// `finish` hands over exactly the entries saved before the overflow.
     fn judge_abandoned(mut self, later: usize) {
@@ -308,6 +314,7 @@ impl Pass {
     }
 }
 
+#[unit_fixture]
 /// Eight slots: members in 0, 1, 2, 4 and 6 at steps 1 to 5, and slots 3, 5 and 7 empty.
 fn eight_slots() -> Table {
     let mut table = Table::new(8);
@@ -317,6 +324,7 @@ fn eight_slots() -> Table {
     table
 }
 
+#[unit_fixture]
 /// Six slots: members in 0 to 4 at steps 1 to 5, slot `s` holding `words[s]` extent words, and slot 5 empty.
 fn six_slots(words: [usize; 5]) -> Table {
     let mut table = Table::new(6);
@@ -392,6 +400,7 @@ fn a_walk_in_runs_and_its_side_list_give_the_t0_membership_once() {
     pass.judge_membership();
 }
 
+#[unit_fixture]
 /// The removals of both overflow cases: slot 0 is emitted, then the members of slots 1, 2 and 3 leave
 /// ahead of the cursor. Returns the pass with the first two saved and the third removal made.
 fn three_removals(words: [usize; 5], cap: SideCap) -> (Pass, CaptureEntry, bool) {
@@ -461,6 +470,7 @@ fn a_removal_whose_own_words_pass_the_bound_abandons_a_pass_that_saved_nothing()
     pass.judge_abandoned(3);
 }
 
+#[unit_fixture]
 /// The control's end: the third removal was saved, the pass is live, and the rest of the walk gives the
 /// snapshot.
 fn judge_saved(mut pass: Pass, third: CaptureEntry, asked: bool) {

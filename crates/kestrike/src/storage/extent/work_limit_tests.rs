@@ -149,6 +149,7 @@ fn bound(slots: usize, units: u64) -> usize {
     work_bound(UNITS, slots, units)
 }
 
+#[unit_fixture]
 /// Holds `units` units with the storage's limit, as a setup step.
 fn hold(allocator: &mut ExtentAllocator<'_>, slots: usize, units: u32) -> ExtentLocator {
     let limit = bound(slots, u64::from(units));
@@ -157,6 +158,7 @@ fn hold(allocator: &mut ExtentAllocator<'_>, slots: usize, units: u32) -> Extent
         .expect("premise: the setup extent fits")
 }
 
+#[unit_fixture]
 /// Returns a setup extent.
 fn give(allocator: &mut ExtentAllocator<'_>, locator: ExtentLocator) {
     allocator
@@ -164,6 +166,7 @@ fn give(allocator: &mut ExtentAllocator<'_>, locator: ExtentLocator) {
         .expect("premise: the setup extent is held");
 }
 
+#[unit_fixture]
 /// Eight three-unit extents held from unit zero and every other one returned: five free runs, all indexed.
 fn indexed(tables: &mut Tables) -> ExtentAllocator<'_> {
     let slots = tables.slots;
@@ -184,6 +187,7 @@ fn indexed(tables: &mut Tables) -> ExtentAllocator<'_> {
     allocator
 }
 
+#[unit_fixture]
 /// A one-entry index that dropped the only run still free.
 ///
 /// Four three-unit extents and the rest of the volume are held, which empties the index. The return of the first
@@ -227,6 +231,7 @@ fn dropped(tables: &mut Tables) -> ExtentAllocator<'_> {
     allocator
 }
 
+#[unit_fixture]
 /// Makes `request` with `limit` and a budget of `limit + SPARE` steps, and returns the first clause
 /// the call broke, with the visits the call counted.
 fn refusal(
@@ -267,6 +272,7 @@ fn refusal(
     (fault, visits)
 }
 
+#[unit_fixture]
 /// Refuses `request` at a limit of one visit and at one visit below the search's count.
 fn refused_at_both_limits(allocator: &mut ExtentAllocator<'_>, request: Request) {
     let free = allocator.free_set();

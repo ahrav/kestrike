@@ -14,10 +14,12 @@ use crate::failover::records::ACTIVATION_UNIT;
 
 const CAPACITY: u64 = 1 << 22;
 
+#[unit_fixture]
 fn profile() -> PersistenceProfile {
     PersistenceProfile::derive(&facts_for(CAPACITY, 16_384)).expect("the fixture profile derives")
 }
 
+#[unit_fixture]
 /// A 4096-byte unit whose one boundary falls at sector 76, inside block 9 of a 4096-byte layout.
 fn boundary_in_block_nine() -> PersistenceProfile {
     let fields = Fields {

@@ -18,6 +18,7 @@ const MANIFEST: Manifest = Manifest {
     body_len: 4096,
 };
 
+#[unit_fixture]
 /// A core whose `windows` is 1, with a live GET whose read started and that holds no chunk, so its first checksum row is free.
 fn live() -> (Core<Chunk>, RequestId) {
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);

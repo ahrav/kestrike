@@ -144,6 +144,7 @@ fn run() -> Run {
     }
 }
 
+#[unit_fixture]
 /// The premises every test rests on: the layout puts the places where the test says, each damage was
 /// one whole sector of raw media, and each restore left the extent as it was.
 fn premises(run: &Run) {
@@ -204,6 +205,7 @@ fn premises(run: &Run) {
     }
 }
 
+#[unit_fixture]
 /// Whether `ranges` are deliveries of whole chunks in payload order that cover exactly the payload bytes
 /// before `end`: each starts where the one before it ended, the first at byte 0, each ends on the end of a
 /// chunk, and the last ends at `end`.
@@ -222,6 +224,7 @@ fn whole_chunks(layout: &RecordLayout, ranges: &[Range<u64>], end: u64) -> bool 
     next == end
 }
 
+#[unit_fixture]
 /// The cases of `run` whose expected outcome `select` accepts; at least `least` of them.
 fn cases(run: &Run, least: usize, select: impl Fn(Expect) -> bool) -> Vec<&Case> {
     let cases: Vec<&Case> = run

@@ -75,10 +75,12 @@ pub(super) fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
+#[unit_fixture]
 fn evict(storage: &Storage<TestPlatform>) -> EvictReport {
     storage.evict_step(&mut generous(), |_, _| true).unwrap()
 }
 
+#[unit_fixture]
 fn victim(report: &EvictReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
@@ -86,6 +88,7 @@ fn victim(report: &EvictReport) -> Option<usize> {
     }
 }
 
+#[unit_fixture]
 /// The domain's members head to tail, its hand and counts, after checking
 /// its structure.
 fn domain(storage: &Storage<TestPlatform>) -> (Vec<usize>, u32, u32, u32) {
@@ -107,6 +110,7 @@ fn domain(storage: &Storage<TestPlatform>) -> (Vec<usize>, u32, u32, u32) {
     (tables.queue().members(), d.hand, d.detached, d.in_flight)
 }
 
+#[unit_fixture]
 fn node(storage: &Storage<TestPlatform>, slot: usize) -> Node {
     let live = storage.live_pool().unwrap();
     live.lock().unwrap().tables().queue().nodes()[slot]
@@ -119,6 +123,7 @@ pub(super) fn drain(storage: &Storage<TestPlatform>) {
     }
 }
 
+#[unit_fixture]
 /// A follower of `n`'s fill, joined within no follower limit.
 fn join(storage: &Storage<TestPlatform>, n: u8) -> super::FillFollower<'_, TestPlatform> {
     storage
@@ -163,6 +168,7 @@ impl Sieve {
         }
     }
 
+    #[unit_fixture]
     fn insert(&mut self, slot: usize) {
         self.list.insert(0, slot);
         self.visited.remove(&slot);
@@ -172,6 +178,7 @@ impl Sieve {
         self.visited.insert(slot);
     }
 
+    #[unit_fixture]
     /// A join of a key whose object sits in `slot`, if any, that ended
     /// without reading: no hit, except under the fault.
     fn unread_join(&mut self, slot: Option<usize>) {
@@ -182,6 +189,7 @@ impl Sieve {
         }
     }
 
+    #[unit_fixture]
     /// A replacement of `old`, if any, by `new`.
     fn replace(&mut self, old: Option<usize>, new: usize) {
         if let Some(old) = old {
@@ -207,6 +215,7 @@ impl Sieve {
         self.visited.remove(&slot);
     }
 
+    #[unit_fixture]
     fn evict(&mut self, retained: &BTreeSet<usize>) -> Option<usize> {
         self.counts = (0, 0, 0);
         let tail = *self.list.last()?;
@@ -276,6 +285,7 @@ enum Op {
 /// Victim sequences: one entry per eviction, `None` for no victim.
 type Victims = Vec<Option<usize>>;
 
+#[unit_fixture]
 /// An op that does not apply to the current state (publishing a published
 /// key, hitting, holding or invalidating an absent one, releasing an unheld
 /// one, holding a held one) is skipped on both sides, so generated histories
@@ -284,12 +294,14 @@ fn replay(ops: &[Op]) -> [Victims; 4] {
     replay_planted(ops, false).0
 }
 
+#[unit_fixture]
 /// The engine's victims of [`replay`] as the keys they held, which compare
 /// across storages whose keyed slot placement differs.
 fn victim_keys(ops: &[Op]) -> Vec<Option<u8>> {
     replay_planted(ops, false).1
 }
 
+#[unit_fixture]
 /// [`replay`], with the engine side planting a hit on the key's object at
 /// every failed join when `plant` is set.
 fn replay_planted(ops: &[Op], plant: bool) -> ([Victims; 4], Vec<Option<u8>>) {
@@ -1210,11 +1222,13 @@ fn a_candidate_replaced_before_commit_leaves_the_new_identity() {
 /// publishes.
 const DEVICE_META: usize = 16;
 
+#[unit_fixture]
 /// The payload of the first publication of [`step_over_a_device`].
 fn first_payload() -> Vec<u8> {
     (0..48u8).collect()
 }
 
+#[unit_fixture]
 /// The payload of the successor, which differs from [`first_payload`] in
 /// every byte.
 fn successor_payload() -> Vec<u8> {
@@ -1238,6 +1252,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[unit_fixture]
 /// The identity a lookup of key 1 names now, its lease returned at once.
 fn resident(storage: &Storage<TestPlatform>) -> Option<AllocationId> {
     let mut reader = storage.register().unwrap();
@@ -1246,6 +1261,7 @@ fn resident(storage: &Storage<TestPlatform>) -> Option<AllocationId> {
         .map(|lease| lease.id())
 }
 
+#[unit_fixture]
 /// Runs between the step's selection and its commit: invalidates key 1 and
 /// completes the successor's publication under it through the device.
 fn replace_through_the_device() {
@@ -1279,6 +1295,7 @@ struct DeviceStep {
     lookup: Result<(AllocationId, Vec<u8>), LookupError>,
 }
 
+#[unit_fixture]
 /// Publishes key 1 through a simulated device, runs one eviction step, with
 /// [`replace_through_the_device`] between the step's selection and its
 /// commit when `replaced`, and reads the successor's slot and one lookup of
@@ -1948,6 +1965,7 @@ fn a_selection_hints_the_victims_retirement_lines_and_its_tail_side_neighbour() 
     assert_eq!(step(&storage), (Some(second), tail_victim + 1, reads(3)));
 }
 
+#[unit_fixture]
 /// Members 1, 2 and 3 published in order into slots 0, 1 and 2, so slot 0,
 /// the oldest, is at the hand, and each of `hits` looked up once.
 fn hand_layout(hits: &[u8]) -> Storage<TestPlatform> {

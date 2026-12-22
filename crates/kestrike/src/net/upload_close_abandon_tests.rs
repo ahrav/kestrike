@@ -65,6 +65,7 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// Records the premise `name` when `formed`, and says whether the test goes on.
     fn premise(&mut self, formed: bool, name: &'static str) -> bool {
         if formed {
@@ -73,6 +74,7 @@ impl Seen {
         formed
     }
 
+    #[unit_fixture]
     /// Fails the test under the first of `wanted` that did not form.
     fn require(&self, wanted: &[&'static str]) {
         for name in wanted {
@@ -98,6 +100,7 @@ fn held(scene: &Scene<'_, '_>) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// Starts the upload of a three-fragment object under key `NAME` and supplies every fragment.
 fn supplied(scene: &mut Scene<'_, '_>, seen: &mut Seen) -> Option<RequestId> {
     let object = payload(FRAGMENTS as usize * FRAGMENT, 83);

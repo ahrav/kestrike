@@ -60,6 +60,7 @@ struct Shown {
     queried: Vec<usize>,
 }
 
+#[unit_fixture]
 /// Initializes the storage with `answers`, one page-node answer per page of each mapping, repeated past its end;
 /// a negative answer is a failed query with that error number. A healthy initialization reports the control
 /// pages it verified.
@@ -98,6 +99,7 @@ fn initialize(answers: Vec<i32>) -> Shown {
     }
 }
 
+#[unit_fixture]
 /// The control mapping's page count, from an initialization whose every answer is on the mask.
 fn control_pages() -> usize {
     let healthy = initialize(vec![HOME as i32]);
@@ -109,6 +111,7 @@ fn control_pages() -> usize {
     healthy.pages
 }
 
+#[unit_fixture]
 /// Answers for a control mapping of `pages` pages: every page on the mask except each `(page, answer)` given.
 fn answers(pages: usize, defects: &[(usize, i32)]) -> Vec<i32> {
     let mut answers = vec![HOME as i32; pages];
@@ -259,6 +262,7 @@ struct ArenaShown {
     queried: Vec<usize>,
 }
 
+#[unit_fixture]
 /// Brings the buffer arena up with `answers`, one page-node answer per backing page. A healthy bring-up reports
 /// the backing pages it verified and releases the arena.
 fn bring_up(answers: [i32; BACKING_PAGES]) -> ArenaShown {

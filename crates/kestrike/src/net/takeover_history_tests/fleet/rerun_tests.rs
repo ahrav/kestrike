@@ -6,6 +6,7 @@
 use super::cycles::{Kind, Kinds};
 use super::*;
 
+#[unit_fixture]
 /// The `large` drawn cycles of `root` over the kinds of [`Kinds::ELEVEN`] and restarts with an unknown bump reply.
 fn unknown_restarts(root: u64) -> Config {
     Config {
@@ -14,6 +15,7 @@ fn unknown_restarts(root: u64) -> Config {
     }
 }
 
+#[unit_fixture]
 fn shard(report: &Report, shard: u32) -> &ShardReport {
     let mut shards = report.shards.iter();
     shards
@@ -21,6 +23,7 @@ fn shard(report: &Report, shard: u32) -> &ShardReport {
         .expect("a shard of the layout")
 }
 
+#[unit_fixture]
 /// Each tenure of `shard` that activated, in activation order: twice the attempt its record held, and its host.
 fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
     let activated = self::shard(report, shard).activated.iter();
@@ -29,6 +32,7 @@ fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 fn last_host(report: &Report, shard: u32) -> u64 {
     let activated = self::shard(report, shard).activated.last();
     activated.expect("an activated tenure").1.get()
@@ -150,6 +154,7 @@ struct SealedEntry {
     ended: Option<crate::failover::report::Ended>,
 }
 
+#[unit_fixture]
 /// The entries of `report`'s sealed host reports, in receive order: what each host's agent sealed from the
 /// statuses it took. The production reader reads every sealed report: one it refuses fails the case, so a label
 /// that is absent is absent from an entry that was decoded and not from a report nobody read.
@@ -182,6 +187,7 @@ fn sealed_entries(report: &Report) -> Vec<SealedEntry> {
     entries
 }
 
+#[unit_fixture]
 /// The entries among `entries` that the process of `host` sealed for `shard` while it served `tenure`: the
 /// reports of the incarnation that acquired that tenure, and no entry of an earlier tenure of the shard or of
 /// another host's wait.
@@ -199,6 +205,7 @@ fn served_entries(
     entries.iter().filter(own).copied().collect()
 }
 
+#[unit_fixture]
 /// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
 /// In each shard's log, host by host, a start behind an end carries a greater incarnation than the ended run and
 /// the exit label that end carried, no start stands inside an open hand-over, a hand-over closes the end that

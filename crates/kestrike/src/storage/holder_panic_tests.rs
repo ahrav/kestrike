@@ -46,6 +46,7 @@ struct Seen {
     poisoned: bool,
 }
 
+#[unit_fixture]
 /// What `try_lock` answers now. An admitted taker releases at once, so the next question meets the
 /// gate as this one found it.
 fn try_once(gate: &Gate) -> Option<GateError> {
@@ -58,6 +59,7 @@ fn try_once(gate: &Gate) -> Option<GateError> {
     }
 }
 
+#[unit_fixture]
 /// One holder takes `gate`, the test tries it during the hold, the holder ends as `end` says, and the
 /// test asks the gate its three questions.
 fn hold_and_end(end: End) -> Seen {

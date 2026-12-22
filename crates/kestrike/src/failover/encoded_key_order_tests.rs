@@ -18,6 +18,7 @@ use super::identity::{Epoch, Field, IdentityError, Incarnation, Key};
 /// the two values around the sign bit of a 32-bit field.
 const USABLE: [u32; 6] = [1, 2, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFD, 0xFFFF_FFFE];
 
+#[unit_fixture]
 /// The device key of `epoch` and `incarnation` as the layout states it.
 fn packed(epoch: u32, incarnation: u32) -> u64 {
     u64::from(epoch) * (1 << 32) + u64::from(incarnation)
@@ -29,6 +30,7 @@ fn key(epoch: u32, incarnation: u32) -> Result<Key, IdentityError> {
     Ok(Key::new(Epoch::new(epoch)?, Incarnation::new(incarnation)?))
 }
 
+#[unit_fixture]
 /// Every pair of usable field values with the key built from it.
 fn usable_keys() -> Vec<((u32, u32), Key)> {
     USABLE

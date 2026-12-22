@@ -85,6 +85,7 @@ struct Run<'s, 'a> {
     witness: Witness,
 }
 
+#[unit_fixture]
 /// The witness of a case whose storage refused the soak's reader.
 fn unregistered() -> Witness {
     Witness {
@@ -167,6 +168,7 @@ impl<'s, 'a> Run<'s, 'a> {
         self.tokens.push(token);
     }
 
+    #[unit_fixture]
     /// Records `result` of the action `name` and the ledger after it.
     fn acted(&mut self, name: &'static str, result: Result<(), Inconclusive>) {
         self.witness
@@ -186,6 +188,7 @@ impl<'s, 'a> Run<'s, 'a> {
     }
 }
 
+#[unit_fixture]
 /// The ledger at its capacity, and each action that would add an entry called as `Soak::step` calls it.
 fn refused_actions() -> Witness {
     let (storage, arena) = fixture();
@@ -203,6 +206,7 @@ fn refused_actions() -> Witness {
     run.end()
 }
 
+#[unit_fixture]
 /// The ledger at its capacity, and the seeded workload's steps up to the first one refused.
 fn refused_step() -> Witness {
     let (storage, arena) = fixture();
@@ -235,6 +239,7 @@ fn refused_step() -> Witness {
     run.end()
 }
 
+#[unit_fixture]
 /// The counterpart: the ledger one entry below its capacity, and the same read.
 fn admitted_read() -> Witness {
     let (storage, arena) = fixture();

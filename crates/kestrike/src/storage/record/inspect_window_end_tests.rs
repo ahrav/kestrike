@@ -77,6 +77,7 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// Whether every read lies inside `[start, end)` and none wrapped.
     fn within(&self, start: u64, end: u64) -> bool {
         !self.wrapped && (self.reads == 0 || (self.lowest >= start && self.highest <= end))
@@ -89,6 +90,7 @@ impl Seen {
     }
 }
 
+#[unit_fixture]
 /// Scans `[start, end)` of an image of `len` bytes that holds `bytes` at `base`.
 fn scan(bytes: &[u8], base: u64, (start, end, len): (u64, u64, u64)) -> Seen {
     let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
@@ -117,6 +119,7 @@ fn scan(bytes: &[u8], base: u64, (start, end, len): (u64, u64, u64)) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The record's length and header length, after the premises every test rests on: the record spans two
 /// units and its header ends inside the first.
 fn spans(record: &Vector) -> (u64, u64) {
@@ -129,6 +132,7 @@ fn spans(record: &Vector) -> (u64, u64) {
     (len, header)
 }
 
+#[unit_fixture]
 /// The finding of a record at `at` whose header verified and whose payload the window cuts.
 fn truncated(record: &Vector, at: u64, end: u64) -> Finding {
     Finding {

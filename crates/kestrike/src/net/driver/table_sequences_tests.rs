@@ -301,6 +301,7 @@ impl State {
         Some(Refusal::Busy)
     }
 
+    #[unit_fixture]
     fn lend(&mut self, tally: &mut Tally) {
         let expected = self.refused();
         let lent = self.table.lend(EARLY_US);
@@ -469,6 +470,7 @@ impl State {
         self.asked[request].standing = Standing::Cancelled;
     }
 
+    #[unit_fixture]
     fn next(&mut self, now_us: u64, tally: &mut Tally) {
         let work = self.table.next(now_us);
         if let Some(entry) = self.cancels[0] {
@@ -619,6 +621,7 @@ impl State {
         }
     }
 
+    #[unit_fixture]
     /// After each `call`, `apply` checks the table's counters and flags against the model.
     fn apply(&mut self, call: Call, tally: &mut Tally) {
         self.history[self.len] = call;
@@ -674,6 +677,7 @@ impl State {
         }
     }
 
+    #[unit_fixture]
     fn offered(&self) -> Offered {
         let mut offered = Offered {
             calls: [Call::Close; MOST_CALLS],
@@ -725,12 +729,14 @@ struct Offered {
 }
 
 impl Offered {
+    #[unit_fixture]
     fn push(&mut self, call: Call) {
         self.calls[self.count] = call;
         self.count += 1;
     }
 }
 
+#[unit_fixture]
 fn walk(state: &State, tally: &mut Tally) {
     let offered = state.offered();
     for &call in &offered.calls[..offered.count] {
@@ -745,6 +751,7 @@ fn walk(state: &State, tally: &mut Tally) {
     }
 }
 
+#[unit_fixture]
 fn enumerate(build: impl Fn(u64) -> Table) -> Tally {
     let mut tally = Tally::default();
     for generation in GENERATIONS {

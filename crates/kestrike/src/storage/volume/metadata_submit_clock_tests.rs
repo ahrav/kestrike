@@ -230,6 +230,7 @@ fn history(refused: &[Refused], admitted: Admitted) -> Result<Seen, String> {
     })
 }
 
+#[unit_fixture]
 /// The three refused readings, starting with the one at `first`.
 fn rotated(first: usize) -> [Refused; 3] {
     let mut readings = [Refused::AtTheEnd, Refused::Absent, Refused::BelowTheSample];
@@ -237,6 +238,7 @@ fn rotated(first: usize) -> [Refused; 3] {
     readings
 }
 
+#[unit_fixture]
 /// The judgment on the refused readings: each submitted nothing and kept the probe staged.
 fn held_on_every_refused_reading(seen: &Seen, order: &[Refused]) {
     assert_eq!(

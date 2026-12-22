@@ -63,6 +63,7 @@ struct Released {
     unconsumed: usize,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone, then releases it with `fault` scripted for
 /// the release only: the bind's own record write reaches the directory steps
 /// too, so the script goes in after it.
@@ -100,6 +101,7 @@ fn release_with(fault: Option<(RecordStep, i32)>) -> Released {
     seen
 }
 
+#[unit_fixture]
 /// A release whose record removal fails at `at` with `errno` after the
 /// unlink: the error comes back as the `mappings` step with that errno, the
 /// ENI is back on `ena`, and the record is gone.
@@ -159,6 +161,7 @@ fn release_returns_a_directory_sync_failure_after_the_unlink() {
     );
 }
 
+#[unit_fixture]
 /// Discards an existing file under a fixture's state directory with `fault`
 /// scripted, and returns whether the file existed before, the errno of the
 /// result (`Ok(None)` for success), whether the file exists after, and how

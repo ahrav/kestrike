@@ -94,6 +94,7 @@ impl Threads {
         self.started.load(Ordering::SeqCst)
     }
 
+    #[unit_fixture]
     fn exited(&self) -> usize {
         self.exited.load(Ordering::SeqCst)
     }
@@ -259,6 +260,7 @@ fn beside(caller: impl Fn(&Threads) + Sync) {
     }
 }
 
+#[unit_fixture]
 /// Runs `body` as case `id` in a fresh child of the test executable, as
 /// [`exact_child::run`] does, and bounds the child's silence in place of
 /// its whole run. The wait starts again at each report the child writes
@@ -300,6 +302,7 @@ fn in_a_child(id: &str, body: impl FnOnce()) {
     );
 }
 
+#[unit_fixture]
 /// Reports to the case's parent that the calling thread finished `call` of
 /// its loop.
 fn finished(call: usize) {
@@ -339,6 +342,7 @@ fn the_write_combining_check_returns_once_each_helper_it_started_has_exited() {
     );
 }
 
+#[unit_fixture]
 fn each_call_of_the_check_finds_its_helpers_exited() {
     const CALLS: usize = 12;
     let fixture = Fixture::new(512);
@@ -396,6 +400,7 @@ fn a_panic_of_the_calling_thread_s_share_leaves_once_each_thread_beside_it_has_e
     );
 }
 
+#[unit_fixture]
 fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
     const CALLS: usize = 12;
     /// What the share panics with. `resume_unwind` raises it without the
@@ -445,6 +450,7 @@ fn a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_ex
     );
 }
 
+#[unit_fixture]
 fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
     const CALLS: usize = 12;
     /// What the threads and the share panic with. `resume_unwind` raises
@@ -503,6 +509,7 @@ fn a_round_of_the_walk_ends_once_each_walker_it_started_has_exited() {
     );
 }
 
+#[unit_fixture]
 fn each_round_of_the_walk_finds_its_walkers_exited() {
     const WALKS: usize = 3;
     // The inode the kernel gives the initial user namespace's file. The
@@ -563,6 +570,7 @@ fn a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited()
     );
 }
 
+#[unit_fixture]
 fn each_burst_finds_its_threads_exited() {
     const CALLS: usize = 12;
     beside(|threads| {

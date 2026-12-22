@@ -25,6 +25,7 @@ fn encoded(header: &Header, payload: [&[u8]; 2]) -> [u8; HEADER_LEN] {
     out
 }
 
+#[unit_fixture]
 /// The bytes `mac_input_for` covers for `encoded` and `payload`, in MAC order, or `None` when it yields no input.
 fn covered(
     encoded: &[u8; HEADER_LEN],
@@ -49,6 +50,7 @@ fn expected(encoded: &[u8; HEADER_LEN], payload: [&[u8]; 2], direction: Directio
     bytes
 }
 
+#[unit_fixture]
 /// A PUT DATA header that declares a 100-byte body, and that body.
 fn put_data() -> ([u8; HEADER_LEN], Vec<u8>) {
     let (_, get) = goldens()

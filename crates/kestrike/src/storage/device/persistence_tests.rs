@@ -47,6 +47,7 @@ fn config(mode: Mode) -> SimConfig {
     }
 }
 
+#[unit_fixture]
 /// The EBS fixture's facts for a device of [`CAPACITY`] bytes.
 fn ebs_facts(fields: Fields) -> AttachFacts {
     facts_sized(fields, CAPACITY / 512)
@@ -56,6 +57,7 @@ fn attached(store: &Media, facts: AttachFacts) -> (SimDisk, SimControl) {
     sim_attached(config(Mode::Direct), Rc::clone(store), facts)
 }
 
+#[unit_fixture]
 /// An arena whose one receive-write buffer holds a 256 KiB write.
 fn wide_arena() -> BufferArena<TestPlatform> {
     const POOLS: [PoolSpec; 3] = [
@@ -199,6 +201,7 @@ fn an_attached_device_refuses_a_new_block_size() {
     control.set_block_size(4096);
 }
 
+#[unit_fixture]
 /// The media an unqualified landing under `seed` leaves over a seeded
 /// preimage, with the sector counts of old, new and other bytes. It posts
 /// idle, stays pending as an omitted episode until the reset, logs its
@@ -375,6 +378,7 @@ fn an_unqualified_landing_is_refused_on_a_qualified_range_and_on_a_read() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
 }
 
+#[unit_fixture]
 /// The media of a 16 KiB write the profile qualifies, over a zero
 /// preimage of new bytes `0xE7`, after `fault` and either a tick or a reset,
 /// with the completions a pick then delivers.
@@ -488,6 +492,7 @@ struct Leg {
     reads: usize,
 }
 
+#[unit_fixture]
 /// Runs the first half on a device with `facts` under `schedule`, calls
 /// `between` after the stop, then builds a successor with `successor` facts over the same media, ticks the
 /// predecessor to show its reset left nothing to land, and runs the second

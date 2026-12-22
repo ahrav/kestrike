@@ -121,6 +121,7 @@ const FIXTURES: [(&str, &str); 27] = fixtures![
     "step_ended_31b8",
 ];
 
+#[unit_fixture]
 /// The production host of model host 1, 2 or 3: the owner, the spare host and the host after it.
 fn host_of(model: u64) -> Option<Host> {
     [OWNER, SPARE, SPARE + 1]
@@ -128,12 +129,14 @@ fn host_of(model: u64) -> Option<Host> {
         .map(|&h| host(h))
 }
 
+#[unit_fixture]
 /// The production instance of model instance 1, 2 or 3, the test instance of that model host; `None` for 0, no
 /// instance, and for a number outside the model.
 fn instance_of(model: u64) -> Option<InstanceId> {
     host_of(model).map(instance_of_host)
 }
 
+#[unit_fixture]
 /// The model number of a stored entry's instance: 0 for none, and `None` for an instance of no model host.
 fn modeled_instance(instance: Option<InstanceId>) -> Option<u64> {
     match instance {
@@ -167,6 +170,7 @@ fn root(name: &str) -> Option<Vec<(u64, EventKind, u64)>> {
     })
 }
 
+#[unit_fixture]
 /// The volume record a trace of root `name` starts on: the owner's activated record, whose one entry is the
 /// owner's attach, with the root's later entries pushed behind it and each entry's kind and instance set.
 fn seeded(name: &str) -> Result<VolumeRecord, String> {
@@ -186,6 +190,7 @@ fn seeded(name: &str) -> Result<VolumeRecord, String> {
     Ok(held)
 }
 
+#[unit_fixture]
 /// The [`Seen`] of the stored volume record.
 fn seen(held: &VolumeRecord, version: usize) -> Result<Seen, String> {
     let entries = held
@@ -212,6 +217,7 @@ fn seen(held: &VolumeRecord, version: usize) -> Result<Seen, String> {
     Ok((entries, version as u64))
 }
 
+#[unit_fixture]
 /// The [`Seen`] of a model state.
 fn modeled(model: &Value) -> Result<Seen, String> {
     let entries = model["entries"]
@@ -230,6 +236,7 @@ fn modeled(model: &Value) -> Result<Seen, String> {
     Ok((entries, model["ver"].as_u64().ok_or("model ver")?))
 }
 
+#[unit_fixture]
 /// The result string of an operation's error, in the replay's words: [`ReconcileError::Conflict`] is `refused`,
 /// the word the caller gives for its place; a condition refusal is `condition`; an unknown write outcome is
 /// `unknown`; any other error renders as its `Debug` text, which equals no model result. The traces are of a
@@ -274,6 +281,7 @@ enum Driver {
 /// instance in the model. A `bind` step's `key` field holds the kind it proposes.
 type Step = (String, String, String, String, bool);
 
+#[unit_fixture]
 /// Replays one trace and returns the [`Step`] of every state, `init` first.
 ///
 /// # Errors

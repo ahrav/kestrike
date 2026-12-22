@@ -134,6 +134,7 @@ impl Driver {
         });
     }
 
+    #[unit_fixture]
     /// Every firing of every catalog row over the published records.
     fn fired(&self, catalog: &serde_json::Value) -> Vec<Fired> {
         let (inputs, refused) = sealed(&self.sealed);
@@ -336,6 +337,7 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
     }
 }
 
+#[unit_fixture]
 /// Serves the tenure of C's takeover of a shard whose chain stands at its cap under the production serving duties,
 /// with a capture policy whose starts admit at most `slot_bound` storage slots and a link, until `limit` statuses
 /// carried an entry. The tenure's clock moves, so its authority reports as a fleet tenure's does, and the duties
@@ -400,6 +402,7 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
 /// periods a status the pass ends inside the window.
 const STATUS_VIEWS: u64 = 4;
 
+#[unit_fixture]
 /// The entries `driver` sealed, one a report.
 fn sealed_entries(driver: &Driver) -> Vec<VolumeEntry> {
     (driver.sealed.iter())

@@ -31,6 +31,7 @@ macro_rules! failover_unit_test {
 pub(crate) use failover_unit_test;
 
 macro_rules! storage_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use storage_unit_test;

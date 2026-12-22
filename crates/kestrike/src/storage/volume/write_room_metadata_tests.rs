@@ -64,6 +64,7 @@ struct Attempt {
     free_slots: u32,
 }
 
+#[unit_fixture]
 fn attempt<'a>(
     volume: &mut TestVolume<'_, 'a>,
     arena: &'a BufferArena<TestPlatform>,
@@ -90,6 +91,7 @@ fn attempt<'a>(
     }
 }
 
+#[unit_fixture]
 /// The reservations of `commands` writes held at the device, with each write's outcome:
 /// three whole buffers on a set of [`FIRST_UNITS`] units, then one unit on a set of its own each.
 fn held_writes<'s, 'a>(
@@ -161,6 +163,7 @@ struct Staged {
     ended: Option<(Option<UnitDone>, Attempt, u32)>,
 }
 
+#[unit_fixture]
 fn staged_history() -> Staged {
     let storage = storage(READS);
     let arena = arena_with(2, 9);

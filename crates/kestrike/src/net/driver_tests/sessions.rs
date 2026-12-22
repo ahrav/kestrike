@@ -114,6 +114,7 @@ fn bounds(policy: SessionPolicy) -> Bounds {
     Bounds::new(policy, &client_config(0)).expect("a policy inside its bounds")
 }
 
+#[unit_fixture]
 /// Checks the decision against every row and column of [`TABLE`] at [`NOW`] under [`POLICY`], from a record of generation 7 behind one failed opening, whose backoff is two opening times.
 fn the_table_holds() {
     let bounds = bounds(POLICY);
@@ -160,6 +161,7 @@ fn the_table_holds() {
     }
 }
 
+#[unit_fixture]
 /// The next-open time and the count of failed openings that an opening failed at `now_us` leaves behind `failed` earlier ones, under a backoff ceiling of `ceiling_us`.
 fn backed_off(ceiling_us: u64, failed: u32, now_us: u64) -> (u64, u32) {
     let policy = SessionPolicy {
@@ -418,6 +420,7 @@ pub(super) fn decline_confirms(scene: &Scene<'_, '_>) {
     (scene.net.borrow_mut()).set_rules(chain.expect("a chain within the manifest"));
 }
 
+#[unit_fixture]
 /// Makes the driver's port refuse every send, or take every send again.
 fn refuse_sends(scene: &Scene<'_, '_>, refuse: bool) {
     let faults = Faults {
@@ -445,6 +448,7 @@ pub(super) fn rounds_until(
     );
 }
 
+#[unit_fixture]
 /// Turns a driver under `stall` from its first turn for `rounds` rounds. No session opens, and in every round the engine's count of bootstrap frames since the opening began or its last CHALLENGE was accepted stands within the engine's resend budget, so the engine's own bound ends no opening here. A turn that leaves the record down returns the record's next-open time, which is all the driver waits for.
 fn stalled(stall: Stall, rounds: u64) -> Stalled {
     let (mut opened, mut ended, mut hellos) = (Vec::new(), Vec::new(), Vec::new());
@@ -543,6 +547,7 @@ pub(super) fn put_of(len: usize, seed: u64) -> (Request, Vec<u8>) {
     (put, payload(len, seed))
 }
 
+#[unit_fixture]
 /// Puts `ahead` datagrams that do not parse on the link toward the driver, ahead of every datagram that stands there, and returns how many stood there.
 fn crowd(scene: &Scene<'_, '_>, ahead: usize) -> usize {
     let mut net = scene.net.borrow_mut();
@@ -558,6 +563,7 @@ fn crowd(scene: &Scene<'_, '_>, ahead: usize) -> usize {
     standing.len()
 }
 
+#[unit_fixture]
 /// A put of 200,000 bytes whose owner stalls while its frames are in flight, and under it a get whose wait ends inside the stall, three rounds after its admission, with its first GET frame taken and no datagram since: the get sets the silence deadline one floor past its admission. The owner takes its next turn one round ahead of that deadline, and `ahead` datagrams that do not parse then stand on the link ahead of what it sent. The poll of the deadline's own turn makes one receive call of one batch. With fewer than a batch ahead that call returns the owner's first datagram, which clears the deadline ahead of the time's judging: requires the put `Published`, the deadline set and cleared, no session beside the first and no HELLO beside the first's. With a batch ahead the call returns dropped datagrams alone and the owner's stand unread: requires the opening begun in the deadline's turn, the put `Unknown`, the second generation and the opening's one HELLO.
 fn a_short_wait_ends_under_a_long_put(ahead: usize) {
     let (put, sent) = put_of(200_000, 11);
@@ -756,6 +762,7 @@ fn relaunch(scene: &mut Scene<'_, '_>, puts_alone: bool, wait_us: u64, failed: u
     begun.into_iter().map(|train| train - opens_us).collect()
 }
 
+#[unit_fixture]
 /// The history of two owner relaunches in place, with a get first behind each kill, or with puts alone. The driver serves; the owner is killed and stays away for two failed openings; the driver serves under the second session generation; the owner is killed again and stays away for one failed opening; the driver serves under the third. The first relaunch's request waits longer than the silence floor, so its end starts the opening; the second's waits less, so the opening starts one floor past its admission. Behind the first relaunch the trains begin at the backoffs of none, one and two failed openings: an opening time for the failed train, one more for its backoff and the round in which the next HELLO leaves, then an opening time, two and a round. The READY that ends the first relaunch resets that count, so the one failed opening of the second relaunch is followed by the backoff's floor again.
 fn the_driver_serves_after_each_of_two_relaunches(puts_alone: bool) {
     scene_built(0x2E1A, slot_zero, &[], 2, |mut scene| {
@@ -817,6 +824,7 @@ fn negative_control_with_an_exponent_never_reset_the_second_relaunch_backs_off_a
     the_driver_serves_after_each_of_two_relaunches(false);
 }
 
+#[unit_fixture]
 /// Of two requests that end in silence in one turn, the earlier admission sets the silence deadline, whichever of the two the turn's step reads first. The owner is relaunched in place, its successor up at once. A get is admitted, and a second one five rounds later with half the wait, so the engine's wait ends both in the poll of one turn, each with its first GET frame taken and no datagram since its admission. That turn shows the policy both endings: the deadline stands one floor past the first get's admission, its turn opens, one HELLO leaves in the next, and a put and its get are served under the second generation. Where `reused`, an invalidate holds the table's first entry while the first get is submitted and has expired and been taken before the second, which takes that entry: the step then reads the later admission first.
 fn two_gets_end_in_silence_in_one_turn(reused: bool) {
     scene_built(0x7E0, slot_zero, &[], 1, |mut scene| {
@@ -897,6 +905,7 @@ fn of_two_gets_that_end_in_silence_in_one_turn_the_earlier_admission_sets_the_de
     }
 }
 
+#[unit_fixture]
 /// Leaves the scene's standing owner with a write of a put pending at its device, unexecuted, and returns the device's control with the count of events the device has logged by then. A round's tick runs ahead of the owner's poll, so a write that poll hands the device is pending until the next round.
 fn pending_at_the_owners_device(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
     let (put, sent) = put_of(20_000, 7);
@@ -1029,6 +1038,7 @@ fn invalidates_alone_behind_an_owners_relaunch_open_no_session_and_a_get_of_thei
     });
 }
 
+#[unit_fixture]
 /// The limit of a caller that cancels, with its control. A cancelled get is no silence, also where the transport took its first frame. The owner is relaunched in place, its successor up at once, while the session reads up at the driver with no silence deadline and the route still binds that session's tenure. A get is admitted, the transport takes its first GET frame, the successor's session table refuses it and answers nothing, and the caller cancels the get ahead of the engine's wait and of its first resend: it ends `Cancelled`, the engine counts one cancel and no wait ended, and through the get's own wait and through the silence floor and two opening times behind the cancel the record stays up with no silence deadline, the session generation stays 1, the route binds the same tenure and no HELLO leaves. The control is a get of the same slot in the same scene that the caller leaves alone: the engine's wait ends it with its first GET frame taken, its silence opens the next session with one HELLO, and a put and its get are served under it.
 fn a_sent_get_is_cancelled_behind_a_relaunch_in_place() {
     let wait_us = 4_000;
@@ -1229,6 +1239,7 @@ fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_s
     });
 }
 
+#[unit_fixture]
 /// The distinguishing history. A get is admitted while the port refuses every send and cancelled before a frame of it is taken, and a second ends by the engine's wait behind the same port, also with no frame taken: neither shows silence, and the client's lifetime counts hold two GETs decided unsent from then on. The owner is relaunched in place, its successor up at once. A third get is taken by the transport and ends by the engine's wait, with no datagram since its admission. The request's own bit says it was sent, so the driver opens: one HELLO, and the next session generation.
 fn a_taken_get_behind_an_unsent_one_opens_a_session() {
     scene_built(0xD157, slot_zero, &[], 1, |mut scene| {
@@ -1952,6 +1963,7 @@ fn an_owner_drops_every_frame_of_a_session_it_does_not_hold() {
 /// Bytes that parse as no frame: a datagram the driver's client drops whoever sent it.
 const UNPARSEABLE: [u8; 40] = [0xA5; 40];
 
+#[unit_fixture]
 /// A keyed frame of the standing session that the driver's client has admitted: the COMPLETE of a get served here under key `name`, copied in flight. Each further copy comes from the owner's address and bears the owner's tag, and the client's session table refuses it: as a repeat while its session stands, and as a frame of an earlier session once a later one does.
 fn admitted_frame(scene: &mut Scene<'_, '_>, name: u8) -> Vec<u8> {
     let (put, sent) = put_of(20_000, u64::from(name));
@@ -1986,6 +1998,7 @@ pub(super) fn arrivals(scene: &Scene<'_, '_>) -> (u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// How often the link delivered each of the scene's stray datagrams toward the driver behind the first `logged` entries of its delivery log, which must be whole. A stray counts by its bytes, so the entries ahead of `logged` are left out: the owner's own delivery of a reply that a stray copies stands among them.
 fn stray_deliveries(scene: &Scene<'_, '_>, logged: usize) -> Vec<u64> {
     let count = |stray: &Vec<u8>| deliveries_of(scene, stray, logged);
@@ -2338,12 +2351,14 @@ struct Late {
 }
 
 impl Late {
+    #[unit_fixture]
     /// Whether both ends hold a session and hold the same one. Two ends that hold none do not agree.
     fn one_session(&self) -> bool {
         self.client_epoch.is_some() && self.client_epoch == self.owner_epoch
     }
 }
 
+#[unit_fixture]
 /// Delivers every datagram of the scene `rounds` rounds late, in each direction.
 fn deliver_late(scene: &Scene<'_, '_>, rounds: u64) {
     let late = Rule::new(Selector::Any, Effect::Delay(rounds));
@@ -2357,6 +2372,7 @@ pub(super) fn owner_epoch(scene: &Scene<'_, '_>) -> Option<u64> {
     owner.session_epoch(crate::net::datagram::PeerId(0))
 }
 
+#[unit_fixture]
 /// What the scene holds of its sessions, beside the epoch `first_epoch` of its first one.
 fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
     let owner = scene.owner.as_ref().expect("an owner stands");
@@ -2381,6 +2397,7 @@ struct Opened {
     hellos: usize,
 }
 
+#[unit_fixture]
 /// Opens the first session of a scene of `sizes` over a prompt link, then delivers every datagram `rounds` rounds late in each direction and shows the policy a lost session, which opens at once. Returns what the scene holds 20 of the fixtures' opening times on. The owner is healthy throughout and answers every frame in the round that delivers it, so a reply reaches the driver `2 × rounds` rounds behind the frame it answers.
 fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> (Late, Opened) {
     let mut left = None;
@@ -2580,11 +2597,13 @@ struct Held {
     state: SessionState,
 }
 
+#[unit_fixture]
 /// The rounds from the send of a handshake's first CONFIRM to the turn behind its last repeat at which the client draws its next bootstrap frame or fails its train: `CONFIRM_REPEATS + 1` resend intervals.
 fn confirm_span_rounds() -> u64 {
     (u64::from(CONFIRM_REPEATS) + 1) * client_config(0).bootstrap_retry_us / ROUND_US
 }
 
+#[unit_fixture]
 /// The bound of a late READY to a CONFIRM of a spent train, in a scene whose client resends a bootstrap frame [`CONFIRM_REPEATS`] times. The link holds every READY `opening_times` of that client's opening times behind the first session and delivers every other datagram as sent. The policy is shown a lost session and opens at once. The CHALLENGE comes in the next round, so the train behind it is the CONFIRM and its two repeats, the last of them two resend intervals into an opening time of three. With no READY taken before, the train fails one opening time in, and the next opening draws its HELLO one backoff later, two opening times in. Rounds until the client has taken a READY of the train as the second generation or refused the train's third, and returns what the scene holds in that round.
 fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     let sizes = Sizes {
@@ -2594,6 +2613,7 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     readys_held(sizes, 0, opening_times * confirm_span_rounds())
 }
 
+#[unit_fixture]
 /// A scene of `sizes` whose link loses the first `lost` READYs behind the first session, holds every later READY `rounds` rounds and delivers every other datagram as sent. The policy is shown a lost session and opens at once, and the CHALLENGE comes in the next round. Rounds until the client has taken a READY as the second generation or refused each READY that the link delivers of the train behind the CHALLENGE, a CONFIRM and as many repeats as `sizes` and [`CONFIRM_REPEATS`] allow, at most `rounds` and one span of a CONFIRM's repeats more, and returns what the scene holds in that round. A loss count that leaves no READY of that train is refused.
 fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
     let train = 1 + sizes.bootstrap_attempts.min(CONFIRM_REPEATS);
@@ -2862,12 +2882,14 @@ const UPLOADING: Sizes = Sizes {
     ..SIZES
 };
 
+#[unit_fixture]
 /// The scene's uploader.
 fn uploading<'a, 'm>(scene: &'a mut Scene<'_, 'm>) -> &'a mut Client<'m, LinkEnd<'m>> {
     let uploader = scene.uploader.as_mut();
     &mut uploader.expect("the scene holds an uploader").client
 }
 
+#[unit_fixture]
 /// Holds a fill of key [`NAME`] open at the owner, as the parked get's own cases do through their uploading client: the scene's uploader opens its session, begins an upload of a two-fragment object, prepares it once the owner's authority arrived and supplies its first fragment alone, so the fill stays open until the second arrives. Returns the upload and the object.
 fn open_fill(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
@@ -2908,6 +2930,7 @@ fn open_fill(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     (upload, object)
 }
 
+#[unit_fixture]
 /// Supplies the open upload's second fragment, behind which its fill publishes.
 fn finish_fill(scene: &mut Scene<'_, '_>, upload: RequestId, object: &[u8]) {
     let second = uploading(scene).supply(upload, 1, &object[FRAGMENT..]);
@@ -2920,6 +2943,7 @@ fn parked(scene: &Scene<'_, '_>) -> u32 {
     owner.parked_view().count
 }
 
+#[unit_fixture]
 /// What the driver's engine counts of its gets: the PARKED answers that restarted a get's count of retries without an answer, the gets the engine's wait ended, and the first GET frames the transport took.
 fn fetched(scene: &Scene<'_, '_>) -> (u64, u64, u64) {
     let fetch = scene.driver.counters().fetch;
@@ -2930,6 +2954,7 @@ fn fetched(scene: &Scene<'_, '_>) -> (u64, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// The length of the fixtures' fetch ladder in microseconds: the waits ahead of each of its resends and the wait behind the last, each double the one before it up to the retry interval's cap.
 fn ladder_us() -> u64 {
     let fetch = client_config(0).fetch;
@@ -2938,6 +2963,7 @@ fn ladder_us() -> u64 {
         .sum()
 }
 
+#[unit_fixture]
 /// Drops every frame the owner sends toward the driver, so the owner reads as one that stopped answering while the driver's own frames still leave.
 fn cut_owner(scene: &Scene<'_, '_>) {
     let cut = Rule::new(Selector::Toward(0), Effect::Drop);
@@ -2945,6 +2971,7 @@ fn cut_owner(scene: &Scene<'_, '_>) {
     (scene.net.borrow_mut()).set_rules(chain.expect("a chain within the manifest"));
 }
 
+#[unit_fixture]
 /// Delivers every frame of the scene again.
 fn join_owner(scene: &Scene<'_, '_>) {
     let open = Chain::new(Vec::new(), &[], &MANIFEST);
@@ -2959,6 +2986,7 @@ pub(super) fn nothing_opens(scene: &mut Scene<'_, '_>, shown: &str) {
     }
 }
 
+#[unit_fixture]
 /// A healthy owner whose fill publishes behind the end of the reader's ladder and ahead of the get's deadline, through the request driver under the session policy. The owner parks the driver's get behind the uploader's open fill and answers each of its GET frames with a PARKED frame, so the get sends more resends than its ladder holds and waits on. The fill stays open a ladder and a tenth of one from the get's submit and then publishes: the get ends `Complete` by the owner's reply with the published bytes. In every round, and through the silence floor and two opening times behind the ending, the first session stands with no silence deadline, the generation stays 1 and no HELLO leaves beside the first's, and both ends hold the epoch they held.
 fn a_slow_fill_under_the_policy() {
     scene_sized(0x51F1, slot_zero, &[], UPLOADING, |mut scene| {
@@ -3174,6 +3202,7 @@ fn a_parked_get_its_owner_answered_and_left_shows_no_silence_and_a_get_admitted_
     });
 }
 
+#[unit_fixture]
 /// A get whose wait ends behind an accepted PARKED answer, then a get left unanswered until its wait ends, with the first session up and its route unchanged throughout. The owner parks the first get and the client accepts its PARKED answer; the get's wait ends a millisecond behind its admission, by the engine's own wait and behind its first frame. It arms no silence deadline and sends no HELLO: through the silence floor and two opening times the first session stands as it stood, and the route binds the tenure it bound. The link then drops every frame from the owner. A second get of the same slot, whose first frame the transport took, ends by its wait with no datagram delivered toward the driver since the first half: it sets the deadline one floor past its admission, the turn at the deadline opens one session, and its first HELLO leaves in the next round.
 fn a_parked_answer_then_an_unanswered_get() {
     scene_sized(0x51F3, slot_zero, &[], UPLOADING, |mut scene| {

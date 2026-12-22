@@ -30,10 +30,12 @@ pub(crate) fn pattern() -> Pattern {
     Pattern::new(SEED, KEYS, classes(), &[1, 3]).unwrap()
 }
 
+#[unit_fixture]
 fn session(generation: u64, attempt: u64) -> u64 {
     (generation << 32) + attempt
 }
 
+#[unit_fixture]
 fn ledger_of(lines: Vec<Line>) -> Ledger {
     let header = Header::new("made-run-1", 4, SEED, KEYS);
     let mut ledger = Ledger::parse(&format!("{}\n", serde_json::json!(header)), None).unwrap();
@@ -41,6 +43,7 @@ fn ledger_of(lines: Vec<Line>) -> Ledger {
     ledger
 }
 
+#[unit_fixture]
 fn lines(acts: &[Act], sessions: &[u64]) -> Vec<Line> {
     (acts.iter().zip(sessions).enumerate())
         .map(|(seq, (act, &session))| Line {
@@ -53,6 +56,7 @@ fn lines(acts: &[Act], sessions: &[u64]) -> Vec<Line> {
         .collect()
 }
 
+#[unit_fixture]
 fn opening(open: Opened, session: u64) -> Opening {
     let reason_code = match open {
         Opened::Refused => "Superseded",
@@ -109,6 +113,7 @@ pub(crate) fn takeover(
     }
 }
 
+#[unit_fixture]
 fn pair_refusal((former, successor): (u64, u64)) -> String {
     format!(
         "the takeover boundary's pair, former {former} and successor {successor}, is not the two opens' sessions with the former's below"
@@ -123,6 +128,7 @@ fn beside<'p>(open: &'p Opening, ledger: &'p Ledger) -> Option<Peer<'p>> {
     })
 }
 
+#[unit_fixture]
 fn misses() -> Vec<Answer> {
     vec![Answer::Miss; KEYS as usize]
 }
@@ -1684,6 +1690,7 @@ fn a_whole_unterminated_last_row_is_dropped_and_cut() {
     assert_eq!(kept, format!("{}\n{}\n", serde_json::json!(header), row(0)));
 }
 
+#[unit_fixture]
 fn six(scene: &Scene<'_>, answers: &[Answer]) -> Result<(), Six> {
     Case {
         pattern: scene.pattern,

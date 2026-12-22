@@ -9,10 +9,12 @@ use super::measure::entered;
 use super::measure_tests::{inputs, lock_busy, once_free};
 use super::tenure_tests::Dir;
 
+#[unit_fixture]
 fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
+#[unit_fixture]
 /// `release`'s answer, asked again for up to ten seconds while it reads the owner lock as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn released_once_free<T>(release: impl Fn() -> Result<T, String>) -> Result<T, String> {
     let held = |answered: &Result<T, String>| {

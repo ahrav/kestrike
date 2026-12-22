@@ -208,6 +208,7 @@ fn a_single_reach_owner_restarts_and_crashes_back_to_the_fencing_boundary_with_n
     }
 }
 
+#[unit_fixture]
 fn owner_restarts_back_to_the_boundary(reach: crate::failover::records::Reach) {
     let record = single(crate::failover::restart::tests::shard_record(3), reach);
     let store = restart_store(record);
@@ -257,6 +258,7 @@ fn a_single_reach_fresh_owner_reaches_the_boundary_and_a_stop_behind_its_bump_re
     }
 }
 
+#[unit_fixture]
 fn fresh_owner_reaches_the_boundary(reach: crate::failover::records::Reach) {
     let arena = arena_with(16, 9);
     let record = single(fresh_tests::shard_record(0), reach);
@@ -299,6 +301,7 @@ fn negative_control_a_restart_recovery_that_ignores_the_carried_hold() {
     });
 }
 
+#[unit_fixture]
 fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reach) {
     use crate::failover::single_reach::HoldSource;
     use crate::failover::single_reach::tests::{Locals, named_checkpoint};
@@ -945,6 +948,7 @@ fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_bou
     assert_eq!(medium(&control), 0);
 }
 
+#[unit_fixture]
 fn reported(
     kind: RecoveryKind,
     refusal: Option<crate::failover::report::RecoveryRefusal>,
@@ -960,6 +964,7 @@ fn reported(
     (read.check, read.next, read.store)
 }
 
+#[unit_fixture]
 /// Runs `role`'s reservation sequence through `recover` with a selector built from `selector`, over `store`, whose
 /// shard record is `stored`, and returns how it ended with the fencer's release and the device's medium count.
 fn shared_dispatch_over(
@@ -1022,6 +1027,7 @@ fn shared_dispatch_over(
     (ended.exit, ended.refusal, unconnected, medium(&control))
 }
 
+#[unit_fixture]
 /// The reach the reservation sequence of `role` names in its own refusal over `store`, run directly over a fencer
 /// whose connect never runs, so a test reads the variant's reach and not only its report class.
 fn refused_reach(role: Role, store: &Shared) -> Option<crate::failover::records::Reach> {
@@ -1755,6 +1761,7 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
     }
 }
 
+#[unit_fixture]
 fn widened(source: &str) -> Vec<String> {
     let mut found = Vec::new();
     let field = source
@@ -2222,6 +2229,7 @@ type Parked = (
     crate::failover::single_reach::tests::Locals,
 );
 
+#[unit_fixture]
 fn stored_under_its_namespace(store: &Shared) -> ShardRecord {
     let flipped = store.0.borrow().namespace;
     store.0.borrow_mut().namespace = crate::storage::store::sim::NAMESPACE;
@@ -2230,10 +2238,12 @@ fn stored_under_its_namespace(store: &Shared) -> ShardRecord {
     record
 }
 
+#[unit_fixture]
 fn other_namespace() -> crate::failover::records::Namespace {
     crate::failover::records::Namespace::new(*b"another-store-01").expect("a nonzero namespace")
 }
 
+#[unit_fixture]
 fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
     use crate::failover::single_reach::tests::{Locals, Script, fresh_for};
     use crate::storage::store::sim::{Arm, MemLog};
@@ -2329,6 +2339,7 @@ fn a_reread_that_reads_another_namespace_ends_its_park_with_a_rerun_request_in_t
     parks_until_its_first_role_read(Withdraws::Namespace);
 }
 
+#[unit_fixture]
 fn parks_until_its_first_role_read(class: Withdraws) {
     use crate::storage::store::StoreError;
     use std::sync::atomic::AtomicBool;
@@ -2408,6 +2419,7 @@ fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
     reads_no_role(Withdraws::Namespace);
 }
 
+#[unit_fixture]
 fn restarts_over_the_unjudged_record(raced: Unjudged) {
     use crate::failover::single_reach::tests::{Script, restart_for};
     use crate::storage::store::{Client, StoreError};
@@ -2463,6 +2475,7 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
     }
 }
 
+#[unit_fixture]
 fn reads_no_role(class: Withdraws) {
     use crate::storage::store::sim::Arm;
     use crate::storage::store::{Client, StoreError};

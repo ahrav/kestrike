@@ -258,6 +258,7 @@ fn plain(v: &mut Value, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// Turns the `#bigint` objects of the trace's record and of each of its states into their numbers
 /// ([`plain`]), which is every number the replay reads.
 ///
@@ -318,6 +319,7 @@ fn behind(model: &Value) -> Result<Option<Ended>, String> {
     }
 }
 
+#[unit_fixture]
 fn recorded_action(act: &str, ev: &Value) -> String {
     match act {
         "tick" => format!("tick({})", ev["dt"]),
@@ -608,6 +610,7 @@ impl World {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state, `init` first.
 ///
 /// # Errors
@@ -670,6 +673,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
+#[unit_fixture]
 /// The two predicates of [`WITNESSES`] on one state of a trace, in their order: whether an `announce` is the
 /// direct successor's behind an accepted hand-over whose final status the agent's row holds, and whether it
 /// replaced an untaken status of an earlier incarnation.
@@ -1091,6 +1095,7 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     assert_eq!(off(&cut), "fixture recipe length");
 }
 
+#[unit_fixture]
 /// The status of state 0 that `holder`, the model's `cell` or `agent`, holds in `trace`: one of no
 /// incarnation.
 fn empty<'a>(trace: &'a mut Value, holder: &str) -> &'a mut Value {

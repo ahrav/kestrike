@@ -7,6 +7,7 @@ use super::sim::{ActorFaults, Faulted, Sent, Shared};
 use super::{Key, Outcome, Store, Write};
 use crate::net::ownership::Shard;
 
+#[unit_fixture]
 fn reach(store: &Shared, actor: u32, faults: &Rc<RefCell<ActorFaults>>) -> Faulted<Shared> {
     Faulted {
         inner: store.clone(),

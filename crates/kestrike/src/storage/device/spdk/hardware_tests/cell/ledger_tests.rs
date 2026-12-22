@@ -18,6 +18,7 @@ fn header() -> Header {
     Header::new("made-run-1", 4, SEED, 12)
 }
 
+#[unit_fixture]
 fn steps_of<T>(
     outcomes: Vec<(RecordStep, Scripted)>,
     run: impl FnOnce() -> T,
@@ -32,6 +33,7 @@ fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
         .collect()
 }
 
+#[unit_fixture]
 fn named_alone(dir: &std::path::Path, unterminated: &str) {
     assert_eq!(listed(dir), ["ledger"], "the ledger's name stands alone");
     let path = dir.join(LEDGER);
@@ -568,6 +570,7 @@ fn planted(path: &std::path::Path) -> std::time::SystemTime {
     planted
 }
 
+#[unit_fixture]
 fn reopened_behind_a_written_last_row(dir: &std::path::Path, rows: usize) {
     let path = dir.join(LEDGER);
     let standing = std::fs::read(&path).unwrap();
@@ -695,6 +698,7 @@ pub(crate) fn behind_a_bad_row(own: &Header) -> (Vec<u8>, usize) {
     (bytes, ahead)
 }
 
+#[unit_fixture]
 fn linked_beside(scratch: &Scratch) -> std::path::PathBuf {
     let saved = scratch.path().join("saved");
     std::fs::create_dir(&saved).unwrap();
@@ -1341,6 +1345,7 @@ enum At {
 }
 
 impl At {
+    #[unit_fixture]
     fn plant(self, hook: Box<dyn FnOnce()>) {
         match self {
             Self::Read => SCANNED.set(Some(hook)),
@@ -1351,6 +1356,7 @@ impl At {
     }
 }
 
+#[unit_fixture]
 fn torn_behind_one_row(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
     let path = dir.join(LEDGER);
     let mut book = Book::create(dir, &header()).unwrap();
@@ -1363,6 +1369,7 @@ fn torn_behind_one_row(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
     (whole, torn)
 }
 
+#[unit_fixture]
 fn two_names_and_a_file_for_the_ledgers_name(
     scratch: &Scratch,
 ) -> ([std::path::PathBuf; 2], std::path::PathBuf, String) {

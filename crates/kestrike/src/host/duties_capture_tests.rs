@@ -88,6 +88,7 @@ pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> Capture
     CapturePolicy::new(config, 0, &mut EngineBudget::unlimited()).unwrap()
 }
 
+#[unit_fixture]
 fn capture_duties<'w>(stage: &Stage<'w>) -> CaptureDuties<'w> {
     capture_duties_under(stage, policy())
 }
@@ -128,6 +129,7 @@ pub(super) fn fresh_store() -> Shared {
     fresh_tests::store(fresh_tests::shard_record(0), volume)
 }
 
+#[unit_fixture]
 /// Replaces the shard record with `change` applied, as another writer of the record would.
 fn replaced_record(
     store: &Shared,
@@ -157,11 +159,13 @@ pub(crate) fn replaced(n: u8) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// The outcome and the bytes of a GET of each of `keys` after a restart over `volume`.
 fn served_after_restart(volume: (Shared, Media), keys: &[u8]) -> Vec<(u8, Fetched, Vec<u8>)> {
     served_after_restart_on(volume, own_holds(), || storage(1), keys)
 }
 
+#[unit_fixture]
 /// [`served_after_restart`] over the reservation table `registry` and the storage `make` builds.
 fn served_after_restart_on(
     volume: (Shared, Media),
@@ -208,6 +212,7 @@ impl<'k> GetRun<'k> {
     }
 }
 
+#[unit_fixture]
 /// The kind of `pass` and of its unit command, for the per-turn transition check.
 fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     match pass {
@@ -222,6 +227,7 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     }
 }
 
+#[unit_fixture]
 /// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands.
 fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
     let unit = |unit: Option<Unit>| match unit {
@@ -505,6 +511,7 @@ fn fill_then_publish_until(
 /// The warm load's refusal of an entry the installer cannot restore.
 const UNRESTORABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
 
+#[unit_fixture]
 /// The objects a restart over the warm fixture serves after object 9's FILL with `payload`, and the outcome each
 /// GET expects: objects 1 to 4 from the predecessor's cut and suffix, and object 9 when `nine` holds.
 fn served_after_the_fill(nine: Option<&[u8]>) -> Vec<(u8, Fetched, Vec<u8>)> {
@@ -605,6 +612,7 @@ fn a_planted_refusal_of_the_absent_pair_holds_the_restart() {
     assert_eq!(outcome, Some(UNRESTORABLE));
 }
 
+#[unit_fixture]
 /// Tenure A FILLs object 9 under an untrusted reading and publishes it in its cut; its restart, tenure B, FILLs
 /// object 10 where `lands` places it. Returns the units of A's entry and of B's, and what tenure B left.
 fn reused_after_a_restart(lands: Lands) -> ((u64, u32), (u64, u32), Filled) {
@@ -633,6 +641,7 @@ fn reused_after_a_restart(lands: Lands) -> ((u64, u32), (u64, u32), Filled) {
     (first.units.unwrap(), second.units.unwrap(), second)
 }
 
+#[unit_fixture]
 /// What a restart over tenure B's volume serves of objects 1 to 4, 9 and 10 when B's FILL of object 10 took the
 /// units of A's omitted entry of object 9: object 10's bytes, a miss for object 9 and the hits for objects 1 to 4.
 fn reuse_served() -> Vec<(u8, Fetched, Vec<u8>)> {
@@ -687,6 +696,7 @@ fn a_suffix_insert_over_the_freed_units_supersedes_a_retained_entry_of_the_cut()
     assert_eq!(served, reuse_served());
 }
 
+#[unit_fixture]
 /// A volume the record names this host's at `E = 4`, with a named checkpoint of objects `1..=4` whose entries hold
 /// present pairs, and one certified suffix whose one block holds an INSERT of object 2 bound live-only: a later
 /// publication of object 2, in its own slot and units, whose pair is `PortableExpiry::ABSENT`. No record of the
@@ -744,6 +754,7 @@ fn a_live_only_insert_in_the_suffix_supersedes_the_cut_s_version_of_its_key() {
     }
 }
 
+#[unit_fixture]
 /// What a restart over `volume` on `registry` holds once its session is active, read from the tables before any
 /// FILL: whether slot `slot` is resident, whether the allocator holds `units` free, and the resident count.
 fn held_after_restart(
@@ -775,6 +786,7 @@ fn held_after_restart(
     )
 }
 
+#[unit_fixture]
 /// Tenure A FILLs object 9 under an untrusted reading and publishes it in its cut; its restart, tenure B, omits the
 /// entry, FILLs object 10 into the units it freed, and stops before that FILL publishes. Returns the slot and units
 /// of A's entry and what tenure B left.
@@ -865,6 +877,7 @@ const LIVE_NS: u64 = 10_000_000_000;
 /// The monotonic sample of every read of the test platform's clock in these cases.
 const SAMPLE: Option<u64> = Some(1);
 
+#[unit_fixture]
 /// The returned `SuffixRecord` represents the REMOVE that expiry writes for object 9's entry in W's named checkpoint.
 fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
     let (filled, entry, named) = staged_over(warm_volume_certified(0), |mut stage| {
@@ -914,18 +927,21 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
     (filled, Some(named), expiry_of(&entry))
 }
 
+#[unit_fixture]
 /// The installed, omitted and superseded counts of `stage`'s warm load.
 fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
     let warm = stage.owner.as_ref().unwrap().recovery_report().warm;
     (warm.installed, warm.omitted, warm.slot_superseded)
 }
 
+#[unit_fixture]
 fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
     let (state, _) = (storage.slot_state(SlotIndex(slot)))
         .unwrap_or_else(|| panic!("slot {slot} cannot be read"));
     state == SlotState::Resident
 }
 
+#[unit_fixture]
 /// Tenure A's load under [`LATER`] omits W's entry of object 9, of slot `slot` over the run `run` with the
 /// stored pair `pair`: `Recovery::deadline` and `Recovery::retained` answer `Expired`, the slot is not
 /// resident, no slot holds the run and one free run holds it, the four objects of the fixture's cut are resident, and
@@ -956,6 +972,7 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
     assert_eq!(load_counts(stage), (4, 1, 0));
 }
 
+#[unit_fixture]
 /// `Recovery::retained` treats the pair's expiration deadline as inclusive.
 fn retained_withholds_from_the_deadline(storage: &Storage<TestPlatform>, pair: (u64, u32)) {
     let expired = Err(Withheld::Expired);
@@ -1067,6 +1084,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
     assert_eq!(served, reuse_served());
 }
 
+#[unit_fixture]
 /// The outcome and the bytes of a GET of each of `keys` over `stage`, one GET at a time.
 fn gets_over<T>(
     stage: &mut Stage<'_>,
@@ -1109,6 +1127,7 @@ struct Retired {
     reclaimed_bytes: usize,
 }
 
+#[unit_fixture]
 /// Tenure B's GETs of objects 1 to 4 and 9 under capturing duties, then the retirement of object 9's entry in slot
 /// `nine` over `run`. After the GETs end and the open reaches `Opened`, one turn runs one expiry step and one service
 /// pass and reads the tables; each later turn seals
@@ -1381,6 +1400,7 @@ fn a_certified_landing_stops_on_a_refused_fill() {
     assert_eq!((filled.units, filled.pair), (None, None));
 }
 
+#[unit_fixture]
 /// A body one byte past one extent's payload, behind object 9's four metadata bytes.
 fn past_one_extent() -> Vec<u8> {
     [
@@ -1606,6 +1626,7 @@ impl Store for Unanswered {
     }
 }
 
+#[unit_fixture]
 pub(super) fn pass_slot(duties: &Duties<'_, impl Store, MemLog, TestPlatform>) -> Option<u32> {
     match &duties.capture.as_ref()?.pass {
         Pass::Writing { staged, .. } | Pass::Proving { staged, .. } => Some(staged.slot()),
@@ -1869,6 +1890,7 @@ struct Released {
     gauge: Gauge,
 }
 
+#[unit_fixture]
 /// Removing a snapshot member while the suffix is closed ends the fresh tenure's first pass. If `after_write` is
 /// true, removal follows the first staged unit write; otherwise, removal occurs on the walk's first turn.
 fn removal_with_the_suffix_closed(after_write: bool) -> Released {
@@ -2534,6 +2556,7 @@ fn a_second_capturing_call_keeps_the_first() {
     });
 }
 
+#[unit_fixture]
 /// Runs one pass of a warm tenure under `budget` and returns the cut's input bytes and the stage's unit count, or
 /// the refused and abandoned counts once the pass ended unstaged.
 fn pass_under(budget: EngineBudget) -> Result<(usize, usize), (u64, u64)> {
@@ -2598,6 +2621,7 @@ fn a_cut_and_its_units_past_the_budget_end_the_pass_unstaged() {
     assert_eq!(pass_under(EngineBudget::new(input - 1)), Err((0, 1)));
 }
 
+#[unit_fixture]
 /// A layout of the warm fixture's prefix length with another slot width.
 fn relaid_layout() -> crate::failover::records::Layout {
     crate::failover::records::Layout {
@@ -2607,6 +2631,7 @@ fn relaid_layout() -> crate::failover::records::Layout {
     }
 }
 
+#[unit_fixture]
 /// Runs a warm tenure over `store` until `until` holds or the open stopped and four view periods passed, calling
 /// `each` after every turn, and returns the duties' open, the shard-record commits and whether a pass left `Idle`.
 fn run_over(
@@ -2760,6 +2785,7 @@ fn a_withdrawal_before_the_publish_ends_the_pass_unpublished() {
     });
 }
 
+#[unit_fixture]
 /// The addresses of `units`, unit 0 first.
 fn addresses(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<*const u8> {
     units.iter().map(|unit| unit.as_ptr()).collect()
@@ -3176,6 +3202,7 @@ struct Placed {
     counted: bool,
 }
 
+#[unit_fixture]
 /// Serves a capturing tenure to its first Publish, which leaves it kept unit buffers. Once the pass is idle, the
 /// duties owe the log reopen, a publication and a planned capture start, and the capture's turn runs with the mutex
 /// and the storage as `at` says. Returns what that turn did.
@@ -3353,6 +3380,7 @@ struct UnitWritten {
     writes: Vec<crate::storage::device::DeviceRange>,
 }
 
+#[unit_fixture]
 fn reserved_under(
     named: NamedCheckpoint,
     session: u64,
@@ -3361,6 +3389,7 @@ fn reserved_under(
     reserved_over(named, (session, layout()), write)
 }
 
+#[unit_fixture]
 /// A set of `session` under the layout `over` and a stage of `named`'s capture that holds the set's reservation of
 /// `named`'s slot.
 fn reserved_over(
@@ -3381,6 +3410,7 @@ fn reserved_over(
     (set, staged)
 }
 
+#[unit_fixture]
 fn units_of(
     checkpoint: Checkpoint,
     write: crate::storage::device::BlockWrite,
@@ -3404,6 +3434,7 @@ fn units_of(
     encoded.take_units()
 }
 
+#[unit_fixture]
 fn unit_write_of(
     mut rebuild: impl FnMut(NamedCheckpoint, &mut CaptureDuties<'_>) -> StagedCheckpoint,
 ) -> UnitWritten {
@@ -3497,6 +3528,7 @@ fn unit_write_of(
     })
 }
 
+#[unit_fixture]
 fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
     use crate::failover::records::FIRST_SLOT_UNIT;
     let layout = layout();
@@ -3509,10 +3541,12 @@ fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
     crate::storage::device::DeviceRange::new(start, UNIT_LEN as u32).unwrap()
 }
 
+#[unit_fixture]
 fn unit_write_under(session: impl Fn(u64) -> u64) -> (UnitWritten, u32) {
     unit_write_over(layout(), session)
 }
 
+#[unit_fixture]
 /// [`unit_write_of`] over a stage and a set rebuilt under the layout `over` for `session` of the pass's session.
 fn unit_write_over(
     over: crate::failover::records::Layout,
@@ -3550,6 +3584,7 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     );
 }
 
+#[unit_fixture]
 /// [`layout`] with one entry fewer: the same units, slots and slot width, and another entry cap.
 fn other_entry_cap() -> crate::failover::records::Layout {
     let other = crate::failover::records::Layout {
@@ -3560,6 +3595,7 @@ fn other_entry_cap() -> crate::failover::records::Layout {
     other
 }
 
+#[unit_fixture]
 /// Appends to the stored shard record a suffix of the tenure `pair` one block longer than the delta region of
 /// [`layout`], through a set under a layout whose region holds it, as a tenure under that other layout records it.
 fn record_overlong_own_suffix(
@@ -3588,6 +3624,7 @@ fn record_overlong_own_suffix(
         .expect("premise: the wider layout's region holds the suffix");
 }
 
+#[unit_fixture]
 /// `open_under` returns the final `duties.open`, `log_open(storage)`, and a per-turn trace of `duties.open` with the
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
@@ -3655,6 +3692,7 @@ fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>
     })
 }
 
+#[unit_fixture]
 /// The lane's open returns `refused` and the duty stops its open with the log closed. From the turn of the stop to
 /// the run's end, twelve view periods after the first turn, the open stays stopped and the shard record takes no
 /// commit, and the lane ran that one open, so the duty submits no Confirm and no second open.

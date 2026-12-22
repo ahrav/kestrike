@@ -31,6 +31,7 @@ fn recorded(text: &str) -> Record {
     Record::parse(text.as_bytes()).unwrap()
 }
 
+#[unit_fixture]
 fn with(shape: &Shape, text: &str) -> Shape {
     Shape {
         record: Some(recorded(text)),
@@ -57,6 +58,7 @@ fn pools(shape: &Shape) -> [(u32, u32); 4] {
     .map(|kind| (config.pool(kind).count, config.pool(kind).buffer_len))
 }
 
+#[unit_fixture]
 fn planned(shape: &Shape, warm: bool) -> [u32; 4] {
     let (_, config, _) = shape.plan(warm).unwrap();
     let volume = config.volume();
@@ -74,6 +76,7 @@ fn recovery(shape: &Shape) -> (usize, usize) {
     (recovery.input_bytes, recovery.output_bytes)
 }
 
+#[unit_fixture]
 fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     use super::owner::CellRig;
     let disk = rig.driver().unwrap();
@@ -331,12 +334,14 @@ fn shaped(scratch: &Scratch) -> (HashMap<String, String>, std::path::PathBuf) {
     (variables_of(scratch), file)
 }
 
+#[unit_fixture]
 fn refused_as(scratch: &Scratch, text: &str) -> Option<String> {
     let (whole, file) = shaped(scratch);
     std::fs::write(&file, text).unwrap();
     refusal(&whole, &[("SHAPE", file.to_str().unwrap())])
 }
 
+#[unit_fixture]
 fn checked_as(scratch: &Scratch, text: &str) -> Shape {
     let (mut whole, file) = shaped(scratch);
     std::fs::write(&file, text).unwrap();
@@ -996,10 +1001,12 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
     assert!(charged(&vast, Arena::Cell).is_ok());
 }
 
+#[unit_fixture]
 fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
     charges_over(shape, &shape.cell_arena(TestPlatform::heap(4096)), units)
 }
 
+#[unit_fixture]
 fn charges_over(
     shape: &Shape,
     arena: &crate::storage::BufferArena<TestPlatform>,
@@ -1045,6 +1052,7 @@ fn charges_over(
     units.iter().map(charge).collect()
 }
 
+#[unit_fixture]
 fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
     charges_of(shape, &[units])[0]
 }

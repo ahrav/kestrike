@@ -90,6 +90,7 @@ pub(super) struct Read {
     pub(super) took_ahead: bool,
 }
 
+#[unit_fixture]
 /// One past the last payload byte of the chunks before chunk `index`, from the record format: the header
 /// lies in window 0, so chunk 0 holds the payload bytes of window 0 behind the header and chunk `i` holds
 /// the payload bytes of window `i`.
@@ -292,6 +293,7 @@ pub(super) fn hands_off_exactly_then_done(
     );
 }
 
+#[unit_fixture]
 /// Reads a record of `body` body chunks whose chunk `damaged` is changed on the device. The damaged chunk
 /// lies in the read's command `damaged / 2`, so the read submits that many commands and one more; it ends
 /// `ChunkMismatch` at that chunk with exactly the chunks before it handed off, and its `Done` carries the
@@ -456,6 +458,7 @@ fn a_quiesced_command_delivers_done_with_no_chunk() {
     }
 }
 
+#[unit_fixture]
 /// Reads a record, keeps the read's command at the device, quiesces the volume by a reset and requires one
 /// `Done { Quiesced }` with no `info` and no `Chunk`. With `executed` the device moves the command's bytes
 /// first, so the buffer holds the intact record, header included, when the stop is proven; without it the

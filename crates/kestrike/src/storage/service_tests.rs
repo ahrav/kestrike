@@ -80,6 +80,7 @@ pub(super) fn reserve_at(
     owner
 }
 
+#[unit_fixture]
 /// A filling owner at `slot` dropped with the gate free, which retires it
 /// with no anchor.
 fn retire_at(storage: &Storage<TestPlatform>, slot: usize) {
@@ -87,6 +88,7 @@ fn retire_at(storage: &Storage<TestPlatform>, slot: usize) {
     assert_eq!(state(storage, slot), SlotState::Retired);
 }
 
+#[unit_fixture]
 /// A filling owner at `slot` dropped while the gate is held, which parks
 /// its obligation.
 fn park_at(storage: &Storage<TestPlatform>, slot: usize) {
@@ -130,6 +132,7 @@ pub(super) fn parked_bit(storage: &Storage<TestPlatform>, slot: usize) -> bool {
     live.parked_slots()[slot / 64].load(Ordering::Relaxed) & (1 << (slot % 64)) != 0
 }
 
+#[unit_fixture]
 /// Sets `slot`'s parked bit with no park behind it and counts the entry a
 /// park leaves in `pending_marks`, so the park pass runs. The caller takes
 /// the entry back.
@@ -143,6 +146,7 @@ fn plant_stale_bit(storage: &Storage<TestPlatform>, slot: usize) {
     assert!(parked_bit(storage, slot), "premise: the stale bit is set");
 }
 
+#[unit_fixture]
 /// Whether the pool gate is free and unpoisoned.
 fn gate_free(storage: &Storage<TestPlatform>) -> bool {
     let live = storage.live_pool().unwrap();
@@ -246,6 +250,7 @@ fn serve(
     (report, charged, counted)
 }
 
+#[unit_fixture]
 /// One park pass with the retired pass omitted, so a retired slot stays
 /// retired, funded well past the table's whole walk; the censuses are
 /// checked after the call.
@@ -316,6 +321,7 @@ fn the_same_pending_cohort_costs_the_same_work_at_any_occupancy() {
     assert_eq!(runs[0], runs[1]);
 }
 
+#[unit_fixture]
 /// The number of minimum-funded calls until the eligible slot `target`
 /// returns, at most `limit`, or `None`. With `restart`, the retired
 /// cursor is put back on slot 0 before every call: the planted defect of a
@@ -374,6 +380,7 @@ fn calls_to_return(
     None
 }
 
+#[unit_fixture]
 /// Held slots a minimum-funded retired pass decides per call when no park is
 /// counted. The minimum is the controls, each pass's two probes and slot
 /// bundle and one visit bound per pass; with no park counted the retired
@@ -385,6 +392,7 @@ fn held_per_call(storage: &Storage<TestPlatform>) -> usize {
     per_call(storage, SERVICE_PER_SLOT)
 }
 
+#[unit_fixture]
 /// Slots a minimum-funded retired pass decides per call when each decision
 /// spends `spent` steps, from the room its two probes leave, while that room
 /// funds a slot's bundle and the largest return; with no park counted the
@@ -398,6 +406,7 @@ fn per_call(storage: &Storage<TestPlatform>, spent: usize) -> usize {
     (after_probes - (SERVICE_PER_SLOT + bound)) / spent + 1
 }
 
+#[unit_fixture]
 /// Retired objects at slots `0..held`, each held by a live lease, ahead of
 /// an eligible one at slot `held`, served by minimum-funded calls: the
 /// calls until the eligible one returns, or `None` within the bound.
@@ -859,6 +868,7 @@ fn stale_parked_and_summary_bits_count_as_skipped() {
         .fetch_sub(1, Ordering::Relaxed);
 }
 
+#[unit_fixture]
 /// Plants a stale parked bit at `slot` and runs two park passes with the
 /// retired pass omitted: the first visits the slot once, clears the bit and
 /// counts the slot as skipped, neither held nor serviced; the second does

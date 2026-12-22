@@ -219,6 +219,7 @@ const MIN_FIS_TIMEOUT_US: u64 = 200_000;
 #[cfg(test)]
 type SpdkVolume<'s, 'a, 'l, N = Spdk> = Volume<'s, 'a, TestPlatform, SpdkDisk<'l, N>>;
 
+#[unit_fixture]
 #[cfg(test)]
 fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(1));
@@ -229,6 +230,7 @@ fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
     out[0]
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Completion> {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(count));
@@ -534,6 +536,7 @@ fn finish_by(
     }
 }
 
+#[unit_fixture]
 /// Publishes a record and reads it back byte for byte, returning what a cold start reads it by.
 #[cfg(test)]
 fn round_trip<'s>(
@@ -1337,6 +1340,7 @@ fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
     );
 }
 
+#[unit_fixture]
 /// The CPU this thread runs on, the first `model name` in `/proc/cpuinfo`
 /// (empty on AArch64, whose kernels print none), the kernel release, and the
 /// native build.
@@ -1370,6 +1374,7 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
     stop_with(READS, WRITES);
 }
 
+#[unit_fixture]
 /// Stops the controller with `reads` reads and `writes` writes outstanding,
 /// recording each command's evidence before the stop and checking that the
 /// proof ends exactly those commands, once each. Each line it prints behind
@@ -1472,6 +1477,7 @@ struct InjectedEnd {
     status: Option<DeviceStatus>,
 }
 
+#[unit_fixture]
 /// Arms an error injection for one read, submits the read through a table
 /// over `disk`, and polls until its terminal arrives, cancelling it once
 /// `expire` passes to model an application deadline; then removes the
@@ -1536,6 +1542,7 @@ fn injected_read<'a>(
     )
 }
 
+#[unit_fixture]
 /// Whether `status` is exactly the status an injection of [`INTERNAL_ERROR`]
 /// writes: its status code type and code, with the CRD, M and DNR bits clear;
 /// a submitted command keeps its device phase bit, the one bit left out.
@@ -1596,6 +1603,7 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
@@ -2028,6 +2036,7 @@ enum Fault {
     Stop,
 }
 
+#[unit_fixture]
 /// The driver's timeout-callback count and the command ID of its last
 /// report, when that report was on an I/O queue; `(0, None)` when the driver
 /// reported no timeout or its last report was on the admin queue.
@@ -2039,6 +2048,7 @@ fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Optio
     }
 }
 
+#[unit_fixture]
 /// A record on the volume while the controller injects a fault: the row
 /// announces readiness, then issues reads, or fills, until the driver
 /// reports an I/O timeout below the injected delay, and prints it. A read
@@ -2059,6 +2069,7 @@ fn under_fault(fault: Fault) {
     ));
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn faulted(
     fault: Fault,
@@ -2226,6 +2237,7 @@ fn faulted(
     settle(volume, registration, guard);
 }
 
+#[unit_fixture]
 /// Waits until the controller's mark file at `mark` exists, or returns
 /// `false` once the abandon mark appears first.
 #[cfg(test)]
@@ -2250,6 +2262,7 @@ fn settle(
     drop(guard);
 }
 
+#[unit_fixture]
 /// Replaces `key` with `payload`, polling until its writes finish, and
 /// returns the lease, whether an I/O timeout arrived during the writes, and
 /// how long they took.
@@ -2306,6 +2319,7 @@ fn fill_under_fault<'s, N: Native>(
     (lease, timed, begun.elapsed())
 }
 
+#[unit_fixture]
 /// Reads `key` until one read completes exact within half the timeout.
 #[cfg(test)]
 fn restored_read<'s>(
@@ -2343,6 +2357,7 @@ fn restored_read<'s>(
     }
 }
 
+#[unit_fixture]
 /// Replaces `key` until one fill's writes finish within half the timeout
 /// with no I/O timeout, then reads it back exact.
 #[cfg(test)]
@@ -2378,6 +2393,7 @@ fn restored_write<'s>(
     }
 }
 
+#[unit_fixture]
 /// Closes the volume while the read stays outstanding under the fault: a
 /// proven stop releases the driver and tears down; an unproven one keeps
 /// every hold and parks until the host is contained.
@@ -2454,6 +2470,7 @@ fn a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_cus
     under_fault(Fault::Stop);
 }
 
+#[unit_fixture]
 #[cfg(test)]
 fn scripted_volume<'s, 'a>(
     storage: &'s Storage<TestPlatform>,

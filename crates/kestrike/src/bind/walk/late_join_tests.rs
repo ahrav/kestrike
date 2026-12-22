@@ -118,6 +118,7 @@ impl Late {
         }
     }
 
+    #[unit_fixture]
     /// Runs rounds of one walker over the process until `settled` ends
     /// them, on a kernel that reports table sizes and resolves `kcmp`.
     fn rounds(early: bool) -> Walked {
@@ -261,6 +262,7 @@ impl Os for Late {
     }
 }
 
+#[unit_fixture]
 /// The premises of both tests: the history formed in its order. The rounds
 /// and then the walker noted the last ID, the walk then read the leader's
 /// table, which the device had left, and then listed the process's threads

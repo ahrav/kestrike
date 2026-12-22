@@ -35,6 +35,7 @@ const MIXED_LEN: u64 = 6184;
 /// The image's length: seven units.
 const IMAGE_LEN: usize = 28672;
 
+#[unit_fixture]
 /// The five pinned records, each at its literal offset and padded with zeros to whole units.
 fn clean() -> Vec<u8> {
     let mut image = Vec::new();
@@ -57,6 +58,7 @@ fn clean() -> Vec<u8> {
     image
 }
 
+#[unit_fixture]
 /// The clean image with a whole copy of "empty" written at the unit boundary inside "mixed".
 fn with_inner_record() -> Vec<u8> {
     let mut image = clean();
@@ -69,6 +71,7 @@ fn with_inner_record() -> Vec<u8> {
     image
 }
 
+#[unit_fixture]
 /// Scans `[start, end)` of `bytes` and returns the report with every finding the sink received, in order.
 fn scan(bytes: &[u8], start: u64, end: u64) -> (Report, Vec<Finding>) {
     let config = RecordConfig { chunk_len: 4096 }.validate().unwrap();
@@ -99,6 +102,7 @@ fn at(findings: &[Finding], offset: u64) -> &Finding {
         })
 }
 
+#[unit_fixture]
 /// Fails unless the finding at `offset` is the valid inner copy of "empty".
 fn assert_inner_valid(findings: &[Finding], case: &str) {
     let inner = at(findings, INNER as u64);

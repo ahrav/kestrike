@@ -70,6 +70,7 @@ pub(crate) fn refused_pre_init() -> Option<EnvError> {
     full.then(valid_attempt).flatten()
 }
 
+#[unit_fixture]
 /// One attempt with a configuration the checks refuse: a core beyond every
 /// core DPDK knows.
 fn refused_configuration() -> Option<EnvError> {
@@ -81,6 +82,7 @@ fn refused_configuration() -> Option<EnvError> {
     Environment::initialize(&config).err()
 }
 
+#[unit_fixture]
 /// Runs the steps once for the process and returns what they saw. Each test calls it only
 /// inside its child.
 fn seen() -> &'static Seen {
@@ -116,6 +118,7 @@ fn seen() -> &'static Seen {
     })
 }
 
+#[unit_fixture]
 /// The refusal's code, with the premise that the pre-init hook was made to
 /// fail and keeps failing: a `register` was refused before the calls ran
 /// out, and `register` is refused with the same code after it and after

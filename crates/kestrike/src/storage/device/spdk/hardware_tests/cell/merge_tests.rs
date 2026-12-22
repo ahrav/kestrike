@@ -37,6 +37,7 @@ fn executable() -> std::io::Result<String> {
     Ok(EXECUTABLE.to_owned())
 }
 
+#[unit_fixture]
 fn built() -> Result<String, String> {
     Ok(EXECUTABLE.to_owned())
 }
@@ -116,6 +117,7 @@ fn rewritten(dir: &Path, record: &Value) {
     state::publish(dir, RECORD, format!("{record}\n").as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 fn resampled(dir: &Path, record: &mut Value, text: &str) {
     state::publish(dir, CELL_SAMPLES, text.as_bytes()).unwrap();
     record["samples_sha256"] = sha256_of(text.as_bytes()).into();
@@ -225,6 +227,7 @@ fn read(dir: &Path, name: &str) -> Option<String> {
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }
 
+#[unit_fixture]
 fn unlisted<T>(read: Result<T, (String, Vec<Listed>)>) -> Result<T, String> {
     read.map_err(|(why, listed)| {
         assert!(listed.is_empty(), "{why}: {listed:?}");
@@ -232,6 +235,7 @@ fn unlisted<T>(read: Result<T, (String, Vec<Listed>)>) -> Result<T, String> {
     })
 }
 
+#[unit_fixture]
 fn earlier_record() -> String {
     let given = Given {
         state: "/earlier".into(),
@@ -351,6 +355,7 @@ fn refused(pair: &Pair, bound: Option<&str>) -> String {
     record["refusal"].as_str().unwrap().to_owned()
 }
 
+#[unit_fixture]
 fn shifted(text: &str, by: u64) -> String {
     let moved = |number: &str| (number.parse::<u64>().unwrap() - by).to_string();
     let mut lines = Vec::new();
@@ -773,6 +778,7 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     assert_eq!(read, Err(unit_named(&pair, 0, digest)));
 }
 
+#[unit_fixture]
 fn unit_run(
     dir: &Path,
     serial: &str,
@@ -840,6 +846,7 @@ type Ends = (Option<PipeWriter>, BufReader<PipeReader>);
 
 const WALL: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[unit_fixture]
 fn stepped_units(
     dirs: [&Path; 2],
     masks: [&[usize]; 2],
@@ -884,6 +891,7 @@ fn stepped_units(
     })
 }
 
+#[unit_fixture]
 fn four_cpus() -> Vec<usize> {
     let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let low: Vec<usize> = (CpuSet::current().unwrap().cpus())
@@ -899,6 +907,7 @@ fn four_cpus() -> Vec<usize> {
     low
 }
 
+#[unit_fixture]
 fn unit_parts(dir: &Path) -> Vec<Part> {
     parts(&read(dir, CELL_SAMPLES).unwrap(), &header()).unwrap()
 }
@@ -1345,6 +1354,7 @@ fn the_read_refuses_a_list_of_no_unit() {
     assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
 }
 
+#[unit_fixture]
 fn golden_given(pair: &Pair) -> (Given, u32) {
     let given = Given {
         state: pair.run.path().to_owned(),
@@ -1810,6 +1820,7 @@ fn a_samples_file_that_lands_behind_a_failed_publication_is_removed_ahead_of_the
     assert_eq!(again["phases"], printed["phases"]);
 }
 
+#[unit_fixture]
 fn form_refused(key: &str, value: Value) -> String {
     let mut pair = Pair::golden();
     set(&mut pair, 0, key, value.clone());
@@ -1982,6 +1993,7 @@ fn a_descriptor_in_another_access_mode_than_writing_is_no_standard_output_of_the
 
 pub(crate) const STARTED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started_with_it_closed_prints_to_dev_null";
 
+#[unit_fixture]
 fn merge_started(
     run: &Path,
     units: [&Path; 2],
@@ -2375,6 +2387,7 @@ fn expected(texts: &[&str]) -> String {
     merged
 }
 
+#[unit_fixture]
 fn stated(record: &Value, texts: &[&str]) {
     let each: Vec<Vec<Tally>> = texts.iter().map(|text| tallied(text)).collect();
     for (k, phase) in PHASES.iter().enumerate() {
@@ -2406,6 +2419,7 @@ fn stated(record: &Value, texts: &[&str]) {
     }
 }
 
+#[unit_fixture]
 fn retimed(text: &str, phase: &str, key: &str, at: u64) -> String {
     let mut lines = Vec::new();
     for line in text.lines() {
@@ -2423,6 +2437,7 @@ fn retimed(text: &str, phase: &str, key: &str, at: u64) -> String {
     lines.concat()
 }
 
+#[unit_fixture]
 fn without(text: &str, phase: &str, op: &str, outcome: &str) -> String {
     let opening = format!("{{\"phase\":\"{phase}\",\"begin_us\":");
     let opened = (text.lines()).position(|line| line.starts_with(&opening));
@@ -2439,6 +2454,7 @@ fn without(text: &str, phase: &str, op: &str, outcome: &str) -> String {
     kept.map(|(_, line)| format!("{line}\n")).collect()
 }
 
+#[unit_fixture]
 fn second_unit() -> String {
     let golden = tallied(SAMPLES);
     let filled = without(SAMPLES, "steady", "fill", "acked");
@@ -2579,6 +2595,7 @@ fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_un
     }
 }
 
+#[unit_fixture]
 fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
     let (dir, record) = pair.unit(at);
     record[key] = value;
@@ -2792,6 +2809,7 @@ const RECORD_KEYS: [&str; 38] = [
 ];
 const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
 
+#[unit_fixture]
 fn keys_of(object: &Value) -> Vec<&str> {
     let mut keys: Vec<&str> = (object.as_object().unwrap().keys())
         .map(String::as_str)
@@ -2800,11 +2818,13 @@ fn keys_of(object: &Value) -> Vec<&str> {
     keys
 }
 
+#[unit_fixture]
 fn sorted<const N: usize>(mut keys: [&str; N]) -> Vec<&str> {
     keys.sort_unstable();
     keys.to_vec()
 }
 
+#[unit_fixture]
 fn unit_refused(pair: &Pair, at: usize, named: &str) {
     let refusal = refused(pair, None);
     let unit = format!("unit {} ", at + 1);
@@ -3173,21 +3193,25 @@ fn a_shape_with_a_zero_in_a_member_the_measure_command_admits_above_zero_alone_i
     }
 }
 
+#[unit_fixture]
 fn reshaped(pair: &mut Pair, shape: &Value) {
     for at in 0..2 {
         set(pair, at, "shape", shape.clone());
     }
 }
 
+#[unit_fixture]
 fn shape_admitted(pair: &Pair, shape: &Value) {
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["shape"]), (0, shape), "{record}");
 }
 
+#[unit_fixture]
 fn input_refusal(shape: &Value) -> Option<String> {
     input_refusal_beside(shape, None)
 }
 
+#[unit_fixture]
 /// With `Some` workload, the input check reads it in the place of the fixture's workload file.
 fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String> {
     let scratch = Scratch::new();
@@ -3512,6 +3536,7 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
 
 pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process";
 
+#[unit_fixture]
 /// `affinity_read_ends` starts a shell on the calling thread through `units::ran`, which holds the spawn guard over
 /// the start. The shell runs under that thread's filter and keeps it across its exec of `taskset`, which reads the
 /// affinity mask of its own process and then prints it. The returned pair holds the signal that ended the process
@@ -3657,6 +3682,7 @@ fn a_samples_file_whose_removal_fails_behind_a_record_written_again_is_named_in_
     assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
 }
 
+#[unit_fixture]
 fn with_change(text: &str, phase: &str, from: &str, to: &str) -> String {
     let head = format!("{{\"phase\":\"{phase}\",\"begin_us\":");
     let (mut inside, mut changed) = (false, false);
@@ -3677,6 +3703,7 @@ fn with_change(text: &str, phase: &str, from: &str, to: &str) -> String {
     lines.concat()
 }
 
+#[unit_fixture]
 fn unit_named(pair: &Pair, at: usize, why: &str) -> String {
     format!("unit {} {}: {why}", at + 1, pair.units[at].path().display())
 }
@@ -4029,6 +4056,7 @@ impl Reads {
         reads
     }
 
+    #[unit_fixture]
     /// `queued` returns the byte count from one queue read, or 0 if the queue is empty.
     fn queued(&self) -> usize {
         use std::os::fd::AsRawFd;
@@ -4267,6 +4295,7 @@ fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
     refused_keeping(&Pair::rows(), &text, b"earlier samples\n", name);
 }
 
+#[unit_fixture]
 fn golden_merged() -> Value {
     let golden = Pair::golden();
     let (exit, merged) = golden.merged(None);
@@ -4274,6 +4303,7 @@ fn golden_merged() -> Value {
     merged
 }
 
+#[unit_fixture]
 fn cleared_over(record: &Value, name: &str) {
     let pair = Pair::golden();
     let run = pair.run.path();
@@ -4290,16 +4320,19 @@ fn cleared_over(record: &Value, name: &str) {
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED), "{name}");
 }
 
+#[unit_fixture]
 fn figure(record: &Value, phase: usize, key: &str) -> u64 {
     record["phases"][phase][key].as_u64().unwrap()
 }
 
+#[unit_fixture]
 fn entry_figure(record: &Value, phase: usize, unit: usize, key: &str) -> u64 {
     record["phases"][phase]["units"][unit][key]
         .as_u64()
         .unwrap()
 }
 
+#[unit_fixture]
 fn entry_set(record: &mut Value, (phase, unit): (usize, usize), key: &str, value: u64) {
     let was = entry_figure(record, phase, unit, key);
     let sum = figure(record, phase, key) - was + value;
@@ -4307,6 +4340,7 @@ fn entry_set(record: &mut Value, (phase, unit): (usize, usize), key: &str, value
     record["phases"][phase][key] = sum.into();
 }
 
+#[unit_fixture]
 fn begun_at(record: &mut Value, phase: usize, at: u64) {
     record["phases"][phase]["begin_us"] = at.into();
     for unit in 0..2 {
@@ -4314,6 +4348,7 @@ fn begun_at(record: &mut Value, phase: usize, at: u64) {
     }
 }
 
+#[unit_fixture]
 fn loaded_as(record: &mut Value, rows: u64, fill_bytes: u64) {
     for unit in 0..2 {
         entry_set(record, (0, unit), "rows", rows);
@@ -4321,12 +4356,14 @@ fn loaded_as(record: &mut Value, rows: u64, fill_bytes: u64) {
     }
 }
 
+#[unit_fixture]
 fn steadied(record: &mut Value, rows: u64, hit_bytes: u64, fill_bytes: u64) {
     entry_set(record, (1, 0), "rows", rows);
     entry_set(record, (1, 0), "hit_bytes", hit_bytes);
     entry_set(record, (1, 0), "fill_bytes", fill_bytes);
 }
 
+#[unit_fixture]
 fn lined_rows(record: &Value) -> u64 {
     (0..PHASES.len())
         .map(|phase| figure(record, phase, "rows"))
@@ -4571,6 +4608,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
     }
 }
 
+#[unit_fixture]
 fn shaped_merged() -> Value {
     let mut pair = Pair::golden();
     set(&mut pair, 0, "shape", shape("a", 0));
@@ -4622,6 +4660,7 @@ fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes
     cleared_over(&differed, "a null shape beside unit 2's shape digest");
 }
 
+#[unit_fixture]
 fn unit_listing(record: &Value, count: usize) -> Value {
     let mut listing = record.clone();
     let unit = &listing["units"][0];
@@ -4640,6 +4679,7 @@ fn unit_listing(record: &Value, count: usize) -> Value {
 
 type Rows = Vec<(String, Value)>;
 
+#[unit_fixture]
 fn phased_listing(record: &Value, count: usize) -> Value {
     let mut listing = record.clone();
     let unit = &record["units"][0];
@@ -4665,6 +4705,7 @@ fn phased_listing(record: &Value, count: usize) -> Value {
     listing
 }
 
+#[unit_fixture]
 fn copied_members(merged: &Value) -> (Rows, Rows) {
     let generator = &merged["units"][0]["generator"];
     let figure = |key: &str| generator[key].as_u64().unwrap();
@@ -5029,6 +5070,7 @@ fn a_run_s_record_of_exit_1_beside_an_empty_refusal_removes_nothing() {
     }
 }
 
+#[unit_fixture]
 fn refusing(record: &Value, refusal: &str) -> Value {
     let mut record = record.clone();
     (record["phases"], record["samples_sha256"]) = (json!([]), Value::Null);
@@ -5036,6 +5078,7 @@ fn refusing(record: &Value, refusal: &str) -> Value {
     record
 }
 
+#[unit_fixture]
 fn unit_of(record: &Value, at: usize) -> String {
     let state = record["units"][at]["state"].as_str().unwrap();
     format!("unit {} {state}: ", at + 1)
@@ -5277,6 +5320,7 @@ fn a_run_s_record_of_phases_whose_units_the_merge_refuses_together_removes_nothi
     cleared_over(&shaped_merged(), "a shape digest in each unit");
 }
 
+#[unit_fixture]
 fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
     let read = super::shape::Record::parse(file).unwrap();
     let shaped = read.json();
@@ -5449,6 +5493,7 @@ fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and
     assert_eq!(unmarked(run, &lost, &built), Err(unplaced));
 }
 
+#[unit_fixture]
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = [format!("{RECORD}.tmp"), format!("{CELL_SAMPLES}.tmp")];
@@ -5543,6 +5588,7 @@ fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_
     }
 }
 
+#[unit_fixture]
 fn merge_record_of(length: usize) -> String {
     let given = Given {
         state: "/earlier".into(),
@@ -5634,6 +5680,7 @@ impl Write for Broken {
     }
 }
 
+#[unit_fixture]
 fn unprinted(pair: &Pair, effects: Effects<'_>) -> i32 {
     let units = pair
         .units
@@ -5650,6 +5697,7 @@ fn unprinted(pair: &Pair, effects: Effects<'_>) -> i32 {
     command(&var, &mut Broken, effects)
 }
 
+#[unit_fixture]
 fn stored(pair: &Pair) -> Option<Value> {
     read(pair.run.path(), RECORD).map(|line| serde_json::from_str(&line).unwrap())
 }
@@ -5727,6 +5775,7 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     assert_eq!(again["phases"], record["phases"]);
 }
 
+#[unit_fixture]
 fn read_file(pair: &Pair, name: &str) -> Option<String> {
     read(pair.run.path(), name)
 }
@@ -5780,6 +5829,7 @@ struct Failed {
     notes: Vec<String>,
 }
 
+#[unit_fixture]
 fn failing(pair: &Pair, mute: bool, puts: &[Option<Put>], removals: &[(&str, Removal)]) -> Failed {
     use std::io::{Error, ErrorKind};
     let (mut records, published) = (0, std::cell::Cell::new(false));
@@ -6292,6 +6342,7 @@ fn a_record_of_one_byte_above_the_reader_s_limit_is_refused_and_its_samples_file
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
 }
 
+#[unit_fixture]
 fn limit_stated() -> String {
     let limit = state::TEXT_LIMIT;
     format!(

@@ -59,6 +59,7 @@ fn arena() -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn plain_disk() -> SimDisk {
     sim(SimConfig {
         seed: 1,
@@ -136,6 +137,7 @@ struct Seen {
     free_dropped: u32,
 }
 
+#[unit_fixture]
 /// Measures `CommandTable::new` alone at `depth`, over a driver and an arena
 /// built before the measurement. The charge, the depth and the reservation
 /// pool are read while the table is alive, and the pool again once it dropped.
@@ -230,6 +232,7 @@ fn a_table_with_reservations_charges_its_slots_and_reservation_slots_together() 
     );
 }
 
+#[unit_fixture]
 /// Asserts that the bytes `charged` for a table over the reserving driver equal the bytes its construction
 /// `allocated`.
 fn one_charge_covers(depth: u16, charged: usize, allocated: usize) {

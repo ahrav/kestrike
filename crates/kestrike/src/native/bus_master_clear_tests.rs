@@ -71,6 +71,7 @@ struct Seen {
     undone: bool,
 }
 
+#[unit_fixture]
 /// What the property requires of a stop whose clear the function refuses.
 fn lost() -> Seen {
     Seen {
@@ -98,6 +99,7 @@ fn stopped() -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Stops a configured, leased port twice over a function that answers the clear as `function` says,
 /// with a driver stop that returns 0, then asks for the proof and the registration's undo.
 fn stop_twice(function: Answer) -> Seen {

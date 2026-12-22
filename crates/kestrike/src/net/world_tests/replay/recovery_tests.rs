@@ -26,6 +26,7 @@ fn recorded(profile: &str) -> (Manifest, Vec<u8>) {
     (manifest, bytes)
 }
 
+#[unit_fixture]
 /// `bytes` with field `field`'s bytes rewritten by `edit` and rechunked.
 fn rewritten(
     bytes: &[u8],
@@ -59,6 +60,7 @@ fn rewritten(
     })
 }
 
+#[unit_fixture]
 /// `bytes` with the first occurrence of `from` in its Config field
 /// replaced by `to`, of the same length.
 fn config_edited(bytes: &[u8], manifest: &Manifest, from: &str, to: &str) -> Vec<u8> {

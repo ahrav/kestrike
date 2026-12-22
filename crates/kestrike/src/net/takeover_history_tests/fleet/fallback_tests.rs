@@ -5,10 +5,12 @@ use crate::storage::store::sim::Arm;
 
 const ROOTS: [u64; 3] = [1, 2, 3];
 
+#[unit_fixture]
 fn versions(report: &Report) -> &[ShardRecord] {
     &report.evidence.histories[FAULTED].1
 }
 
+#[unit_fixture]
 fn tenure_of(record: &ShardRecord) -> Tenure {
     owners::tenure_at(crate::failover::retire::Target::of(record))
 }
@@ -2468,6 +2470,7 @@ enum Then {
 
 const TWIN: u32 = (FAULTED as u32 + 1) % 6;
 
+#[unit_fixture]
 /// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
 /// the drops' order, and returns their count.
 fn drop_steps(fleet: &Fleet<'_>) -> usize {
@@ -2488,6 +2491,7 @@ fn drop_steps(fleet: &Fleet<'_>) -> usize {
     steps.len()
 }
 
+#[unit_fixture]
 fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
     use crate::storage::warm_sim::{block_unit, region};
     let config = match then {
@@ -2743,6 +2747,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
 const UNCOMMITTED: Arm = Arm::Timeout { commit: false };
 const COMMITTED: Arm = Arm::Timeout { commit: true };
 
+#[unit_fixture]
 /// `drop_write` returns the drop's position among the owner's actor's writes and the report from the run that left
 /// the write uncommitted. A hosted run is a function of its configuration and its arms, so one sweep of the
 /// positions serves every test of the process. `drop_write` rejects armed controls on the calling thread even when
@@ -2766,6 +2771,7 @@ fn drop_write() -> (u32, &'static Report) {
     (*passes, report)
 }
 
+#[unit_fixture]
 pub(super) fn committed_drop() -> Report {
     hosted_drop(COMMITTED, Then::End, drop_write().0)
 }
@@ -3050,6 +3056,7 @@ struct Cleared {
     retention: Vec<(crate::oracle::LoadCause, Judgment)>,
 }
 
+#[unit_fixture]
 fn clock_cleared() -> Cleared {
     use super::super::Event;
     use crate::oracle::LoadCause::{Clock, Limit, Saved};

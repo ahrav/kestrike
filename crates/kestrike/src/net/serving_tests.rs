@@ -38,11 +38,13 @@ const DEADLINE: Duration = Duration::from_secs(30);
 /// A SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64.
 type Action = (libc::sighandler_t, libc::c_int, Vec<bool>);
 
+#[unit_fixture]
 /// The process's SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64, the signal range of x86-64 and aarch64 Linux.
 fn sigterm_action() -> Action {
     action_of(libc::SIGTERM)
 }
 
+#[unit_fixture]
 fn action_of(signal: libc::c_int) -> Action {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, a null new action reads the disposition without changing it, and `sigismember` reads the mask `sigaction` filled.
     unsafe {
@@ -55,6 +57,7 @@ fn action_of(signal: libc::c_int) -> Action {
     }
 }
 
+#[unit_fixture]
 /// Reinstalling the inherited action for `signal` includes any libc-added flags in the baseline for comparison after restoration. On x86_64, glibc adds a restorer flag.
 fn reinstall_inherited(signal: libc::c_int) {
     // SAFETY: reads the process's action and installs the same action; a zeroed `sigaction` is a valid out-parameter.
@@ -65,6 +68,7 @@ fn reinstall_inherited(signal: libc::c_int) {
     }
 }
 
+#[unit_fixture]
 fn thread_mask() -> Vec<bool> {
     let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: With a null new set, `pthread_sigmask` only queries the calling thread's mask. `mask` provides writable
@@ -80,19 +84,23 @@ fn thread_mask() -> Vec<bool> {
     }
 }
 
+#[unit_fixture]
 fn bit(signal: libc::c_int) -> usize {
     usize::try_from(signal - 1).expect("a signal number is positive")
 }
 
+#[unit_fixture]
 fn thread_blocks(signal: libc::c_int) -> bool {
     thread_mask()[bit(signal)]
 }
 
+#[unit_fixture]
 fn with(mut mask: Vec<bool>, signal: libc::c_int, blocked: bool) -> Vec<bool> {
     mask[bit(signal)] = blocked;
     mask
 }
 
+#[unit_fixture]
 fn mask_one(how: libc::c_int, signal: libc::c_int) {
     // SAFETY: `only` returns an initialized set, and a null old mask is valid.
     assert_eq!(
@@ -106,6 +114,7 @@ fn mask_one(how: libc::c_int, signal: libc::c_int) {
     );
 }
 
+#[unit_fixture]
 /// A start that must be refused: its panic's message, with any `Serving` it built dropped.
 fn refused_start() -> String {
     let panic = catch_unwind(|| Serving::start(LIMIT))
@@ -114,6 +123,7 @@ fn refused_start() -> String {
     panic_message(panic.as_ref()).to_owned()
 }
 
+#[unit_fixture]
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
         .downcast_ref::<String>()
@@ -127,6 +137,7 @@ static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(UNSET);
 const UNSET: usize = usize::MAX;
 const QUERY_FAILED: usize = usize::MAX - 1;
 
+#[unit_fixture]
 extern "C" fn record_sigterm_handler(_: libc::c_int) {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition without changing it.
     let handler = unsafe {
@@ -139,6 +150,7 @@ extern "C" fn record_sigterm_handler(_: libc::c_int) {
     let _ = AT_SIGPIPE.compare_exchange(UNSET, handler, Ordering::Relaxed, Ordering::Relaxed);
 }
 
+#[unit_fixture]
 fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::sigset_t>) {
     let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
     let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
@@ -168,6 +180,7 @@ fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::si
     (previous, mask)
 }
 
+#[unit_fixture]
 /// # Safety
 ///
 /// `action` and `mask` are the storage one call of `recording_at_sigpipe` returned, unchanged, and the caller
@@ -185,6 +198,7 @@ unsafe fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<
     );
 }
 
+#[unit_fixture]
 /// A start in a process with no live `Serving`, which then takes one SIGTERM: the guard and the action read while it holds SIGTERM.
 /// The premises of both tests are checked here: the start replaced the inherited handler with no request pending, and the raised SIGTERM set the close request and left the action alone.
 fn live_serving_with_a_request(inherited: &Action) -> (Serving, Action) {
@@ -209,6 +223,7 @@ fn live_serving_with_a_request(inherited: &Action) -> (Serving, Action) {
     (serving, held)
 }
 
+#[unit_fixture]
 /// The end of a live loop's turn and what follows it: the loop ends on its pending request, its drop restores `inherited`, and a later start installs `held`'s handler again with no request pending. Returns the later `Serving`, live.
 fn turn_ends_and_a_later_start_owns(
     mut first: Serving,
@@ -614,6 +629,7 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
 
 const REFUSED_EPERM: u32 = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA);
 
+#[unit_fixture]
 /// The calling thread's seccomp filter returns `verdict` for each system call `call` whose first
 /// argument is `first` and allows every other system call.
 fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
@@ -692,6 +708,7 @@ fn a_refused_unblock_returns_its_errno_restores_the_inherited_action_and_release
 
 static AT_RESTORE: AtomicUsize = AtomicUsize::new(UNSET);
 
+#[unit_fixture]
 extern "C" fn record_restore(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // SAFETY: the kernel passes the `ucontext_t` of the trapped call, and `sigismember` reads the thread's mask at that call from its `uc_sigmask`.
     let blocked = unsafe {

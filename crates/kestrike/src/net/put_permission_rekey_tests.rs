@@ -80,6 +80,7 @@ struct Readings {
     attempts: [Attempt; 2],
 }
 
+#[unit_fixture]
 /// One PUT of `name` from `client`, driven until the client has an outcome or holds the owner's fill serial, and
 /// read. An admitted PUT is then cancelled and the owner driven until it holds no request, so the next reading
 /// and the re-key start from a quiescent owner.
@@ -136,6 +137,7 @@ fn attempt<'m>(
     read
 }
 
+#[unit_fixture]
 /// Both peers' readings, the second peer's PUT first.
 fn readings<'m>(
     clients: &mut [Client<'m, LinkEnd<'m>>; 2],
@@ -158,6 +160,7 @@ fn readings<'m>(
     }
 }
 
+#[unit_fixture]
 /// The readings before and after a re-key of an owner started with PUT granted to the principals of `put`.
 fn across_a_rekey(put: &[u32]) -> [Readings; 2] {
     let storage = storage(8);

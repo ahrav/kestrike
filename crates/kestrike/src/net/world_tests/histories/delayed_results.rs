@@ -289,6 +289,7 @@ mod tests {
     /// The roots the seeded tests pin: a small one and two drawn from the 64-bit range.
     const ROOTS: [u64; 3] = [11, 4_302_617_955_180_736_441, 15_611_090_472_388_207_913];
 
+    #[unit_fixture]
     /// History `name` recorded under `root`: its ending, its violation record and whether the bundle
     /// replayed to an equal digest.
     fn ran_at(name: &str, root: u64) -> (Outcome, Option<[u8; PAYLOAD]>, bool) {

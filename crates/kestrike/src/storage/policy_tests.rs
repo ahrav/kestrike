@@ -35,6 +35,7 @@ use super::{Completed, ExtentLease, Finalization, Resident, RetireOutcome};
 const PAGE: usize = 4096;
 const SLOTS: usize = 24;
 
+#[unit_fixture]
 fn config(slot_count: usize) -> StorageConfig {
     StorageConfig {
         page_size: PAGE,
@@ -48,6 +49,7 @@ fn config(slot_count: usize) -> StorageConfig {
     }
 }
 
+#[unit_fixture]
 fn storage_with(slots: usize) -> Storage<TestPlatform> {
     let placement = PlacementConfig { control_home: 0 };
     Storage::initialize(
@@ -58,10 +60,12 @@ fn storage_with(slots: usize) -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 10)
 }
 
+#[unit_fixture]
 /// A completed object of a `body`-byte body, made resident by `bind`.
 fn completed(storage: &Storage<TestPlatform>, body: usize) -> Completed<'_, TestPlatform> {
     storage
@@ -72,10 +76,12 @@ fn completed(storage: &Storage<TestPlatform>, body: usize) -> Completed<'_, Test
         .unwrap()
 }
 
+#[unit_fixture]
 fn service(storage: &Storage<TestPlatform>) -> super::release::ServiceReport {
     storage.service(&mut WorkBudget::new(1000)).unwrap()
 }
 
+#[unit_fixture]
 /// Requests certification and asserts the certificate is current within
 /// its budget.
 fn certify(storage: &Storage<TestPlatform>) {
@@ -142,6 +148,7 @@ impl Oracle {
         }
     }
 
+    #[unit_fixture]
     /// Compares the oracle with the tables: the list in order, the detached
     /// count, and every non-member carrying exactly its detached bit.
     fn compare(&self, storage: &Storage<TestPlatform>) -> Result<(), String> {
@@ -228,14 +235,17 @@ impl Ledger {
         );
     }
 
+    #[unit_fixture]
     fn certify(&mut self) {
         self.certified = self.clock;
     }
 
+    #[unit_fixture]
     fn grant(&mut self, slot: usize) {
         *self.rights.entry(slot).or_default() += 1;
     }
 
+    #[unit_fixture]
     fn release(&mut self, slot: usize) {
         let rights = self
             .rights
@@ -614,6 +624,7 @@ fn membership_equals_the_unobserved_residents_after_every_event() {
     }
 }
 
+#[unit_fixture]
 /// A retired slot whose lease is still out, its stamp certified, and the
 /// lease's right as the event ledger counts it.
 fn retired_under_a_lease(
@@ -684,12 +695,14 @@ fn a_withheld_return_disagrees_with_the_event_ledger() {
     assert!(refused.contains("eligible and not returned"), "{refused}");
 }
 
+#[unit_fixture]
 /// The domain's hand, read under the gate.
 fn hand(storage: &Storage<TestPlatform>) -> u32 {
     let live = storage.live_pool().unwrap();
     live.lock().unwrap().tables().domain.hand
 }
 
+#[unit_fixture]
 fn set_hand(storage: &Storage<TestPlatform>, slot: usize) {
     let live = storage.live_pool().unwrap();
     live.lock().unwrap().tables().domain.hand = slot as u32;
@@ -1113,6 +1126,7 @@ fn the_hooked_paths_allocate_nothing() {
     assert_eq!(snapshot(&storage).2, 0);
 }
 
+#[unit_fixture]
 /// The tables of a queue over `slots` free slots: their records, the `next`
 /// table and an empty domain.
 fn fresh(slots: usize) -> (Vec<Record>, Vec<u32>, Domain) {
@@ -1135,6 +1149,7 @@ fn state(records: &[Record], next: &[u32], domain: &Domain) -> State {
 /// Plants stale state in slot 1 of a two-slot queue.
 type Plant = fn(&[Record], &mut [u32]);
 
+#[unit_fixture]
 /// Runs `call` on the queue and asserts that it panics with `message` and
 /// leaves the queue's whole state as it found it.
 fn assert_refused(

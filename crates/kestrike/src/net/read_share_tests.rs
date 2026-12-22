@@ -94,6 +94,7 @@ fn turn<'m>(
     owner.poll(now);
 }
 
+#[unit_fixture]
 /// `stream` returns per-key GET completion counts with `keys` read operations, `read_commands` shared commands, and
 /// `step` turns between device ticks.
 ///

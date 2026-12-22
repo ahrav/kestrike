@@ -62,6 +62,7 @@ impl Drop for Scratch {
     }
 }
 
+#[unit_fixture]
 /// Runs `body` as the case `name` of this module in a child process of its own. A connect whose refused attach keeps
 /// its controller, and a stop that stays unproven, park their thread for good, so a parked case fails at its child's
 /// deadline while the other cases of the run report their results.
@@ -130,6 +131,7 @@ fn a_fresh_acquisition_connects_after_its_bump_over_one_shared_owner_lock() {
     );
 }
 
+#[unit_fixture]
 fn fresh_acquisition() {
     let bdf = "0000:ab:1c.0";
     let setup = bound(bdf);
@@ -260,6 +262,7 @@ pub(super) fn bound_as(
     setup
 }
 
+#[unit_fixture]
 fn script_disabled_controller() {
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
 }
@@ -301,6 +304,7 @@ fn a_readiness_failure_returns_the_attached_driver_for_its_stop() {
     );
 }
 
+#[unit_fixture]
 fn readiness_failure(bdf: &str, disabled: bool) {
     let setup = bound(bdf);
     let host = setup.host().clone();
@@ -454,6 +458,7 @@ fn a_restart_connects_through_connect_restart_and_reaches_the_fencing_boundary()
     );
 }
 
+#[unit_fixture]
 fn restart_connect() {
     use crate::failover::attachments::InstanceId;
     use crate::failover::poll::Holder;
@@ -583,6 +588,7 @@ fn a_table_with_a_command_outstanding_ends_through_the_table_stop() {
     );
 }
 
+#[unit_fixture]
 fn table_stop(bdf: &str, withheld: bool) {
     let setup = bound(bdf);
     let host = setup.host().clone();
@@ -670,6 +676,7 @@ fn a_failed_native_connect_refuses_with_the_address_released() {
     );
 }
 
+#[unit_fixture]
 fn failed_native_connect() {
     let bdf = "0000:ab:18.0";
     let setup = bound(bdf);
@@ -983,6 +990,7 @@ const FIELDS: [Rewrite; 7] = [
     }),
 ];
 
+#[unit_fixture]
 pub(super) fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
     let locks = setup
         .host()
@@ -990,6 +998,7 @@ pub(super) fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceL
     crate::bind::DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock")
 }
 
+#[unit_fixture]
 pub(super) fn lock_entry_stands(setup: &Setup, bdf: &str) -> bool {
     let entry = setup
         .host()
@@ -1002,6 +1011,7 @@ pub(super) fn lock_entry_stands(setup: &Setup, bdf: &str) -> bool {
     }
 }
 
+#[unit_fixture]
 fn fresh_over(
     setup: &Setup,
     other: Mappings,
@@ -1026,6 +1036,7 @@ fn fresh_over(
     }
 }
 
+#[unit_fixture]
 fn restart_over(
     setup: &Setup,
     other: Mappings,
@@ -1050,6 +1061,7 @@ fn restart_over(
     refused
 }
 
+#[unit_fixture]
 fn rewritten_refuses_binding(
     setup: &Setup,
     locks: Locks,
@@ -1123,6 +1135,7 @@ fn rewritten_refuses_binding(
     }
 }
 
+#[unit_fixture]
 fn instance_bound(bdf: &str) -> Setup {
     let nvme = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
     bound_as(bdf, None, Some(nvme))

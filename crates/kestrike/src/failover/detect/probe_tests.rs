@@ -33,6 +33,7 @@ fn bounds() -> [ProbeRequest; 2] {
     ]
 }
 
+#[unit_fixture]
 fn messages() -> Vec<Message> {
     let readings = [
         Reading::Alive,
@@ -49,6 +50,7 @@ fn messages() -> Vec<Message> {
         .collect()
 }
 
+#[unit_fixture]
 /// `bytes` with its tag recomputed for `receiver` under `sender`'s key, so a check after the tag sees the change.
 fn resealed(mut bytes: [u8; LEN], sender: Host, receiver: Host) -> [u8; LEN] {
     let key = key_of(sender);

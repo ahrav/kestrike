@@ -12,6 +12,7 @@ use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{catch_up, turn_until};
 use crate::storage::device::sim::{Fault, SimControl};
 
+#[unit_fixture]
 /// Ticks once at `now` and returns the chunk ranges delivered, in order, dropping each chunk.
 fn chunk_ranges(
     volume: &mut TestVolume<'_, '_>,
@@ -28,6 +29,7 @@ fn chunk_ranges(
         .collect()
 }
 
+#[unit_fixture]
 /// Ticks twice at `now` and returns the chunk ranges delivered, in order.
 /// Under a generated schedule a tick may poll before its device step, so
 /// the ticks continue, bounded, until `want` ranges arrived.
@@ -48,6 +50,7 @@ fn two_ticks_of_ranges(
     ranges
 }
 
+#[unit_fixture]
 /// Ticks at `now` once, and under a generated schedule until a chunk
 /// arrives, bounded; returns the chunk ranges delivered, in order.
 fn first_ranges(
@@ -63,6 +66,7 @@ fn first_ranges(
     ranges
 }
 
+#[unit_fixture]
 /// A read of a five-chunk body over two-chunk response buffers, stepped to its first hand-off, with its second command submitted and held and its third submitted ahead; returns the read and both commands' tokens.
 fn two_commands_outstanding(
     volume: &mut TestVolume<'_, '_>,
@@ -276,6 +280,7 @@ fn a_read_three_commands_ahead_streams_four_at_a_time_from_its_first_command() {
     assert!(most <= 4, "at most the current command and three ahead");
 }
 
+#[unit_fixture]
 /// A read of an eleven-chunk body over two-chunk response buffers that reads three commands ahead, with its first command and three commands ahead submitted and held before the header verifies, under `deadline`; returns the read, the record and all four tokens, oldest first.
 fn four_commands_held(
     volume: &mut TestVolume<'_, '_>,
@@ -312,6 +317,7 @@ pub(super) fn record_events(out: &mut Vec<ReadEvent<'_>>, trace: &mut Vec<Seen>)
     }));
 }
 
+#[unit_fixture]
 /// Releases every token in `held` in order and steps once at `now` after each, then steps four more times and asserts the read drains only after the last terminal with every response buffer back; returns every event the drain delivered.
 fn drain_after_every_terminal(
     volume: &mut TestVolume<'_, '_>,
@@ -337,6 +343,7 @@ fn drain_after_every_terminal(
     trace
 }
 
+#[unit_fixture]
 /// Asserts `trace` is one chunk per range of `ranges`, in order, each carrying those bytes of `payload`, then one Done of read `op` and nothing after it; returns the Done's status.
 fn prefix_then_done(
     trace: &[Seen],
@@ -397,6 +404,7 @@ fn a_deadline_with_three_commands_ahead_drains_after_every_terminal() {
     assert_eq!(trace, [], "one Done, and no event after it");
 }
 
+#[unit_fixture]
 /// Hands the payload bytes `chunk` at `range` to the caller, who holds `bytes` so far: the chunk starts where those bytes end.
 fn hand_off(range: &std::ops::Range<u64>, chunk: &[u8], bytes: &mut Vec<u8>) {
     assert_eq!(range.start, bytes.len() as u64, "in order");
@@ -409,6 +417,7 @@ fn commands_ahead_finishing_newest_first_deliver_in_payload_order() {
     newest_first_terminals_deliver_in_payload_order(|_, _| {});
 }
 
+#[unit_fixture]
 /// Holds a read's first command and three commands ahead, releases them newest first, runs `plant` on the read after the last release, and asserts that every chunk the volume delivers starts where the caller's bytes end and that the read completes with every byte.
 fn newest_first_terminals_deliver_in_payload_order(plant: fn(&mut TestVolume<'_, '_>, ReadOp)) {
     let storage = storage_reading_ahead_by(2, 3);
@@ -457,6 +466,7 @@ fn newest_first_terminals_deliver_in_payload_order(plant: fn(&mut TestVolume<'_,
     assert_eq!(bytes, placed.payload);
 }
 
+#[unit_fixture]
 /// Exchanges the read's two commands ahead, so the volume takes the newer one next.
 fn take_the_newer_command_ahead_first(volume: &mut TestVolume<'_, '_>, op: ReadOp) {
     let (_, record) = volume.reads.slot_mut(op.slot).expect("the read is live");
@@ -586,6 +596,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
         .is_some_and(|record| record.granted)
 }
 
+#[unit_fixture]
 /// Whether a command remains for the read `op` to submit.
 fn more(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
     volume

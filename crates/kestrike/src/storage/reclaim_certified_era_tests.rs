@@ -84,6 +84,7 @@ fn round(storage: &Storage<TestPlatform>, slot: usize) -> Round {
     }
 }
 
+#[unit_fixture]
 /// One published object with no lease, retired while a reader is inside its interval when `reader` is set,
 /// then `ROUNDS` rounds, the reader's leave, and one more round.
 fn reclaimed(reader: bool) -> Seen {
@@ -124,6 +125,7 @@ fn reclaimed(reader: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises both reader tests rest on: the retirement left a retired slot with its extent still
 /// charged, stamped with the era the reader pinned, and the storage's era already lies above that stamp.
 fn premises(seen: &Seen) {

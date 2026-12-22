@@ -24,6 +24,7 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// The time a case's child has.
 const DEADLINE: Duration = Duration::from_secs(120);
 
+#[unit_fixture]
 fn in_child(name: &str, body: fn()) {
     let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::bringup";
     crate::exact_child::run(&format!("{tests}::{name}"), DEADLINE, body);
@@ -40,11 +41,13 @@ fn scripted(
     move |registration| configure(bdf, registration)
 }
 
+#[unit_fixture]
 /// An attach that fails and leaves nothing attached.
 fn refuses<'l>(_: &mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
     Err(SpdkAttachError::Connect)
 }
 
+#[unit_fixture]
 /// Points this process's standard error at `/dev/full`, where every write fails.
 fn refuse_standard_error() {
     use std::os::fd::AsRawFd;
@@ -185,6 +188,7 @@ fn a_diagnostic_standard_error_refuses_is_dropped_and_the_bring_up_goes_on() {
     );
 }
 
+#[unit_fixture]
 /// Whether the calling thread blocks the file size signal.
 fn blocks_the_file_size_signal() -> bool {
     let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();

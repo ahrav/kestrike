@@ -32,6 +32,7 @@ const ADMIT_AFTER_POLL_US: u64 = 50;
 /// The third GET's wait: its deadline falls 80 microseconds after the first poll that follows its admission.
 const WAIT_US: u64 = 130;
 
+#[unit_fixture]
 /// The time of the poll that turn `turn` runs.
 fn poll_us(turn: u64) -> u64 {
     turn * 100
@@ -94,6 +95,7 @@ struct Refused {
 /// The four GETs' observations, or the premise that failed to form.
 type Observed = Result<(Completed, Cancelled, Waited, Refused), String>;
 
+#[unit_fixture]
 /// Runs the four GETs over one client and one owner and returns what `Client::terminal` reported; the world
 /// is dropped before the return.
 fn four_gets() -> Observed {

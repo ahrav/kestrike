@@ -160,6 +160,7 @@ struct Seen {
     readable: Option<Vec<u8>>,
 }
 
+#[unit_fixture]
 /// Completes one Report for each of `payloads`, in order, through one command table over [`Reporting`], and
 /// returns what each left, with whether the arena took every buffer back once the table was gone.
 fn reports_through_a_table(payloads: &[Vec<u8>]) -> (Vec<Seen>, bool) {
@@ -228,6 +229,7 @@ fn reports_through_a_table(payloads: &[Vec<u8>]) -> (Vec<Seen>, bool) {
     (seen, arena.release().is_ok())
 }
 
+#[unit_fixture]
 /// `payload` as the table hands it out: zero-padded to the Report length of the driver's limits.
 fn padded(mut payload: Vec<u8>) -> Vec<u8> {
     payload.resize(limits().report_bytes() as usize, 0);

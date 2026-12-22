@@ -35,12 +35,14 @@ const EXCLUDED: u8 = 8;
 /// bits alone, which select no summary bit.
 const ADMITTED: u8 = 16 | 0b101;
 
+#[unit_fixture]
 fn tagged(tag: u8) -> Key {
     let mut k = key(0x20);
     k[1] = tag;
     k
 }
 
+#[unit_fixture]
 /// One shard whose base bucket zero holds the keys of `PRESENT`.
 fn chain() -> Storage<TestPlatform> {
     let limits = [8usize];
@@ -55,6 +57,7 @@ fn chain() -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// The summary word of base bucket zero.
 fn summary(storage: &Storage<TestPlatform>) -> u64 {
     let index = storage.index.as_ref().unwrap();
@@ -64,6 +67,7 @@ fn summary(storage: &Storage<TestPlatform>) -> u64 {
     summaries[0].load(Ordering::SeqCst)
 }
 
+#[unit_fixture]
 fn base_bucket(storage: &Storage<TestPlatform>) -> &Bucket {
     let index = storage.index.as_ref().unwrap();
     let shard = index.image.shard(ShardIndex(0)).unwrap();
@@ -72,6 +76,7 @@ fn base_bucket(storage: &Storage<TestPlatform>) -> &Bucket {
     &buckets[0]
 }
 
+#[unit_fixture]
 /// The test's premises: the chain holds the two present tags and nothing else, its summary is the union of
 /// their bits, and that word excludes `EXCLUDED` and admits `ADMITTED`.
 fn premises(word: u64, visible: usize) {

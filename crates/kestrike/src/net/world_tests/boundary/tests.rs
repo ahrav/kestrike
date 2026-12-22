@@ -43,6 +43,7 @@ const SOURCE_SLOTS: usize = 4;
 const REDUCED: &str =
     "8023000000000000000000000100000000000000000000000000000000000000000000000000";
 
+#[unit_fixture]
 /// The manifest the reducer leaves the planted long run with: the reduced
 /// scenario, the turns its last kept run took, and both link capacities
 /// halved down to the last values that still keep the failure.
@@ -54,6 +55,7 @@ fn reduced_manifest() -> Manifest {
         .with("tx_slots", 1)
 }
 
+#[unit_fixture]
 /// Checks the bundle `loaded` of scenario `name` completed with a pass.
 fn assert_passed(loaded: &Loaded, name: &str) {
     assert!(
@@ -95,12 +97,14 @@ fn run(name: &str) -> Ran {
     ran
 }
 
+#[unit_fixture]
 /// Runs scenario `name` under `plan` in place of its own, to its own goal.
 fn run_as(name: &str, plan: super::super::Plan) -> Ran {
     let (profile, _, goal) = named(name, ROOT).unwrap();
     mixed(&profile, plan, goal)
 }
 
+#[unit_fixture]
 /// The upload published with a grant from the owner whose receipt covered
 /// every fragment of `fragments`.
 fn accepted(ran: &Ran, fragments: u32) -> bool {
@@ -204,6 +208,7 @@ fn collision_turn(counts: &[u64]) -> Option<usize> {
     (rise > 0 && counts[rise..].iter().all(|&count| count == 1)).then_some(rise)
 }
 
+#[unit_fixture]
 fn uncounted(ran: &Ran) -> bool {
     !ran.seen.is_empty() && ran.seen.iter().all(|seen| seen.false_positives == 0)
 }
@@ -927,6 +932,7 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
     }
 }
 
+#[unit_fixture]
 /// A second GET of client 1, of the resident key, beside its read of the
 /// stranger key. The owner answers it with DATA frames of the resident
 /// object, which travel toward client 1 on the link that the stranger's
@@ -938,6 +944,7 @@ fn resident_beside(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
 }
 
+#[unit_fixture]
 /// Client 1's read of the stranger key is decided, and its link was handed
 /// a DATA frame toward the client.
 fn decided_beside_data(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
@@ -951,6 +958,7 @@ fn decided_beside_data(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     decided && net.rules().captures().iter().any(data)
 }
 
+#[unit_fixture]
 /// The restart run's script under `root` with one step more: a GET of the
 /// resident key by the GET client beside its read of the stranger key,
 /// which is collected once it is decided and the link was handed a DATA
@@ -1166,6 +1174,7 @@ fn the_keys_apart_run_on_root_1_ends_the_16_root_lines_with_no_false_positive() 
     );
 }
 
+#[unit_fixture]
 fn fills_reuse_the_hole(extents: &super::super::Extents) -> Result<(), String> {
     let (Some(local), Some(upload)) = (&extents.local, &extents.upload) else {
         return Err("the local object or the upload never placed".into());
@@ -1347,6 +1356,7 @@ fn a_one_command_turn_quota_holds_received_data_until_the_next_turn() {
     assert_eq!(below.get, Some((Some(Outcome::Complete), true)));
 }
 
+#[unit_fixture]
 fn resends_reach(steps: &[(usize, bool)], limit: usize) -> Result<(), String> {
     if steps.windows(2).any(|pair| pair[1].0 > pair[0].0 + 1) {
         return Err("the dropped BEGINs rose by more than one in a turn".into());
@@ -1399,6 +1409,7 @@ fn begin_resends_count_to_their_limit_and_the_upload_ends_unknown() {
     assert_eq!(ran.get, Some((Some(Outcome::Complete), true)));
 }
 
+#[unit_fixture]
 /// Bytes each event kind lays out; the rest of its payload is zero.
 fn laid_out(kind: u8) -> Option<usize> {
     match kind {
@@ -1450,6 +1461,7 @@ fn boundary_frames_and_records_keep_reserved_fields_zero() {
     }
 }
 
+#[unit_fixture]
 /// Where attempt `attempt`'s source custody stands in `events`: the
 /// position of the first state of the attempt showing a device holding a
 /// source slot, and the position of the state immediately after the
@@ -1497,6 +1509,7 @@ fn custody(events: &[Event], attempt: u16) -> Result<(usize, usize), String> {
     Ok((states[held].0, states[returned].0))
 }
 
+#[unit_fixture]
 fn upload_event(attempt: u16, held: u16, outcome: u8) -> Event {
     let mut payload = [0; PAYLOAD];
     payload[0..2].copy_from_slice(&attempt.to_le_bytes());
@@ -1576,11 +1589,13 @@ fn the_long_mixed_run_replays_with_its_witnesses() {
     assert_eq!(gets.count(), 4);
 }
 
+#[unit_fixture]
 /// Replays `bytes` in process and says whether it reproduced.
 fn reproduced(bytes: &[u8], _: &super::super::replay::Identity) -> Result<bool, String> {
     Ok(matches!(replay(bytes), Ok((Replayed::Reproduced, _))))
 }
 
+#[unit_fixture]
 /// The violation a changed published record raises at the next stopped
 /// boundary.
 fn changed_record() -> [u8; PAYLOAD] {

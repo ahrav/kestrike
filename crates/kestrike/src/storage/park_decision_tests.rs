@@ -40,6 +40,7 @@ fn storage() -> Storage<TestPlatform> {
     storage_bodied(SLOTS, SLOTS, 200)
 }
 
+#[unit_fixture]
 /// The count of slots in the retired state.
 fn retired_slots(storage: &Storage<TestPlatform>) -> usize {
     (0..SLOTS)
@@ -47,6 +48,7 @@ fn retired_slots(storage: &Storage<TestPlatform>) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// The retired and park pass cursors and the ledger's retired count, read under the pool gate.
 fn cursors_and_retired(storage: &Storage<TestPlatform>) -> (usize, usize, usize) {
     let mut access = storage.live_pool().unwrap().lock().unwrap();
@@ -58,6 +60,7 @@ fn cursors_and_retired(storage: &Storage<TestPlatform>) -> (usize, usize, usize)
     )
 }
 
+#[unit_fixture]
 /// Retires [`RETIRED`] slots from [`FIRST_RETIRED`]: each filling owner is dropped with the pool gate
 /// free. Checks that the scene holds more retired members than one minimum-funded call could visit and
 /// that both pass cursors rest at slot 0.
@@ -95,6 +98,7 @@ struct Observed {
     park: (SlotState, bool, usize),
 }
 
+#[unit_fixture]
 /// One `Storage::service` call with exactly `service_minimum()` steps.
 fn minimum_funded_call(storage: &Storage<TestPlatform>) -> Observed {
     let before = retired_slots(storage);
@@ -114,6 +118,7 @@ fn minimum_funded_call(storage: &Storage<TestPlatform>) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The scene with the counted park: slot [`PARKED`] parked, then the retired members, then one call.
 fn with_the_park_counted() -> Observed {
     let storage = storage();
@@ -135,6 +140,7 @@ fn with_the_park_counted() -> Observed {
     minimum_funded_call(&storage)
 }
 
+#[unit_fixture]
 /// The same scene with no park: the retired members, then one call.
 fn with_no_park_counted() -> Observed {
     let storage = storage();

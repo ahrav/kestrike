@@ -67,6 +67,7 @@ fn volume(era: u32) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// [`volume`] with `events` events in place of its one: attaches and detaches of the owner in turn.
 fn volume_of(events: u32) -> VolumeRecord {
     let kinds = [EventKind::Detach, EventKind::Attach];
@@ -79,6 +80,7 @@ fn volume_of(events: u32) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// The count of decodes `read` made of a volume record's bytes, with what it returned.
 fn counted<R>(read: impl FnOnce() -> R) -> (u64, R) {
     let before = volume_decodes();
@@ -90,6 +92,7 @@ fn counted<R>(read: impl FnOnce() -> R) -> (u64, R) {
 type Reader = fn(&mut Client<Shared, MemLog>, VolumeId) -> Result<Read<VolumeRecord>, StoreError>;
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
+    #[unit_fixture]
     /// A broken variant of [`Client::read_volume`] for the negative control of the memo's comparison: stored bytes
     /// of the kept bytes' length return the kept value, whatever they hold.
     fn read_volume_by_length(
@@ -106,6 +109,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 }
 
+#[unit_fixture]
 /// Over unchanged bytes, changed bytes of the same length, bytes the decode refuses and the first bytes again,
 /// `read_volume` returns the result, value and version of a plain read by a second client.
 fn follows_a_plain_read(read_volume: Reader) {
@@ -189,6 +193,7 @@ fn a_memoized_read_follows_a_record_that_grows_shrinks_and_stands() {
     }
 }
 
+#[unit_fixture]
 /// `read_volume` decodes a record's bytes once while they stand, once more for each change, at every read of bytes
 /// the decode refuses, and not at all for the kept bytes once they are stored again.
 fn decodes_only_bytes_it_did_not_keep(read_volume: Reader) {
@@ -255,6 +260,7 @@ fn base() -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// [`base`] with each field changed alone, by the field's name.
 fn one_field_changed() -> Vec<(&'static str, VolumeRecord)> {
     // A field added to the record fails this pattern until its change joins the list below.
@@ -461,6 +467,7 @@ fn the_kept_value_is_the_decode_of_the_kept_bytes_at_every_return() {
     assert_eq!(refused, 4);
 }
 
+#[unit_fixture]
 /// A record the codec accepts, drawn from `draws`: up to [`MAX_EVENTS`] events over three hosts, pairs on some of
 /// its attach and ended entries, every state, source, lineage and modification, and a fence. One draw in three is a
 /// record format 2 expresses: consecutive unbound attaches, detaches and force-detaches and no shard. The others

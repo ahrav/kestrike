@@ -14,6 +14,7 @@ const GENERATION: usize = ENTRY - 4;
 /// The marks the valid file holds, which fill its first slots in key order: two shard records, the first with an adopted checkpoint, then a page.
 const MARKS: usize = 3;
 
+#[unit_fixture]
 /// A watermark of [`MARKS`] marks and its encoding, a 64-slot file that decodes to it.
 fn valid() -> (Watermark, Vec<u8>) {
     let shard = |n| Shard::new(n).unwrap();
@@ -48,6 +49,7 @@ fn valid() -> (Watermark, Vec<u8>) {
     (watermark, file)
 }
 
+#[unit_fixture]
 /// `file` with its header digest recomputed over its header body.
 fn resealed_header(mut file: Vec<u8>) -> Vec<u8> {
     let digest = Sha256::digest(&file[..HEAD_BODY]);
@@ -55,6 +57,7 @@ fn resealed_header(mut file: Vec<u8>) -> Vec<u8> {
     file
 }
 
+#[unit_fixture]
 /// `file` with the slot at `index` holding `entry` under a digest of that index and those bytes.
 fn with_slot(mut file: Vec<u8>, index: usize, entry: &[u8]) -> Vec<u8> {
     file[SLOT * (1 + index)..][..SLOT].copy_from_slice(&sealed(index, entry));

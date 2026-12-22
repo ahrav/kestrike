@@ -26,6 +26,7 @@ const DEADLINE_US: u64 = 100_000;
 /// What one duplicate GET met: the time it arrived, the core's answer, and the kind and status of each frame of the next poll.
 type Probe = (u64, GetOutcome, Vec<(Kind, u16)>);
 
+#[unit_fixture]
 fn core() -> Core<Chunk> {
     Core::new(
         CONFIG,
@@ -50,6 +51,7 @@ fn poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u16)> {
     sent
 }
 
+#[unit_fixture]
 /// Sends the duplicate `request` at each of `times` in order.
 fn probe(core: &mut Core<Chunk>, request: &Header, times: &[u64]) -> Vec<Probe> {
     times

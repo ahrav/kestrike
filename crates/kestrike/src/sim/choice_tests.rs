@@ -402,6 +402,7 @@ fn a_fed_chooser_reads_its_input_in_decision_order() {
     assert_eq!(short.index(WORKLOAD, 0, &set), Ok(1));
 }
 
+#[unit_fixture]
 /// The decisions of `chooser`, whose every actor is launched: an index
 /// among one candidate, values below `bounds` in order, a forced index
 /// among five, forced to 3 when `force` holds, and fills of 0, 30, 61 and

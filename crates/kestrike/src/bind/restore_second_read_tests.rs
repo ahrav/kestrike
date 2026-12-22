@@ -19,6 +19,7 @@ struct Released {
     later_writes: Vec<(String, String)>,
 }
 
+#[unit_fixture]
 /// Binds the ENI alone, then releases it. With `third` set, another actor binds the ENI to that
 /// driver, through a kernel of its own, right after release's unbind of the ENI from `vfio-pci` took
 /// effect: the device is unbound at that instant, so the actor writes its override and its bind. No

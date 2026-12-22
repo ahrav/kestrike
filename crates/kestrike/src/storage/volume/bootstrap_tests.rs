@@ -223,6 +223,7 @@ pub(super) fn submitted(control: &SimControl, op: Operation) -> Vec<(CommandToke
         .collect()
 }
 
+#[unit_fixture]
 /// The capture position of `token`'s submission and of its delivery.
 pub(super) fn positions(control: &SimControl, token: CommandToken) -> (usize, Option<usize>) {
     let events = control.capture().events;
@@ -833,6 +834,7 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
     }
 }
 
+#[unit_fixture]
 fn storage_and_open(arena: &BufferArena<TestPlatform>, store: &Media) -> u64 {
     let storage = plain(2);
     let (disk, control) = over(store);
@@ -1352,6 +1354,7 @@ fn a_format_without_entropy_refuses_and_writes_nothing() {
     }
 }
 
+#[unit_fixture]
 /// Ticks `volume` until `control` captured a write at device byte `start`, holds it, and returns its token.
 fn hold_write_at(
     volume: &mut TestVolume<'_, '_>,

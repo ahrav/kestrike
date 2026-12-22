@@ -15,6 +15,7 @@ use super::{ReadEvent, ReadOp, ReadStatus, TickConfig};
 use crate::sim::round::turn_until;
 use crate::storage::device::sim::SimControl;
 
+#[unit_fixture]
 /// Steps the read `op` to its `Done`, granting twice after every step, and returns its payload bytes, in order, and its status.
 fn drive_granting(
     volume: &mut TestVolume<'_, '_>,

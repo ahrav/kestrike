@@ -73,6 +73,7 @@ fn recorded() -> Vec<Row> {
     rows
 }
 
+#[unit_fixture]
 /// The lookup rows of `rows`, in order, as `(outcome, label, clock)`.
 fn lookups(rows: &[Row]) -> Vec<(Option<Outcome>, Option<Label>, Option<ClockSample>)> {
     rows.iter()

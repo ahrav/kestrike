@@ -43,6 +43,7 @@ struct Rig {
     state: Scratch,
 }
 
+#[unit_fixture]
 /// A source of entropy whose first draw is sixteen bytes of 1 and whose second is sixteen of 2.
 fn draws() -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> {
     let mut drawn = 0;
@@ -53,6 +54,7 @@ fn draws() -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> {
     }
 }
 
+#[unit_fixture]
 /// A source of entropy for a run that draws nothing.
 fn no_draw(_: &mut [u8; 16]) -> Result<(), EntropyError> {
     panic!("a run that keeps the host key draws nothing")
@@ -101,6 +103,7 @@ impl Rig {
         text
     }
 
+    #[unit_fixture]
     /// The configuration file `name` of the files directory, loaded, with `keys` as its key file.
     fn configured(&self, name: &str, keys: &Path, lines: &[(&str, &str)]) -> (PathBuf, Config) {
         let path = (self.files).file(name, self.text(keys, lines).as_bytes(), 0o600);
@@ -108,6 +111,7 @@ impl Rig {
         (path, config)
     }
 
+    #[unit_fixture]
     /// The provision of the rig's own configuration, whose key file is `principals.1` of the files directory.
     fn provision(&self) -> (Provision, Config) {
         let keys = self.files.path("principals.1");
@@ -123,6 +127,7 @@ impl Rig {
         (provision.expect("the rig's places"), config)
     }
 
+    #[unit_fixture]
     /// Both directories' entries, as [`listed`] lists them.
     fn entries(&self) -> [Vec<(OsString, u32, Vec<u8>)>; 2] {
         [self.files.path(""), self.state.path("")].map(|dir| listed(&dir))
@@ -132,6 +137,7 @@ impl Rig {
         OwnerLock::acquire(&self.state.path("")).expect("the state directory's lock")
     }
 
+    #[unit_fixture]
     /// Sets the mode of the state directory's entry `name`.
     fn mode(&self, name: &str, mode: u32) {
         let mode = fs::Permissions::from_mode(mode);
@@ -790,6 +796,7 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
     assert_eq!(*staged.borrow(), expected);
 }
 
+#[unit_fixture]
 /// ONLY-WHEN-ABSENT at the publication itself, for `file`, whose publication is the provision's rename
 /// number `at`, counted from the key file's: another party's file takes the name as that rename is reached,
 /// behind the look that found the name absent. The file stays byte for byte, the provision ends there with

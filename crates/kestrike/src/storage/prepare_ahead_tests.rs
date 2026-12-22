@@ -112,6 +112,7 @@ fn run(lanes: Lanes) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The sum of every step of a run.
 fn total(observed: &Observed) -> Step {
     observed.advances.iter().fold(observed.prime, |sum, step| {

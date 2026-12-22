@@ -147,12 +147,14 @@ fn the_one_word_behind_the_program_s_name_enters_its_subcommand_and_other_argume
     }
 }
 
+#[unit_fixture]
 fn between<'s>(source: &'s str, from: &str, to: &str) -> &'s str {
     assert_eq!(source.matches(from).count(), 1, "{from}");
     let rest = &source[source.find(from).expect("the opening") + from.len()..];
     &rest[..rest.find(to).unwrap_or_else(|| panic!("{from}: {to}"))]
 }
 
+#[unit_fixture]
 fn ignored_case_call(source: &str, name: &str) -> String {
     let header = format!("fn {name}() {{\n");
     let call = between(source, &header, "\n}\n").trim();

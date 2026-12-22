@@ -61,6 +61,7 @@ fn held(fencing: &Fencing) -> Held {
     }
 }
 
+#[unit_fixture]
 /// A fencing with every page fenced under `own`.
 fn all_fenced(own: u64, pages: usize) -> Held {
     Held {
@@ -98,6 +99,7 @@ fn commits(store: &Shared, pages: u16) -> Vec<usize> {
         .collect()
 }
 
+#[unit_fixture]
 /// `rounds` copies of `round`, one after another.
 fn repeated(round: &[Arm], rounds: usize) -> Vec<Arm> {
     round.repeat(rounds)
@@ -299,6 +301,7 @@ struct Activation {
     recorded: Option<Check>,
 }
 
+#[unit_fixture]
 fn activate_under(fencing_arms: &[Arm]) -> Activation {
     let store = super::fresh::tests::store(shard_record(0), volume_record());
     schedule(&store, &[Arm::Pass; BEFORE_FENCING]);

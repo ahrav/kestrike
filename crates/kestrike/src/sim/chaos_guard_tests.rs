@@ -581,6 +581,7 @@ pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, us
     (out, open)
 }
 
+#[unit_fixture]
 /// The text of the string literal that follows `token`, a slice of
 /// `source`, when no other token stands between them but `=`, `!` and
 /// `(`.
@@ -603,6 +604,7 @@ enum ModulePath<'a> {
     Unread,
 }
 
+#[unit_fixture]
 /// The `path` attribute among the attributes of the `mod` at
 /// `tokens[at]`, read past its visibility, `pub(in a::b)` included.
 fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModulePath<'a> {
@@ -649,6 +651,7 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
     found
 }
 
+#[unit_fixture]
 /// `relative` resolved against `dir`, both `/`-separated paths relative
 /// to the crate's `src`, with `.` and `..` segments applied; `None` for an
 /// absolute path or one whose `..` leaves `src`.
@@ -669,6 +672,7 @@ fn resolved(dir: &str, relative: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+#[unit_fixture]
 /// The directory `name` inside `dir`, both relative to the crate's `src`.
 fn child(dir: &str, name: &str) -> String {
     if dir.is_empty() {
@@ -678,6 +682,7 @@ fn child(dir: &str, name: &str) -> String {
     }
 }
 
+#[unit_fixture]
 fn parent(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
@@ -696,6 +701,7 @@ struct Compiled<'a> {
 /// walk cannot resolve.
 type Declaration = Result<(String, String, Vec<String>), String>;
 
+#[unit_fixture]
 /// The module declarations and `include!` calls of `unit` outside its
 /// skipped ranges, in file order, with `owned` the directory the file
 /// owns. A `path` attribute resolves against the file's directory at its
@@ -855,6 +861,7 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
     (out, found)
 }
 
+#[unit_fixture]
 /// The files of `files` that a build without `test` compiles, walked from
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
@@ -925,6 +932,7 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
     (units.into_values().collect(), found)
 }
 
+#[unit_fixture]
 /// The findings over the nonblocking attempts of `files`, the crate's
 /// source, with `manifest` its `Cargo.toml`: the walk's ([`compiled`]); a
 /// call of an [`Attempt`] kind in a function that neither a row of
@@ -1100,6 +1108,7 @@ fn attempt_violations(
     found
 }
 
+#[unit_fixture]
 fn crate_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -1124,11 +1133,13 @@ fn edited(
     files
 }
 
+#[unit_fixture]
 fn added(mut files: Vec<(String, String)>, file: &str, source: &str) -> Vec<(String, String)> {
     files.push((file.to_owned(), source.to_owned()));
     files
 }
 
+#[unit_fixture]
 /// `source` with its first `from` after the first `after` replaced by `to`.
 fn replaced_after(source: &str, after: &str, from: &str, to: &str) -> String {
     let (head, tail) = source.split_at(source.find(after).expect("the fixture's anchor"));
@@ -1490,6 +1501,7 @@ fn a_function_is_named_behind_its_impl_type() {
     assert!(source[functions[0].offset..].starts_with("fn attempt"));
 }
 
+#[unit_fixture]
 fn measure_table(scan: &str) -> String {
     let prefix = "const MEASURE_TABLE: &str = \"";
     assert_eq!(scan.matches(prefix).count(), 1);
@@ -1498,6 +1510,7 @@ fn measure_table(scan: &str) -> String {
     literal.replace("\\n", "\n").replace("\\\"", "\"")
 }
 
+#[unit_fixture]
 fn kestrike_measure_table() -> String {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
@@ -1630,6 +1643,7 @@ fn the_scans_search_for_the_mark() {
     }
 }
 
+#[unit_fixture]
 /// Whether the code tokens of `scan` hold the scan's test once, whole: the
 /// reversals of the needle and the control needle and their checks, the
 /// five binaries, their census against the sources under `src/bin` and
@@ -1697,6 +1711,7 @@ const ATTEMPT_GATE: &str = "impl<W> Gate<W> {
 }
 ";
 
+#[unit_fixture]
 /// A small crate: `lib.rs`, `storage/mod.rs` declaring `gate` and then
 /// `declared`, [`ATTEMPT_GATE`], and the `extra` files.
 fn attempt_crate(declared: &str, extra: &[(&str, &str)]) -> Vec<(String, String)> {

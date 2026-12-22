@@ -58,6 +58,7 @@ fn stamp(mut header: Header, epoch: u64, sequence: u64, payload_len: usize) -> H
     header
 }
 
+#[unit_fixture]
 /// Receives one batch from `transport` into leases of `pool`, keeping each datagram from peer 0 with whether it was truncated.
 fn receive<'a, 'p, D: Datagrams<'a>>(
     transport: &mut D,
@@ -74,6 +75,7 @@ fn receive<'a, 'p, D: Datagrams<'a>>(
     }
 }
 
+#[unit_fixture]
 /// Fetches `object` from an owner across `owner_end` and `client_end`, advancing time with `clock` once per turn, for at most `turns` turns; returns the outcome and the bytes the application took.
 fn exchange<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
     owner_end: &mut O,
@@ -85,6 +87,7 @@ fn exchange<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
     exchange_hooked(owner_end, client_end, object, clock, turns, |_| {})
 }
 
+#[unit_fixture]
 /// [`exchange`] with `sent` called after the owner's send of each turn, while its datagrams are in flight toward the client. Each turn moves the clock, then runs one controller round: the client's timers and sends, the owner's receive, timers and sends, then the client's receive.
 fn exchange_hooked<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
     owner_end: &mut O,
@@ -267,6 +270,7 @@ struct Exchange {
     fetch: FetchReport,
 }
 
+#[unit_fixture]
 fn object(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()

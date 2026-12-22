@@ -225,6 +225,7 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
     );
 }
 
+#[unit_fixture]
 fn listed_with(name: &str) -> Vec<String> {
     let mut names = vec!["mappings".to_owned(), name.to_owned()];
     names.sort();

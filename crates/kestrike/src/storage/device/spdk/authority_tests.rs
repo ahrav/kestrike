@@ -230,6 +230,7 @@ fn closed(step: Step) {
     );
 }
 
+#[unit_fixture]
 /// How many submits the scripted native layer logged.
 fn submits(seen: &Seen) -> usize {
     seen.calls

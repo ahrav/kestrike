@@ -571,6 +571,7 @@ mod tests {
     use super::super::fuzz_tests::{FORMAT, RECORD};
     use super::*;
 
+    #[unit_fixture]
     fn seed(name: &str) -> Vec<u8> {
         let name = format!("ib-scan-envelope-{name}.input");
         seeds()
@@ -580,6 +581,7 @@ mod tests {
             .expect("a scan seed")
     }
 
+    #[unit_fixture]
     /// The seed's case, its scan and the literal scan, after the target
     /// passes it.
     fn seed_scan(name: &str) -> (Case, Scanned) {
@@ -616,6 +618,7 @@ mod tests {
         assert!(claim.contains("Truncated { end: 0 }"), "{claim}");
     }
 
+    #[unit_fixture]
     fn findings(scanned: &Scanned) -> Vec<&Finding> {
         scanned
             .events

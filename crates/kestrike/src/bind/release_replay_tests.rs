@@ -30,6 +30,7 @@ struct Seen {
     replay: Vec<String>,
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone after `prepare` shaped the fixture and the
 /// fake kernel's listings, then releases it, and returns what both showed.
 /// Nothing here asserts on the behavior under test.
@@ -57,6 +58,7 @@ fn bind_then_release(prepare: impl FnOnce(&Fixture, &super::fixture::FakeKernel)
     }
 }
 
+#[unit_fixture]
 fn describe(error: BindError) -> String {
     format!("{error:?}")
 }

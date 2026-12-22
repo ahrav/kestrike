@@ -59,10 +59,12 @@ impl Paged {
         }
     }
 
+    #[unit_fixture]
     fn requests(&self) -> usize {
         self.log.borrow().len()
     }
 
+    #[unit_fixture]
     /// Whether each request the log holds for `page` was a write, in order.
     pub(super) fn on(&self, page: u16) -> Vec<bool> {
         let log = self.log.borrow();
@@ -72,6 +74,7 @@ impl Paged {
             .collect()
     }
 
+    #[unit_fixture]
     pub(super) fn fault(&self, on: On, arm: Arm) {
         self.faults.borrow_mut().push_back((on, arm));
     }
@@ -101,10 +104,12 @@ impl Store for Paged {
 
 type PageDuties<'w> = Duties<'w, Paged, MemLog, TestPlatform>;
 
+#[unit_fixture]
 fn page_duties<'w>(stage: &Stage<'w>) -> (PageDuties<'w>, Paged) {
     page_duties_over(stage, None)
 }
 
+#[unit_fixture]
 fn page_duties_over<'w>(stage: &Stage<'w>, plane: Option<Plane>) -> (PageDuties<'w>, Paged) {
     let store = Paged::over(&stage.store);
     let lane = Lane::inline(
@@ -125,6 +130,7 @@ fn page_duties_over<'w>(stage: &Stage<'w>, plane: Option<Plane>) -> (PageDuties<
     (duties, store)
 }
 
+#[unit_fixture]
 pub(super) fn exclusive<S: Store>(duties: &Duties<'_, S, MemLog, TestPlatform>) {
     assert!(
         !duties.paging || duties.lane.outstanding() == 1,
@@ -132,6 +138,7 @@ pub(super) fn exclusive<S: Store>(duties: &Duties<'_, S, MemLog, TestPlatform>) 
     );
 }
 
+#[unit_fixture]
 pub(super) fn key_on(page: u16, pages: NonZeroU16, skip: usize) -> [u8; 32] {
     (0_u64..)
         .map(|n| {
@@ -151,6 +158,7 @@ pub(super) fn entry(key: [u8; 32]) -> Entry {
     )
 }
 
+#[unit_fixture]
 pub(super) fn hold(owner: &mut TestOwner<'_>, entry: Entry) {
     let mut budget = WorkBudget::new(1024);
     owner
@@ -166,6 +174,7 @@ pub(super) fn commits(store: &Shared, page: u16) -> usize {
     store.0.borrow().commit_count(&Key::Page(shard(), page))
 }
 
+#[unit_fixture]
 /// Whether the stored value of `page` blocks every version of `entry`: saturated, or holding an interval of its key
 /// that contains the entry's, both bounds inclusive. A stored page whose entries do not decode fails the test.
 pub(super) fn stored_covers(store: &Shared, page: u16, (key, interval): Entry) -> bool {
@@ -177,6 +186,7 @@ pub(super) fn stored_covers(store: &Shared, page: u16, (key, interval): Entry) -
         })
 }
 
+#[unit_fixture]
 pub(super) fn pages(owner: &mut TestOwner<'_>) -> NonZeroU16 {
     owner.coverage_mut().expect("the fencing").pages()
 }
@@ -280,6 +290,7 @@ fn each_page_is_acknowledged_only_after_its_write_committed() {
     });
 }
 
+#[unit_fixture]
 fn bump_page(store: &Shared, page: u16) {
     let mut client = store_client(store);
     let read: Read<CoveragePage> = client.read(Key::Page(shard(), page)).unwrap();
@@ -367,6 +378,7 @@ fn a_size_rejection_saturates_and_a_failed_condition_rereads_before_any_acknowle
     });
 }
 
+#[unit_fixture]
 /// Serves a tenure whose page 0 the store replaces with one fenced at `fence(own)`, above the tenure's session, with
 /// one INVALIDATE held on it. The turn that adopts the page's re-read returns `exit`, the incarnation's exit, with
 /// the held entry dropped unacknowledged and the authority withdrawn on the planted fence.

@@ -252,6 +252,7 @@ pub(crate) fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T,
     }
 }
 
+#[unit_fixture]
 fn unprobed(_: &OwnerLock) -> Result<Device, String> {
     panic!("the device was probed")
 }
@@ -734,6 +735,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     assert!(entry.symlink_metadata().is_err());
 }
 
+#[unit_fixture]
 /// An end of exit 0 for the seal's cases: a candidate run that judged no row.
 fn passing_end(scratch: &Scratch) -> super::record::Ended {
     let mut candidate = inputs(scratch.path());
@@ -750,6 +752,7 @@ fn passing_end(scratch: &Scratch) -> super::record::Ended {
     end
 }
 
+#[unit_fixture]
 /// The end that a seal returns behind a failed publication states the failure whole: the record reads exit 1
 /// with no measure, a null verdict and the error's kind under `unsynced`, and the end holds no measure.
 fn assert_failure_record(refused: &super::record::Ended) {
@@ -3075,6 +3078,7 @@ fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_
     assert_eq!(begun(dir, &admitted, None), Ok(()));
 }
 
+#[unit_fixture]
 fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
     use super::binding::{RecordStep, Scripted};
     let (step, eio) = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
@@ -3083,6 +3087,7 @@ fn with_one_failed_directory_sync<T>(act: impl FnOnce() -> T) -> T {
     value
 }
 
+#[unit_fixture]
 fn no_identity_link(_: &File, _: &Path) -> io::Result<()> {
     panic!("the identity is linked behind the mark's failed setup")
 }
@@ -3275,12 +3280,14 @@ fn a_clean_end_removes_the_owner_s_own_custody_mark_and_leaves_another_writer_s(
 
 pub(crate) type Planted = std::rc::Rc<Cell<Option<(u64, u64)>>>;
 
+#[unit_fixture]
 pub(crate) fn replaced_at_a_sync(
     named: PathBuf,
 ) -> (Box<dyn FnMut(super::binding::RecordStep)>, Planted) {
     replaced_at_a_sync_by(named, b"another\n".to_vec())
 }
 
+#[unit_fixture]
 pub(crate) fn replaced_at_a_sync_by(
     named: PathBuf,
     bytes: Vec<u8>,
@@ -3304,6 +3311,7 @@ pub(crate) fn identity_of(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 fn unresolved() -> Result<(), Unclaimed> {
     let why = "cell-identity's claim of an earlier command has no verdict";
     Err(Unclaimed::Left(why.to_owned()))
@@ -3327,6 +3335,7 @@ fn cut(dir: &Path, line: &str) {
     assert_eq!(entries(dir), ["cell-identity.tmp"], "the cut claim's mark");
 }
 
+#[unit_fixture]
 fn killed(dir: &Path, line: &str) {
     let kill = |_: &Path| -> io::Result<()> { panic!("killed behind the identity's link") };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3670,6 +3679,7 @@ fn a_rollback_whose_taken_file_left_the_aside_name_refuses_the_run_and_retires_n
     refused_beside_another_identity("moved");
 }
 
+#[unit_fixture]
 fn refused_beside_another_identity(scene: &str) {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -5357,6 +5367,7 @@ fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
     assert_eq!(std::fs::read(&marker).unwrap(), boot.as_bytes());
 }
 
+#[unit_fixture]
 /// Custody follows the owner lock across a rename. A clean early stop clears `cell-unstopped` in the locked directory, admitting the next tenure. An unproven stop leaves `BOOT` in that directory's `cell-unstopped`, blocking the next tenure. The replacement directory stays empty.
 fn replaced_behind_the_bind(
     early: bool,
@@ -6289,6 +6300,7 @@ impl super::measure::Steps for Bindless<'_> {
     }
 }
 
+#[unit_fixture]
 fn bound_state(scratch: &Scratch) -> (PathBuf, Host, super::binding::Recorded, String) {
     let root = scratch.path();
     let path = root.join("state");
@@ -6585,6 +6597,7 @@ fn a_tenure_s_early_mark_its_cleanup_and_its_stop_mark_stay_in_the_directory_its
 
 const THEIR_CUT: &str = "the other command's cut";
 
+#[unit_fixture]
 fn sealed_by_another_command(inputs: &Inputs, serial: &str) {
     use super::measure::sealing_inputs;
     let probe = |_: &OwnerLock| {
@@ -6610,6 +6623,7 @@ fn sealed_by_another_command(inputs: &Inputs, serial: &str) {
     assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
 }
 
+#[unit_fixture]
 fn kept_in(dir: &Path, names: &[&str]) -> Vec<((u64, u64), Vec<u8>)> {
     let kept = |name: &&str| {
         let named = dir.join(name);
@@ -6688,10 +6702,12 @@ fn a_cut_measure_seals_unlocked_where_another_run_claimed_its_directory_behind_i
 
 type Parting = fn(&Device, OwnerLock, &Inputs, &Path) -> (String, Standing);
 
+#[unit_fixture]
 fn parted_late(device: &Device, lock: OwnerLock, _: &Inputs, _: &Path) -> (String, Standing) {
     super::measure::timely(&mut || Some(20), 20, device, lock).unwrap_err()
 }
 
+#[unit_fixture]
 fn parted_unapproved(device: &Device, lock: OwnerLock, _: &Inputs, _: &Path) -> (String, Standing) {
     let unread = Err("unread".to_owned());
     let refused = super::measure::approved(&unread, device.step).map(drop);
@@ -6699,6 +6715,7 @@ fn parted_unapproved(device: &Device, lock: OwnerLock, _: &Inputs, _: &Path) -> 
     refused.unwrap_err()
 }
 
+#[unit_fixture]
 fn parted_unbound(
     device: &Device,
     lock: OwnerLock,

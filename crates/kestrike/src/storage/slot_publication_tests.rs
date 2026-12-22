@@ -93,11 +93,13 @@ fn run() -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The publication of `owner`'s object under the allocation `at`.
 fn publication(rec: &mut Recorder, (key, label): (KeyId, Label), (at, body): ((u32, u64), u64)) {
     rec.published(key, label, METADATA, body, (SESSION, allocation(at)));
 }
 
+#[unit_fixture]
 /// The first publication and its slot's life as storage held it: held
 /// under its publication, handed to grace at the retirement, and its
 /// visibility ended when the slot returned.
@@ -115,6 +117,7 @@ fn first_life(rec: &mut Recorder, published: Published) {
     );
 }
 
+#[unit_fixture]
 /// Both publications held by storage, as `oracle_custody_tests::Watch`
 /// records a publication; the second slot hold names `held`.
 fn held_by_storage(published: Published, held: (u32, u64)) -> Verdict {
@@ -125,6 +128,7 @@ fn held_by_storage(published: Published, held: (u32, u64)) -> Verdict {
     check(&rec.finish())
 }
 
+#[unit_fixture]
 /// The second slot hold recorded where the second object's owner claimed
 /// the slot for the publication it then made.
 /// The hold names `claimed`.

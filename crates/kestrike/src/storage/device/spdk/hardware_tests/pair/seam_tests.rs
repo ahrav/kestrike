@@ -11,6 +11,7 @@ use super::seam::{self, Counts, Registers, Seam};
 /// A completion callback that does nothing.
 pub(super) unsafe extern "C" fn ignored(_: *mut std::ffi::c_void, _: *const sys::spdk_nvme_cpl) {}
 
+#[unit_fixture]
 /// One Get Features Host Identifier for the extended identifier. The call carries what its contract asks of a
 /// caller, a callback and a payload of its length that outlives every use, so a call the seam let through where
 /// a case expects its refusal reaches the scripted layer as a well-formed one and fails the case's assertion.

@@ -42,6 +42,7 @@ struct Seen {
     polled: Option<u64>,
 }
 
+#[unit_fixture]
 /// The readings around the supply of fragment 0 of a ready one-fragment upload.
 fn supplied() -> Seen {
     let mut seen = None;

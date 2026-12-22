@@ -217,6 +217,7 @@ fn unchanged(received: u32) -> Seen {
     }
 }
 
+#[unit_fixture]
 fn premise() -> Premise {
     Premise {
         opened: SessionState::Active,

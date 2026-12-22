@@ -223,6 +223,7 @@ fn a_reservation_command_the_stop_ends_is_a_note_of_its_trial() {
     );
 }
 
+#[unit_fixture]
 /// A run of one trial of the holder, whose two writes the fence aborts past the twentieth millisecond, through
 /// its loop, its quiesce and its end, with the word's margin `margin`. Where `worded`, the issuer's word on the
 /// trial stands in the record directory from the fence on. Returns the record's lines, whether the side ended

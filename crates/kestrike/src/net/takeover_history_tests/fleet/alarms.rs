@@ -290,6 +290,7 @@ pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
     }
 }
 
+#[unit_fixture]
 /// The fleet's alarm verdict over each scenario's verdict: the first failure; `Unrun(INCOMPLETE)` when any scenario
 /// did not pass, a scenario with no expected set or no records included, or when no scenario was judged; `Pass`.
 pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {

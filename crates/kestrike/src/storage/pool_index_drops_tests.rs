@@ -118,6 +118,7 @@ fn run(slot_count: usize) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Judges the scene: the ledger after each return and after the later reservations, against the count of
 /// free runs the scene made and the index's entries.
 fn judge(seen: &Seen) {

@@ -428,6 +428,7 @@ struct Delayed {
     settled: (bool, u32, u32),
 }
 
+#[unit_fixture]
 fn delayed_history() -> Delayed {
     let storage = storage_shared((FIRST + NEWCOMERS) as u32, READS);
     let arena = arena_with((FIRST + NEWCOMERS) as u32, 9);

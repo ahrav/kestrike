@@ -43,6 +43,7 @@ enum Scan {
     Tick,
 }
 
+#[unit_fixture]
 fn advance(client: &mut Fetcher<'_>, scan: Scan, now_us: u64) {
     match scan {
         Scan::Expire => client.core.expire(&mut client.requests, now_us),
@@ -77,6 +78,7 @@ struct Seen {
     closing: Vec<(Kind, u16)>,
 }
 
+#[unit_fixture]
 /// Admits one GET at `admitted_us` with a wait of [`WAIT_US`], sends it, and scans one microsecond before its
 /// deadline `deadline_us` and then at it.
 fn one_get(scan: Scan, admitted_us: u64, deadline_us: u64) -> Seen {
@@ -108,6 +110,7 @@ fn one_get(scan: Scan, admitted_us: u64, deadline_us: u64) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// What is required of a GET whose next timer, once the GET went out, is `timer_us`: the core reports that
 /// timer, the GET is undecided one microsecond before its deadline and ended `TimedOut` by the scan at it, with
 /// its CANCEL `TimedOut` queued and no timer left. The test computes `timer_us` from the admission time, the

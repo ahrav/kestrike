@@ -24,6 +24,7 @@ use crate::storage::store::sim::{AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard as sid, stored};
 
+#[unit_fixture]
 fn vol(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
 }
@@ -33,6 +34,7 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
+#[unit_fixture]
 /// The record the shard is created with: the fixture's record with no spare.
 fn empty() -> ShardRecord {
     ShardRecord {
@@ -52,6 +54,7 @@ fn attach(
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
+#[unit_fixture]
 /// A store holding the shard created from [`empty`] and its active volume, which `Reconciler::provision` recorded
 /// with no shard named, attached to the owner.
 fn world() -> Shared {
@@ -67,11 +70,13 @@ fn world() -> Shared {
     store
 }
 
+#[unit_fixture]
 /// Commits the store holds for the shard record.
 fn shard_commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(sid()))
 }
 
+#[unit_fixture]
 /// Replaces the volume record of `id` with `edit` of it, as another writer.
 fn edit_volume(store: &Shared, id: VolumeId, edit: fn(&VolumeRecord) -> VolumeRecord) {
     let mut other = client(store);
@@ -80,6 +85,7 @@ fn edit_volume(store: &Shared, id: VolumeId, edit: fn(&VolumeRecord) -> VolumeRe
     other.replace(&read, next).unwrap();
 }
 
+#[unit_fixture]
 fn modified(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         modification: Some(Modification::InProgress),
@@ -87,6 +93,7 @@ fn modified(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with a detach event of the spare host after its attach event.
 fn detached(held: &VolumeRecord) -> VolumeRecord {
     let mut next = held.clone();
@@ -94,6 +101,7 @@ fn detached(held: &VolumeRecord) -> VolumeRecord {
     next
 }
 
+#[unit_fixture]
 /// `held` with a recorded pair of the spare host pinned to its first attach event.
 fn registered(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -135,6 +143,7 @@ type Left = (
 /// A change another writer makes to a volume record.
 type Edit = fn(&VolumeRecord) -> VolumeRecord;
 
+#[unit_fixture]
 /// Calls `add_spare` for `attached` under `target` and reads what it left in `store`.
 fn add_spare(
     store: &Shared,
@@ -233,6 +242,7 @@ fn another_tenure_is_stale_and_the_active_volume_or_an_occupied_slot_conflicts()
     assert_eq!(occupied, (Err(ReconcileError::Conflict), 0, spare));
 }
 
+#[unit_fixture]
 /// Provisions `id` as [`attach`] does with `shard` named on its record, or with no shard named for `None`, and
 /// records its attachment to the spare host.
 fn attach_naming(

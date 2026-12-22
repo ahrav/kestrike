@@ -10,6 +10,7 @@ use super::put::PutConfig;
 use super::put_tests::{scene, scene_with, scene_with_one_serial_in_two_shards};
 use super::upload::UploadOutcome;
 
+#[unit_fixture]
 /// `window` counts fragments.
 fn windowed(window: u32) -> OwnerConfig {
     OwnerConfig {
@@ -21,6 +22,7 @@ fn windowed(window: u32) -> OwnerConfig {
     }
 }
 
+#[unit_fixture]
 fn validated(rec: &Recorder) -> usize {
     let fragment = |r: &&crate::oracle::Row| r.kind == ActionKind::Fragment;
     rec.rows().iter().filter(fragment).count()

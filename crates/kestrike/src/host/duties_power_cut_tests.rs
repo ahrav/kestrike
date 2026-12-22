@@ -886,6 +886,7 @@ fn path_mark(warm: bool, named: bool) -> Option<String> {
     })
 }
 
+#[unit_fixture]
 fn cold_mark(served: &BTreeMap<u8, Got>) -> Option<String> {
     let unclean = served.values().filter(|got| **got != Got::Missing).count();
     (unclean > 0).then(|| {
@@ -1201,6 +1202,7 @@ struct Row {
 }
 
 impl Row {
+    #[unit_fixture]
     fn unanswered(&self, n: u8) -> bool {
         let text = format!("GET: object {n} ended unanswered");
         self.marks.iter().any(|mark| mark.starts_with(&text))
@@ -1216,6 +1218,7 @@ struct Swept {
 }
 
 impl Swept {
+    #[unit_fixture]
     fn reached(&self, waiting: &str, landed: &str) -> usize {
         let landed = |row: &&Row| match landed {
             "" => row.landed.is_empty(),
@@ -1522,6 +1525,7 @@ enum OpenCut {
     Failed(String),
 }
 
+#[unit_fixture]
 fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> OpenCut {
     use crate::host::serve::loop_tests::ROUND_START;
     let (store, media) = (copied_store(&base.0), copied_media(&base.1));
@@ -1581,6 +1585,7 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> OpenCut {
     }
 }
 
+#[unit_fixture]
 fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
     let volume = (copied_store(&base.0), copied_media(&base.1));
     let registry = crate::host::recover_tests::own_holds();
@@ -1604,6 +1609,7 @@ fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
     ran.unwrap_or_else(|panic| Err(format!("the uncut restart panicked at {panic}")))
 }
 
+#[unit_fixture]
 fn quiet(base: &(Shared, Media), swept: &Swept) -> Result<(), String> {
     let loud: Vec<&String> = (swept.lines.iter())
         .filter(|line| !line.contains(" writes 0 waiting [] landed [] "))
@@ -1619,6 +1625,7 @@ fn quiet(base: &(Shared, Media), swept: &Swept) -> Result<(), String> {
     }
 }
 
+#[unit_fixture]
 fn sweep_open(
     name: &str,
     base: &(Shared, Media),
@@ -1730,10 +1737,12 @@ fn sweep_open(
     })
 }
 
+#[unit_fixture]
 fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
     sweep_open(name, base, expected, 4).unwrap_or_else(|failure| panic!("{failure}"))
 }
 
+#[unit_fixture]
 fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
@@ -1881,6 +1890,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
     }
 }
 
+#[unit_fixture]
 fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
     let mut choices = Choices::of(seed);
     let mut held = warm_objects();
@@ -2001,6 +2011,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
     })
 }
 
+#[unit_fixture]
 fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
     let mut choices = Choices::of(seed);
     let mut fills = 0;
@@ -2169,6 +2180,7 @@ fn unmarked(name: &str, swept: &Swept) {
     }
 }
 
+#[unit_fixture]
 fn failure_of(name: &str, swept: &Swept) -> String {
     clean(name, swept).expect_err("the planted defect fails the case's judgment")
 }
@@ -2332,6 +2344,7 @@ fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the
     }
 }
 
+#[unit_fixture]
 fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
     let lands = |row: &Row, (unit, count): (u64, u64)| {
         (unit..unit + count).any(|unit| row.changed.contains(&unit))
@@ -2557,6 +2570,7 @@ fn a_plant_is_cleared_when_its_body_returns_and_when_it_unwinds() {
     assert_eq!((PLANTED.get(), set()), (None, None));
 }
 
+#[unit_fixture]
 fn displaced(seed: u64, prior: usize) -> Swept {
     let shape = Shape {
         returned: true,
@@ -2677,6 +2691,7 @@ fn control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_re
     });
 }
 
+#[unit_fixture]
 fn older_image(seed: u64, prior: usize) -> Swept {
     crate::host::serve::tests::inline(|| sweep_stale(seed, prior, &[1, 3, 8, 21]))
         .unwrap_or_else(|failure| panic!("seed {seed} prior {prior}: {failure}"))

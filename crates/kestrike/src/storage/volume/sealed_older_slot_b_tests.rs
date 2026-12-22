@@ -17,10 +17,12 @@ const OLDER: [u32; 4] = [32_768, 65_536, 131_072, ADMITTED];
 /// Both offsets preserve slot A's magic and recorded unit. They exercise tears in the first block and in a later piece.
 const TEARS: [usize; 2] = [3000, 20_000];
 
+#[unit_fixture]
 fn lay(store: &Media, at: usize, block: &[u8]) {
     store.borrow_mut()[at..at + block.len()].copy_from_slice(block);
 }
 
+#[unit_fixture]
 /// When `own` is true, the device's sealed root at byte 4096 coexists with `slot_b` at byte `unit`.
 fn beside_torn_a(
     (unit, other_version): (u32, bool),
@@ -38,6 +40,7 @@ fn beside_torn_a(
     store
 }
 
+#[unit_fixture]
 fn reads_before_slot_b(unit: u32) -> Vec<u64> {
     [&pieces(unit, 0)[..], &[4096], &CANDIDATES[..]].concat()
 }
@@ -49,6 +52,7 @@ fn refused(other_version: bool, own: bool) -> MetadataOutcome {
     }
 }
 
+#[unit_fixture]
 /// With the device's own root the RESET writes twice and a format request is refused; otherwise the attach ends unformatted and the format writes twice.
 fn goes_on(own: bool) -> (MetadataOutcome, Result<(), MetadataOutcome>, usize) {
     match own {

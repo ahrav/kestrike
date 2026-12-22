@@ -28,6 +28,7 @@ const THIRD: u8 = 0x33;
 /// The frame kinds by which a holder announces its tenure.
 const ANNOUNCES: [FrameKind; 2] = [FrameKind::Candidate, FrameKind::Ready];
 
+#[unit_fixture]
 fn frame(tenure: Tenure, kind: FrameKind) -> HolderFrame {
     HolderFrame { tenure, kind }
 }
@@ -37,11 +38,13 @@ fn after(first: HolderFrame, second: HolderFrame) -> HighWater {
     HighWater::merge(Some(HighWater::merge(None, first)), second)
 }
 
+#[unit_fixture]
 /// The two hosts' tenures at the contested `(g, a)`.
 fn contested() -> [Tenure; 2] {
     HOSTS.map(|host| tenure(G, A, host))
 }
 
+#[unit_fixture]
 /// The Conflict of the contested `(g, a)`.
 fn conflict() -> HighWater {
     let [held, _] = contested();
@@ -51,6 +54,7 @@ fn conflict() -> HighWater {
     }
 }
 
+#[unit_fixture]
 /// Tenures below the contested one: an earlier epoch of its generation, and an earlier generation at a
 /// later epoch, each for both hosts and for a third.
 fn lower() -> Vec<Tenure> {
@@ -62,6 +66,7 @@ fn lower() -> Vec<Tenure> {
     lower
 }
 
+#[unit_fixture]
 /// Tenures above the contested one: the next epoch of its generation, and the next generation at an
 /// earlier epoch, each for both hosts and for a third.
 fn higher() -> Vec<Tenure> {

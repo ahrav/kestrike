@@ -2368,12 +2368,14 @@ fn each_systemd_call_takes_a_fresh_window_of_the_limit() {
     assert!(Systemd::new(u64::MAX).deadline().is_err());
 }
 
+#[unit_fixture]
 fn shell(script: &str) -> std::process::Command {
     let mut command = system_tool("sh").unwrap();
     command.args(["-c", script]);
     command
 }
 
+#[unit_fixture]
 /// A clock for one call of `ran`. It reads 0 at its first two readings and `base`'s time since the second from then
 /// on, so the limit handed to `ran` counts from `ran`'s second reading.
 pub(crate) fn since_the_spawn(
@@ -2389,6 +2391,7 @@ pub(crate) fn since_the_spawn(
     }
 }
 
+#[unit_fixture]
 /// # Panics
 ///
 /// `ran_since_the_spawn` panics if `limit.as_micros()` exceeds `u64::MAX`.
@@ -2407,6 +2410,7 @@ pub(crate) fn ran_since_the_spawn(
     )
 }
 
+#[unit_fixture]
 /// `ran_within` measures `limit` on the monotonic clock.
 pub(crate) fn ran_within(
     name: &str,
@@ -2449,6 +2453,7 @@ fn marked(live: &Path, ended: &Path) -> String {
     format!("{}; : > '{}'", outlasting(live), ended.display())
 }
 
+#[unit_fixture]
 fn unended(live: &Path, ended: &Path) {
     let absent = matches!(ended.try_exists(), Ok(false));
     assert!(
@@ -2542,6 +2547,7 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     assert!(absent.contains(TOOL_PATH), "{absent}");
 }
 
+#[unit_fixture]
 /// `marking` returns a shell command whose `pre_exec` hook writes one byte to `mark` between fork and exec, so the
 /// length of the file behind `mark` shows whether a child has spawned. The command owns `mark`, so the descriptor
 /// the hook writes stays open for as long as the command can spawn.
@@ -3123,6 +3129,7 @@ impl Units for Placed {
     }
 }
 
+#[unit_fixture]
 pub(crate) fn launched_at(state: (u64, u64)) -> String {
     let launch = super::inputs::Launch {
         id: "0123456789abcdef0123456789abcdef".to_owned(),

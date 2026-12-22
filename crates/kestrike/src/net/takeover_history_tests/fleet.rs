@@ -913,11 +913,13 @@ impl Config {
         Self::az(root, Scenario::Wave { hosts: 1 })
     }
 
+    #[unit_fixture]
     /// `az` under a deploy wave with two hosts in flight per zone.
     pub(crate) fn wave_wide(root: u64) -> Self {
         Self::az(root, Scenario::Wave { hosts: 2 })
     }
 
+    #[unit_fixture]
     /// `az` under a deploy wave with one more event, which `case` names.
     pub(crate) fn wave_case(root: u64, case: hosts::WaveCase) -> Self {
         Self::az(root, Scenario::WaveCase(case))
@@ -985,6 +987,7 @@ impl Config {
         Self::repair(root, Scenario::Settle)
     }
 
+    #[unit_fixture]
     /// The settle with H2's first report after the boot altered on its way to the zone loop ([`Scenario::Forged`]).
     pub(crate) fn forged(root: u64) -> Self {
         Self::repair(root, Scenario::Forged)
@@ -1062,6 +1065,7 @@ impl Config {
         Self::repair(root, Scenario::Foreign).arm(Hostile::ForeignRegistrant)
     }
 
+    #[unit_fixture]
     /// The reconciler's read of s0's record under another namespace ([`Scenario::ReconcilerNamespace`]), or at its
     /// version before the last ([`Scenario::ReconcilerRegressed`]), under the store-kill profile.
     pub(crate) fn reconciler_read(root: u64, namespace: bool) -> Self {
@@ -1072,6 +1076,7 @@ impl Config {
         Self::repair(root, scenario).arm(Hostile::StoreKill)
     }
 
+    #[unit_fixture]
     /// The foreign attachment of s0's volume ([`Scenario::ForeignAttach`]).
     pub(crate) fn foreign_attach(root: u64) -> Self {
         Self::repair(root, Scenario::ForeignAttach)
@@ -1114,12 +1119,14 @@ impl Config {
         Self::repair(root, Scenario::PlannedHandoff)
     }
 
+    #[unit_fixture]
     /// `small` under the planned handoff with its target's attach ended inside the transfer
     /// ([`Scenario::PlannedHandoffEnded`]).
     pub(crate) fn planned_handoff_ended(root: u64) -> Self {
         Self::repair(root, Scenario::PlannedHandoffEnded)
     }
 
+    #[unit_fixture]
     /// `small` under the planned handoff with the fault cell `fault` ([`Scenario::HandoffFault`]).
     pub(crate) fn handoff_fault(root: u64, fault: handoff_faults::HandoffFault) -> Self {
         Self::repair(root, Scenario::HandoffFault(fault))
@@ -1198,6 +1205,7 @@ impl Config {
         }
     }
 
+    #[unit_fixture]
     pub(crate) fn cold_fallback(root: u64, damaged: bool) -> Self {
         Self {
             scenario: Scenario::ColdFallback { damaged },
@@ -1229,6 +1237,7 @@ impl Config {
         Self::repair(root, Scenario::Stall)
     }
 
+    #[unit_fixture]
     pub(crate) fn shared_stall(root: u64) -> Self {
         Self::repair(root, Scenario::SharedStall)
     }
@@ -1280,6 +1289,7 @@ impl Config {
         .arm(faults::Hostile::StoreKill)
     }
 
+    #[unit_fixture]
     /// H0's loss on `small`, with the record view of s4's acknowledged boot tenure reading its shard record under
     /// another namespace ([`Scenario::RecordNamespace`]), under the store-kill profile.
     pub(crate) fn record_namespace(root: u64) -> Self {
@@ -1300,6 +1310,7 @@ impl Config {
         .arm(faults::Hostile::StoreKill)
     }
 
+    #[unit_fixture]
     /// H3's crash and return on `small`, with its restart's bump of s3 timed out and not committed
     /// ([`Scenario::UnknownBump`]).
     pub(crate) fn unknown_bump(root: u64) -> Self {
@@ -1385,6 +1396,7 @@ impl Config {
         }
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(crate) fn arm_legal(self) -> Self {
         Self {
@@ -1510,6 +1522,7 @@ impl Config {
     }
 }
 
+#[unit_fixture]
 /// The profile index of [`Plant::StandbyExtraRead`] under which the standby of cell `reader` reads the shard record of
 /// cell `read` once more in each view period: `reader` in the low 16 bits and one more than `read` above them, so the
 /// identity, which encodes the index, names both cells. An index below 65,536 names the reader's own record.
@@ -1888,6 +1901,7 @@ impl Report {
         oracles::EndFaults::of(self)
     }
 
+    #[unit_fixture]
     /// The alarm oracle's verdict over the run's sealed reports and statuses (`alarms::verdict`), evaluated at the
     /// call. The credit leaves it out: the alarm tests judge it for each scenario.
     pub(crate) fn alarms(&self) -> Verdict {
@@ -2506,6 +2520,7 @@ thread_local! {
     static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[unit_fixture]
 /// The calling thread's count of [`replay`] calls that ran a tape. A test reads it before and after a check that
 /// states a replay, so the check fails when it replays nothing.
 #[cfg(test)]

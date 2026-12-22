@@ -309,6 +309,7 @@ fn script(
     }
 }
 
+#[unit_fixture]
 /// Asserts what every loss must leave: the volume lost at once and for good, each probe refused `Lost` with
 /// nothing taken and the lease's right kept, and the read admitted before the loss ended `Lost` once.
 fn assert_lost_for_good(observed: &Observed, loss: Loss) {

@@ -340,6 +340,7 @@ fn run(named: Named) -> Run {
     Run { unformed, frames }
 }
 
+#[unit_fixture]
 /// The setup premises of `run` that did not form, with each frame whose own premises did not form. A run
 /// that did not inject the three kinds in each phase, current first, is unformed as a whole.
 fn unformed(run: &Run) -> Vec<String> {
@@ -405,6 +406,7 @@ fn put_frames_at_an_unused_identity_leave_the_wrong_operation_counter() {
     );
 }
 
+#[unit_fixture]
 /// Issues client 0's GET of key 1 on the scene of `net::put_tests` and polls the client once, so the GET's
 /// frame is on the link toward the owner. Returns the request and that frame's header.
 fn issued_get(scene: &mut super::put_tests::Scene<'_, '_>) -> (RequestId, Header) {
@@ -426,6 +428,7 @@ fn issued_get(scene: &mut super::put_tests::Scene<'_, '_>) -> (RequestId, Header
     (id, get.expect("the GET toward the owner"))
 }
 
+#[unit_fixture]
 /// Turns the scene and polls client 0 until its GET `id` has an outcome and the owner holds no live request,
 /// for at most 8000 turns. Returns the outcome and the bytes the client took.
 fn read_to_release(

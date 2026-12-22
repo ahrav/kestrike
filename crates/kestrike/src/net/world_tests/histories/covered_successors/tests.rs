@@ -18,6 +18,7 @@ fn manifest(name: &str) -> Manifest {
     Manifest::parse(&text).expect("a valid manifest")
 }
 
+#[unit_fixture]
 /// History `name` recorded under `root`: its ending, its violation record
 /// and whether the bundle replayed to an equal digest.
 fn successor_ran_at(name: &str, root: u64) -> (Outcome, Option<[u8; PAYLOAD]>, bool) {
@@ -127,6 +128,7 @@ fn a_tenure_history_whose_get_is_cancelled_ends_unsuccessful() {
     );
 }
 
+#[unit_fixture]
 fn ends_unsuccessful_under(name: &str, premise: &'static str) {
     let declared = COVERED_SUCCESSORS
         .iter()

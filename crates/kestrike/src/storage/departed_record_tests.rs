@@ -129,6 +129,7 @@ fn run(publish: bool, join: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The table with the fill's record departed, revoked when `published` because a publishing owner clears its record's association with the key, and every other record free.
 fn occupied(serial: u64, published: bool) -> Vec<Record> {
     vec![
@@ -139,6 +140,7 @@ fn occupied(serial: u64, published: bool) -> Vec<Record> {
     ]
 }
 
+#[unit_fixture]
 /// The table with every record free.
 fn free() -> Vec<Record> {
     vec![Record::Free; 4]

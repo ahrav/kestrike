@@ -81,6 +81,7 @@ struct Staying {
     thread: thread::JoinHandle<()>,
 }
 
+#[unit_fixture]
 /// A ring with the file at `path` registered, and that file.
 fn ring_holding(path: &Path) -> (OwnedFd, File) {
     let file = File::create(path).unwrap();
@@ -114,6 +115,7 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
     (ring, file)
 }
 
+#[unit_fixture]
 /// Starts a thread that stays until released. With `registered`, it takes a
 /// descriptor table of its own and holds there a ring with the file of that
 /// name, under `dir`, registered.
@@ -211,6 +213,7 @@ fn listing(buffer: usize) -> Vec<Vec<u32>> {
     }
 }
 
+#[unit_fixture]
 /// Whether thread `tid`'s own table shows a ring whose `fdinfo` lists `name`.
 fn shows(tid: u32, name: &str) -> bool {
     let task = PathBuf::from(format!("/proc/self/task/{tid}"));
@@ -222,6 +225,7 @@ fn shows(tid: u32, name: &str) -> bool {
     })
 }
 
+#[unit_fixture]
 /// Enters in `fixture`'s process table a process whose `task` directory
 /// gives no exact pair of listings: its link count reports two tasks, the
 /// leader and one more, and every listing names a third beside them
@@ -234,6 +238,7 @@ fn unpaired(fixture: &Fixture) {
     fs::create_dir(task.join((UNPAIRED + 2).to_string())).unwrap();
 }
 
+#[unit_fixture]
 /// Makes the runs of a ring pass (`Host::ring_runs`) over this process
 /// alone, through its real `task` directory, while a thread that started
 /// before the runs and stays to their end holds a ring with [`HELD`]
@@ -376,6 +381,7 @@ fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, 
     (reported.ok(), before && after)
 }
 
+#[unit_fixture]
 /// The judgment the cases share: the thread held its ring through the runs,
 /// and the runs either failed or reported the ring's registered file. Runs
 /// that no thread starts or exits beside have no reason to fail, so they

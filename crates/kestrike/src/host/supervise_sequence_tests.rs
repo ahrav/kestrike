@@ -284,6 +284,7 @@ struct Reached {
     behind_a_last: u32,
 }
 
+#[unit_fixture]
 /// Runs every seed's events through a core under `plant`, the judge and the model.
 ///
 /// # Errors
@@ -358,6 +359,7 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }
 
+#[unit_fixture]
 /// The rule a core under `plant` breaks first over the generated runs.
 fn broken(plant: Plant) -> Result<(), &'static str> {
     runs(Some(plant)).map(drop).map_err(|(rule, ..)| rule)

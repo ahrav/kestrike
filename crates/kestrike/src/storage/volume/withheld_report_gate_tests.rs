@@ -49,6 +49,7 @@ fn refused(refusal: GateRefusal) -> Gate {
     }
 }
 
+#[unit_fixture]
 /// Runs one attach over a fresh reserving driver whose Report check returns `check`, and observes it.
 fn gate(check: Option<ReportError>) -> Gate {
     let arena = arena();

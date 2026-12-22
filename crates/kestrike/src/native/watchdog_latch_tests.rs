@@ -36,6 +36,7 @@ impl Timer for Unread {
     }
 }
 
+#[unit_fixture]
 /// Runs the worker to its end over a state with a deadline armed at reading zero, and returns its containments.
 fn contained(done: bool, expired: bool) -> usize {
     let state = State {

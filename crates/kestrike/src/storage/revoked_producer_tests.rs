@@ -48,6 +48,7 @@ struct Seen {
     released: (usize, usize),
 }
 
+#[unit_fixture]
 /// One run: the producer of a fill with one follower ends through `fail(cause)`, with the key's
 /// invalidation placed as `invalidated` says.
 fn follower_of_failed_producer(cause: FillFailure, invalidated: Invalidated) -> Seen {

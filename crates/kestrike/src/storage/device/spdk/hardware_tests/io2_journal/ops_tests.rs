@@ -43,6 +43,7 @@ fn fill(key: u64, version: u64) -> Request {
     request(Op::Fill, key, version)
 }
 
+#[unit_fixture]
 fn get(key: u64) -> Request {
     request(Op::Get, key, 1)
 }
@@ -75,6 +76,7 @@ fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
     stepped(ops, requests).0
 }
 
+#[unit_fixture]
 /// Whether `outcomes`, those of one fill at a bound, read `Acked`, where the fill's other reading is `Refused`: any other outcome fails the case.
 fn acked(outcomes: &[Outcome]) -> bool {
     match outcomes {
@@ -100,6 +102,7 @@ fn read(records: u64, sealed: u64, written: u64) -> Logged {
     }
 }
 
+#[unit_fixture]
 /// Steps `ops`, with no operation in flight, until `reached` holds of the log's reading, 4096 steps at the most, and returns the reading it stopped at. It panics where the log is not open or a step ends an operation.
 fn until<'a, R: Rig<'a>>(
     ops: &mut Journaled<'_, '_, 'a, R>,
@@ -136,6 +139,7 @@ fn published<'a, R: Rig<'a>>(
     ended
 }
 
+#[unit_fixture]
 /// Keeps the control of the rig's first driver beside the count of the drivers the rig handed out, so a case reads the device's capture behind the driver's stop and holds the rig to that one driver.
 fn watched(rig: &mut Sim<'_>) -> Rc<RefCell<(Option<SimControl>, usize)>> {
     let kept = Rc::new(RefCell::new((None, 0)));
@@ -282,6 +286,7 @@ fn over(
     assert_eq!((ended.exit(), ended.cut), (0, None));
 }
 
+#[unit_fixture]
 /// The batches of one sequence: fills of both classes two at a time, a get of each filled key, a get that misses, a replacement of two keys, two gets beside a fill, three fills against the shape's two fill slots, and a get of a filled key under the other class and under a class the shape lacks.
 fn sequence() -> Vec<Vec<Request>> {
     let mut batches: Vec<Vec<Request>> = (0..3)
@@ -297,6 +302,7 @@ fn sequence() -> Vec<Vec<Request>> {
     batches
 }
 
+#[unit_fixture]
 /// [`shape`] under a record of the cell's values with a read-ahead of two commands, six read commands and a command table of twelve.
 fn ahead() -> Shape {
     let record = br#"{"read_ops":2,"read_commands":6,"read_ahead":2,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
@@ -306,6 +312,7 @@ fn ahead() -> Shape {
     }
 }
 
+#[unit_fixture]
 /// [`shape`] on a volume whose payload holds two objects of the second class and no third: the cell's prefix and 120 units.
 fn tight() -> Shape {
     let prefix = shape().layout().unwrap().units;
@@ -415,6 +422,7 @@ fn worded(batches: &mut [(Vec<Outcome>, usize)]) {
     }
 }
 
+#[unit_fixture]
 /// Runs `sequence` through the cell's cold open and operations and through the module's, with no log open, over the plan of `shape` at the cell's thirty-two delta units, whose layout is the cell's, each on a device and in a state directory of its own; inside the batch that `fails` names, one read fails at each device. The two runs end each batch with the same outcomes in the same count of steps and report the same gets from their drains, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop. Returns the outcomes of each batch and the gets reported from the drains.
 fn compared(
     shape: &Shape,
@@ -1134,6 +1142,7 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     });
 }
 
+#[unit_fixture]
 /// Fills an object of the second class under a record with a read-ahead of two commands and gets it twice. The first get is unchanged and must read `Hit`. For the second, the rig hands `pass(whole)` chunks on in their places and the chunk behind them on behind its follower, where `whole` counts the chunks the first get was handed. Returns that count, the second get's outcome, and whether the rig made its change: it counted every passed chunk off, handed the kept chunk on, and was given as many chunks as for the first get.
 fn swapped_behind(pass: impl FnOnce(usize) -> usize) -> (usize, Outcome, bool) {
     let shape = ahead();
@@ -1250,6 +1259,7 @@ fn wide() -> Shape {
     }
 }
 
+#[unit_fixture]
 /// The fill of the `nth` new key of the small class, at version 1.
 fn fresh(nth: u64) -> Request {
     fill(2 * nth, 1)

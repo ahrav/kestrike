@@ -30,6 +30,7 @@ struct Observed {
     target_locked: bool,
 }
 
+#[unit_fixture]
 /// Whether a second open file of `path` is refused the lock, which an exclusive lock on any other open file
 /// of it causes. A path that cannot be opened is not locked.
 fn locked(path: &Path) -> bool {
@@ -37,6 +38,7 @@ fn locked(path: &Path) -> bool {
         .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }
 
+#[unit_fixture]
 /// Places a link to `target` at `link`, runs `acquire` and reads the lock path and the target while the
 /// result of `acquire` is still held, so a lock taken through the link shows on the target.
 fn acquire_at_link<L>(
@@ -65,6 +67,7 @@ fn refused(target_exists: bool) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The fixture's device lock directory, created with the mode `DeviceLock::acquire` requires by a lock of
 /// another address.
 fn device_locks(fixture: &Fixture) -> PathBuf {
@@ -72,6 +75,7 @@ fn device_locks(fixture: &Fixture) -> PathBuf {
     fixture.device_locks()
 }
 
+#[unit_fixture]
 /// An owner state directory of the fixture's tree.
 fn state_dir(fixture: &Fixture) -> PathBuf {
     let state = fixture.root.join("link-owner");

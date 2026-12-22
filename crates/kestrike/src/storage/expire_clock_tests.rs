@@ -148,6 +148,7 @@ fn run(sample: Option<u64>, later: u64) -> Run {
     }
 }
 
+#[unit_fixture]
 /// Asserts the premises both tests share.
 fn assert_premises(run: &Run) {
     assert_eq!(

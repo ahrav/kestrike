@@ -362,6 +362,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         Some((prepared.request, prepared.ready, body))
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
         self.prepared = Some(Prepared {

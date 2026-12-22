@@ -64,6 +64,7 @@ pub(super) fn plan(records: u64) -> Planned {
     Planned::new(&shape, blocks).unwrap()
 }
 
+#[unit_fixture]
 /// The cases' set-up of a log that does not open: [`plan`]'s plan with bounds that admit no block. A tenure takes its bounds from the plan it opened under and from no argument of the open or of the log's opening, so a case reaches an unopened suffix by a plan of its own making alone.
 pub(super) fn unqueued(records: u64) -> Planned {
     let mut plan = plan(records);
@@ -642,6 +643,7 @@ impl Device {
         }
     }
 
+    #[unit_fixture]
     /// Sets the held directory's mode to `mode` through its descriptor and returns the permissions it held, for the case to restore through the same descriptor.
     fn remoded(&self, mode: u32) -> std::fs::Permissions {
         use std::os::unix::fs::PermissionsExt;

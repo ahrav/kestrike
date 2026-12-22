@@ -22,6 +22,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::window_tests::submitted;
 
+#[unit_fixture]
 /// What the owner shows of its requests: the serve report, the census, the lookups, the read commands the device
 /// accepted and the datagrams the owner sent. A copy of a handled datagram leaves all of it unchanged.
 fn untouched(
@@ -42,6 +43,7 @@ fn untouched(
     )
 }
 
+#[unit_fixture]
 /// The object the scene's owner publishes under key 1 before it starts.
 fn object() -> Vec<u8> {
     payload(1000, 1)
@@ -114,6 +116,7 @@ fn drive(
     panic!("the scenario settled within 4,000 turns");
 }
 
+#[unit_fixture]
 /// Whether every request of `ids` at client 0 has an outcome.
 fn decided(scene: &Scene<'_, '_>, ids: &[RequestId]) -> bool {
     ids.iter().all(|id| scene.clients[0].outcome(*id).is_some())
@@ -312,6 +315,7 @@ pub(super) fn quiet(scene: &mut Scene<'_, '_>) {
 /// Retry interval of the scene's clients.
 const RETRY_US: u64 = 3_000;
 
+#[unit_fixture]
 /// The datagrams client 0 sends from this turn on that carry a GET frame of `ids`, each as its time, its length and
 /// the requests of `ids` its GET frames name, until `ids` complete. After the first poll that leaves a datagram in
 /// flight toward the owner, every datagram in flight toward the owner is taken off the link before the owner
@@ -539,6 +543,7 @@ fn a_get_retry_resolves_on_its_own_wire_slot() {
     });
 }
 
+#[unit_fixture]
 /// What a copied frame must leave unchanged at the client: each request's outcome and the fetch report.
 fn client_state(scene: &Scene<'_, '_>, ids: &[RequestId]) -> (Vec<Option<Outcome>>, FetchReport) {
     (

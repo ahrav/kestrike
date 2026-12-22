@@ -363,6 +363,7 @@ fn every_listed_difference_is_pinned() {
     }
 }
 
+#[unit_fixture]
 fn with(row: Difference) -> Vec<Difference> {
     let mut table = DIFFERENCES.to_vec();
     table.push(row);
@@ -483,6 +484,7 @@ const EXCLUDED: [&str; 2] = ["timeout callbacks", "queue-pair failures"];
 
 const HEADER: [&str; 2] = ["| Kind | Symbol | Tag |", "| --- | --- | --- |"];
 
+#[unit_fixture]
 /// `fault_kinds` returns a `(Kind, Tag)` pair for each fault table row in
 /// the leading module documentation of `source`. A missing header,
 /// separator or row, a table line outside the three-cell form, or a table
@@ -534,6 +536,7 @@ fn fault_kinds(source: &str) -> Result<Vec<(&str, &str)>, String> {
     Ok(table)
 }
 
+#[unit_fixture]
 fn link(
     causes: &[Cause],
     documented: &[(&str, &str)],
@@ -630,6 +633,7 @@ fn every_device_fault_kind_is_drawn_documented_or_excluded() {
     }
 }
 
+#[unit_fixture]
 fn naming_other_than(kind: Device) -> Vec<Cause> {
     CAUSES
         .into_iter()

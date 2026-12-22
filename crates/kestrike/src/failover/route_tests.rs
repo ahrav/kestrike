@@ -10,6 +10,7 @@ pub(super) fn tenure(g: u64, a: u32, x: u8) -> Tenure {
     }
 }
 
+#[unit_fixture]
 fn conflicted(g: u64, a: u32) -> HighWater {
     HighWater::Conflict {
         generation: ShardGeneration::new(g).unwrap(),
@@ -17,6 +18,7 @@ fn conflicted(g: u64, a: u32) -> HighWater {
     }
 }
 
+#[unit_fixture]
 fn darkened(g: u64, a: u32) -> HighWater {
     HighWater::Dark {
         generation: ShardGeneration::new(g).unwrap(),
@@ -33,6 +35,7 @@ pub(super) fn kind(bound: bool, retired: bool) -> FrameKind {
     }
 }
 
+#[unit_fixture]
 fn frame(g: u64, a: u32, x: u8, bound: bool, retired: bool) -> HolderFrame {
     HolderFrame {
         tenure: tenure(g, a, x),
@@ -40,6 +43,7 @@ fn frame(g: u64, a: u32, x: u8, bound: bool, retired: bool) -> HolderFrame {
     }
 }
 
+#[unit_fixture]
 /// The high-water witness over `merge`: a conflict does not depend on arrival order, a duplicate changes nothing,
 /// a conflict refuses requests and both tenures' responses until a higher epoch binds, a lower or equal tenure leaves
 /// the binding, and a retirement of the bound tenure darkens it.

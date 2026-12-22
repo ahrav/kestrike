@@ -158,6 +158,7 @@ fn incomplete_sections_are_refused() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[unit_fixture]
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
         &super::fixture::temp_base(),
@@ -1683,6 +1684,7 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
     assert_eq!(left, kept, "(the record, the entry at the staging name)");
 }
 
+#[unit_fixture]
 /// On vfat, `record.tmp` can resolve to a record with the short name `RECORD.TMP` or the name `record.tmp.`.
 /// The case plants that record at `record.tmp`, the entry the writer's link meets on any file system.
 fn aliased(other: &[u8]) -> (std::io::Result<()>, Option<Vec<u8>>, bool) {

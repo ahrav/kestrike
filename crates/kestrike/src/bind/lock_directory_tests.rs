@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::fixture::{BDF, Live};
 use super::lock::{DeviceLock, overflow_uid_at};
 
+#[unit_fixture]
 fn scratch(prefix: &str) -> PathBuf {
     let base = super::fixture::temp_base();
     let dir = crate::scratch::own_dir(&base, prefix, 0o700);
@@ -15,6 +16,7 @@ fn scratch(prefix: &str) -> PathBuf {
     dir
 }
 
+#[unit_fixture]
 fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -28,10 +30,12 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+#[unit_fixture]
 fn kind<T>(result: &io::Result<T>) -> Result<(), io::ErrorKind> {
     result.as_ref().map(drop).map_err(io::Error::kind)
 }
 
+#[unit_fixture]
 fn umask() -> u32 {
     let status = fs::read_to_string("/proc/thread-self/status").unwrap();
     let field = status
@@ -41,6 +45,7 @@ fn umask() -> u32 {
     u32::from_str_radix(field.trim(), 8).unwrap()
 }
 
+#[unit_fixture]
 fn require_a_mode_showing_umask() {
     let umask = umask();
     assert!(
@@ -50,6 +55,7 @@ fn require_a_mode_showing_umask() {
     );
 }
 
+#[unit_fixture]
 fn overflow_uid() -> u32 {
     fs::read_to_string("/proc/sys/kernel/overflowuid")
         .unwrap()
@@ -58,6 +64,7 @@ fn overflow_uid() -> u32 {
         .unwrap()
 }
 
+#[unit_fixture]
 fn other_users(owner: u32) -> Vec<u32> {
     let overflow = overflow_uid();
     [0, 1, 2]
@@ -66,6 +73,7 @@ fn other_users(owner: u32) -> Vec<u32> {
         .collect()
 }
 
+#[unit_fixture]
 fn another_user(owner: u32) -> u32 {
     other_users(owner)[0]
 }
@@ -80,6 +88,7 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
     Ok(names)
 }
 
+#[unit_fixture]
 /// `dir` must be canonical because procfs reports the resolved path for directory descriptors.
 fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
     let mut count = 0;
@@ -384,6 +393,7 @@ const ACQUIRE: &str = "pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self>
 const ACQUIRE_FOR_OWNER: &str =
     "fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self>";
 
+#[unit_fixture]
 fn code_of(source: &str) -> String {
     let mut code = String::new();
     let mut rest = source;
@@ -407,6 +417,7 @@ fn code_of(source: &str) -> String {
     code
 }
 
+#[unit_fixture]
 fn count_in_body(code: &str, header: &str, text: &str) -> usize {
     let Some(open) = code
         .find(header)
@@ -427,6 +438,7 @@ fn count_in_body(code: &str, header: &str, text: &str) -> usize {
     0
 }
 
+#[unit_fixture]
 fn entry_open_findings(source: &str) -> Vec<String> {
     let code = code_of(source);
     let tokens = crate::oracle::guard_tests::tokens(source);

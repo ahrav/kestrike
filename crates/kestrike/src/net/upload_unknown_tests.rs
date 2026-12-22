@@ -39,6 +39,7 @@ const SILENT_TURNS: u64 = 400;
 /// returns to the client.
 const SETTLE_TURNS: u64 = 8;
 
+#[unit_fixture]
 /// The object every upload carries: one fragment for each source slot of the client.
 fn object(seed: u64) -> Vec<u8> {
     payload(SOURCES as usize * FRAGMENT, seed)
@@ -53,6 +54,7 @@ fn held(scene: &Scene<'_, '_>) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// Source slots of client 0 a device reference holds.
 fn device_held(scene: &Scene<'_, '_>) -> usize {
     scene.clients[0]
@@ -110,6 +112,7 @@ fn begin(
     prepared.is_ok().then_some(id)
 }
 
+#[unit_fixture]
 /// Supplies `object`'s fragments from index `from` on to upload `id`, in index order, until the client
 /// refuses one. Returns the index after the last fragment taken, and the refusal.
 fn supply_from(
@@ -126,6 +129,7 @@ fn supply_from(
     (object.len().div_ceil(FRAGMENT), None)
 }
 
+#[unit_fixture]
 /// Runs the silence: the turns in which the first upload's replies are lost, ended early by its outcome,
 /// then the turns that let device references return.
 fn silence(scene: &mut Scene<'_, '_>, id: RequestId, results: &mut Vec<Vec<u8>>) {
@@ -165,6 +169,7 @@ struct Slots {
     ended: (Option<UploadOutcome>, Option<UploadOutcome>, usize),
 }
 
+#[unit_fixture]
 /// The slot run. An upload whose deadline is `wait_us` fills every source slot and loses every reply
 /// from then on. After the silence a second upload of another key supplies as many fragments as the client
 /// takes. Then the first upload's RESULT arrives, the wire carries every reply again, and the second
@@ -230,6 +235,7 @@ fn slots_after_silence(wait_us: u64) -> Slots {
     seen.expect("the scene ran its closure")
 }
 
+#[unit_fixture]
 /// The premises both slot tests share: the first upload held every source slot when its replies stopped,
 /// and no receipt reached it.
 fn assert_premises(slots: &Slots) {

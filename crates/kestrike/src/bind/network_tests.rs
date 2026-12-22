@@ -104,6 +104,7 @@ fn scripted_fixture() -> Fixture {
 /// runner or guest.
 const NAMESPACE: Duration = Duration::from_secs(30);
 
+#[unit_fixture]
 fn every_namespace() -> Duration {
     CASES
         .iter()
@@ -414,6 +415,7 @@ const CASES: [Case; 35] = [
     ),
 ];
 
+#[unit_fixture]
 /// Runs `case` on its own thread, or in its own namespace child, and
 /// returns once it passes within its deadline. A failed check fails with
 /// its panic; a scripted run past the deadline fails as missing evidence;
@@ -446,6 +448,7 @@ fn witness(case: &Case) {
     }
 }
 
+#[unit_fixture]
 /// Witnesses every declared namespace case, or every scripted one, and
 /// checks that each required case of that kind is among them.
 fn witness_kind(namespace: bool) {
@@ -468,6 +471,7 @@ fn witness_kind(namespace: bool) {
     }
 }
 
+#[unit_fixture]
 fn run_case(name: &str) {
     witness(
         CASES
@@ -582,10 +586,12 @@ fn bind_both(binder: &Binder<FakeKernel>) -> Result<Mappings, BindError> {
     })
 }
 
+#[unit_fixture]
 fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> bool {
     matches!(result, Err(BindError::Eni(EniError::Unverifiable(detail))) if *detail == attribute.detail)
 }
 
+#[unit_fixture]
 /// With `attribute` present at the first capture, a combined bind refuses
 /// naming it before any driver write, neighbor change or record.
 fn refused_at_first_capture(attribute: &'static Attribute) {
@@ -614,6 +620,7 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
+#[unit_fixture]
 /// With `attribute` appearing between the captures of a combined bind, the
 /// second check refuses naming it after the controller moved; rollback
 /// restores the controller and removes the record, and every driver write
@@ -811,6 +818,7 @@ fn release_restores_what_the_record_holds() {
 const IGNORE: &str =
     "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount";
 
+#[unit_fixture]
 /// Runs the QEMU inventory's exact namespace members after the binder's
 /// release. Each member completes its own oracle before its guest witness.
 pub(super) fn guest_namespace_campaign() {
@@ -830,6 +838,7 @@ pub(super) fn guest_namespace_campaign() {
     }
 }
 
+#[unit_fixture]
 fn qemu_inventory() -> Value {
     let inventory: Value =
         serde_json::from_str(include_str!("../../../../scripts/test-inventory.json"))
@@ -837,6 +846,7 @@ fn qemu_inventory() -> Value {
     inventory["qemu"].clone()
 }
 
+#[unit_fixture]
 /// The scheduled members and deadlines embedded from the lane's inventory.
 fn guest_namespace_cases() -> Vec<(String, Duration)> {
     qemu_inventory()["namespace_cases"]
@@ -863,6 +873,7 @@ fn the_inventory_s_member_drain_covers_both_output_drains_of_a_member() {
     assert_eq!(Duration::from_secs(seconds), exact_child::DRAINS);
 }
 
+#[unit_fixture]
 /// Returns the `PATH` value whose one entry is `dir`.
 fn sole_path_entry(dir: &Path) -> Result<String, String> {
     let entry =
@@ -950,6 +961,7 @@ fn passed(id: &str) -> String {
     format!("passed {id}")
 }
 
+#[unit_fixture]
 /// Runs namespace case `id` in a fresh child under `unshare` [`UNSHARE`] and panics
 /// unless that child enters and passes it before `deadline`.
 ///
@@ -966,6 +978,7 @@ fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
     );
 }
 
+#[unit_fixture]
 fn encode_base(base: &Path) -> String {
     base.as_os_str()
         .as_bytes()
@@ -974,6 +987,7 @@ fn encode_base(base: &Path) -> String {
         .collect()
 }
 
+#[unit_fixture]
 fn decode_base(handed: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
     let text = handed
         .and_then(std::ffi::OsStr::to_str)
@@ -998,6 +1012,7 @@ fn decode_base(handed: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
     }
 }
 
+#[unit_fixture]
 fn handed_base() -> PathBuf {
     decode_base(std::env::var_os(NAMESPACE_BASE).as_deref())
         .unwrap_or_else(|refusal| panic!("{refusal}"))
@@ -1027,6 +1042,7 @@ fn a_namespace_base_hand_off_keeps_the_path_s_bytes_and_refuses_a_malformed_one(
     }
 }
 
+#[unit_fixture]
 /// Runs `body` as namespace case `id`: inside the child it mounts the
 /// namespace's sysfs and runs `body`; elsewhere it spawns that child.
 fn in_namespace(id: &str, body: fn(&Namespace)) {
@@ -1047,6 +1063,7 @@ struct Namespace {
 }
 
 impl Namespace {
+    #[unit_fixture]
     fn enter() -> Self {
         let sys = crate::scratch::own_dir(&handed_base(), "bind-namespace-sys", 0o700);
         let mounted = output_quiet(
@@ -1070,6 +1087,7 @@ impl Namespace {
         Self { sys, host }
     }
 
+    #[unit_fixture]
     /// The ENI's network state through the production capture and the
     /// system kernel. The capture refuses `Unverifiable("name")` when the
     /// host's uevent counter moves across it, and that one counter counts
@@ -1087,6 +1105,7 @@ impl Namespace {
         }
     }
 
+    #[unit_fixture]
     /// Replays `net` onto `netdev` with the production restore batch, under
     /// `kernel`, at the interface index the namespace's sysfs gives `netdev`.
     /// A dummy device has no PCI function, so the case reads the index
@@ -1111,6 +1130,7 @@ impl Drop for Namespace {
     }
 }
 
+#[unit_fixture]
 /// A record whose network state is `net`; replay reads that state and the
 /// recorded PCI address.
 fn binding(net: NetState) -> EniBinding {
@@ -1145,6 +1165,7 @@ fn run(program: &str, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[unit_fixture]
 /// Runs each line of `script` as one `ip` command.
 fn ip(script: &str) {
     for line in script
@@ -1177,6 +1198,7 @@ const OTHERS: &str = "
     addr add 10.7.0.1/24 dev v0
 ";
 
+#[unit_fixture]
 /// Waits until both veths of [`OTHERS`] report their operational state
 /// `up`, within the case's deadline, so the first snapshot reads them
 /// settled.
@@ -1195,6 +1217,7 @@ fn await_others(namespace: &Namespace) {
     }
 }
 
+#[unit_fixture]
 /// Recreates the ENI as a driver rebind does: the device `from` goes away
 /// and `to` appears with the same MAC, MTU 1500, the link down and an empty
 /// address and route list.
@@ -1291,6 +1314,7 @@ fn renew(mut address: Value, eni: &str, before: bool) -> Value {
     address
 }
 
+#[unit_fixture]
 /// Captures the ENI `d0` after `setup`, rebinds it as `renamed`, replays
 /// the capture and requires the normalized snapshots equal, returning the
 /// capture.
@@ -1306,6 +1330,7 @@ fn round_trip(namespace: &Namespace, setup: &str, renamed: &str) -> NetState {
     net
 }
 
+#[unit_fixture]
 /// The entries of a [`snapshot`] that are the ENI's, which [`normalize`]
 /// named `ENI`, and those of every other device.
 fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
@@ -1316,6 +1341,7 @@ fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
     })
 }
 
+#[unit_fixture]
 /// The main-table IPv4 routes to `destination` under `metric`, 0 for a
 /// route that lists none, and no type of service, in the order the kernel
 /// lists them, the routes of one key first to last: each one's device and
@@ -1338,6 +1364,7 @@ fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Opt
         .collect()
 }
 
+#[unit_fixture]
 /// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
 fn main_routes() -> Vec<Value> {
     let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
@@ -1347,6 +1374,7 @@ fn main_routes() -> Vec<Value> {
     routes
 }
 
+#[unit_fixture]
 /// What `ip` prints on standard error for `command`, which must fail.
 fn ip_refuses(command: &str) -> String {
     let output = output_quiet(Command::new("ip").args(command.split_whitespace())).unwrap();
@@ -1354,6 +1382,7 @@ fn ip_refuses(command: &str) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[unit_fixture]
 /// A second round trip of the ENI `d0` in the namespace [`round_trip`]
 /// left, whose replay recorded `first`, beside routes another device holds
 /// under the keys of two of the ENI's recorded routes.
@@ -1603,6 +1632,7 @@ struct Partial {
 }
 
 impl Partial {
+    #[unit_fixture]
     fn keeping(keep: usize) -> Self {
         Self {
             real: SysfsKernel,

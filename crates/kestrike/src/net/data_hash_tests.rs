@@ -8,6 +8,7 @@ use crate::storage::seeded::SplitMix64;
 
 use super::data_hash::DataHash;
 
+#[unit_fixture]
 /// The `polyval` crate's POLYVAL of `body`, zero-padded to whole blocks, under `key`.
 fn reference(key: [u8; 16], body: &[u8]) -> [u8; 16] {
     let mut hash = polyval::Polyval::new(&key.into());

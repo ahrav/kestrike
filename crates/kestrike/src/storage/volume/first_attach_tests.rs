@@ -37,6 +37,7 @@ fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
 }
 
+#[unit_fixture]
 fn accepted_over(facts: AttachFacts) -> (AttachFacts, DeviceAcceptance) {
     DeviceAcceptance::form_over(
         DeviceKind::Nvme,

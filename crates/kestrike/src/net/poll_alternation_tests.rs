@@ -120,6 +120,7 @@ fn run(flood: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The GET's START and its fragments in order.
 fn every_frame() -> Vec<(Kind, u32)> {
     std::iter::once((Kind::Start, 0))

@@ -284,6 +284,7 @@ fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
     assert!(built.path.is_ident("VolumeConfig") && built.rest.is_none());
 }
 
+#[unit_fixture]
 /// `names_in` returns paths and identifiers from `block` in separate vectors, each in visitor order. It joins path segments with `::`.
 fn names_in(block: &syn::Block) -> (Vec<String>, Vec<String>) {
     use syn::visit::Visit;
@@ -342,6 +343,7 @@ fn names_in(block: &syn::Block) -> (Vec<String>, Vec<String>) {
     (names.0, names.1)
 }
 
+#[unit_fixture]
 /// Installs on the calling thread, for the rest of its life, a filter that answers each read of a thread's affinity with `EINVAL` and admits every other call, and returns the error number that a read behind it gives.
 fn unread_affinity() -> Option<i32> {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -364,6 +366,7 @@ fn unread_affinity() -> Option<i32> {
     unread.and_then(|error| error.raw_os_error())
 }
 
+#[unit_fixture]
 /// The premise of a case under a filter, read as the cell's cases read it: a thread of its own installs a filter that admits every call. `Err` names a host that refuses the install with `EPERM` or `ENOSYS`; any other panic of that thread is resumed.
 fn filter_premise() -> Result<(), String> {
     let admit = libc::sock_filter {

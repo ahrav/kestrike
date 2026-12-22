@@ -68,6 +68,7 @@ struct Seen {
     again: Option<Result<u64, BeginError>>,
 }
 
+#[unit_fixture]
 /// The two key pairs, each with a name for the assertion messages. The first pair differs in the last byte
 /// alone; the second differs in the first byte, within one high nibble, and in the last.
 fn pairs() -> [(&'static str, Key, Key); 2] {
@@ -140,6 +141,7 @@ fn run(a: Key, b: Key, case: Case) -> Result<Seen, String> {
     })
 }
 
+#[unit_fixture]
 /// Runs `case` over both key pairs and returns what each showed, with the pair's name.
 fn run_pairs(case: Case) -> Vec<(&'static str, Seen)> {
     pairs()

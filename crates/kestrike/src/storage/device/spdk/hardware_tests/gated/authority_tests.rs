@@ -36,6 +36,7 @@ fn own() -> Pair {
     gate_fixture::own()
 }
 
+#[unit_fixture]
 /// A pair that differs from the demanded one in its host ID alone.
 fn hosted() -> Pair {
     Pair {
@@ -44,6 +45,7 @@ fn hosted() -> Pair {
     }
 }
 
+#[unit_fixture]
 /// A setup whose state directory holds no local record.
 fn unlaid() -> Setup {
     let setup = owner_setup();
@@ -83,6 +85,7 @@ fn scripted(step: RecordStep) {
     }));
 }
 
+#[unit_fixture]
 /// Whether the step [`scripted`] named was reached and took its failure.
 fn taken_failure() -> bool {
     let script = SCRIPT.take().expect("the script the case set");
@@ -283,6 +286,7 @@ fn worded(cycle: &mut Cycle, words: &[(&str, Option<&str>)]) {
     }
 }
 
+#[unit_fixture]
 /// Hands `cycle` the case's three words.
 fn handed(cycle: &mut Cycle, [instance, volume, attachment]: [&str; 3]) {
     let words = [
@@ -300,6 +304,7 @@ fn taken() -> [String; 3] {
     [mappings.instance, volume, "attach-1".to_owned()]
 }
 
+#[unit_fixture]
 /// Leaves `cycle` as a wipe leaves a cell ahead of `prepare`: the case's four variables and no other, and a
 /// state directory with no mappings file.
 fn wiped(cycle: &mut Cycle) {
@@ -310,12 +315,14 @@ fn wiped(cycle: &mut Cycle) {
     assert_eq!(left, 0, "premise: the state directory holds no entry");
 }
 
+#[unit_fixture]
 /// Puts the cycle's mappings file back, as the first `start` writes it behind `prepare`.
 fn mapped(cycle: &Cycle) {
     let mappings = crate::bind::mappings_tests::sample(None);
     mappings.write(&cycle.state.join("mappings")).unwrap();
 }
 
+#[unit_fixture]
 /// `local` reads the state directory's record as the gated tenure's local source reads it: under the binding of
 /// the locked mappings file and the incarnation of the demanded pair's key.
 fn local(cycle: &Cycle) -> Result<LocalRecord, Local> {
@@ -324,6 +331,7 @@ fn local(cycle: &Cycle) -> Result<LocalRecord, Local> {
     LocalSource::local(&fresh)
 }
 
+#[unit_fixture]
 /// The three words and the pair of `record`.
 fn words_of(record: &LocalRecord) -> ([&str; 3], Pair) {
     let binding = record.binding();

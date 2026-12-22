@@ -93,6 +93,7 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     assert!(port.close(&own_undone).is_ok());
 }
 
+#[unit_fixture]
 fn leased_port(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
@@ -200,6 +201,7 @@ fn expected(rc: i32) -> StopOutcome {
     }
 }
 
+#[unit_fixture]
 fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
@@ -388,6 +390,7 @@ fn the_reset_callback_raises_its_flag() {
     assert!(flag.load(Ordering::Acquire));
 }
 
+#[unit_fixture]
 fn capable() -> sys::rte_eth_dev_info {
     // SAFETY: the info structure is plain data; all zeroes is a valid value.
     let mut info: sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
@@ -621,11 +624,13 @@ fn restart_errors_map_to_error_numbers() {
     assert_eq!(errno_of(PortError::State), libc::EINVAL);
 }
 
+#[unit_fixture]
 /// A synthetic packet address, used only for identity comparisons.
 fn packet(at: usize) -> *mut sys::rte_mbuf {
     ptr::without_provenance_mut(0x1000 + at * 0x100)
 }
 
+#[unit_fixture]
 fn driver(wrote: usize, returns: usize) -> impl FnOnce(&mut [*mut sys::rte_mbuf]) -> usize {
     move |slots| {
         for (at, slot) in slots[..wrote].iter_mut().enumerate() {
@@ -658,6 +663,7 @@ fn a_receive_burst_keeps_every_written_packet_and_flags_an_undercounted_return()
     }
 }
 
+#[unit_fixture]
 /// A detached port over `dir`, leased from `registration`, holding a receive pool as `start` leaves it, stopped when `stopped`, whose driver stop returns zero.
 fn restartable(
     dir: &Dir,
@@ -685,6 +691,7 @@ struct Step {
     reset: String,
 }
 
+#[unit_fixture]
 fn reset_step(port: &mut EnaPort<'_>, dir: &Dir) -> Step {
     let result = Port::reset(port);
     Step {
@@ -695,6 +702,7 @@ fn reset_step(port: &mut EnaPort<'_>, dir: &Dir) -> Step {
     }
 }
 
+#[unit_fixture]
 /// What re-initialization leaves on a reset port attached with a 128-byte low-latency entry when the driver's probe logs `log`: the step's result, the restart error it recorded, and the result of the start that follows.
 fn reinitialized_over(log: &str) -> (Result<(), i32>, Option<PortError>, Result<(), i32>) {
     let (env, arena) = (Environment::detached(), new_arena());

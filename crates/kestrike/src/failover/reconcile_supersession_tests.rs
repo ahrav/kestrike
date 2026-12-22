@@ -25,6 +25,7 @@ const THIRD: u64 = 13;
 /// of the steps made unbounded.
 const SCHEDULES_MAX: usize = 200_000;
 
+#[unit_fixture]
 /// The shard record a shard is created with: the active volume and no spare.
 fn unspared() -> ShardRecord {
     ShardRecord {
@@ -205,6 +206,7 @@ enum Order {
     Flip,
 }
 
+#[unit_fixture]
 /// The steps both orders share: the shard's active volume is lost, and a reconciler starts the receipt of generation
 /// `g + 1`, creates its volume and records it in the receipt.
 ///
@@ -304,6 +306,7 @@ fn stage(order: Order) -> Staged {
     }
 }
 
+#[unit_fixture]
 /// The replacement receipt the store holds.
 fn receipt(store: &Shared) -> Receipt {
     let sim = store.0.borrow();
@@ -324,6 +327,7 @@ fn state(store: &Shared, volume: VolumeId) -> VolumeState {
         .state
 }
 
+#[unit_fixture]
 /// Whether the shard record names `volume` in no role while its record is short of retired.
 fn loose(store: &Shared, volume: VolumeId) -> bool {
     !named(&stored(store).1, volume) && state(store, volume) < VolumeState::Retired
@@ -346,6 +350,7 @@ struct Raced {
     whole: bool,
 }
 
+#[unit_fixture]
 /// Runs one schedule of the race of `order`. Each time a request waits, the schedule picks among the choices open
 /// then, in this order: the store receives the later reconciler's request; the store receives the un-naming
 /// reconciler's request; the un-naming reconciler stops. `path` holds the picks made so far with the count of
@@ -445,6 +450,7 @@ struct Explored {
     alone: bool,
 }
 
+#[unit_fixture]
 /// Runs every schedule of the race of `order`, depth first over the picks.
 fn explore(order: Order) -> Explored {
     let mut explored = Explored {

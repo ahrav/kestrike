@@ -94,6 +94,7 @@ fn unit_on_media(control: &SimControl) -> Vec<u8> {
     media[at..at + IO_UNIT].to_vec()
 }
 
+#[unit_fixture]
 /// The records `unit` decodes to as the tenure's block of LSN 0, or `None` when it is no such block.
 pub(super) fn records(unit: &[u8]) -> Option<Vec<Record>> {
     let expected = Block {
@@ -221,6 +222,7 @@ fn observe(fault: bool) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// Whether `unit` decodes to the block's one record, the INSERT of the published key.
 fn holds_the_insert(unit: &[u8]) -> bool {
     matches!(records(unit).as_deref(), Some([Record::Insert(insert)]) if insert.key == key(1))

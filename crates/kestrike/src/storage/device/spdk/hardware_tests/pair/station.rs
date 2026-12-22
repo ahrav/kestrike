@@ -96,6 +96,7 @@ pub(super) fn written<T>(
     (ran, dropped)
 }
 
+#[unit_fixture]
 /// [`written`] over a duplicate of this process's descriptor 2, taken here, ahead of `run`, with SIGXFSZ blocked on
 /// the calling thread from here to the thread's end. A write through the duplicate returns the kernel's error, so
 /// a descriptor that takes no line is counted; standard error's own handle returns success for a descriptor that

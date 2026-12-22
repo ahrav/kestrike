@@ -29,6 +29,7 @@ fn answer(header: &Header) -> Answer {
     )
 }
 
+#[unit_fixture]
 /// The canonical PUT frame of `kind` that [`put_frame`] recasts, with `allocation` in its allocation field,
 /// encoded and parsed back: the parsed header's answer, or the codec's refusal at either step.
 fn through_the_codec(kind: Kind, allocation: u64) -> Result<Answer, FrameError> {
@@ -54,6 +55,7 @@ fn through_the_codec(kind: Kind, allocation: u64) -> Result<Answer, FrameError> 
     parse(crc, &datagram, false).map(|frame| answer(&frame.header()))
 }
 
+#[unit_fixture]
 /// Sends `frame` from `peer` and returns the answer of every PUT frame the owner sent that peer for it.
 fn answers(scene: &mut Scene<'_, '_>, peer: usize, frame: &Header) -> Vec<Answer> {
     scene.inject(peer, frame);

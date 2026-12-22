@@ -158,6 +158,7 @@ fn replace<'s>(
     })
 }
 
+#[unit_fixture]
 /// The run's replacement, or the test's failure under the name of the step that was refused. A test calls
 /// this after it judged the step, so a step that ended or revoked the attempt fails under its own assertion.
 fn replacement(seen: &Seen) -> &Replaced {
@@ -167,6 +168,7 @@ fn replacement(seen: &Seen) -> &Replaced {
     }
 }
 
+#[unit_fixture]
 /// The replacement's publication and the later lookup both read the replacement's bytes, under an identity
 /// other than the incumbent's.
 fn replacement_is_served(seen: &Seen, replaced: &Replaced) {

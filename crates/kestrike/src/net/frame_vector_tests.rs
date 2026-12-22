@@ -436,10 +436,12 @@ const CORPUS: [Corpus; 22] = [
     },
 ];
 
+#[unit_fixture]
 fn be32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 
+#[unit_fixture]
 fn header_crc_of(bytes: &[u8]) -> u32 {
     let mut covered = bytes[..176].to_vec();
     covered[160..164].fill(0);
@@ -518,6 +520,7 @@ fn the_data_corpus_files_carry_their_fragment_fields() {
     }
 }
 
+#[unit_fixture]
 fn status_frame(kind: u8, status: u16) -> Vec<u8> {
     let mut raw = Raw::get();
     raw.kind = kind;
@@ -805,6 +808,7 @@ const fn hex16(text: &[u8; 32]) -> [u8; 16] {
     out
 }
 
+#[unit_fixture]
 fn ring(peers: &[(u32, &[u8; 32])], epoch: u32) -> KeyRing {
     let principals: Vec<u32> = peers.iter().map(|(principal, _)| *principal).collect();
     let entries: Vec<KeyEntry<'_>> = peers
@@ -823,6 +827,7 @@ fn ring(peers: &[(u32, &[u8; 32])], epoch: u32) -> KeyRing {
     .expect("a ring")
 }
 
+#[unit_fixture]
 /// The bytes of the golden `name`.
 fn golden(name: &str) -> Option<Vec<u8>> {
     goldens()
@@ -831,6 +836,7 @@ fn golden(name: &str) -> Option<Vec<u8>> {
         .map(|(_, raw)| raw.bytes())
 }
 
+#[unit_fixture]
 /// The version 2 corpus file `name`, or the version 2 encoding of the golden
 /// `name` when no corpus file has it, carrying `tag`.
 fn tagged(name: &str, tag: [u8; 16]) -> Vec<u8> {
@@ -899,6 +905,7 @@ fn fixed_version_2_tags_refuse_before_authentication() {
     }
 }
 
+#[unit_fixture]
 fn flipped(bytes: &[u8], at: usize) -> Vec<u8> {
     let mut edited = bytes.to_vec();
     edited[at] ^= 0x01;
@@ -912,6 +919,7 @@ fn swapped(direction: Direction) -> Direction {
     }
 }
 
+#[unit_fixture]
 /// Version 3 vector `bytes` with its tag: a non-DATA vector's fixed tag as
 /// stored, and a DATA vector, which stores the placeholder, sealed under
 /// `ring`'s key for peer 0 at [`ENDPOINT`] in its kind's direction.
@@ -935,6 +943,7 @@ fn signed(ring: &KeyRing, mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// `bytes` with five body bytes changed so that the body's crc stays the same,
 /// at the first body offset where the changed frame parses and passes its body
 /// crc, so that the tag alone tells the changed body from the vector's; `None`
@@ -1072,6 +1081,7 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
 /// varied offsets within the hash's 64-byte blocks.
 const SPLIT_STRIDE: usize = 1021;
 
+#[unit_fixture]
 /// The golden PUT DATA first fragment, an 8192-byte body at index 0 of 3,
 /// carrying its tag under [`V3_KEY`] toward the owner, computed outside the
 /// crate with a standard HMAC-SHA256 over the domain block, the header's first
@@ -1247,6 +1257,7 @@ fn every_corpus_kind_rejects_version_one() {
     }
 }
 
+#[unit_fixture]
 fn frames_of(vector: &str) -> Option<Vec<Vec<u8>>> {
     match vector.split_once(' ') {
         Some(("golden", name)) => golden(name).map(|bytes| vec![bytes]),
@@ -1275,6 +1286,7 @@ fn frames_of(vector: &str) -> Option<Vec<Vec<u8>>> {
     }
 }
 
+#[unit_fixture]
 fn check_inventory(rows: &[Row]) -> Result<(), String> {
     for kind in 1..=29u8 {
         if !rows.iter().any(|row| row.kind == kind) {

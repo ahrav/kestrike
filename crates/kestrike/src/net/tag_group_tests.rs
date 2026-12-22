@@ -18,10 +18,12 @@ const CONTROL: [Kind; 3] = [Kind::Get, Kind::Ack, Kind::Cancel];
 
 const DIRECTIONS: [Direction; 2] = [Direction::ClientToOwner, Direction::OwnerToClient];
 
+#[unit_fixture]
 fn fixed_key(peer: usize) -> [u8; 32] {
     std::array::from_fn(|at| (0x31 + 0x47 * peer + 3 * at) as u8)
 }
 
+#[unit_fixture]
 fn ring_over(keys: &[[u8; 32]]) -> KeyRing {
     let principals: Vec<u32> = (0..keys.len() as u32).map(|p| PRINCIPAL + p).collect();
     let entries: Vec<KeyEntry<'_>> = principals
@@ -32,6 +34,7 @@ fn ring_over(keys: &[[u8; 32]]) -> KeyRing {
     KeyRing::load(&principals, &entries, 1, &mut EngineBudget::new(1 << 20)).unwrap()
 }
 
+#[unit_fixture]
 fn fixed_keys(peers: usize) -> Vec<[u8; 32]> {
     (0..peers).map(fixed_key).collect()
 }
@@ -46,6 +49,7 @@ fn control(peer: usize, at: usize) -> [u8; HEADER_LEN] {
     out
 }
 
+#[unit_fixture]
 fn header_only(frame: &[u8; HEADER_LEN], direction: Direction) -> MacInput<'_> {
     mac_input_for(frame, [&[], &[]], ENDPOINT, direction).unwrap()
 }
@@ -60,6 +64,7 @@ fn admits(
     })
 }
 
+#[unit_fixture]
 fn group_tags(ring: &KeyRing, inputs: &[(PeerId, &MacInput<'_>)]) -> Vec<[u8; 16]> {
     match *inputs {
         [a] => ring.tag_group([a]).unwrap().to_vec(),
@@ -70,6 +75,7 @@ fn group_tags(ring: &KeyRing, inputs: &[(PeerId, &MacInput<'_>)]) -> Vec<[u8; 16
     }
 }
 
+#[unit_fixture]
 fn group_verdicts<'f, 'b>(
     ring: &KeyRing,
     frames: &[(&'f Frame<'b>, PeerId)],
@@ -342,6 +348,7 @@ struct Drawn {
 }
 
 impl Drawn {
+    #[unit_fixture]
     fn input(&self) -> MacInput<'_> {
         let (head, tail) = self.body.split_at(self.split);
         MacInput {
@@ -366,6 +373,7 @@ fn bytes(rng: &mut SplitMix64, len: usize) -> Vec<u8> {
     out
 }
 
+#[unit_fixture]
 fn body_len(rng: &mut SplitMix64) -> usize {
     match below(rng, 40) {
         0 => 8192,
@@ -374,6 +382,7 @@ fn body_len(rng: &mut SplitMix64) -> usize {
     }
 }
 
+#[unit_fixture]
 fn drawn_inputs(rng: &mut SplitMix64, peers: usize) -> Vec<Drawn> {
     let count = 1 + below(rng, 24);
     let bodies = below(rng, 2) == 1;
@@ -417,6 +426,7 @@ fn drawn_inputs(rng: &mut SplitMix64, peers: usize) -> Vec<Drawn> {
         .collect()
 }
 
+#[unit_fixture]
 fn drawn_frames(
     rng: &mut SplitMix64,
     oracle: &KeyRing,
@@ -482,6 +492,7 @@ drawn_group_shards! {
     7 => every_group_entry_matches_single_tags_on_a_fresh_ring_over_drawn_groups_shard_7,
 }
 
+#[unit_fixture]
 fn drawn_groups_match(shard: usize) {
     let mut rng = SplitMix64::new(0x7A6_D1FF + shard as u64);
     for case in (shard..CASES).step_by(SHARDS) {

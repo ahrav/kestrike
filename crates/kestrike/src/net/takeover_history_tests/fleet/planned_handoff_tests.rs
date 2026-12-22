@@ -26,6 +26,7 @@ fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_oth
     a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(1);
 }
 
+#[unit_fixture]
 /// The standalone test runs these checks on root 1, and the scheduled zone case on root 2.
 pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(
     root: u64,
@@ -42,6 +43,7 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
     assert_eq!(target.sweep, Some((8, 8)));
 }
 
+#[unit_fixture]
 /// The readings of a planned handoff that lands, over `report`, a run of the planned handoff whose credit passed,
 /// read from the report alone, so a prepared run of the same scenario is held to them too. Three readings stay with
 /// each history: the directory state its admission's row reads for the target, the verdict on the retained set,
@@ -246,6 +248,7 @@ fn control_a_planned_handoff_whose_neighbour_refuses_a_request_fails_the_untouch
     assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
+#[unit_fixture]
 /// Control of the handoff witness: under `Plant::RequestDropped` the sink drops the request and answers
 /// `Delivered`. The outgoing owner keeps serving, the gate halts at its progress bound, and the run reads `Unrun` by
 /// the handoff witness while every rule passes.
@@ -271,6 +274,7 @@ pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_b
     );
 }
 
+#[unit_fixture]
 /// The plain handoff's run on root 1 over a directory that lists H5, shard 3's named standby and the transfer's
 /// target, `Draining` from the loop's first tick ([`Fleet::draining`]): the scenario's seeded fleet under its own
 /// script, played under the guards a fleet run holds. The run marks its alarm log `scripted`, as the sibling host
@@ -294,6 +298,7 @@ fn handed_to_a_draining_target() -> &'static Report {
 /// The cache of the draining handoff's one run: its report, or how it stopped.
 type DrainingRun = std::sync::OnceLock<Result<Report, Stopped>>;
 
+#[unit_fixture]
 /// [`handed_to_a_draining_target`] over `cache`: the calling thread's armed controls are refused first, a run fills
 /// the cache only where it is empty, and the witness is held on the report the cache then holds. A refused caller
 /// neither reads a filled cache nor fills an empty one.
@@ -420,6 +425,7 @@ fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_th
 const OFF_MEMBERSHIP: &str =
     "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal";
 
+#[unit_fixture]
 /// Holds the target's sweep in `report` to the membership the outgoing tenure acknowledged at its withdrawal. The
 /// target's sweep is that of the handed shard's last recovery where the host of that recovery is the one the
 /// report's one transfer names its target; a report whose last recovery is another host's holds no sweep of the
@@ -453,11 +459,13 @@ fn held_to_the_acknowledged_membership(report: &Report) -> Verdict {
     }
 }
 
+#[unit_fixture]
 /// Where [`OFF_MEMBERSHIP`] fails: the handed shard, the target's sweep and the acknowledged count.
 fn off_membership(sweep: Option<(u32, u32)>, expected: u32) -> String {
     format!("shard {S3} swept {sweep:?} against {expected} acknowledged")
 }
 
+#[unit_fixture]
 /// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
 /// places the report holds it, the retention evidence and the shard's recovery row, and with its verdicts judged
 /// again as the run judges them; beside it, the count, which the unaltered sweep reads in both members of its pair.
@@ -604,6 +612,7 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
 /// The id of the catalog's record of the draining handoff.
 const DRAINING_RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
 
+#[unit_fixture]
 /// The catalog's record of the draining handoff, by [`DRAINING_RECORD`].
 fn draining_record() -> &'static serde_json::Value {
     use crate::net::terminal_tests::OBLIGATIONS;
@@ -613,6 +622,7 @@ fn draining_record() -> &'static serde_json::Value {
         .expect("the record")
 }
 
+#[unit_fixture]
 /// The `invariant` of the catalog's record of the draining handoff.
 fn draining_invariant() -> &'static str {
     (draining_record()["invariant"].as_str()).expect("the record's invariant")
@@ -637,6 +647,7 @@ const ASSUMED: [&str; 5] = [
     "STANDBY-GATE",
 ];
 
+#[unit_fixture]
 /// Reads the `invariant` of the draining handoff's record and says what it lacks, the first lack it meets. The text
 /// opens with [`CLASS`]. Each heading of [`CLAUSES`] follows as a whole word, in order, and each clause holds a word
 /// or more between its heading and the next heading, the last one before the assumptions clause. That clause names
@@ -753,6 +764,7 @@ fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_own
     a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(1);
 }
 
+#[unit_fixture]
 /// The standalone test runs these checks on root 1, and the scheduled zone case on root 2.
 pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(
     root: u64,
@@ -877,6 +889,7 @@ fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leave
     assert!((report.hosts.parks.iter()).all(|park| park.left.is_none()));
 }
 
+#[unit_fixture]
 /// One fault cell of the planned handoff on `root`, and its outcome. In every cell the shard keeps its generation and
 /// volume, no volume flips, and the run earns credit with the cell's witnesses. In every cell but the unread
 /// takeover, H0's two other shards keep their boot tenures and serve the window's GETs. A cell stopped before the
@@ -1668,6 +1681,7 @@ fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun_by_its_fau
     assert_eq!(witnesses, [(false, FAULT_MET), (false, HANDOFF_RESUMED)]);
 }
 
+#[unit_fixture]
 /// The control of one fault cell: unarmed, the cell reads `Unrun(FAULT_MET)` and every witness of the cell reads
 /// missing.
 pub(super) fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun_on(
@@ -1832,6 +1846,7 @@ fn a_takeover_by_a_refused_transfer_s_target_that_the_loop_never_read_keeps_the_
     }
 }
 
+#[unit_fixture]
 /// The unread takeover's run on root 1 and the acquired takeover of shard 3 by H5 in its host log, by index.
 fn unread_takeover() -> (Report, usize) {
     use super::handoff_faults::HandoffFault;
@@ -1843,6 +1858,7 @@ fn unread_takeover() -> (Report, usize) {
     (report, at)
 }
 
+#[unit_fixture]
 /// [`unread_takeover`] with its transfer written into the wave log as released: the row a gate that graded the
 /// transfer verified would have left, 48 rounds after the tick that halted it. The run itself logs no such row.
 fn released_takeover() -> (Report, usize) {

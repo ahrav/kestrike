@@ -35,24 +35,28 @@ use super::remove::RemoveError;
 use super::test_platform::TestPlatform;
 use crate::index::{Busy, Key, TERMINAL, terminate};
 
+#[unit_fixture]
 /// Opens the sequence bracket from stable `stable` and commits it.
 #[inline(never)]
 pub(crate) fn sequence_begin(sequence: &AtomicU64, stable: u64) -> u64 {
     Busy::begin(sequence, stable).commit()
 }
 
+#[unit_fixture]
 /// Stores the terminal sequence value.
 #[inline(never)]
 pub(crate) fn sequence_terminate(sequence: &AtomicU64) {
     terminate(sequence);
 }
 
+#[unit_fixture]
 /// The service pass's observation of an eight-record run.
 #[inline(never)]
 pub(crate) fn fill_run(states: &[AtomicU64; 8]) -> [u64; 8] {
     load_run(states)
 }
 
+#[unit_fixture]
 /// Removes the mapping of `key` to `id` from `storage`.
 #[inline(never)]
 pub(crate) fn terminal_removal(

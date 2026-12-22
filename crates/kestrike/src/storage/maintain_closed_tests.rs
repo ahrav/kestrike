@@ -170,6 +170,7 @@ fn run(gate: Gate, caller: Caller) -> Run {
     }
 }
 
+#[unit_fixture]
 /// Runs the twins with the root gate in `gate` and judges the `maintain` twin against the `close_service`
 /// twin; `open_call` is the answer an open call must get from that gate.
 fn judge(gate: Gate, open_call: Option<Result<Maintained, MaintainError>>) {

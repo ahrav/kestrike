@@ -254,6 +254,7 @@ pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
 /// storage fixture's helper restores the flag's prior value when `body` returns or unwinds.
 pub(crate) use crate::storage::warm_sim::inline;
 
+#[unit_fixture]
 fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
     let mut facts = Vec::new();
     storage.slot_facts_into(&mut facts).expect("a live pool");
@@ -264,6 +265,7 @@ fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The device unit of the slot `storage`'s index binds `key` to, through a lookup, or `None` when it misses.
 fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
     let mut reader = storage.register().expect("a registration");
@@ -273,6 +275,7 @@ fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
     Some(facts[lease.id().slot_index()].device_unit)
 }
 
+#[unit_fixture]
 fn live<'a>(
     owner: &Owner<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
 ) -> (Readiness, MetadataOutcome) {
@@ -607,6 +610,7 @@ pub(super) fn release_from<'a>(
     }
 }
 
+#[unit_fixture]
 /// `bring_up` of `tenure` over `storage` with `config` and attach `depth`, polled at `now_us`, ending short of `Live`:
 /// its exit and the kind of custody it returned. The custody is released through its own teardown before it drops,
 /// and a returned driver leaves the engine budget uncharged.
@@ -737,6 +741,7 @@ type Ended = (
     usize,
 );
 
+#[unit_fixture]
 fn driven(
     tenure: Tenure<'_, TestPlatform, Reserving>,
     control: &SimControl,
@@ -816,6 +821,7 @@ fn driven(
     ended
 }
 
+#[unit_fixture]
 /// `turn_up` over a `&mut dyn` clock, as a [`Turn`].
 fn stepped<'o, 'a>(
     gate: &HostGate,
@@ -825,6 +831,7 @@ fn stepped<'o, 'a>(
     turn_up(gate, owner, None, now)
 }
 
+#[unit_fixture]
 /// Control: a turn that formats whenever the bootstrap initializes, ahead of the `Unformatted` reading `turn_up`
 /// waits for. The volume rejects a format before that reading, so the bring-up stops on the first turn, before the
 /// owner's first poll.
@@ -841,6 +848,7 @@ fn formats_early<'o, 'a>(
     turn_up(gate, owner, None, now)
 }
 
+#[unit_fixture]
 /// Control: a turn that returns `Initializing` from the poll that ended the bootstrap, so the next turn polls once
 /// more before its initializing check.
 fn polls_past_the_end<'o, 'a>(
@@ -866,6 +874,7 @@ enum Case {
     Unrecorded,
 }
 
+#[unit_fixture]
 /// Recovers `case`'s tenure and drives its bring-up by `drive`: what it ended in, and the tenure's `(g, owner, E)`.
 fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
     let arena = arena_with(16, 9);
@@ -989,6 +998,7 @@ fn restart_observed(
     (exit, target, outcome, control)
 }
 
+#[unit_fixture]
 /// `accepted_reads` returns `(start, byte length)` pairs in acceptance order. It panics if the capture overflows or its read count differs from `control.accepted(Operation::Read)`.
 fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
     let capture = control.capture();
@@ -1012,6 +1022,7 @@ fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
     reads
 }
 
+#[unit_fixture]
 fn cold_store() -> Shared {
     use crate::failover::records::VolumeRecord;
     use crate::failover::takeover::tests::{c_host, with_c};
@@ -1174,6 +1185,7 @@ fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() 
     }
 }
 
+#[unit_fixture]
 fn retirement_over(foreign: MetadataOutcome) {
     use crate::failover::report::tests::authority;
     use crate::failover::serving::{Cause, Deposing, State};
@@ -1297,6 +1309,7 @@ fn retirement_over(foreign: MetadataOutcome) {
     );
 }
 
+#[unit_fixture]
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
 /// with the turns, so every owner poll sends a Report. The reservation table names C's recorded pair the holder from
 /// the Report of turn `changed` on, which withdraws the authority with no flip request. Returns each turn's end with
@@ -1859,6 +1872,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
     }
 }
 
+#[unit_fixture]
 /// `ebs_open_requests` returns the store requests of a blank-volume `ebs` open in issue order: first the recovery
 /// client's requests, then the requests of the bring-up's store handle, which `bring_up` receives when `handle` is
 /// true. A restart's volume is blank behind a fresh tenure whose Confirm reply was lost after its activation write.
@@ -1968,6 +1982,7 @@ fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_wi
     }
 }
 
+#[unit_fixture]
 /// Each `(write, key)` pair is one expected store request of a blank-volume `ebs` open, in issue order; `true`
 /// denotes a write.
 fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store::Key)> {
@@ -2035,6 +2050,7 @@ struct HeldLoad {
 /// The period of the held load's agent, in microseconds: its turn, and a third of its report period.
 const AGENT_US: u64 = 1_000;
 
+#[unit_fixture]
 /// A same-host restart over [`warm_volume`] whose one certified suffix block is `block`, beside the production host
 /// agent. The incarnation publishes `Starting`, which the agent takes; its restart runs through `recover`, which
 /// bumps the record to the renewed tenure and marks the volume's recovery status from turn time 0; and `bring_up`
@@ -2312,6 +2328,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
     }
 }
 
+#[unit_fixture]
 fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {
     use crate::storage::LoadCause;
     assert_eq!(held.verdict, Some(Verdict::Drop));

@@ -44,6 +44,7 @@ type Reading = (
     Option<Kind>,
 );
 
+#[unit_fixture]
 /// The header of the corpus GET vector, whose session and request fields every frame here keeps.
 fn get_header() -> Header {
     let all = vectors();
@@ -56,6 +57,7 @@ fn get_header() -> Header {
         .header()
 }
 
+#[unit_fixture]
 /// The canonical header of PUT `kind`, its body, and the datagram `encode` makes of them.
 fn canonical_put(kind: Kind) -> (Header, Vec<u8>, Vec<u8>) {
     let (header, body) = put_frame(kind, &get_header());
@@ -73,6 +75,7 @@ fn canonical_put(kind: Kind) -> (Header, Vec<u8>, Vec<u8>) {
     (header, body, datagram)
 }
 
+#[unit_fixture]
 /// `datagram` with its allocation field set to `allocation` and its header crc recomputed.
 fn with_allocation(datagram: &[u8], allocation: u64) -> Vec<u8> {
     let mut edited = datagram.to_vec();
@@ -102,6 +105,7 @@ fn encoded(header: &Header, body: &[u8]) -> Result<[u8; HEADER_LEN], (FrameError
     }
 }
 
+#[unit_fixture]
 /// The refusal the property's assertion names for `kind`.
 fn allocation_refused(kind: Kind) -> FrameError {
     FrameError::Field {

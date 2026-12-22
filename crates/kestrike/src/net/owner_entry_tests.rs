@@ -45,6 +45,7 @@ pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> Vol
     entry
 }
 
+#[unit_fixture]
 fn tallied() -> Client<Shared, MemLog> {
     let store = seeded();
     let mut reader = client(&store);
@@ -57,6 +58,7 @@ fn tallied() -> Client<Shared, MemLog> {
     reader
 }
 
+#[unit_fixture]
 fn regressed() -> Client<Shared, MemLog> {
     let key = Key::Shard(store_tests::shard());
     let store = seeded();

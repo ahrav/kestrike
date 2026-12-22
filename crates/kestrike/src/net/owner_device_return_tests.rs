@@ -61,6 +61,7 @@ struct Point {
     custody: u32,
 }
 
+#[unit_fixture]
 fn point(
     owner: &TestOwner<'_, '_, '_>,
     net: &Rc<RefCell<Net<'_>>>,
@@ -73,12 +74,14 @@ fn point(
     }
 }
 
+#[unit_fixture]
 /// The peer's `(active, draining)` requests.
 fn census(owner: &TestOwner<'_, '_, '_>) -> (u32, u32) {
     let census = owner.peer_census(PEER);
     (census.active, census.draining)
 }
 
+#[unit_fixture]
 /// One turn of the link, the device and the owner at `turn`; the client takes none.
 fn owner_turn(
     owner: &mut TestOwner<'_, '_, '_>,
@@ -107,6 +110,7 @@ struct Stalled {
     left: ((u32, u32), u32),
 }
 
+#[unit_fixture]
 /// Stalls a GET's read behind withheld returns, then runs exactly one owner turn with the link's references
 /// still withheld. The run then returns the references and finishes the GET.
 fn stalled_read() -> Stalled {
@@ -188,6 +192,7 @@ fn stalled_read() -> Stalled {
     }
 }
 
+#[unit_fixture]
 /// The premises of the stalled-read run: the read stopped at two retained buffers with the client still
 /// waiting on a part of the object, and the observed turn received no datagram.
 fn assert_stalled(seen: &Stalled) {
@@ -249,6 +254,7 @@ struct Ended {
     left: ((u32, u32), u32),
 }
 
+#[unit_fixture]
 /// Stalls a GET's read behind withheld returns and cancels the GET, so its request ends while the link holds
 /// its chunks. The client then takes no turn. `DRAIN_TURNS` owner turns follow, after the link returned its
 /// references when `returned` is set and with them still withheld otherwise. The run then returns the
@@ -339,6 +345,7 @@ fn ended_request(returned: bool) -> Ended {
     }
 }
 
+#[unit_fixture]
 /// The premises both ended-request runs share: the read stopped at two retained buffers, the cancel ended the
 /// request with both still out, and from the first observed turn to the last no datagram was in flight toward
 /// the owner and the owner received none.

@@ -33,11 +33,13 @@ macro_rules! storage_unit_test {
 pub(crate) use storage_unit_test;
 
 macro_rules! cell_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use cell_unit_test;
 
 macro_rules! command_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use command_unit_test;

@@ -43,6 +43,7 @@ const ROUND_LISTINGS: usize = 4;
 /// over a table of one process with each wait answered at once.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
+#[unit_fixture]
 /// The answer of one ring pass over a table whose one process, [`HOLDER`],
 /// holds a ring with `file` registered, where the host makes `change`
 /// behind the last listing of the pass's rounds.
@@ -157,6 +158,7 @@ fn a_ring_pass_over_a_host_that_enters_a_task_in_every_window_refuses_as_moving(
     );
 }
 
+#[unit_fixture]
 /// A ring pass over a host that enters a task in every window has no
 /// answer: its own closing passes spend their windows, and the pass
 /// returns that cause through `Host::registered_through`, which the check
@@ -227,6 +229,7 @@ fn a_closing_pass_of_the_ring_pass_starts_no_thread() {
     );
 }
 
+#[unit_fixture]
 /// The host counts each thread a process starts among the tasks it has
 /// entered, and a closing pass is judged by that count on both sides of
 /// it, so a closing pass that started a reader thread would move the

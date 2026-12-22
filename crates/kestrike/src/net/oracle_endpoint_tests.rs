@@ -67,6 +67,7 @@ pub(super) fn turn_both<'m>(
     round(&mut acts);
 }
 
+#[unit_fixture]
 fn two_owners(routed: bool) -> Vec<Row> {
     let a_buffers = arena(8);
     let rows = stopped_owner_beside_a_healthy_one(&a_buffers, routed);
@@ -77,6 +78,7 @@ fn two_owners(routed: bool) -> Vec<Row> {
     rows
 }
 
+#[unit_fixture]
 fn stopped_owner_beside_a_healthy_one(
     a_buffers: &crate::storage::BufferArena<TestPlatform>,
     routed: bool,
@@ -279,6 +281,7 @@ fn always_miss_control_routes_the_healthy_get_to_the_failed_owner() {
     );
 }
 
+#[unit_fixture]
 fn retired_get() -> Vec<Row> {
     let object = served_content(20_000);
     let (storage, buffers, receive) = (storage(8), arena(8), pool());
@@ -419,6 +422,7 @@ fn an_endpoint_turn_that_unwinds_leaves_the_stream_truncated() {
     assert_eq!(verdict, Verdict::Inconclusive(Inconclusive::Truncated));
 }
 
+#[unit_fixture]
 pub(super) fn healthy_gets(
     storage: &Storage<TestPlatform>,
     (object, written): (&[u8], Vec<crate::oracle::CommandEvidence>),
@@ -443,6 +447,7 @@ pub(super) fn healthy_gets(
     check(&rec.finish())
 }
 
+#[unit_fixture]
 pub(super) fn draining_share(live: [u32; 3]) -> Verdict {
     let mut rec = Recorder::new(1);
     rec.take(share(0), Custodian::Storage, None);

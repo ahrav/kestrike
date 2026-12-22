@@ -54,6 +54,7 @@ fn keyed_c() -> Pair {
     }
 }
 
+#[unit_fixture]
 /// [`staged`] over a volume record that enrolls A and C each under the key of its own attach entry, with the entry
 /// bound to its host's instance, and over a reservation table that lists those two pairs. `end_attach` ends a live
 /// attach only when it binds an instance and its pair stands under the entry's own key or a spent key. The takeover
@@ -64,6 +65,7 @@ fn staged_keyed<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
     staged_over_on(volume, registry, || storage(1), body)
 }
 
+#[unit_fixture]
 /// The store, the media and the reservation table a [`staged_keyed`] stage restarts over.
 fn keyed() -> ((Shared, Media), Control) {
     let (store, media) = warm_volume_certified(1);
@@ -98,6 +100,7 @@ fn keyed() -> ((Shared, Media), Control) {
     ((store, media), registry)
 }
 
+#[unit_fixture]
 /// The reconciler's end of C's attach on a [`staged_keyed`] stage, once the shard record names no standby.
 fn end_c(store: &Shared) {
     designate(store, None);
@@ -112,6 +115,7 @@ fn end(store: &Shared, host: Host) {
         .unwrap();
 }
 
+#[unit_fixture]
 fn duties_on<'w, S: Store>(
     stage: &Stage<'w>,
     client: Client<S, MemLog>,
@@ -126,12 +130,14 @@ fn duties_on<'w, S: Store>(
     )
 }
 
+#[unit_fixture]
 fn preempts(registry: &Control) -> usize {
     (registry.borrow().log.iter())
         .filter(|command| matches!(command, ReservationCommand::PreemptEnded(_)))
         .count()
 }
 
+#[unit_fixture]
 fn c_registered(registry: &Control) -> bool {
     (registry.borrow().entries.iter()).any(|entry| entry.pair.key == keyed_c().key)
 }
@@ -145,6 +151,7 @@ struct Calls {
 }
 
 impl Calls {
+    #[unit_fixture]
     fn borrow(&self) -> std::cell::Ref<'_, Vec<(bool, Key)>> {
         if let Some(recorder) = &self.recorder {
             (self.list.borrow_mut()).extend(crate::host::wait_tests::keyed(recorder));
@@ -157,6 +164,7 @@ impl Calls {
     }
 }
 
+#[unit_fixture]
 fn volume_writes(calls: &Calls) -> usize {
     (calls.borrow().iter())
         .filter(|&&(write, key)| write && key == Key::Volume(volume_id()))
@@ -173,6 +181,7 @@ struct Run {
     turns_at_write: Vec<u64>,
 }
 
+#[unit_fixture]
 /// Serves until `settle` turns after the store first shows C's pair dropped.
 fn serve_reclaim<S: Store>(
     stage: &mut Stage<'_>,
@@ -222,6 +231,7 @@ fn serve_reclaim<S: Store>(
     }
 }
 
+#[unit_fixture]
 fn traced(stage: &Stage<'_>) -> (Recorder, Calls) {
     let recorder = Recorder::new(&stage.store);
     let calls = Calls {
@@ -238,6 +248,7 @@ fn dropped(store: &Shared) -> bool {
         .all(|recorded| recorded.pair != keyed_c())
 }
 
+#[unit_fixture]
 /// The serving tenure's session, which the drop job carries.
 fn session(stage: &Stage<'_>) -> u64 {
     stage
@@ -702,6 +713,7 @@ impl Store for Gated {
     }
 }
 
+#[unit_fixture]
 fn gets_pump(rounds: &Rounds<'_>, pending: &mut Option<(RequestId, Vec<u8>)>, done: &mut usize) {
     if rounds.client.borrow().state() != crate::net::SessionState::Active {
         return;
@@ -719,6 +731,7 @@ fn gets_pump(rounds: &Rounds<'_>, pending: &mut Option<(RequestId, Vec<u8>)>, do
     }
 }
 
+#[unit_fixture]
 fn held_drop(threaded: bool) -> Locked {
     staged_keyed(|mut stage| {
         end_c(&stage.store);
@@ -856,6 +869,7 @@ impl Drop for Unguarded {
     }
 }
 
+#[unit_fixture]
 /// The reconciler's end of C's attach on a shard record that names C standby: the end's own shard read preceded
 /// C's designation, so its write lands after it and END-RECORDED-FIRST reports C named.
 fn end_named_c(store: &Shared) {
@@ -901,6 +915,7 @@ impl Store for Earlier {
     }
 }
 
+#[unit_fixture]
 /// C's takeover whose step 1 read `earlier`, the volume record before C's end: its CAS commits, and its reread
 /// refuses `Local(Ended)` with the committed target as the recovery hint.
 fn c_takes_over_after_its_end(store: &Shared, earlier: Item) {
@@ -984,6 +999,7 @@ enum Cas {
 }
 
 impl Cas {
+    #[unit_fixture]
     /// The orders the tests run: after A's serving, and after each of A's first eight shard reads.
     fn orders() -> impl Iterator<Item = Self> {
         std::iter::once(Self::AfterServing).chain((1..=8).map(Self::AtShardRead))
@@ -1010,6 +1026,7 @@ enum Stranded {
     Takeover(crate::failover::takeover::Check),
 }
 
+#[unit_fixture]
 /// The end race: C, the named standby, prepares its takeover CAS over step-1 reads of its live attach; the
 /// reconciler then ends C's attach on the record that still names C; A, the serving owner, polls and may drop C's
 /// ended pair; C's CAS commits at `cas`; C's reread refuses `Local(Ended)`, and C's restart refuses the same, so
@@ -1169,6 +1186,7 @@ struct OpenOrder {
     d: Result<(), Stranded>,
 }
 
+#[unit_fixture]
 /// The order NAMED-PAIR-KEPT alone leaves open, with the real end, drop, designation and takeover: (1) C, the named
 /// standby, starts its takeover and its step 1 reads its first record; (2) a sync drops C's designation and the
 /// reconciler's `end_attach`, whose shard read names C in neither role, ends C's attach; (3) A's polls see the end

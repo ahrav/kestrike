@@ -182,6 +182,7 @@ fn history(geometry: Geometry, short_by: usize) -> (Outcome, usize, usize) {
     )
 }
 
+#[unit_fixture]
 /// What a call one step short at `geometry.member` must leave: the member retired and untouched with its
 /// extent held, the cursor on it, and only the park decided.
 fn stopped_in_front(geometry: Geometry, park_units: usize) -> Outcome {

@@ -173,14 +173,17 @@ impl<'p> Fetcher<'p> {
         self.core.deadline(&self.requests)
     }
 
+    #[unit_fixture]
     pub(super) fn end_session(&mut self, epoch: u64, status: Status) {
         self.core.end_session(&mut self.requests, epoch, status);
     }
 
+    #[unit_fixture]
     pub(super) fn cancel_all(&mut self) {
         self.core.cancel_all(&mut self.requests);
     }
 
+    #[unit_fixture]
     pub(super) fn unsend(&mut self, frame: Asked) {
         self.core.unsend(&mut self.requests, frame);
     }
@@ -287,6 +290,7 @@ impl Object {
     }
 }
 
+#[unit_fixture]
 fn object(n: u8, metadata: u32, len: usize) -> Object {
     let mut rng = SplitMix64::new(u64::from(n) + 99);
     Object {
@@ -1308,6 +1312,7 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
     empty.outcome(0, Outcome::Complete).unwrap();
 }
 
+#[unit_fixture]
 /// A header with every field set as a GET for key 12 carries it, for the oracle's controls.
 fn parse_get() -> &'static Header {
     const GET: Header = Header {
@@ -1883,6 +1888,7 @@ fn stale_frames_change_nothing() {
     stale_frames_change_nothing_on::<Unchanged>();
 }
 
+#[unit_fixture]
 /// The body of [`stale_frames_change_nothing`], over the client `W` makes of a fetcher.
 fn stale_frames_change_nothing_on<W: Wrap>() {
     let crc = Crc32c::detect();
@@ -2862,6 +2868,7 @@ fn windows_clamp_to_the_protocol_range() {
     }
 }
 
+#[unit_fixture]
 /// Hands the encoded DATA `fragment` to `client` in a lease of `pool`.
 fn feed<'p>(client: &mut Fetcher<'p>, pool: &'p PacketPool, (header, bytes): &(Header, Vec<u8>)) {
     let lease = lease_of(pool, bytes);
@@ -2881,6 +2888,7 @@ fn a_short_release_board_is_refused() {
     assert_eq!(budget.used(), 0);
 }
 
+#[unit_fixture]
 /// A pool of eight receive boxes, two of them reserved for control.
 fn pool8() -> PacketPool<'static> {
     super::packet::test_pool(8, 2).unwrap()
@@ -3027,6 +3035,7 @@ fn started(client: &mut Fetcher<'_>, total: u64) -> (RequestId, Header) {
     (id, get)
 }
 
+#[unit_fixture]
 fn fragment_of(start: &Header, index: u32) -> Header {
     Header {
         kind: Kind::Data,
@@ -3362,6 +3371,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
+#[unit_fixture]
 /// Calls each namespace-taking method of `ours.core` with `theirs.requests`.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
@@ -3535,6 +3545,7 @@ fn each_held_lease_charges_one_orphan_through_retirement_destruction_and_replace
     assert_eq!(second.reserved(), 0);
 }
 
+#[unit_fixture]
 fn owner_of(slots: u32) -> Core<Chunk> {
     Core::new(
         ServeConfig { slots, ..SERVE },
@@ -3767,6 +3778,7 @@ fn a_clock_jump_advances_no_wire_generation() {
     assert_eq!(after, before + 1);
 }
 
+#[unit_fixture]
 /// The slots of the frames `client` sends when polled at time 0 with `budget`, through a transport that takes `take` of them.
 fn polled_slots(client: &mut Fetcher<'_>, budget: usize, take: usize) -> Vec<u16> {
     let mut slots = Vec::new();
@@ -4682,6 +4694,7 @@ fn the_timer_index_matches_a_model_at_every_tree_height() {
     }
 }
 
+#[unit_fixture]
 fn timer_walk(slots: usize, seed: u64) {
     let mut rng = SplitMix64::new(seed);
     let mut timers = super::slot_index::Timers::new(slots as u32);
@@ -4776,6 +4789,7 @@ fn timer_walk(slots: usize, seed: u64) {
     }
 }
 
+#[unit_fixture]
 /// Who decided request `id`'s outcome, read from its terminal observation.
 fn decider(client: &Fetcher<'_>, id: RequestId) -> Decider {
     client
@@ -4788,6 +4802,7 @@ fn decider(client: &Fetcher<'_>, id: RequestId) -> Decider {
 /// The kind, wire request ID, fragment index, offset field and status of a frame.
 type Brief = (Kind, u64, u32, u64, u16);
 
+#[unit_fixture]
 /// A core of four slots whose cursor stands at slot 1 and whose slots hold, in order: a request whose gap ACK is due at [`GAP_WAIT_US`] with base 1 and receipt mask `0b1`, a request whose GET is due, a cancelled request whose CANCEL is due, and a request whose GET is due. Returns the core and each request's frame, in slot order.
 fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     releases: &'p Releases,
@@ -4824,6 +4839,7 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     (client, frames)
 }
 
+#[unit_fixture]
 /// The count `client.poll` returns at [`GAP_WAIT_US`] with `budget`, and the frames it hands to a transport that takes `take` of them.
 fn polled_frames(client: &mut Fetcher<'_>, budget: usize, take: usize) -> (usize, Vec<Brief>) {
     let mut frames = Vec::new();
@@ -4916,6 +4932,7 @@ fn a_refusal_keeps_each_frame_waiting_behind_the_gets_due() {
 /// The kind, wire request ID, fragment index and grant of a frame.
 type Granted = (Kind, u64, u32, u32);
 
+#[unit_fixture]
 /// A core of `holding + 2` slots under a window of 2 whose cursor stands at slot 0. The first and the last slot each hold a request whose GET is due again at [`FETCH`]'s retry interval. Each slot between them holds a request that received fragments 0 and 1 of a four-fragment object, sent their receipt ACK with a grant of 2 and handed both fragments to the application, so it has no frame due and each lease the application releases raises its grant by one. Returns the core, each request's wire ID in slot order, the leases of each fragment 0 in slot order and the leases of each fragment 1 in slot order.
 fn core_with_gets_around_requests_holding_leases<'p>(
     releases: &'p Releases,
@@ -4971,6 +4988,7 @@ fn core_with_gets_around_requests_holding_leases<'p>(
     (client, wires, firsts, seconds)
 }
 
+#[unit_fixture]
 /// The count `client.poll` returns at [`FETCH`]'s retry interval with `budget`, the frames it hands to a `send` that takes each of them and releases every lease of `leases` on the GET of wire request `releasing`, and the heap allocations the poll makes.
 fn polled_releasing<'p>(
     client: &mut Fetcher<'p>,

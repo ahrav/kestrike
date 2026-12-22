@@ -25,6 +25,7 @@ use super::wc::WcError;
 /// The approved modules, in manifest order.
 const MODULES: [&str; 3] = ["vfio_pci", "vfio", "vfio_pci_core"];
 
+#[unit_fixture]
 /// A mount table that covers no module directory, followed by `tail`.
 fn mounts(tail: &str) -> String {
     format!(
@@ -32,15 +33,18 @@ fn mounts(tail: &str) -> String {
     )
 }
 
+#[unit_fixture]
 fn attribute(module: &str) -> String {
     format!("sys/module/{module}/srcversion")
 }
 
+#[unit_fixture]
 /// Removes `module`'s `srcversion` attribute, as for a module that is not loaded.
 fn unload(fixture: &Fixture, module: &str) {
     fs::remove_file(fixture.root.join(attribute(module))).unwrap();
 }
 
+#[unit_fixture]
 /// The outcome of `check_wc_loaded` on a fixture host with the three modules approved, loaded and reporting the
 /// approved `srcversion`, after `edit`. The fixture is dropped before the outcome returns.
 fn loaded_after(edit: impl FnOnce(&Fixture)) -> Result<(), WcError> {

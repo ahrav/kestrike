@@ -30,6 +30,7 @@ const CYCLES: u32 = 6;
 /// takeovers, a stale designation's takeover and further restarts.
 const PINNED: [(u64, usize); 3] = [(1, 1), (8, 2), (11, 4)];
 
+#[unit_fixture]
 /// The run of `seed` with the discovery configuration's damage allowance, or with none.
 fn cycles(seed: u64, damage: bool) -> Report {
     let discovery = Config::discovery(seed, CYCLES);
@@ -83,6 +84,7 @@ fn judged(report: &Report, seed: u64) {
     }
 }
 
+#[unit_fixture]
 /// The failed units each cycle's loss report counts.
 fn loss(report: &Report) -> Vec<u32> {
     (report.cycles.iter())

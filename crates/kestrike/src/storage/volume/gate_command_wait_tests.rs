@@ -52,6 +52,7 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// The gate waits on `step`'s command: the outcome `Bootstrapping`, the readiness `Detached`, fills refused `Bootstrapping`, the machine before its boundary, the log ending at that command and no medium command.
     fn waiting(step: GateStep) -> Self {
         Self {
@@ -169,6 +170,7 @@ impl<'s, 'a> Gate<'s, 'a> {
     }
 }
 
+#[unit_fixture]
 /// With `step`'s command outstanding, the gate waits through `preempt_timeout`, which outlasts two Report deadlines, and the first tick whose deadline sample lies past it ends the attach `Unfenced(CommandFailed(step))` under a machine still before its boundary. The command's late completion then changes nothing and no gate command follows.
 fn ends_past_the_preempt_timeout(step: GateStep) {
     let (storage, arena) = (storage(), arena());
@@ -210,6 +212,7 @@ fn a_register_completed_in_the_tick_past_its_deadline_advances_the_gate() {
     );
 }
 
+#[unit_fixture]
 /// `poll_terminals` samples deadlines `PREEMPT` microseconds before `poll_storage_prepared` submits the command for `step`. The serving-clock reading at submission starts the `preempt_timeout` interval.
 fn waits_from_a_submit_late_in_its_turn(mut gate: Gate<'_, '_>, step: GateStep) {
     assert_eq!(
@@ -316,6 +319,7 @@ fn a_report_outstanding_past_a_shorter_preempt_timeout_waits_the_report_deadline
     );
 }
 
+#[unit_fixture]
 /// When `overdue` is true, the driver completes `step`'s command with `status` after the gate has reported that the attach ended. The tuple's final flag records whether the serving machine requested a flip.
 fn completed_with(
     step: GateStep,

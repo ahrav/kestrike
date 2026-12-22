@@ -41,6 +41,7 @@ fn spare() -> Charge {
     Charge::decode(1024)
 }
 
+#[unit_fixture]
 fn both() -> Charge {
     Charge {
         input: dispatched().input + spare().input,
@@ -150,6 +151,7 @@ fn run(park: bool, cancel: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The steps both runs share up to the fault: the pool is of the kind asked for, the job is dispatched under two
 /// reservations, and a parked pool hands the owner nothing while it holds the terminal.
 fn premises(run: &Run, park: bool) {
@@ -184,6 +186,7 @@ fn premises(run: &Run, park: bool) {
     }
 }
 
+#[unit_fixture]
 /// The faulted run: the cancel comes after the dispatch and before every poll.
 fn cancelled(park: bool) {
     let run = run(park, true);
@@ -216,6 +219,7 @@ fn cancelled(park: bool) {
     );
 }
 
+#[unit_fixture]
 /// The control: the same steps with no cancel.
 fn adopted(park: bool) {
     let run = run(park, false);

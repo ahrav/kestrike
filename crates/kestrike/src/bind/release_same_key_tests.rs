@@ -81,6 +81,7 @@ impl Released {
         self.runs.iter().any(|run| run == command)
     }
 
+    #[unit_fixture]
     /// The `ip route` command lines the release ran that write a route.
     fn route_commands(&self) -> Vec<&str> {
         self.runs
@@ -90,6 +91,7 @@ impl Released {
             .collect()
     }
 
+    #[unit_fixture]
     /// Whether the release ended at the `network` step with the record
     /// kept as the bind wrote it, behind its addresses and ahead of every
     /// route command.
@@ -104,12 +106,14 @@ impl Released {
     }
 }
 
+#[unit_fixture]
 /// The command line of the `ip route` command of `verb` that names `route`
 /// on the ENI's index.
 fn route(verb: &str, route: &str) -> String {
     format!("ip route {verb} {route} dev if6")
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI beside a second interface of its subnet, the ENI
 /// holding `captured`, route lines as `ip` lists them by device, behind its
 /// prefix route. `script` then changes what the fake kernel prints and
@@ -151,6 +155,7 @@ fn released_after(
     }
 }
 
+#[unit_fixture]
 /// [`released_after`] on a host whose listing by the ENI's index prints
 /// `own` and whose complete listing prints `host`, with each command line
 /// of `refused` failing as its run.
@@ -164,6 +169,7 @@ fn released_recording(captured: &str, own: &str, host: &str, refused: &[String])
     })
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI beside a second interface of its subnet, then
 /// releases it on a host whose listing by the ENI's index prints `own` and
 /// whose complete listing prints `host`, with each command line of
@@ -585,6 +591,7 @@ fn the_route_read_alone_runs_within_twice_the_bound_of_a_tool_run() {
     );
 }
 
+#[unit_fixture]
 /// The verb the read `host` gives the recorded route `route`, behind the
 /// judgment that its listings are of every table, which a case's listings
 /// pass by the local-table entry of the second interface's address.
@@ -630,6 +637,7 @@ fn a_route_read_gives_a_verb_only_behind_the_judgment_that_its_listings_are_of_e
     );
 }
 
+#[unit_fixture]
 /// The verb [`HostRoutes`] gives each of `recorded` for a route read that
 /// printed `own`, the fixture's link lines and `complete`.
 fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static str>> {

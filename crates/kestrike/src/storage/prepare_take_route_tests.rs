@@ -37,6 +37,7 @@ const DEADLINE: u64 = 100 * 1_000_000_000;
 /// The body of A's object.
 const BODY: [u8; 24] = [0x31; 24];
 
+#[unit_fixture]
 fn generous() -> WorkBudget {
     WorkBudget::new(1024)
 }
@@ -54,6 +55,7 @@ struct Taken {
     derivations: usize,
 }
 
+#[unit_fixture]
 /// Looks `prepared` up through `reader` and drops the lease.
 fn look_up<'s>(
     reader: &mut Registration<'s, TestPlatform>,
@@ -98,6 +100,7 @@ struct Observed {
     reserved: usize,
 }
 
+#[unit_fixture]
 /// A storage with A published and B absent; a window [A] at ordinal 0 whose entry is taken for `asked`
 /// (0 for A, 1 for B), then the rest of the rule on the same preparation.
 fn scene(asked: usize) -> Observed {
@@ -147,6 +150,7 @@ fn scene(asked: usize) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The premise of the one-storage tests: A and B have distinct routes, B is absent, and A's route carried
 /// into B's lookup returns A's object.
 fn premise(observed: &Observed) {
@@ -174,6 +178,7 @@ fn premise(observed: &Observed) {
     );
 }
 
+#[unit_fixture]
 /// The part of the rule both one-storage tests share: an entry stays for its own ordinal, and a window
 /// over B serves B's own route.
 fn the_rest_of_the_rule(observed: &Observed) {

@@ -155,6 +155,7 @@ fn ran(batch: &Batch) -> (Ran, String) {
     (ran, String::from_utf8(out).unwrap())
 }
 
+#[unit_fixture]
 /// The digest on the `WORK` line of a run that ran whole.
 fn work_of(row: Row, seed: u64, counts: (u64, u64), concurrency: u32) -> String {
     let (ran, out) = ran(&batch(row, seed, counts, concurrency));
@@ -363,6 +364,7 @@ struct Acts<'h> {
     between: Option<&'h mut dyn FnMut(&mut Sim<'_>)>,
 }
 
+#[unit_fixture]
 fn watched(batch: &Batch, dir: &Path, between: &mut dyn FnMut(&mut Sim<'_>)) -> Watched {
     let acts = Acts {
         between: Some(between),
@@ -371,6 +373,7 @@ fn watched(batch: &Batch, dir: &Path, between: &mut dyn FnMut(&mut Sim<'_>)) -> 
     acted(batch, dir, acts)
 }
 
+#[unit_fixture]
 fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &batch.shape);
@@ -1029,6 +1032,7 @@ fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unpr
     }
 }
 
+#[unit_fixture]
 /// Whether the driver holds a write on the payload, past `prefix`, that it accepted and has not delivered.
 fn outstanding(control: &SimControl, prefix: u64) -> bool {
     let mut held = Vec::new();
@@ -1059,6 +1063,7 @@ enum Late {
     Flight,
 }
 
+#[unit_fixture]
 /// What a run of `row` left whose limit passes at `late`: the run, its text, and the sessions of its drivers with the count of each one's commands of `operation` on the payload.
 fn limited(row: Row, late: Late, operation: Operation) -> (Ran, String, Vec<usize>) {
     let batch = Batch {
@@ -1383,6 +1388,7 @@ fn a_line_that_the_output_refuses_cuts_the_run() {
     }
 }
 
+#[unit_fixture]
 /// The most reads on the payload, past `prefix`, that a driver held accepted and undelivered at once among the commands it accepted behind its first `ahead`.
 fn counted_peak(events: &[Captured], ahead: usize, prefix: u64) -> usize {
     let (mut accepted, mut peak, mut held) = (0usize, 0usize, Vec::new());
@@ -1639,6 +1645,7 @@ impl Swapped {
         }
     }
 
+    #[unit_fixture]
     /// The other directory's entries as the case made them, and as they stand now.
     pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
         (&self.before, entries(self.another()))
@@ -1710,6 +1717,7 @@ struct Moved {
     owner: Option<String>,
 }
 
+#[unit_fixture]
 /// Runs `batch` over a [`Locked`] bench whose state directory another directory takes the path of at `at`.
 fn moved(batch: &Batch, at: At) -> Moved {
     let dirs = Swapped::new();

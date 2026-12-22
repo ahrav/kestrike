@@ -12,6 +12,7 @@ pub(super) fn passing(config: &Config) -> Report {
     report
 }
 
+#[unit_fixture]
 fn assert_two_swept_recoveries(report: &Report, objects: u32) {
     for shard in &report.shards {
         assert!(shard.blockers.is_empty());
@@ -39,6 +40,7 @@ fn six_hosts_restart_six_shards_warm_with_no_takeover() {
     }
 }
 
+#[unit_fixture]
 pub(super) fn six_hosts_restart_six_shards_warm_with_no_takeover_on(root: u64) {
     let report = passing(&Config::six(root));
     assert_eq!((report.takeovers, report.crashes), (0, 6));
@@ -88,6 +90,7 @@ fn hosts_that_own_several_shards_in_two_zones_restart_them_warm() {
     hosts_that_own_several_shards_in_two_zones_restart_them_warm_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn hosts_that_own_several_shards_in_two_zones_restart_them_warm_on(root: u64) {
     let report = passing(&Config::dense(root));
     assert_eq!((report.takeovers, report.crashes), (0, 8));
@@ -1439,6 +1442,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     assert!(misread.is_empty(), "{misread:#?}");
 }
 
+#[unit_fixture]
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
 /// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
 /// summary name it.
@@ -2663,6 +2667,7 @@ fn a_wait_accepts_its_last_turn_and_a_stall_stops_the_run_with_its_identity() {
     assert_eq!(inline(), before);
 }
 
+#[unit_fixture]
 /// The panic text of `run` under a thread-local control that `arm(true)` arms and `arm(false)` disarms. The control
 /// is disarmed once the run is caught and before its result is unwrapped, so a run that returns fails its test with
 /// the control disarmed, and no later test on the thread reads it armed.
@@ -3065,6 +3070,7 @@ fn a_raced_actuation_counts_its_zone_host_hold_under_reconciler_1_and_a_turn_und
     );
 }
 
+#[unit_fixture]
 /// The panic text of `run`, or `None` when it returns.
 fn panic_text(run: impl FnOnce()) -> Option<String> {
     let panic = catch_unwind(AssertUnwindSafe(run)).err()?;
@@ -3078,6 +3084,7 @@ fn panic_text(run: impl FnOnce()) -> Option<String> {
     }
 }
 
+#[unit_fixture]
 /// A seeded fleet of `config` with its hosts started and one host loss counted, as the reconciler plants read it
 /// after a loss.
 fn after_a_loss(config: &Config) -> Fleet<'_> {
@@ -3087,6 +3094,7 @@ fn after_a_loss(config: &Config) -> Fleet<'_> {
     fleet
 }
 
+#[unit_fixture]
 /// The first shard of loop 0's zone whose census slot the stored census lists, with that slot's entry.
 fn first_slot(
     fleet: &Fleet,
@@ -3342,6 +3350,7 @@ fn the_pinned_runs_pass_and_the_root_sweep_prints_one_line_a_run() {
     );
 }
 
+#[unit_fixture]
 /// Takes each pinned run on `root` from the test process's shared runs ([`run_shared`]) and replays it, then runs
 /// each afresh and asserts the same digest line. The fast tier checks root 1 and the scheduled tier root 2.
 pub(super) fn pinned_runs_repeat_their_digests(root: u64) {
@@ -3667,6 +3676,7 @@ fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
     assert_eq!(FLEET_CYCLE_RECONCILERS, u64::from(shape.reconcilers));
 }
 
+#[unit_fixture]
 /// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.
 fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
     let inventory: serde_json::Value = serde_json::from_str(INVENTORY).expect("the inventory");
@@ -3675,6 +3685,7 @@ fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
     row.expect("the row").clone()
 }
 
+#[unit_fixture]
 /// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
 /// member list or a member that is not a string panics.
 pub(in crate::net::takeover_history_tests) fn inventory_members(
@@ -3893,6 +3904,7 @@ fn a_fresh_activation_retries_only_over_the_replacement_and_owner_it_installed()
     assert!(!fleet.fresh_retries(0, &record), "another owner");
 }
 
+#[unit_fixture]
 /// Commits `record` as the next version of its shard's stored record.
 fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     let key = Key::Shard(record.shard);
@@ -3917,6 +3929,7 @@ fn a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back()
     }
 }
 
+#[unit_fixture]
 /// The case of `a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back` for an activation's hold
 /// whose incarnation read `role`.
 fn a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role: crate::host::Role) {
@@ -3968,6 +3981,7 @@ fn a_held_activation_s_retry_is_not_due_again_after_the_shard_came_back(role: cr
     );
 }
 
+#[unit_fixture]
 /// Commits two versions of cell `at`'s shard record after `record`: one that names the cell's standby owner, and
 /// one that names `record`'s owner again, over the same volume.
 fn away_and_back(fleet: &Fleet<'_>, at: usize, record: ShardRecord) {
@@ -4003,6 +4017,7 @@ fn a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold() {
     }
 }
 
+#[unit_fixture]
 /// The cases of `a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold` for an activation's hold
 /// whose incarnation read `role`.
 fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::Role) {
@@ -4348,6 +4363,7 @@ thread_local! {
     static FRESH_DUE_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+#[unit_fixture]
 /// The lost-alone run of `config` with its host loop stopped in the round before the reconciler's flip makes the
 /// fresh activation of s3 due, and then turned once, so the activation is due and has not run. `then` takes the
 /// stopped fleet and its slots, under the scenario's horizon. An episode with no effect, a store arm that reaches no
@@ -4513,6 +4529,7 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
     ran.expect("a run inside the limits");
 }
 
+#[unit_fixture]
 /// Commits `record` as the next version of its volume's stored record.
 fn commit_volume(fleet: &Fleet<'_>, record: &VolumeRecord) {
     let key = Key::Volume(record.volume);
@@ -6181,6 +6198,7 @@ impl Boundary {
         crate::storage::store::Key::Volume(self.attached.volume)
     }
 
+    #[unit_fixture]
     /// The record with H1's entry of `kind`. It keeps H1's pair while the entry reads `Attach` and holds none from
     /// `Ended` on, as after the owner's drop, so each value decodes.
     fn moved(&self, kind: crate::failover::records::EventKind) -> Vec<u8> {
@@ -6194,6 +6212,7 @@ impl Boundary {
         record.encode()
     }
 
+    #[unit_fixture]
     /// A write of [`Boundary::moved`] at the record's stored version.
     fn exact(&self, kind: crate::failover::records::EventKind) -> crate::storage::store::Write {
         let store = self.shared.0.borrow();

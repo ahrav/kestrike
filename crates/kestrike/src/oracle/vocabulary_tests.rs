@@ -99,6 +99,7 @@ fn fill_field(row: &mut Row, field: Field, history: &mut History) {
     }
 }
 
+#[unit_fixture]
 fn clear_field(row: &mut Row, field: Field) {
     match field {
         Field::Key | Field::Resource | Field::Subject => row.subject = None,
@@ -163,6 +164,7 @@ fn sealed(rows: impl IntoIterator<Item = Row>) -> History {
     history
 }
 
+#[unit_fixture]
 fn pass_everything(_: Admitted<'_>) -> Verdict {
     let mut activations = Activations::default();
     for obligation in Obligation::ALL {
@@ -600,6 +602,7 @@ fn an_unsealed_stream_is_truncated() {
     );
 }
 
+#[unit_fixture]
 fn measured(report: ReportKind) -> ResourceKind {
     match report {
         ReportKind::Pool | ReportKind::Mismatched => ResourceKind::Buffer,
@@ -1143,6 +1146,7 @@ mod remote_put {
             self.span(row)
         }
 
+        #[unit_fixture]
         fn authority(&mut self) -> Row {
             let mut row = Self::keyed(ActionKind::Authority);
             row.serial = SERIAL;
@@ -1175,6 +1179,7 @@ mod remote_put {
             self.at_once(row)
         }
 
+        #[unit_fixture]
         fn ack(&mut self, base: u32) -> Row {
             let mut row = Self::keyed(ActionKind::Ack);
             row.serial = SERIAL;
@@ -1183,6 +1188,7 @@ mod remote_put {
             self.at_once(row)
         }
 
+        #[unit_fixture]
         fn write_submit(&mut self) -> Row {
             let mut row = Self::row(ActionKind::WriteSubmit, Subject::Resource(COMMAND));
             row.incarnation = Some(Incarnation(5));
@@ -1205,6 +1211,7 @@ mod remote_put {
             self.span(row)
         }
 
+        #[unit_fixture]
         fn retry(&mut self, outcome: Outcome) -> Row {
             let mut row = Self::keyed(ActionKind::Retry);
             row.serial = SERIAL;
@@ -1212,6 +1219,7 @@ mod remote_put {
             self.span(row)
         }
 
+        #[unit_fixture]
         fn result(&mut self, outcome: PutOutcome) -> Row {
             let mut row = Self::keyed(ActionKind::PutResult);
             row.outcome = Some(Outcome::Put(outcome));
@@ -1230,6 +1238,7 @@ mod remote_put {
         }
     }
 
+    #[unit_fixture]
     fn published_upload() -> Vec<Row> {
         let mut a = Attempt::new();
         vec![

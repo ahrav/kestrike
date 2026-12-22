@@ -24,6 +24,7 @@ pub(super) fn locator(units: u32) -> ExtentLocator {
     ExtentLocator::new(8, units).unwrap()
 }
 
+#[unit_fixture]
 /// Decodes last extents with valid tails: an empty payload's record, a
 /// one-byte payload's, a tail of zero filling the last unit, and a second
 /// unit holding one byte; an extent that is not the last carries the full

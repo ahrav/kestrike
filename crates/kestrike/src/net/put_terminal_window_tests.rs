@@ -100,6 +100,7 @@ struct Seen {
     late: Resend,
 }
 
+#[unit_fixture]
 /// The PUT frames the owner sent to peer 1, read off the link.
 fn replies(scene: &mut Scene<'_, '_>) -> (Vec<Reply>, Vec<u64>) {
     let frames = scene.replies(1);
@@ -115,11 +116,13 @@ fn replies(scene: &mut Scene<'_, '_>) -> (Vec<Reply>, Vec<u64>) {
     (replies, results)
 }
 
+#[unit_fixture]
 /// Sends `header` from peer 1, gives the owner `ANSWER_TURNS` turns, and reads what it answered.
 fn resend(scene: &mut Scene<'_, '_>, header: &Header, serial: u64) -> Resend {
     resend_within(scene, header, serial, ANSWER_TURNS)
 }
 
+#[unit_fixture]
 /// Sends `header` from peer 1, gives the owner `turns` turns, and reads what it answered. The owner's poll of
 /// the turn the frame is sent in takes the frame, so with one turn the owner looks the request up at
 /// `sent_turn` and at no later turn.
@@ -138,6 +141,7 @@ fn resend_within(scene: &mut Scene<'_, '_>, header: &Header, serial: u64, turns:
     }
 }
 
+#[unit_fixture]
 /// Runs one upload whose BEGIN waits `wait_ms` to the terminal `terminal` names, then resends its frame at
 /// once, after the deadline of a `SHORT_MS` wait, and after the window of a `SHORT_MS` wait.
 fn episode(terminal: Terminal, wait_ms: u32) -> Seen {
@@ -211,6 +215,7 @@ fn episode(terminal: Terminal, wait_ms: u32) -> Seen {
     seen.expect("the scene ran the episode")
 }
 
+#[unit_fixture]
 /// The premises of an episode whose upload waits `wait_ms`: the upload ended with `terminal` before its
 /// deadline, and the first two resends were answered inside the window.
 fn premises(seen: &Seen, terminal: Reply, wait_ms: u32) {
@@ -253,6 +258,7 @@ fn premises(seen: &Seen, terminal: Reply, wait_ms: u32) {
     );
 }
 
+#[unit_fixture]
 /// What both resends inside the window show: each draws the terminal again and nothing else, with no live
 /// request and no further write.
 fn inside_the_window_the_terminal_replays(seen: &Seen, terminal: Reply) {
@@ -273,6 +279,7 @@ fn inside_the_window_the_terminal_replays(seen: &Seen, terminal: Reply) {
     }
 }
 
+#[unit_fixture]
 /// What an upload of a `SHORT_MS` wait that ended with `terminal` shows: inside the window the terminal
 /// replays; after it the same frame draws one `UnknownOutcome`, no terminal, no live request
 /// and no further write.
@@ -305,6 +312,7 @@ fn a_cancel_resent_after_the_window_of_a_cancelled_upload_draws_unknown_outcome_
     the_terminal_replays_only_inside_its_window(&seen, (Kind::PutError, Some(Status::Cancelled)));
 }
 
+#[unit_fixture]
 /// What an upload of a `LONG_MS` wait that ended with `terminal` shows: all three resends, sent at the same
 /// turns as those of a `SHORT_MS` wait, are inside the window and draw the terminal again.
 fn every_resend_inside_the_window_replays(seen: &Seen, terminal: Reply) {
@@ -365,6 +373,7 @@ struct Overdue {
     late: Resend,
 }
 
+#[unit_fixture]
 /// Begins an upload that waits `SHORT_MS` and sends it nothing more. The owner is not polled again until the
 /// deadline and the linger after the deadline have both passed, and its next poll ends the upload `TimedOut`.
 /// The PREPARE of the upload is then resent three times: at once, at the last turn before the linger after

@@ -6,6 +6,7 @@ use super::identity::{
 /// The largest usable epoch and incarnation.
 const FIELD_MAX: u32 = 0xFFFF_FFFE;
 
+#[unit_fixture]
 fn epoch(e: u32) -> Epoch {
     Epoch::new(e).unwrap()
 }
@@ -24,6 +25,7 @@ fn the_maximum_usable_values_encode_decode_and_compare() {
     );
 }
 
+#[unit_fixture]
 /// The raw-key refusals `decode` must make: each zero or reserved field refuses by its own name, and a key whose epoch
 /// and incarnation are both out of range names the epoch.
 fn refuses_by_field(decode: impl Fn(u64) -> Result<Key, IdentityError>) {
@@ -101,6 +103,7 @@ fn an_az_name_is_1_to_63_bytes_of_lowercase_letters_digits_and_hyphens() {
     }
 }
 
+#[unit_fixture]
 /// The volume grammar read one byte at a time: `len` in `5..=21`, `vol-`, then lowercase hexadecimal digits up to
 /// `len` and zero bytes after it.
 fn volume_grammar(len: u8, name: &[u8; MAX_VOLUME_LEN]) -> bool {
@@ -128,6 +131,7 @@ fn the_volume_field_check_agrees_with_the_bytewise_grammar_at_every_length_and_b
     assert!(!is_volume("vol-0123456789abcdef01"));
 }
 
+#[unit_fixture]
 /// Compares `field` with [`volume_grammar`] at every length byte, for every value of every byte of a field that
 /// holds `vol-` and hexadecimal digits up to that length, and compares `is_volume` with the grammar on the first
 /// bytes of each field that are UTF-8.

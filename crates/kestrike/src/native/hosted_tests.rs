@@ -73,6 +73,7 @@ const RUN: &str = "run-of-the-case";
 const UPS: usize = 14;
 const DOWNS: usize = 9;
 
+#[unit_fixture]
 /// A fresh directory of this user's own, mode 0700, as an entry of the
 /// crate's checked scratch base.
 fn scratch(name: &str) -> PathBuf {
@@ -172,6 +173,7 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
     words.map(OsString::from).collect()
 }
 
+#[unit_fixture]
 fn start_of(step: &str, state: &Path, peer: &str) -> (Kind, Start) {
     start_with(step, state, peer, &[])
 }
@@ -204,21 +206,25 @@ fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).unwrap()
 }
 
+#[unit_fixture]
 /// This process's user.
 fn user() -> u32 {
     std::fs::metadata("/proc/self").unwrap().uid()
 }
 
+#[unit_fixture]
 /// The rule of trust a step of this process's user reads on this host.
 fn trusted() -> Trusted {
     Trusted::read(user()).unwrap()
 }
 
+#[unit_fixture]
 /// A count of `pages` free 2 MiB pages and no free 1 GiB page.
 fn free(pages: u64) -> Option<Free> {
     Some(Free::from([(2048, pages), (1_048_576, 0)]))
 }
 
+#[unit_fixture]
 /// The counts of a start whose arena's stage takes the one page the cases'
 /// arena backs and whose environment's stage takes none, around `first`,
 /// `second` and `third`.
@@ -270,6 +276,7 @@ struct Scene {
 }
 
 impl Scene {
+    #[unit_fixture]
     /// Takes what the case keeps of `process`, on the polling thread that built it.
     fn keep(&self, process: &Process) {
         let _ = self.steps.set(Arc::clone(&process.script.counted));
@@ -288,6 +295,7 @@ impl Scene {
             .is_some_and(|steps| Arc::strong_count(steps) > 1)
     }
 
+    #[unit_fixture]
     /// The containments the start asked its supervisor for.
     fn contained(&self) -> u32 {
         self.supervisor
@@ -296,11 +304,13 @@ impl Scene {
     }
 }
 
+#[unit_fixture]
 /// A count reader for a start's two threads over `read`, the case's own reader.
 fn reader(read: impl FnMut() -> Option<Free> + Send + 'static) -> Counts {
     Arc::new(Mutex::new(read))
 }
 
+#[unit_fixture]
 /// One start of `step` over fresh scripted stages with `fail` and `plant`,
 /// reading `counts` in order. `ready` is what its ready step answers.
 fn run_start(
@@ -315,6 +325,7 @@ fn run_start(
     run_in(kind, &start, &held(state), script, counts, ready)
 }
 
+#[unit_fixture]
 /// [`run_start`] for the start `kind` of `start`'s words, with `state` as
 /// the state directory it holds open, over the fixture's inventory.
 fn run_in(
@@ -328,6 +339,7 @@ fn run_in(
     run_over(kind, start, state, &mappings(false), script, counts, ready)
 }
 
+#[unit_fixture]
 /// [`run_in`] over `inventory` as the mappings the start is given.
 fn run_over(
     kind: Kind,
@@ -763,6 +775,7 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
     assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
+#[unit_fixture]
 /// A start of `step` over `state` and `peer` under `script`, on a thread
 /// of its own, reading `counts`: one whose release holds from the port's
 /// attach on with the port's stop unproven. Such a start publishes its
@@ -1140,12 +1153,14 @@ fn a_start_through_the_scripted_process_leaves_no_mock_cached_over_its_arena() {
 /// exit: `third` is that one page below `first`.
 const ONE_PAGE_SHARE: [u64; 5] = [1024, 1015, 1014, 1013, 1023];
 
+#[unit_fixture]
 /// One start of `step` over pools that back nine pages, reading `counts`, with what it said of its rule.
 /// The optional reason contains the suffix of the last returned line beginning with `the start ended otherwise than at 0: `.
 fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Option<String>) {
     run_heard_over(step, state, &NINE_PAGES, counts)
 }
 
+#[unit_fixture]
 /// [`run_heard`] with `pools` as the arena's pools, under the unit's budget.
 fn run_heard_over(
     step: &str,
@@ -2054,6 +2069,7 @@ impl Client {
         }
     }
 
+    #[unit_fixture]
     /// The start, with `wait` as the bound of its wait for the state
     /// directory's lock: its status, each line it wrote on the error stream
     /// and what it printed. It reads no count: each start of these cases
@@ -2077,6 +2093,7 @@ impl Client {
         (status, heard, out.collect())
     }
 
+    #[unit_fixture]
     /// Asserts that the start took its locks, removed the earlier start's
     /// records under them and ended at its mappings, at 1 with nothing
     /// printed: what the same start does where no holder has a lock.
@@ -2445,6 +2462,7 @@ impl std::io::Write for Kept {
     }
 }
 
+#[unit_fixture]
 /// The lines `taken` holds, each with whether the end record stood where
 /// it was written. Each write a start makes is one whole line.
 fn lines_of(taken: &Taken) -> Vec<(String, bool)> {
@@ -2458,6 +2476,7 @@ fn lines_of(taken: &Taken) -> Vec<(String, bool)> {
     taken.iter().map(line).collect()
 }
 
+#[unit_fixture]
 /// A served start under its guard over fresh scripted stages, with `read`
 /// as its count reader, `notify` as its notify socket and `streams` as its
 /// output: its status. Each caller runs in a process of its own.
@@ -2499,6 +2518,7 @@ struct Served {
     said: Vec<(String, bool)>,
 }
 
+#[unit_fixture]
 /// [`serve_over`] with streams that keep what the start writes.
 fn serve_guarded(
     state: &Path,
@@ -2515,6 +2535,7 @@ fn serve_guarded(
     }
 }
 
+#[unit_fixture]
 /// Sends this process the SIGTERM the service manager's stop sends its unit.
 fn stop_the_unit() {
     // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
@@ -2678,6 +2699,7 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     });
 }
 
+#[unit_fixture]
 /// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
 /// raw pointers, so no byte the call left unwritten is moved.
 fn sigterm_handler() -> libc::sighandler_t {
@@ -2722,6 +2744,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
     });
 }
 
+#[unit_fixture]
 /// A pipe of the case's own, apart from the test's output: its read end
 /// and its write end.
 fn pipe() -> (File, File) {
@@ -2755,6 +2778,7 @@ fn fill(pipe: &File) {
     assert!(full(pipe), "the pipe takes no byte");
 }
 
+#[unit_fixture]
 /// The write end of a pipe with room for no byte, twice: one handle for
 /// the start and one the case probes the pipe through. The read end is
 /// leaked, so it stays open and unread to the process's exit and a write
@@ -2795,6 +2819,7 @@ fn scripted(counts: &Scripted) -> impl FnMut() -> Option<Free> + Send + 'static 
     }
 }
 
+#[unit_fixture]
 /// The scripted counts of a served start that came up and released.
 fn served_counts() -> Scripted {
     let counts = no_share(free(10), free(6), free(10));
@@ -2807,6 +2832,7 @@ fn ended(state: &Path) -> [String; 3] {
     ["ready", "held", "ok"].map(|key| value(&end, key))
 }
 
+#[unit_fixture]
 /// A notify socket of the case's own in the abstract namespace, with the
 /// word a start names it by.
 fn manager(state: &Path) -> (UnixDatagram, String) {
@@ -2822,6 +2848,7 @@ fn manager(state: &Path) -> (UnixDatagram, String) {
 /// program waits on a stream for that line.
 const UNSTOPPED: Duration = Duration::from_secs(20);
 
+#[unit_fixture]
 /// A served start whose ready line does not go out whole over `out`, with
 /// no stop sent: the start tells the manager nothing and waits for no
 /// stop. Inside [`UNSTOPPED`] its release has run to its end, its end
@@ -2910,6 +2937,7 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
     });
 }
 
+#[unit_fixture]
 /// A served start whose ready goes unreported while its error stream is a
 /// pipe with no room that nothing reads: the start ends with the failed
 /// verdict, its end record is published though the line that says why
@@ -3374,6 +3402,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
     }
 }
 
+#[unit_fixture]
 /// The value of `failed` in the end record of a `serve` over the cases'
 /// words with `budget` as its engine budget, whatever its counts read.
 fn failed_under(budget: usize) -> String {
@@ -3436,6 +3465,7 @@ fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runti
     );
 }
 
+#[unit_fixture]
 fn staged_record(path: &Path, bytes: &[u8]) {
     std::fs::OpenOptions::new()
         .write(true)
@@ -3446,6 +3476,7 @@ fn staged_record(path: &Path, bytes: &[u8]) {
         .unwrap();
 }
 
+#[unit_fixture]
 fn published_records() -> [(&'static str, Vec<u8>); 2] {
     let client = Client::new("serve", false);
     mappings(false)

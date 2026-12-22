@@ -32,10 +32,12 @@ fn run() -> Run {
     crate::host::link::tests::run(PID)
 }
 
+#[unit_fixture]
 fn leaked() -> &'static Link {
     Box::leak(Box::default())
 }
 
+#[unit_fixture]
 fn linked<'w>(link: &'w Link) -> Linked<'w> {
     Linked {
         link,
@@ -46,6 +48,7 @@ fn linked<'w>(link: &'w Link) -> Linked<'w> {
     }
 }
 
+#[unit_fixture]
 /// Duties with no link, no control plane and no capture policy.
 fn unlinked_duties<'w>(stage: &Stage<'w>) -> LinkedDuties<'w> {
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
@@ -62,10 +65,12 @@ fn unlinked_duties<'w>(stage: &Stage<'w>) -> LinkedDuties<'w> {
     )
 }
 
+#[unit_fixture]
 fn linked_duties<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
     unlinked_duties(stage).linked(linked(link))
 }
 
+#[unit_fixture]
 fn received(status: &Status) -> Status {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
@@ -484,6 +489,7 @@ fn a_queued_peer_raises_the_peer_event_on_the_next_turn_and_a_request_is_kept() 
 /// The turns [`readings`] records.
 const TURNS: usize = 200;
 
+#[unit_fixture]
 /// The serving-clock readings each of a tenure's first duty turns takes, with whether the turn published a status.
 /// `link` links the duties; the tenure, its duties' periods and its rounds are the same with and without it.
 fn readings(link: Option<&'static Link>) -> Vec<(u32, bool)> {
@@ -617,6 +623,7 @@ struct Churned {
     captured: u64,
 }
 
+#[unit_fixture]
 /// [`churned_over`] a fresh warm volume; `unnamed` writes the stored shard record with no standby before the tenure.
 fn churned(
     policy: Option<crate::storage::CapturePolicy>,
@@ -631,6 +638,7 @@ fn churned(
     churned_over(volume, policy, rolling, limit)
 }
 
+#[unit_fixture]
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
 /// `limit` statuses carried an entry or the tenure ended. Once the open reached `Opened` or stopped, the owner FILLs
 /// and INVALIDATEs on every turn, so the suffix reaches the tenure's handoff bound and then the capacity its settled
@@ -905,6 +913,7 @@ enum Refused {
     Region,
 }
 
+#[unit_fixture]
 /// The warm volume under a shard record that refuses the next tenure's suffix reservation. Beside the fixture's one
 /// written suffix the record names, for [`Refused::Cap`], a one-block reservation of each of three later tenures, and
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
@@ -943,6 +952,7 @@ struct Owing {
     ended: (Open, bool, usize),
 }
 
+#[unit_fixture]
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
 /// tenure ended. The tenure serves no request, and a capture pass's helpers run on the test thread, so the pass
 /// takes the same turns in every run.
@@ -987,6 +997,7 @@ fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit:
     crate::host::serve::tests::inline(serve)
 }
 
+#[unit_fixture]
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
 /// refuses `Chain` settles its open with the log closed and owes the Publish that reopens it. While every capture
 /// start is refused, every status reads the row's control value, from the first one on and with the suffix backlog
@@ -1077,6 +1088,7 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
 }
 
+#[unit_fixture]
 /// The `publication_due` a tenure's entry reads in each of `states`: whether the capture holds a publication due,
 /// which duties with no capture policy cannot, and the signal the last suffix step left. Serves duties under
 /// `policy` until their open settled and the lane is idle, then sets each state and builds the owner's entry over
@@ -1199,11 +1211,13 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
     }
 }
 
+#[unit_fixture]
 /// The roll and publication flags of `entry`, in the order `roll_due`, `roll_active`, `publication_due`.
 fn roll_flags(entry: &VolumeEntry) -> (Option<bool>, Option<bool>, Option<bool>) {
     (entry.roll_due, entry.roll_active, entry.publication_due)
 }
 
+#[unit_fixture]
 /// The deploy gate's first tick of a wave over color A in its table world, with the gate and the world. Host 1, the
 /// color's one host, stands by for shard 3, and the entry of that shard's owner reads `flags` as [`roll_flags`]
 /// orders them.

@@ -40,6 +40,7 @@ fn clock(dev: &mut Device<'_, '_>) -> Rc<Cell<u64>> {
     time
 }
 
+#[unit_fixture]
 fn expire(dev: &mut Device<'_, '_>) {
     dev.volume.authority_event(Event::Expire { now: 0 });
     assert_eq!(dev.volume.authority_report().state, State::Serving);
@@ -560,6 +561,7 @@ fn an_expired_window_fences_read_submission_and_arrived_bytes() {
     }
 }
 
+#[unit_fixture]
 /// The fencing events of the late-terminal table: three withdrawal causes,
 /// and a withdrawal followed by a close.
 fn fencing_events() -> [Vec<Event>; 4] {
@@ -572,6 +574,7 @@ fn fencing_events() -> [Vec<Event>; 4] {
     ]
 }
 
+#[unit_fixture]
 /// Applies `events` to `volume`'s serving machine and requires the state
 /// each one reaches: `Withdrawn` with its cause after a withdrawal, `Closed`
 /// after a close, and `Serving` when there is no event.
@@ -613,6 +616,7 @@ struct LateWrite {
     pending: u32,
 }
 
+#[unit_fixture]
 /// A fill's write is outstanding on the device when `events` land; the
 /// device then completes it with success, and the test then calls
 /// `publish` on the fill.
@@ -717,6 +721,7 @@ fn negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judg
     withdrawn(&late_write(&[]));
 }
 
+#[unit_fixture]
 /// Judges `run` as a write whose terminal followed a withdrawal: the device
 /// delivered the write's success, the events counted nothing, the terminal
 /// counted one failed write and none written, the custody check judged the
@@ -767,6 +772,7 @@ struct LateRead {
     pending: u32,
 }
 
+#[unit_fixture]
 fn late_read(events: &[Event], cut: u8) -> LateRead {
     use super::super::device::custody_witness::judged;
     use super::lifecycle_tests::dones;
@@ -2353,6 +2359,7 @@ fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
     }
 }
 
+#[unit_fixture]
 /// Passes the attach gate, which leaves the tenure `Recovering`, moves it to `state`, and reads one Report a round:
 /// the volume record of the round's owner poll decides which standby's attach ended, and the last round's Report
 /// lists the own pair alone.
@@ -4531,6 +4538,7 @@ fn reports(log: &[super::super::device::ReservationCommand]) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// Passes the attach gate on the reserving fixture, moves the machine to `state`, lets one periodic Report out with
 /// its terminal withheld and sets the serving clock exactly to `next_report`, where the Report's age equals its
 /// deadline and so has not expired. Two polls there leave the pending Report as it was and submit nothing; the
@@ -4690,6 +4698,7 @@ type ClosedSnapshot = (
     Result<u64, crate::failover::evidence::NotSole>,
 );
 
+#[unit_fixture]
 fn closed_snapshot(
     volume: &super::Volume<
         '_,
@@ -5120,6 +5129,7 @@ fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_re
     }
 }
 
+#[unit_fixture]
 fn denial(outcome: crate::failover::serving::Outcome) -> Option<crate::failover::serving::Denial> {
     use crate::failover::serving::{Outcome, Rejection};
     match outcome {
@@ -5941,6 +5951,7 @@ impl ServingClock for Withheld {
     }
 }
 
+#[unit_fixture]
 /// The owner's volume record of the lapse tests, which records the own pair alone, and that record with `second`
 /// enrolled for a second host's attach.
 fn lapse_records(

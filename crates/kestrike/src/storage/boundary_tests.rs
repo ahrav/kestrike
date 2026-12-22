@@ -181,6 +181,7 @@ impl Model {
     }
 }
 
+#[unit_fixture]
 /// A geometry of `units` units and `slots` slots with 16-KiB chunks and the
 /// one-unit reserve.
 fn geometry(units: usize, slots: usize) -> Geometry {
@@ -250,6 +251,7 @@ fn observe(geometry: Geometry, script: &[Step]) -> Vec<Observation> {
         .collect()
 }
 
+#[unit_fixture]
 /// The unit script for a `units`-unit volume: a three-unit claim at the
 /// start, records of at most the largest size filling the units up to the
 /// last two, the first claim's return, a two-unit claim that best fit
@@ -403,6 +405,7 @@ fn expected(arithmetic: Arithmetic, payload: u64, chunk: u64) -> Expected {
     }
 }
 
+#[unit_fixture]
 /// The payload lengths whose record ends one byte before, at and one byte
 /// after `target` bytes under `chunk`-byte windows.
 fn ending_near(target: u64, chunk: u64) -> Vec<u64> {

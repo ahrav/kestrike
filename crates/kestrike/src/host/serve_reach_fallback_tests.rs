@@ -26,6 +26,7 @@ use crate::storage::{
     EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness, WarmSource,
 };
 
+#[unit_fixture]
 fn decided_fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     owner: &mut crate::net::Owner<'_, 'a, '_, P, D, T>,
@@ -49,10 +50,12 @@ fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key())
 }
 
+#[unit_fixture]
 fn requests(store: &Shared) -> u64 {
     store.0.borrow().requests(&key())
 }
 
+#[unit_fixture]
 fn hand_built<R>(
     (world, media): (&World, &Media),
     label: Labeled,
@@ -100,12 +103,14 @@ fn hand_built<R>(
     then(&mut owner, &exit, given)
 }
 
+#[unit_fixture]
 fn format_id(world: &World, media: &Media) -> FormatId {
     hand_built((world, media), Labeled::Shared, |owner, _, _| {
         owner.volume_format_id().expect("the roots' format ID")
     })
 }
 
+#[unit_fixture]
 fn labeled(world: &World, label: Option<Label>) {
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label,
@@ -531,10 +536,12 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
     }
 }
 
+#[unit_fixture]
 fn crossed(detached: bool) -> (Fallback, Fallback, bool) {
     crossed_at(detached, false)
 }
 
+#[unit_fixture]
 /// Two bring-ups held over two stores: a damaged suffix, whose verdict drops, and an intact one under an untrusted
 /// clock, whose verdict holds for the clock. Their custodies are swapped before each fallback. With `equal`
 /// false the second store's record stands one version above the first's; with `equal` true the two shard reads
@@ -544,6 +551,7 @@ fn crossed_at(detached: bool, equal: bool) -> (Fallback, Fallback, bool) {
     crossed_then(detached, equal, false)
 }
 
+#[unit_fixture]
 fn crossed_then(detached: bool, equal: bool, back: bool) -> (Fallback, Fallback, bool) {
     let gate = HostGate::qualified();
     let (damaged, damaged_media, _) = warm_volume_with(true);
@@ -977,6 +985,7 @@ enum CoverageLost {
     BehindVerdict,
 }
 
+#[unit_fixture]
 fn root_reads(control: &crate::storage::device::sim::SimControl) -> usize {
     use crate::storage::device::sim::Captured;
     let root = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
@@ -992,6 +1001,7 @@ fn root_reads(control: &crate::storage::device::sim::SimControl) -> usize {
     events.iter().filter(read).count()
 }
 
+#[unit_fixture]
 fn a_later_fence_withdraws_the_coverage<'a>(
     owner: &mut crate::net::Owner<
         '_,

@@ -78,11 +78,13 @@ fn run(pinned: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The placeable units less the escrow: the headroom the volume has without its in-flight units.
 fn settled(domain: &DomainReport) -> u64 {
     domain.placeable_units.saturating_sub(domain.escrow_units)
 }
 
+#[unit_fixture]
 /// The premises of both runs, read from the filled volume and the calls: fifteen members, the volume four
 /// units short with nothing in flight, slots above their watermark, and every call open.
 fn premises(run: &Run) -> (usize, u64, u64, bool, usize) {

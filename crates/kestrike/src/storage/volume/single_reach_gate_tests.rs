@@ -9,6 +9,7 @@ use super::volume_tests::storage as plain;
 use super::{Fenced, GateRefusal};
 use crate::storage::ServingAuthority;
 
+#[unit_fixture]
 fn single_reach() -> (SimDisk, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
     control.state_single_reach(
@@ -18,6 +19,7 @@ fn single_reach() -> (SimDisk, SimControl) {
     (disk, control)
 }
 
+#[unit_fixture]
 fn passes_then_formats(disk: SimDisk, control: &SimControl) {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
@@ -67,6 +69,7 @@ fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
 
 const ROOT_SEED: u64 = 0x0705_5eed_0000_0001;
 
+#[unit_fixture]
 fn arbitrary_roots(seed: u64) -> super::super::device::sim::Media {
     let store = super::super::device::sim::media(MEDIA);
     let mut stream = crate::storage::seeded::SplitMix64::new(seed);
@@ -370,6 +373,7 @@ type Dispatch = fn(
 
 const RECORD_WINDOW: u64 = 1_000;
 
+#[unit_fixture]
 fn dispatched(
     volume: &mut super::volume_tests::TestVolume<'_, '_>,
     event: crate::failover::serving::Event,
@@ -377,6 +381,7 @@ fn dispatched(
     volume.authority_event(event)
 }
 
+#[unit_fixture]
 /// After sampling deadlines, `stepped_as_given` preserves caller-supplied event timestamps.
 fn stepped_as_given(
     volume: &mut super::volume_tests::TestVolume<'_, '_>,
@@ -388,6 +393,7 @@ fn stepped_as_given(
     outcome
 }
 
+#[unit_fixture]
 /// The dispatcher caps `ReadFailed.sent_at` at the serving sample and dispatches `ReadFailed` alone.
 fn failed_read_held_without_its_expiry(
     volume: &mut super::volume_tests::TestVolume<'_, '_>,
@@ -406,6 +412,7 @@ fn failed_read_held_without_its_expiry(
     }
 }
 
+#[unit_fixture]
 /// `check` starts with a record-basis window that a naming read opened at serving sample 10.
 fn on_a_record_window_opened_at_ten(
     check: impl FnOnce(&mut super::volume_tests::TestVolume<'_, '_>),
@@ -447,6 +454,7 @@ fn on_a_record_window_opened_at_ten(
     check(&mut volume);
 }
 
+#[unit_fixture]
 fn a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(dispatch: Dispatch) {
     use crate::failover::serving::{Event, Outcome, Reason};
     on_a_record_window_opened_at_ten(|volume| {
@@ -524,6 +532,7 @@ fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_a
     });
 }
 
+#[unit_fixture]
 fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
     use crate::failover::serving::{
         Cause, Event, OwnReport, Readiness, Rejection, State as Serving,
@@ -813,6 +822,7 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
     }
 }
 
+#[unit_fixture]
 fn pending_under_a_token_of(
     held: crate::failover::evidence::Pair,
     pending: Fenced,
@@ -1031,6 +1041,7 @@ fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_
     }
 }
 
+#[unit_fixture]
 fn both_statements_refuse_unsupported(authority: ServingAuthority) {
     let (arena, storage) = (super::gate_fixture::arena(), plain(2));
     let (disk, control) = single_reach();
@@ -1302,6 +1313,7 @@ fn negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neithe
     assert_eq!(medium(&control), 0);
 }
 
+#[unit_fixture]
 /// `refuses_both` submits one read, checks its refusal, then one write over the same range and checks its refusal.
 fn refuses_both(
     disk: &mut SimDisk,
@@ -1391,6 +1403,7 @@ fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admis
     }
 }
 
+#[unit_fixture]
 /// `fence_uses` classifies the token patterns of `text` that read as a `.fenced` field access: `set` before
 /// `= Some(`, `present` before `.is_some()` or `.is_none()`, and otherwise up to four following tokens joined by
 /// spaces. It skips a `.fenced(` call and a `..fenced` range.
@@ -1412,6 +1425,7 @@ fn fence_uses(text: &str) -> Vec<String> {
     uses
 }
 
+#[unit_fixture]
 /// `production_sources` returns production `.rs` sources under `root`, nested directories included, as sorted
 /// pairs of the path below `root` and the text. It opens each file with `O_NOFOLLOW` and reads the text through
 /// that descriptor after its metadata identifies the opened file as a regular file.
@@ -1472,6 +1486,7 @@ fn production_sources(root: &std::path::Path) -> Result<Vec<(String, String)>, S
     Ok(found)
 }
 
+#[unit_fixture]
 /// `fence_findings` treats `set` and `present` as allowed forms. It returns path-labeled violations and the
 /// sorted set of forms `fence_uses` found.
 fn fence_findings(sources: &[(String, String)]) -> (Vec<String>, Vec<String>) {

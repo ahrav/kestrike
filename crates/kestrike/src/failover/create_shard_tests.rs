@@ -40,6 +40,7 @@ fn commits(store: &Shared) -> Vec<usize> {
         .collect()
 }
 
+#[unit_fixture]
 /// A store that holds the shard created from [`creation`].
 fn created_store() -> Shared {
     let store = Shared::new();
@@ -104,6 +105,7 @@ struct Call {
     stored: ShardRecord,
 }
 
+#[unit_fixture]
 /// Calls `create_shard(record)` as a provisioner that made no earlier request.
 fn call(store: &Shared, record: ShardRecord) -> Call {
     let returned = provisioner(store)

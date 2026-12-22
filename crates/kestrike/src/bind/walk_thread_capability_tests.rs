@@ -87,6 +87,7 @@ struct CapabilityWord {
     inheritable: u32,
 }
 
+#[unit_fixture]
 /// Removes `CAP_SYS_PTRACE` from the calling thread's effective and
 /// permitted sets, and reports whether the kernel accepted it.
 fn drop_ptrace_on_this_thread() -> bool {
@@ -107,6 +108,7 @@ fn drop_ptrace_on_this_thread() -> bool {
     unsafe { libc::syscall(libc::SYS_capset, &raw const header, sets.as_ptr()) == 0 }
 }
 
+#[unit_fixture]
 /// Whether the `status` file at `path` reports `CAP_SYS_PTRACE` effective.
 fn reports_ptrace(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|status| {
@@ -149,6 +151,7 @@ fn holder_process_entry() {
     }
 }
 
+#[unit_fixture]
 /// Starts a process of `executable`, this test executable, that holds
 /// `target` open and marks itself undumpable. Returns it once it reports
 /// holding the target.
@@ -174,6 +177,7 @@ fn undumpable_holder(executable: &Path, target: &Path) -> Option<Child> {
         .then_some(holder)
 }
 
+#[unit_fixture]
 /// Binds over the calling process's `self/ns` in the procfs at `mount` a
 /// directory whose `user` is a link to `namespace`, an open `ns/user` file,
 /// through this process's descriptor table. Reports whether the procfs then
@@ -206,6 +210,7 @@ fn names_user_namespace(mount: &Path, namespace: &File) -> bool {
     bound && inode(std::fs::metadata(mount.join("self/ns/user"))) == inode(namespace.metadata())
 }
 
+#[unit_fixture]
 /// Binds over the `stat` of the procfs at `mount` a file that counts one
 /// entered task, and reports whether the procfs then shows that file's
 /// text.
@@ -235,6 +240,7 @@ fn counts_one_entered_task(mount: &Path) -> bool {
     bound && std::fs::read_to_string(mount.join("stat")).is_ok_and(|shown| shown == COUNT)
 }
 
+#[unit_fixture]
 /// The exit code of the first process of the copy's PID namespace: walks
 /// `host` over a `hidepid` procfs mounted at `mount`, first from a thread
 /// that keeps `CAP_SYS_PTRACE` and then from one that dropped it, while a
@@ -311,6 +317,7 @@ fn walk_from_a_thread_without_the_capability(
     }
 }
 
+#[unit_fixture]
 /// The exit code of the forked copy: enters its own user, PID and mount
 /// namespaces and runs the walks in a child, the PID namespace's first
 /// process, whose exit code it returns.

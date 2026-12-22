@@ -40,6 +40,7 @@ enum Observed {
     Named(u32, NamedCheckpoint),
 }
 
+#[unit_fixture]
 /// The bytes a format 3 slot holds ahead of its digest: format 2's entry of `mark`, then `observed` as its tag,
 /// its generation, and its attempts or its checkpoint's slot, session, capture and units.
 fn body(entry: Entry, mark: &Mark, observed: Observed) -> [u8; BODY] {
@@ -93,6 +94,7 @@ fn header(version: u16, slots: usize) -> Vec<u8> {
     out
 }
 
+#[unit_fixture]
 /// A format 3 file of `slots` slots: the header, `bodies` in slot order, then free slots.
 fn format3(bodies: impl IntoIterator<Item = [u8; BODY]>, slots: usize) -> Vec<u8> {
     let mut out = header(3, slots);
@@ -118,6 +120,7 @@ fn mark(version: u64, value: (u64, u32), adopted: Option<(u64, NamedCheckpoint)>
     }
 }
 
+#[unit_fixture]
 /// The watermark that holds `marks`.
 fn watermark(marks: &[(Entry, Mark, Observed)]) -> Watermark {
     let mut out = Watermark::default();
@@ -163,6 +166,7 @@ fn committed() -> Vec<(Entry, Mark, Observed)> {
     ]
 }
 
+#[unit_fixture]
 /// The format 3 file of `marks` in a table of `slots` slots.
 fn encoded3(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
     let bodies = marks
@@ -232,12 +236,14 @@ fn the_committed_files_of_both_formats_decode_to_equal_marks() {
     }
 }
 
+#[unit_fixture]
 /// `file` with its format 3 slot at `index` holding `body` under a digest of that index and those bytes.
 fn with_body(mut file: Vec<u8>, index: usize, body: &[u8; BODY]) -> Vec<u8> {
     file[WIDE * (1 + index)..][..WIDE].copy_from_slice(&wide(index, body));
     file
 }
 
+#[unit_fixture]
 /// The decode of the committed format 3 file with the bytes ahead of the digest of its slot at `index` changed
 /// by `change` and the slot's digest recomputed. The file's slots: 0 a shard record observed and named, 1 one
 /// observed and unnamed, 2 one not observed, 3 a page, and from 4 on free slots.
@@ -478,6 +484,7 @@ fn a_format_3_header_is_refused_for_its_second_half_its_length_and_an_unread_ver
     }
 }
 
+#[unit_fixture]
 /// The bytes ahead of the digest in a free format 3 slot: the marker and zeros.
 fn body_of_free() -> [u8; BODY] {
     let mut free = [0; BODY];
@@ -519,6 +526,7 @@ fn put(path: &Path, bytes: &[u8]) {
     file.write_all(bytes).unwrap();
 }
 
+#[unit_fixture]
 fn inode(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().ino()
 }
@@ -533,6 +541,7 @@ impl Drop for Removed {
     }
 }
 
+#[unit_fixture]
 /// The mark of shard `n` with the presence a format 3 file holds for it: none, unnamed and named in turn, and an
 /// adopted checkpoint on every fourth.
 fn numbered(n: u32) -> (Entry, Mark, Observed) {

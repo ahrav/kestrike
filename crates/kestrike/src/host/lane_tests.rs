@@ -149,6 +149,7 @@ pub(crate) fn locked_client(store: &Locked) -> Client<Locked, SharedLog> {
     Client::open(store.clone(), SharedLog::default()).unwrap()
 }
 
+#[unit_fixture]
 fn seeded() -> Locked {
     Locked::of(&crate::storage::store_tests::seeded())
 }
@@ -199,6 +200,7 @@ fn set() -> PossiblyNamed {
     PossiblyNamed::new((shard(), 2), layout(), None)
 }
 
+#[unit_fixture]
 fn view() -> Job {
     Job::View {
         volume: volume_id(),
@@ -207,6 +209,7 @@ fn view() -> Job {
     }
 }
 
+#[unit_fixture]
 fn confirm(store: &Locked) -> Job {
     let read = shard_read(store);
     let own = Target::of(read.value());
@@ -287,6 +290,7 @@ fn named(done: &Done) -> &'static str {
     }
 }
 
+#[unit_fixture]
 /// Submits a [`Job::Hold`], waits until the lane thread runs it, and returns the sender that releases it.
 fn hold(lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>) -> mpsc::Sender<()> {
     let (started, running) = mpsc::channel();
@@ -438,6 +442,7 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
     );
 }
 
+#[unit_fixture]
 /// The volume read and the shard read of one View that `lane`, an inline lane, runs at its submit.
 fn viewed(
     lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
@@ -620,6 +625,7 @@ pub(super) fn refused_placement_sent() {
     }
 }
 
+#[unit_fixture]
 /// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns whether the client stands in
 /// the place `start` was given, with the count of references to the store, both read inside the scope after
 /// `start` returned its error.
@@ -815,6 +821,7 @@ fn a_poll_reports_the_thread_gone_only_once_its_queue_closed() {
     });
 }
 
+#[unit_fixture]
 /// Returns the count of waits the lane thread of `waiting` has begun on an empty open queue, read under the queue
 /// lock, once it is above `past`: the thread is inside the wait the count names, and it began that wait after the
 /// read that gave `past`.
@@ -1237,6 +1244,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
     );
 }
 
+#[unit_fixture]
 /// One [`Job::Transfer`] to C on a threaded lane over `shared` after an acknowledged bump, with `arm` scheduled for
 /// the lane's first request: the completion's result, the `(write, key)` of each request the lane issued, and the
 /// store the job ran over, a copy of `shared` taken behind the bump.

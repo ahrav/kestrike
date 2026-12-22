@@ -333,15 +333,18 @@ fn a_positional_array_of_valid_values_is_refused_at_both_ends() {
     assert!(held.1.is_empty());
 }
 
+#[unit_fixture]
 fn told(id: u64, session: u64, outcome: &str) -> String {
     format!(r#"{{"form":{FORM},"id":{id},"session":{session},"outcome":"{outcome}"}}"#)
 }
 
+#[unit_fixture]
 /// Models the reply a form-1 owner of run `run`, cycle 4 and session 9 gives before operation dispatch: `foreign`, with the request's id, to a request of another run or cycle. On `None`, the peer records the request and closes the connection.
 fn answered_ahead_of_any_op(line: &str) -> Option<String> {
     answered_under(line, 9)
 }
 
+#[unit_fixture]
 fn answered_under(line: &str, session: u64) -> Option<String> {
     let asked: serde_json::Value = serde_json::from_str(line).ok()?;
     if asked["form"] != FORM || (asked["run"] == "run" && asked["cycle"] == 4) {
@@ -353,6 +356,7 @@ fn answered_under(line: &str, session: u64) -> Option<String> {
     ))
 }
 
+#[unit_fixture]
 fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<String>>> {
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
     std::thread::spawn(move || {
@@ -377,10 +381,12 @@ fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<St
     })
 }
 
+#[unit_fixture]
 fn remote(dir: &Path) -> Remote<fn() -> Option<u64>> {
     Remote::connect(dir, ("run", 4, 9), 8, (clock_us as fn() -> _, LIMIT)).unwrap()
 }
 
+#[unit_fixture]
 fn ticking(step: u64) -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -493,11 +499,13 @@ fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_fee
     peer.join().unwrap();
 }
 
+#[unit_fixture]
 /// The peer answers the session check as the form-1 owner of session 9.
 fn probed(listener: &UnixListener) -> (UnixStream, BufReader<UnixStream>) {
     probed_under(listener, 9)
 }
 
+#[unit_fixture]
 fn probed_under(listener: &UnixListener, session: u64) -> (UnixStream, BufReader<UnixStream>) {
     let (stream, _) = listener.accept().unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -694,10 +702,12 @@ fn each_wait_of_a_remote_ends_at_its_limit() {
     drop(silent);
 }
 
+#[unit_fixture]
 fn shifted() -> (impl FnMut() -> Option<u64> + Send + 'static, Shift) {
     shifted_over(clock_us)
 }
 
+#[unit_fixture]
 fn shifted_over(
     mut base: impl FnMut() -> Option<u64> + Send + 'static,
 ) -> (impl FnMut() -> Option<u64> + Send + 'static, Shift) {
@@ -718,20 +728,24 @@ fn shifted_over(
 struct Shift(Arc<std::sync::Mutex<[u64; 3]>>);
 
 impl Shift {
+    #[unit_fixture]
     fn stride(&self, us: u64) {
         self.0.lock().unwrap()[1] = us;
     }
 
+    #[unit_fixture]
     fn add(&self, us: u64) -> u64 {
         let mut held = self.0.lock().unwrap();
         held[0] += us;
         held[2]
     }
 
+    #[unit_fixture]
     fn readings(&self) -> u64 {
         self.0.lock().unwrap()[2]
     }
 
+    #[unit_fixture]
     fn read_past(&self, seen: u64) {
         let end = std::time::Instant::now() + Duration::from_secs(30);
         while self.readings() <= seen {
@@ -740,12 +754,14 @@ impl Shift {
         }
     }
 
+    #[unit_fixture]
     fn add_and_read_again(&self, us: u64) {
         let seen = self.add(us);
         self.read_past(seen);
     }
 }
 
+#[unit_fixture]
 /// The server thread of one connection treats line 0 as the probe and uses `replies[n - 1]` for line `n > 0`. It calls `before(n)` before writing each available answer and returns the lines it read on EOF or read error.
 fn answering(
     dir: &Path,
@@ -847,6 +863,7 @@ type Unread<'s> = (
     std::time::Instant,
 );
 
+#[unit_fixture]
 fn send_buffer() -> usize {
     let (socket, _peer) = UnixStream::pair().unwrap();
     let mut size: libc::c_int = 0;
@@ -868,6 +885,7 @@ fn send_buffer() -> usize {
 /// The longest run that a full-socket case builds, in bytes.
 const MOST_RUN: usize = 64 << 20;
 
+#[unit_fixture]
 /// For a default send buffer of `buffer` bytes, the run length is the larger of `3 * buffer + 1` bytes and 4 MiB.
 ///
 /// # Errors
@@ -884,6 +902,7 @@ fn past_three_buffers(buffer: usize) -> Result<usize, String> {
     }
 }
 
+#[unit_fixture]
 /// Builds the run for this host's default send buffer.
 ///
 /// # Panics
@@ -932,6 +951,7 @@ fn a_send_buffer_whose_request_would_pass_the_budget_is_refused_by_its_size() {
     }
 }
 
+#[unit_fixture]
 /// After answering the probe, the peer waits for drain requests. Each reply reports the cumulative byte count. Dropping the last `hold` sender lets the peer read to EOF and return all bytes after the probe.
 fn unread_behind_the_probe<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
@@ -985,6 +1005,7 @@ fn unread_behind_the_probe<'s>(
     (hold, peer, until)
 }
 
+#[unit_fixture]
 fn received<T>(
     begun: &std::sync::mpsc::Receiver<std::time::Instant>,
     told: &std::sync::mpsc::Receiver<T>,
@@ -1008,6 +1029,7 @@ fn received<T>(
     }
 }
 
+#[unit_fixture]
 fn drain_answer(told: &std::sync::mpsc::Receiver<usize>, until: std::time::Instant) -> usize {
     let left = until.saturating_duration_since(std::time::Instant::now());
     (told.recv_timeout(left)).expect("the peer's count behind a drain")
@@ -1575,6 +1597,7 @@ fn a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name() {
     );
 }
 
+#[unit_fixture]
 fn turns(server: &mut Server, ops: &mut Held) {
     for _ in 0..64 {
         server.turn(ops).unwrap();
@@ -1884,6 +1907,7 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
     peer.join().unwrap();
 }
 
+#[unit_fixture]
 /// The next `accept` on the listener bound to `path` fails with `ENOTSOCK` because its descriptor now refers to `/dev/null`.
 pub(super) fn unlistened(path: &Path) {
     let sockets = std::fs::read_to_string("/proc/net/unix").unwrap();

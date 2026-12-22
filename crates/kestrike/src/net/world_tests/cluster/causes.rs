@@ -376,6 +376,7 @@ pub(crate) const CAUSES: [Cause; 34] = [
     ),
 ];
 
+#[unit_fixture]
 /// Maps each fault kind enabled by any shape during its fault phases to the
 /// [`Device`] its draw attaches, keyed by cause-table row name.
 fn drawn_kinds(shapes: &[Shape]) -> BTreeMap<&'static str, Device> {
@@ -680,6 +681,7 @@ fn each_fault_rate_draws_the_kind_its_row_names() {
     }
 }
 
+#[unit_fixture]
 fn without(kind: &str) -> Vec<Cause> {
     CAUSES.into_iter().filter(|row| row.kind != kind).collect()
 }

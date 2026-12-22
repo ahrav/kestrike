@@ -27,6 +27,7 @@ const SHARE: u32 = 2;
 /// Records of a peer's share that its uploads must leave to its GETs.
 const RESERVE: u32 = 1;
 
+#[unit_fixture]
 /// `OWNER` with a per-peer share of `SHARE`, a per-peer GET reserve of `RESERVE` and a per-peer PUT cap of
 /// `peer_puts`. The global PUT cap of 2 and the global reserve of 1 fit the table of 4 slots, so the
 /// per-peer reserve is the only reserve `peer_puts` can break.

@@ -136,6 +136,7 @@ struct Modeled {
     rem: u64,
 }
 
+#[unit_fixture]
 fn int(v: &Value, what: &str) -> Result<u64, String> {
     v["#bigint"]
         .as_str()
@@ -143,6 +144,7 @@ fn int(v: &Value, what: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{what}: not a natural ITF big integer"))
 }
 
+#[unit_fixture]
 fn event(ev: &Value) -> Result<Event, String> {
     Ok(Event {
         act: ev["act"].as_str().ok_or("event action")?.to_owned(),
@@ -155,6 +157,7 @@ fn event(ev: &Value) -> Result<Event, String> {
     })
 }
 
+#[unit_fixture]
 /// The model's builders `1` and `2`, in order.
 fn builders(st: &Value) -> Result<[Modeled; 2], String> {
     let mut out: [Option<Modeled>; 2] = [None, None];
@@ -280,6 +283,7 @@ fn run<'s>(
     }
 }
 
+#[unit_fixture]
 /// Replays one committed trace and returns the events it reached.
 fn replay(json: &str, driver: Driver) -> Result<Vec<Event>, String> {
     let trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;

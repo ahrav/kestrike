@@ -131,6 +131,7 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The reader's own ending on a spent ladder at `at`.
 fn spent(at: u64) -> Option<(u64, Outcome, Decider)> {
     Some((at, Outcome::Failed(Status::OwnerUnavailable), Decider::Wait))

@@ -61,6 +61,7 @@ struct Seen {
     leased: RecordIdentity,
 }
 
+#[unit_fixture]
 /// Publishes a three-extent object with `metadata` bytes of metadata under [`KEY`], writes its
 /// extents' records, the one `plant` names sealed differently, and reads it under its lease with
 /// `read_ahead` commands ahead, granting a command after each chunk as a network read does.
@@ -164,6 +165,7 @@ fn carried(seen: &Seen) -> Option<(RecordIdentity, u32, u32)> {
         .map(|info| (*info.identity(), info.metadata_len(), info.body_len()))
 }
 
+#[unit_fixture]
 /// The lease's identity with the metadata and body lengths of the object whose payload is `seen.payload`.
 fn leased_whole(seen: &Seen, metadata: usize) -> Option<(RecordIdentity, u32, u32)> {
     let body = (seen.payload.len() - metadata) as u32;

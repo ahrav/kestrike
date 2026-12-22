@@ -23,6 +23,7 @@ use super::rules::{
     Selector, contain,
 };
 
+#[unit_fixture]
 fn message(kind: Kind, toward: usize, ordinal: u64) -> Message {
     Message {
         link: 0,
@@ -32,6 +33,7 @@ fn message(kind: Kind, toward: usize, ordinal: u64) -> Message {
     }
 }
 
+#[unit_fixture]
 /// The encoded GET of `request`, a frame the link's rules and resend key
 /// decode.
 fn get_frame(request: u64) -> Vec<u8> {
@@ -47,12 +49,14 @@ fn plain<'a>(header: &[u8]) -> Outgoing<'_, 'a> {
     }
 }
 
+#[unit_fixture]
 /// Receives every due datagram at `end` and returns how many arrived.
 fn drain(end: &mut super::link::LinkEnd<'_>) -> usize {
     let pool = test_pool(8, 1).unwrap();
     drain_with_pool(end, &pool)
 }
 
+#[unit_fixture]
 /// Reuses a receive pool whose arena outlives the link's posted buffers.
 fn drain_with_pool<'a>(end: &mut super::link::LinkEnd<'a>, pool: &PacketPool<'a>) -> usize {
     let mut count = 0;
@@ -263,6 +267,7 @@ struct Schedule {
 }
 
 impl Schedule {
+    #[unit_fixture]
     /// Whether `other` replays this schedule: equal reports, captures,
     /// audit reasons and ordered deliveries, with neither log overflowed.
     fn replayed_by(&self, other: &Self) -> bool {
@@ -270,6 +275,7 @@ impl Schedule {
     }
 }
 
+#[unit_fixture]
 /// One link's traffic under faults and a tapped rule chain, drawn from
 /// `draws`: the schedule it leaves.
 fn schedule(draws: &Draws) -> Schedule {
@@ -368,6 +374,7 @@ fn schedule(draws: &Draws) -> Schedule {
     }
 }
 
+#[unit_fixture]
 fn recorder(root: u64) -> Draws {
     Rc::new(RefCell::new(Chooser::record(root, &sites(0))))
 }
@@ -817,6 +824,7 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
     );
 }
 
+#[unit_fixture]
 /// The scene's receivers, as the containment check judges copies toward
 /// each end of link `net`.
 fn receivers<'k>(
@@ -1623,6 +1631,7 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
     );
 }
 
+#[unit_fixture]
 /// Each datagram's fate in carried order toward end 1 of a link that
 /// carried `sent` datagrams that way and no other: `None` for one that
 /// arrived, else the reason the link dropped it.

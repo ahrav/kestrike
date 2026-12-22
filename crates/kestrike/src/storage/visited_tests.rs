@@ -18,6 +18,7 @@ use super::word::VISITED;
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
+#[unit_fixture]
 fn visited(storage: &Storage<TestPlatform>, id: AllocationId) -> bool {
     storage.live_pool().unwrap().word(id.slot_index()) & VISITED != 0
 }

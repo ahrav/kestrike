@@ -17,6 +17,7 @@ use crate::failover::evidence::NotSole;
 use crate::failover::serving::Event;
 use crate::storage::{BufferArena, EngineBudget, WorkBudget};
 
+#[unit_fixture]
 fn attach_refusal(
     storage: &crate::storage::Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
@@ -427,6 +428,7 @@ fn listed<E: super::Coded + super::Listed>() -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 fn wraps<E: super::Coded + super::Listed>() -> Vec<String> {
     E::WRAPS
         .iter()
@@ -434,6 +436,7 @@ fn wraps<E: super::Coded + super::Listed>() -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 /// The codes of `reason`'s variant; the exhaustive match fails the build on a variant of `OpenReason` it lacks.
 fn domain(reason: &OpenReason) -> Vec<String> {
     match reason {
@@ -458,6 +461,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
     }
 }
 
+#[unit_fixture]
 fn samples() -> [OpenReason; 19] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
@@ -485,6 +489,7 @@ fn samples() -> [OpenReason; 19] {
     ]
 }
 
+#[unit_fixture]
 fn codes() -> Vec<String> {
     samples().iter().flat_map(domain).collect()
 }
@@ -537,6 +542,7 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
     assert!(wrappers.iter().all(|wrapper| !codes.contains(wrapper)));
 }
 
+#[unit_fixture]
 fn duplicates(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     names
@@ -557,6 +563,7 @@ fn sources(dir: &std::path::Path, out: &mut String) {
     }
 }
 
+#[unit_fixture]
 fn row_faults(codes: &[String], rows: &[(&str, &str)], text: &str) -> Vec<String> {
     let unrowed = codes
         .iter()
@@ -573,6 +580,7 @@ fn row_faults(codes: &[String], rows: &[(&str, &str)], text: &str) -> Vec<String
     unrowed.chain(untested).chain(stray).collect()
 }
 
+#[unit_fixture]
 fn crate_sources() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut text = String::new();
@@ -606,6 +614,7 @@ fn the_row_guard_fails_on_a_code_with_no_row_and_on_a_row_whose_test_does_not_ex
     );
 }
 
+#[unit_fixture]
 fn assert_unique(codes: &[String]) {
     assert_eq!(
         duplicates(codes),
@@ -657,6 +666,7 @@ fn negative_control_a_planted_second_code_of_one_name_fails_the_uniqueness_test(
     assert_unique(&planted);
 }
 
+#[unit_fixture]
 fn carrying<E: super::Coded + super::Listed>() -> (usize, Vec<String>) {
     assert_eq!(E::VARIANTS.len(), E::CARRIES.len());
     let carrying = E::VARIANTS.iter().zip(E::CARRIES);
@@ -667,6 +677,7 @@ fn carrying<E: super::Coded + super::Listed>() -> (usize, Vec<String>) {
     (E::VARIANTS.len(), names)
 }
 
+#[unit_fixture]
 fn printed() -> Vec<(OpenReason, &'static str)> {
     use crate::bind::{DeviceKind, IdentityError};
     use crate::failover::admission::AdmissionError;

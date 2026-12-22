@@ -33,6 +33,7 @@ const HIT: usize = GUARD_STEPS + HASH_CHARGE + BOUND + CANDIDATE + ACQUISITION +
 /// cutoff.
 const GUARD_LOADS: usize = 3;
 
+#[unit_fixture]
 fn intervals(
     storage: &super::owner::Storage<TestPlatform>,
     reader: &Registration<'_, TestPlatform>,
@@ -43,6 +44,7 @@ fn intervals(
         .intervals
 }
 
+#[unit_fixture]
 /// Every primitive the observer counted has a charge of its kind: loads are
 /// comparisons or visits, compare-exchanges are coordination attempts,
 /// stores and read-modify-writes are updates. The observer counts what the
@@ -325,6 +327,7 @@ fn absence_is_confirmed_only_under_an_unchanged_open_copy() {
     assert_eq!(reserved(&storage), 0);
 }
 
+#[unit_fixture]
 fn remove_all(storage: &super::owner::Storage<TestPlatform>, key: Key) {
     let mut reader = storage.register().unwrap();
     let id = lookup(&mut reader, &key, RETRIES).unwrap().id();
@@ -467,6 +470,7 @@ fn concurrent_hits_match_the_key_history_and_the_rights_ledger() {
     }
 }
 
+#[unit_fixture]
 /// Runs `step`, keeping the first panic of the test in `failed` instead of
 /// unwinding, so the caller still reaches its round's barriers.
 fn guarded(failed: &Mutex<Option<Box<dyn std::any::Any + Send>>>, step: impl FnOnce()) {
@@ -475,6 +479,7 @@ fn guarded(failed: &Mutex<Option<Box<dyn std::any::Any + Send>>>, step: impl FnO
     }
 }
 
+#[unit_fixture]
 /// Offers `body` under `key`, as a replacement when `replace` is set and as
 /// a publication otherwise, after passing the reservation's identity to
 /// `record`, so the history holds every identity a reader can see; a

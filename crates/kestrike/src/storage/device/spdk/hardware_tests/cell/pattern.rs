@@ -108,6 +108,7 @@ impl Pattern {
         }
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(crate) fn issued(&self, key: u64) -> u64 {
         match self.fate(key) {

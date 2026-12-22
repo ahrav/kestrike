@@ -123,6 +123,7 @@ fn a_containment_child() {
     ));
 }
 
+#[unit_fixture]
 /// Ends the child process at its deadline, whatever its scenario is doing then.
 fn end_at_deadline() {
     let deadline = std::env::var(DEADLINE)
@@ -138,6 +139,7 @@ fn end_at_deadline() {
     });
 }
 
+#[unit_fixture]
 fn release(arena: BufferArena<TestPlatform>) -> String {
     match arena.release() {
         Ok(_) => "release freed".to_owned(),
@@ -145,6 +147,7 @@ fn release(arena: BufferArena<TestPlatform>) -> String {
     }
 }
 
+#[unit_fixture]
 /// The port's stop clears bus mastering, stalls before reading the clear back until the expired watchdog's request arrives, and withholds its proof.
 fn port_child(mut registration: ArenaRegistration<'_>) {
     let dir = pci_tests::Dir::new(0x0406, None);
@@ -243,6 +246,7 @@ impl Controller {
         }
     }
 
+    #[unit_fixture]
     fn collect(&self, until: &str, within: Duration) -> Vec<String> {
         let mut lines = Vec::new();
         let start = Instant::now();
@@ -258,6 +262,7 @@ impl Controller {
         lines
     }
 
+    #[unit_fixture]
     /// Collects lines through the request and asserts it names the endpoint.
     fn await_request(&self) -> Vec<String> {
         let lines = self.collect("contain ", Duration::from_secs(20));
@@ -269,6 +274,7 @@ impl Controller {
         lines
     }
 
+    #[unit_fixture]
     fn acknowledge(&mut self) {
         let stdin = self.acknowledgements.as_mut().unwrap();
         writeln!(stdin, "contained {ENDPOINT}").unwrap();
@@ -293,6 +299,7 @@ impl Drop for Controller {
     }
 }
 
+#[unit_fixture]
 fn credited(lines: &[String], exit: Option<ExitStatus>) -> bool {
     let requests = lines
         .iter()
@@ -593,6 +600,7 @@ fn requested<R: BufRead + Send + 'static>(
     (supervisor, caller)
 }
 
+#[unit_fixture]
 fn settled(caller: &std::thread::JoinHandle<()>) -> bool {
     let start = Instant::now();
     while !caller.is_finished() && start.elapsed() < Duration::from_secs(2) {
@@ -703,6 +711,7 @@ impl Write for BrokenChannel {
     }
 }
 
+#[unit_fixture]
 /// One caller's `contain` over a channel that breaks at `at`, with a
 /// controller that sends nothing: after the channel's error the caller is
 /// unparked repeatedly for `OBSERVED` and must neither return nor leave a
@@ -815,6 +824,7 @@ fn disarming_before_the_deadline_sends_no_request() {
 struct Wire(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl Wire {
+    #[unit_fixture]
     /// The frames written so far, each without its line break.
     fn frames(&self) -> Vec<String> {
         let bytes = self.0.lock().unwrap();
@@ -840,6 +850,7 @@ impl Write for Wire {
     }
 }
 
+#[unit_fixture]
 /// A supervisor whose controller acknowledges the first request and then
 /// closes its stream, after `calls` calls of `contain` on this thread;
 /// `calls` is at least one.

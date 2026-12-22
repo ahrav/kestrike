@@ -132,6 +132,7 @@ fn run() -> Outcome {
     }
 }
 
+#[unit_fixture]
 /// The refusal an attach with valid inputs meets on a claimed storage: the claim, with the driver returned and the budget left.
 fn already_attached() -> Refused {
     Refused {

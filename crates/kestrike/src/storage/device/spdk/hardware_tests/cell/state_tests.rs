@@ -292,6 +292,7 @@ fn a_directory_made_private_below_a_set_group_id_parent_carries_mode_0700_and_no
     assert_eq!(staged_mode(&other), Some(0o700));
 }
 
+#[unit_fixture]
 fn inode(path: &std::path::Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).unwrap();
@@ -927,6 +928,7 @@ fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unl
     }
 }
 
+#[unit_fixture]
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
     (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))
@@ -958,6 +960,7 @@ fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
     }
 }
 
+#[unit_fixture]
 fn outside_the_start_form(path: &str) -> bool {
     matches!(path, "binding.rs" | "owner_tests/reach.rs") || path.starts_with("binding/")
 }
@@ -990,6 +993,7 @@ fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_mo
     );
 }
 
+#[unit_fixture]
 /// An empty entry marks a match of the scratch module's path that lacks a direct item name.
 fn scratch_items(text: &str) -> Vec<&str> {
     let module = concat!("crate::", "scratch");

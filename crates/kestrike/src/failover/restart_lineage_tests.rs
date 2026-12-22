@@ -42,6 +42,7 @@ const STATES: [VolumeState; 3] = [
     VolumeState::Deleted,
 ];
 
+#[unit_fixture]
 /// Moves the stored volume record to `state` by a write of its own, and writes nothing where it reads `state`.
 fn store_state(store: &Shared, state: VolumeState) {
     let mut writer = client(store);
@@ -55,6 +56,7 @@ fn store_state(store: &Shared, state: VolumeState) {
     }
 }
 
+#[unit_fixture]
 /// The state of the stored volume record.
 fn state_now(store: &Shared) -> VolumeState {
     let read = client(store)
@@ -63,6 +65,7 @@ fn state_now(store: &Shared) -> VolumeState {
     read.value().state
 }
 
+#[unit_fixture]
 /// Runs the restart over a client that traces `store` and `card`'s commands together: the result and every request
 /// and command in issue order.
 fn traced(store: &Shared, card: &mut Card) -> (Result<Restarted, Refused>, Vec<Request>) {
@@ -73,6 +76,7 @@ fn traced(store: &Shared, card: &mut Card) -> (Result<Restarted, Refused>, Vec<R
     (result, recorder.take())
 }
 
+#[unit_fixture]
 /// OwnBumpBeforePreempt over a traced run: the shard-record write, the bump, is the run's first write and precedes
 /// every Register and lineage preempt of the arm.
 fn own_bump_first(trace: &[Request]) -> bool {
@@ -87,6 +91,7 @@ fn own_bump_first(trace: &[Request]) -> bool {
     }
 }
 
+#[unit_fixture]
 /// `NoPreemptOfForeignKey` over a traced run: a shard-record read directly precedes each lineage preempt, and the
 /// run issued one.
 fn reread_before_each_preempt(trace: &[Request]) -> bool {
@@ -1035,6 +1040,7 @@ fn table(ended: u8, listed: bool) -> (Shared, Card) {
     (seeded(shard_record(5), volume), card)
 }
 
+#[unit_fixture]
 /// `N_reg` of the restart fixture's bounds.
 fn n_reg() -> u8 {
     u8::try_from(restart().bounds.registrant_max()).unwrap()
@@ -1313,6 +1319,7 @@ fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_a_rerun_
     assert_eq!(rerun.flip, Some(Target::of(&shard_record(6))));
 }
 
+#[unit_fixture]
 /// The arm's Register into a full table with REGISTER-ROOM planted away, then a failed reread before its preempt: the
 /// store at the bumped record and a card over the `N_reg + 1` registrations it left.
 fn registered_into_a_full_table() -> (Shared, Card) {

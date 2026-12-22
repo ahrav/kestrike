@@ -138,6 +138,7 @@ impl<'m> Scene<'m> {
         sealed_header(crc, ring, &error, [&[], &[]], Direction::OwnerToClient).to_vec()
     }
 
+    #[unit_fixture]
     /// Queues `datagrams` toward the client in order, each under its label, and polls once.
     fn poll_labelled(&mut self, datagrams: &[(&[u8], Label)]) -> PollReport {
         for (bytes, _) in datagrams {
@@ -147,12 +148,14 @@ impl<'m> Scene<'m> {
         self.client.poll(self.now())
     }
 
+    #[unit_fixture]
     /// What a poll that receives `datagrams` as the link delivers them counts as received, accepted and dropped.
     fn counted(&mut self, datagrams: &[&[u8]]) -> Counts {
         let labelled: Vec<_> = (datagrams.iter().map(|bytes| (*bytes, Label::Owner))).collect();
         self.counted_labelled(&labelled)
     }
 
+    #[unit_fixture]
     /// [`counted`](Self::counted) with each datagram under its label.
     fn counted_labelled(&mut self, datagrams: &[(&[u8], Label)]) -> Counts {
         let report = self.poll_labelled(datagrams);
@@ -167,6 +170,7 @@ type Counts = (u32, u32, u32);
 /// Bytes that parse as no frame.
 const UNPARSEABLE: [u8; 40] = [0xA5; 40];
 
+#[unit_fixture]
 /// Requires that the polls of `seen`, each named, counted what `expected` states, all rows compared at once, and that in each of them, a poll that left no frame unsent, the accepted and the dropped datagrams sum to the received ones.
 fn judge(seen: &[(&str, Counts)], expected: &[(&str, Counts)]) {
     assert_eq!(

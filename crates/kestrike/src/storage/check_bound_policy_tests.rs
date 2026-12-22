@@ -221,6 +221,7 @@ fn run(step: Step) -> Result<Seen, String> {
     seen
 }
 
+#[unit_fixture]
 /// The failed premises of `seen` as lines, each starting with `premise:`.
 fn premises(seen: &Seen) -> Vec<String> {
     let mut faults = Vec::new();

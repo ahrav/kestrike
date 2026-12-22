@@ -1071,6 +1071,7 @@ impl World {
         self.a.media.borrow()[at..at + IO_UNIT].to_vec()
     }
 
+    #[unit_fixture]
     /// Lists a misdirected read of checkpoint data unit `unit` and lands the copy that the read returns on the
     /// media's last unit, whose number it returns. That unit lies past the volume, so no command of a tenure names
     /// it, and it holds one copy, so a world lists one such lie. The copy differs from `unit` in byte `byte` of its
@@ -1340,6 +1341,7 @@ impl World {
         ownership::judge(&steps.list)
     }
 
+    #[unit_fixture]
     /// A's restart, with the registrants the shared reservation shows.
     fn restart_of_a(&self) -> crate::failover::restart::Refused {
         self.fixture_only("restart_of_a");
@@ -1370,6 +1372,7 @@ impl World {
         })
     }
 
+    #[unit_fixture]
     /// Whether a recorded GET of object `n` returned `label`'s bytes.
     fn served_label(&self, n: u8, label: Label) -> bool {
         self.events.iter().any(|event| {
@@ -1830,6 +1833,7 @@ fn a_volume_loss_row_between_two_reads_of_one_tenure_is_refused() {
     world.damage_outside_reads();
 }
 
+#[unit_fixture]
 /// `tenure` activates the seeded cut of `world` and drops it behind a refused read of object `refused`.
 fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
     let cut = Some(CUT);
@@ -1848,6 +1852,7 @@ fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
     });
 }
 
+#[unit_fixture]
 /// The rows of unlisted objects that the whole-history judgment refuses `world` for, as its refusal lists them.
 ///
 /// # Panics
@@ -1920,6 +1925,7 @@ fn a_whole_history_with_a_served_read_of_an_unlisted_object_is_refused() {
     );
 }
 
+#[unit_fixture]
 /// A tenure behind the seeded cut's tenures activates from no cut in `world` and reads object `n` with `answer`.
 fn read_cold(world: &mut World, n: u8, answer: Answer) {
     let tenure = Tenure { g: 3, a: 12 };
@@ -3485,6 +3491,7 @@ fn serve_taken<R>(
     serve(world, taken.expect("the takeover"), Source::Named, body)
 }
 
+#[unit_fixture]
 /// The one account of a history with one cut-naming activation.
 fn account(judged: Result<Vec<Preserved>, Verdict>) -> Preserved {
     let mut accounts = judged.unwrap_or_else(|verdict| panic!("{verdict:?}"));
@@ -3500,6 +3507,7 @@ fn violated<T: std::fmt::Debug>(judged: Result<T, Verdict>) -> (Obligation, &'st
     }
 }
 
+#[unit_fixture]
 /// The bytes a set of `served` whole objects delivers.
 fn bytes_of(served: usize) -> u64 {
     served as u64 * (u64::from(METADATA) + BODY)
@@ -3758,6 +3766,7 @@ fn a_warm_load_names_the_checkpoint_of_its_warm_source_not_the_one_the_fence_rea
     assert_eq!(restored.collect::<Vec<CutId>>(), [CUT; 4]);
 }
 
+#[unit_fixture]
 /// The `Recovered` steps of `world`'s volume, in emission order.
 fn recovered(world: &World) -> Vec<Step> {
     let steps = world.steps.borrow();
@@ -4534,6 +4543,7 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
     }
 }
 
+#[unit_fixture]
 /// C serves, D takes the volume over and preempts C, and C, still running, starts a fill, with the harness's
 /// Reservation Conflict script as `scripts_conflict` says; D then serves the whole cut. Returns the world, whether
 /// the media changed, and C's authority report and readiness after the fill.
@@ -5004,6 +5014,7 @@ fn control_a_cut_record_of_a_cut_the_store_did_not_name_fails_the_ownership_moni
     assert_eq!(violated(world.judged()), (Obligation::Restart, recovered));
 }
 
+#[unit_fixture]
 /// The takeover's tenure, attached with its entries found as `attached`, once its bootstrap ended.
 fn attached_from<'w>(
     world: &mut World,
@@ -5707,6 +5718,7 @@ impl World {
     }
 }
 
+#[unit_fixture]
 /// The message of the panic that `run` ends in.
 ///
 /// # Panics
@@ -6249,6 +6261,7 @@ impl Drawn {
     }
 }
 
+#[unit_fixture]
 /// Whether a client is refused every GET for want of a session on a tenure whose load was refused. The client asks
 /// for a session and steps 64 rounds, in which no session activates, and then asks for every object; a GET under
 /// no session is refused at the client before any frame, so no read returns a byte.
@@ -6268,6 +6281,7 @@ fn refused_for_want_of_a_session(world: &World, serving: &mut Serving<'_>) -> bo
         })
 }
 
+#[unit_fixture]
 /// C's takeover of `world` and C's tenure, under the lies the world lists and the reader's `plant`: a client asks
 /// the tenure for every object. Returns the load's outcome, its recovery report and the objects served.
 ///
@@ -6323,6 +6337,7 @@ fn taken_over_under_lies(
     ended
 }
 
+#[unit_fixture]
 /// One arm of the history of a recovery read answered with success and other bytes, under `root`. The properties
 /// are `LossIsFaultLocal` of `storage::checkpoint` with row `unit-chunk` of the corruption table of
 /// `storage::recovery`, rows `suffix-damage` and `attach-stale-write` of that table, and the retention rule "a
@@ -6505,6 +6520,7 @@ fn control_a_reader_that_loads_nothing_behind_a_lied_checkpoint_unit_loses_membe
     }
 }
 
+#[unit_fixture]
 /// C's tenure and then D's over a world whose four captured rows share one checkpoint data unit, each served with
 /// an empty body, so that no tenure answers a lookup, with D's bootstrap lied about that unit. With `flipped`, C's
 /// load meets the unit flipped on the media with no damage row, and the unit is put back before D's takeover.

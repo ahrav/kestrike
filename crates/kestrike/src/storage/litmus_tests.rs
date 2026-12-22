@@ -35,6 +35,7 @@ use super::row::{FillFailure, FillRow, Terminal};
 /// Rounds per strength, the count the `litmus` lane requires in each line.
 const ROUNDS: u64 = 10_000_000;
 
+#[unit_fixture]
 /// Runs `ROUNDS` rounds over `threads` participants and returns how many
 /// rounds `judge` found forbidden. Participant 0 runs on the calling thread.
 fn rounds(
@@ -75,6 +76,7 @@ fn rounds(
     forbidden
 }
 
+#[unit_fixture]
 /// Spins between 0 and 31 times, by participant and round.
 #[inline(always)]
 fn stagger(index: usize, round: u64) {
@@ -119,6 +121,7 @@ impl credit::Strength for RelaxedCredit {
     const RELOAD: Ordering = Ordering::Relaxed;
 }
 
+#[unit_fixture]
 fn credit_kernel<S: credit::Strength>() -> u64 {
     let pool = AtomicUsize::new(0);
     let map = AtomicU64::new(BIT);
@@ -192,6 +195,7 @@ impl grace::Strength for PinRelaxed {
     }
 }
 
+#[unit_fixture]
 fn grace_kernel<S: grace::Strength>() -> u64 {
     let era = AtomicU64::new(ERA_FIRST);
     let record = AtomicU64::new(INACTIVE);
@@ -305,6 +309,7 @@ const _: () = assert!(
         && offset_of!(Fill<AtomicU64>, state) / 64 != offset_of!(Fill<AtomicU64>, row) / 64
 );
 
+#[unit_fixture]
 fn fill_kernel<W: FillWord + Sync>(state: W) -> u64 {
     let f = Fill {
         state: Line(state),

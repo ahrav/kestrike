@@ -41,6 +41,7 @@ fn namespace<'p>(
     ClientNamespace::new(table, releases, &mut EngineBudget::new(1 << 20)).unwrap()
 }
 
+#[unit_fixture]
 /// One admission's answer with the wire ID the namespace handed the record builder, which is `None` when the call returned before it built a record.
 fn offer(
     requests: &mut ClientNamespace<'_, Record>,
@@ -60,6 +61,7 @@ fn offer(
     (answer, built)
 }
 
+#[unit_fixture]
 fn admit(
     requests: &mut ClientNamespace<'_, Record>,
     operation: Operation,
@@ -70,6 +72,7 @@ fn admit(
     Ok((answer?, built.expect("admission builds the record")))
 }
 
+#[unit_fixture]
 fn census(requests: &ClientNamespace<'_, Record>) -> RequestCensus {
     requests.table().census()
 }

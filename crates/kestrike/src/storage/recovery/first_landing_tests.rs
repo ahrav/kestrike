@@ -41,6 +41,7 @@ struct Seen {
     load: GuardedLoad,
 }
 
+#[unit_fixture]
 /// The encoded slot of `entries`.
 fn slot(entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
     let units = encode(Crc32c::detect(), checkpoint(CAPTURE), entries, u32::MAX).unwrap();
@@ -52,6 +53,7 @@ fn slot(entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
     units
 }
 
+#[unit_fixture]
 /// Unit `REPEATED` with its last sector overwritten.
 fn torn(units: &[Box<[u8; UNIT_LEN]>]) -> Box<[u8; UNIT_LEN]> {
     let mut torn = units[REPEATED].clone();
@@ -63,6 +65,7 @@ fn torn(units: &[Box<[u8; UNIT_LEN]>]) -> Box<[u8; UNIT_LEN]> {
     torn
 }
 
+#[unit_fixture]
 /// The arrivals in which unit `REPEATED` lands as `first` and then as `second` before any other unit, so both
 /// copies land while the unit waits for unit 0; every other unit then lands intact in unit order.
 fn waiting(first: Landing, second: Landing) -> Vec<(usize, Landing)> {
@@ -75,6 +78,7 @@ fn waiting(first: Landing, second: Landing) -> Vec<(usize, Landing)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The arrivals in which every unit lands in unit order, unit `REPEATED` as `first`, and unit `REPEATED` lands
 /// again as `second` after the last unit, so the repeat lands once the unit stitched.
 fn stitched(first: Landing, second: Landing) -> Vec<(usize, Landing)> {
@@ -91,6 +95,7 @@ fn stitched(first: Landing, second: Landing) -> Vec<(usize, Landing)> {
     all.chain([(REPEATED, second)]).collect()
 }
 
+#[unit_fixture]
 /// Decodes the slot of `entries` with its units landed as `arrivals` name them, one unit per window.
 fn decode(entries: &[CaptureEntry], arrivals: &[(usize, Landing)]) -> Seen {
     let units = slot(entries);
@@ -121,6 +126,7 @@ fn decode(entries: &[CaptureEntry], arrivals: &[(usize, Landing)]) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The decode of a slot with no damage and every entry.
 fn warm(entries: &[CaptureEntry]) -> Seen {
     Seen {

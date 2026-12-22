@@ -29,6 +29,7 @@ pub(super) const ROOMY: usize = 2;
 /// Calls with room each alternating run makes, in multiples of `read_ops`.
 const LAPS: usize = 4;
 
+#[unit_fixture]
 /// One device step, then a call whose output has one spare slot, which reports nothing and pushes nothing; with `plant`, the test then advances the cursor and the waiting pass's cursor.
 /// The bound checks read the cursors only after this call returns, so a cursor the call itself moved yields them the same trace as the planted one.
 fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, plant: bool) {
@@ -43,6 +44,7 @@ fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, plan
     }
 }
 
+#[unit_fixture]
 /// One device step, then a call whose output has `room` spare slots; returns the call's report, the outcomes it delivered and the number of events it pushed.
 fn roomy(
     volume: &mut TestVolume<'_, '_>,
@@ -58,11 +60,13 @@ fn roomy(
     (report, dones(&mut out), pushed)
 }
 
+#[unit_fixture]
 /// Header and payload bytes of `record`, which a tick folds to verify it.
 fn folded(record: &Record) -> usize {
     record.layout.header_bytes() + record.layout.payload_len() as usize
 }
 
+#[unit_fixture]
 /// Short reads that fill a volume of `n` slots whose byte budget verifies one read per call, with `gap` calls without room before each call with room.
 /// Every read that completes is reissued at once and takes the slot it freed, so the slot a call reaches holds a read with arrived bytes ready to verify until it ends `TimedOut`.
 /// A read whose deadline is `expired` ends `TimedOut` and is not reissued.
@@ -200,6 +204,7 @@ fn negative_control_a_cursor_moved_by_two_calls_without_room_starves_slot_0_of_t
     alternate(3, 2, true, &[false; 3]);
 }
 
+#[unit_fixture]
 /// Waiting slots in slot order from `cursor`, wrapping once.
 fn waiting_from(volume: &TestVolume<'_, '_>, cursor: u32) -> Vec<u32> {
     let count = volume.reads.len();
@@ -209,6 +214,7 @@ fn waiting_from(volume: &TestVolume<'_, '_>, cursor: u32) -> Vec<u32> {
         .collect()
 }
 
+#[unit_fixture]
 /// Four short reads on a share of one table slot under alternating room: one read holds the slot, three wait, and each completed read is reissued into the slot it freed, where it waits.
 ///
 /// Bound: each call with room applies the held read's terminal, which frees the share, delivers that read and then submits the first waiting read from the waiting pass's cursor, which then moves to the slot after it, so a read that began waiting after call `c` is submitted by call `c + n`, `n = read_ops`.
@@ -427,6 +433,7 @@ impl ServingClock for Clock {
     }
 }
 
+#[unit_fixture]
 /// Two reads in slots 0 and 1 of an open volume over a reservation-capable driver, each with its command held at the device, so both reads await their terminals.
 /// With `report_due`, one deadline sample then reads a time past the Report period and every later reading of the serving clock is a fault, so each call defers the periodic Report and it stays due.
 /// `idle` calls with room follow; each returns an empty report, leaves the output empty and leaves the registry's command log at its length.
@@ -577,6 +584,7 @@ fn a_report_submit_that_loses_the_volume_serves_the_sweep_in_the_same_call() {
     );
 }
 
+#[unit_fixture]
 /// Holding the live read's device command leaves metadata submission as the only possible work; with `expired`, an expired serving window blocks that submission.
 fn calls_beside_a_staged_unit(expired: bool, calls: usize) -> Vec<(TickReport, u32)> {
     use super::super::checkpoint::PossiblyNamed;

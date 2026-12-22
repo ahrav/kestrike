@@ -149,6 +149,7 @@ fn run(second: Tenure) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The tenures C below D in `(g, a)`: an earlier epoch of D's generation on the deposed host, an earlier
 /// generation at a higher epoch, and an earlier epoch on D's own host.
 fn earlier_tenures() -> [Tenure; 3] {

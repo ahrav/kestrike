@@ -9,6 +9,7 @@ use crate::failover::identity::{MAX_VOLUME_LEN, is_volume_field};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
+#[unit_fixture]
 /// The grammar, one byte at a time: `len` is in 5..=21, the first `len` bytes are `vol-` and then lowercase
 /// hexadecimal digits, and every later byte is zero.
 fn grammar(len: u8, name: &[u8; MAX_VOLUME_LEN]) -> bool {
@@ -19,6 +20,7 @@ fn grammar(len: u8, name: &[u8; MAX_VOLUME_LEN]) -> bool {
         && name[len..].iter().all(|&byte| byte == 0)
 }
 
+#[unit_fixture]
 /// A valid field of `len` bytes, `len` in 5..=21, whose digits walk the sixteen hexadecimal digits from the
 /// digit `first`, so the 17 lengths together place every digit in every lane.
 fn valid(len: usize, first: usize) -> [u8; MAX_VOLUME_LEN] {

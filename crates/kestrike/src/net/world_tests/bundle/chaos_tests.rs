@@ -45,10 +45,12 @@ fn rooted(profile: &str, root: u64) -> (Terminal, [u8; 32], Loaded) {
     ran(&manifest)
 }
 
+#[unit_fixture]
 fn counted(loaded: &Loaded) -> [Census; Point::ALL.len()] {
     census(&loaded.tape).expect("a recorded tape")
 }
 
+#[unit_fixture]
 /// Fails, by the point's name, unless `point` fires on `loaded`'s tape
 /// and no other point does.
 fn fires_alone(loaded: &Loaded, point: Point, root: u64) {
@@ -218,6 +220,7 @@ thread_local! {
     static CHECKS: std::cell::RefCell<Vec<Check>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[unit_fixture]
 /// `contended`'s goal, recording a [`Check`] in [`CHECKS`] each time it is
 /// asked after the upload ended unpublished.
 fn goal_recording_links(world: &Mixed<'_, '_, '_>) -> bool {
@@ -276,6 +279,7 @@ thread_local! {
     static HELD: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[unit_fixture]
 /// `contended`'s goal, recording in [`HELD`], each time it is asked, the
 /// fill reservations the storage's shards count and the engine credits its
 /// lease report counts.
@@ -428,6 +432,7 @@ impl crate::sim::turn::Hook for Streams {
     }
 }
 
+#[unit_fixture]
 fn chaos_decisions(choices: &[u8]) -> usize {
     crate::sim::choice::bounded_decisions(choices)
         .expect("whole decisions")

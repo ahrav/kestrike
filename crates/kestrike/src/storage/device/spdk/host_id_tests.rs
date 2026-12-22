@@ -20,12 +20,14 @@ use crate::storage::{DeviceRange, Disk, PoolKind, QuiesceStatus};
 const SET: [u8; 16] = *b"a-test-host-id-1";
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+#[unit_fixture]
 /// A scripted driver at `name`'s address over a fresh script, with no pair.
 fn driver(name: &str) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
     SpdkDisk::<Scripted>::scripted(&format!("scripted:host-id:{name}"), limits(8)).without_pair()
 }
 
+#[unit_fixture]
 /// Quiesces `disk` to `Stopped` and detaches it, and returns the cleanup branches its drop ran.
 fn detached(mut disk: SpdkDisk<'_, Scripted>) -> usize {
     let freed = FREED.get();

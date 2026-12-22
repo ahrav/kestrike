@@ -123,6 +123,7 @@ fn settle(storage: &Storage<TestPlatform>) -> Vec<Option<Seen>> {
     calls
 }
 
+#[unit_fixture]
 /// An attach whose driver withholds the gate's Report, maintained at `Detached`; then the Report passes
 /// and the volume is maintained at `Loading`.
 fn at_the_gate() -> (Phase, Phase, MaintainTotals) {
@@ -147,6 +148,7 @@ fn at_the_gate() -> (Phase, Phase, MaintainTotals) {
     (waiting, loading, storage.maintain_totals())
 }
 
+#[unit_fixture]
 /// A RESET attach polled until both roots persist, which leaves the word at `Loaded`. With `below_live` the
 /// volume is maintained there. The storage's own feed is then subscribed from position zero and the volume
 /// is maintained at the state that leaves.

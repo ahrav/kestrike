@@ -77,9 +77,11 @@ struct Call {
     after_close: Tables,
 }
 
+#[unit_fixture]
 /// The planted function: it stores nothing, so the cutoff reads as the test left it.
 fn leave_open(_cutoff: &AtomicBool) {}
 
+#[unit_fixture]
 /// Runs the reservation on `storage` with `leave_open` planted, then closes the storage, and returns what the
 /// call showed. The storage and the call's outcome end before this returns.
 fn reserve_on(storage: Storage<TestPlatform>) -> Call {

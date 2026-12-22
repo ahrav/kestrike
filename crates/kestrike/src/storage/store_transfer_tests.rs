@@ -21,10 +21,12 @@ fn serving(store: &Shared) -> (Client<Shared, MemLog>, Session, Read<ShardRecord
     (owner, Session::activate(bumped).unwrap(), read)
 }
 
+#[unit_fixture]
 fn standby() -> Host {
     Host::new(SPARE).unwrap()
 }
 
+#[unit_fixture]
 fn transfer(
     owner: &mut Client<Shared, MemLog>,
     (read, session): (&Read<ShardRecord>, &Session),
@@ -38,6 +40,7 @@ fn transfer(
     )
 }
 
+#[unit_fixture]
 /// `prior` with `target` as owner at `E + 1` and no standby.
 fn handed(prior: &ShardRecord, target: Host) -> ShardRecord {
     ShardRecord {
@@ -57,6 +60,7 @@ fn holding(record: ShardRecord, attempts: u32) -> Shared {
     store
 }
 
+#[unit_fixture]
 /// Asserts that the `Arm::Unavailable` scheduled before a refusal is still pending: the refusal issued no request.
 #[track_caller]
 fn unused(store: &Shared, case: &str) {

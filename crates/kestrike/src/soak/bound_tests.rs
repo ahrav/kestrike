@@ -60,6 +60,7 @@ fn a_run_whose_gate_never_completes_submits_register_and_ends_never_serving() {
     );
 }
 
+#[unit_fixture]
 fn never_serving_run() {
     assert_eq!(
         silent_gate_outcome(PATIENT),
@@ -92,6 +93,7 @@ fn a_sigterm_ends_the_run_interrupted_when_standard_error_refuses_the_notice() {
 
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
+#[unit_fixture]
 /// Drives a 50 ms run under `config` whose controller samples enabled and
 /// ready and whose device never answers the gate, and returns its outcome,
 /// having checked the controller stopped and detached and the storage drained.
@@ -189,6 +191,7 @@ const IMPATIENT: SoakConfig = SoakConfig {
 /// How long after the run began the child reads whether it returned.
 const PARKED_FOR: Duration = Duration::from_secs(3);
 
+#[unit_fixture]
 /// Points this process's standard error at `/dev/full`, where every write
 /// fails with `ENOSPC`.
 fn refuse_standard_error() {
@@ -264,6 +267,7 @@ fn a_drained_soak_s_storage_drains_to_finalized() {
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[unit_fixture]
 /// A heap platform and its log, with `fail` armed on it when given.
 fn logged_platform(fail: Option<Fail>) -> (TestPlatform, Log) {
     let platform = TestPlatform::heap(4096);
@@ -274,6 +278,7 @@ fn logged_platform(fail: Option<Fail>) -> (TestPlatform, Log) {
     (platform, log)
 }
 
+#[unit_fixture]
 /// A storage over a logged heap platform, with `fail` armed before
 /// initialization when given.
 fn logged_storage(fail: Option<Fail>) -> (Storage<TestPlatform>, Log) {
@@ -292,6 +297,7 @@ fn logged_storage(fail: Option<Fail>) -> (Storage<TestPlatform>, Log) {
     (storage, log)
 }
 
+#[unit_fixture]
 /// An arena over a logged heap platform, with `fail` armed when given.
 fn logged_arena(fail: Option<Fail>) -> (BufferArena<TestPlatform>, Log) {
     let (platform, log) = logged_platform(fail);
@@ -312,6 +318,7 @@ const REFUSED_UNMAP: Fail = Fail {
     region: None,
 };
 
+#[unit_fixture]
 /// Asserts that `log` holds at least one mapping and records one unmap
 /// attempt per mapping its platform made, at its original base and extent,
 /// in reverse order of acquisition.
@@ -664,6 +671,7 @@ fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error
 
 type Reserved<'s, 'a> = Soak<'s, 'a, TestPlatform, Reserving, Vec<u8>>;
 
+#[unit_fixture]
 fn sim_device() -> (SimDisk, SimControl) {
     attached(SimConfig {
         capacity: SMOKE_BOUND.raw_bytes as u64,
@@ -673,6 +681,7 @@ fn sim_device() -> (SimDisk, SimControl) {
     })
 }
 
+#[unit_fixture]
 fn sim_arena() -> BufferArena<TestPlatform> {
     let mut budget = EngineBudget::new(usize::MAX);
     arena_with(
@@ -683,6 +692,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
     .expect("the soak's arena")
 }
 
+#[unit_fixture]
 fn reserved_soak<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
@@ -731,6 +741,7 @@ fn publish(soak: &mut Reserved<'_, '_>, n: u8) {
     );
 }
 
+#[unit_fixture]
 fn held_reads(
     soak: &mut Reserved<'_, '_>,
     control: &SimControl,
@@ -762,6 +773,7 @@ struct Saturated {
     closed_with: Option<SoakFailure>,
 }
 
+#[unit_fixture]
 fn saturated(capacity: usize) -> Saturated {
     let storage = smoke_storage();
     let arena = sim_arena();
@@ -1081,6 +1093,7 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[unit_fixture]
 fn refused_before_the_attach(
     address: &'static str,
     (entries, max_transfer): (u32, u32),
@@ -1223,6 +1236,7 @@ fn watch<N: Native>(disk: &mut SpdkDisk<'_, N>, address: &'static str, log: &Log
     seen
 }
 
+#[unit_fixture]
 /// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], with
 /// the scripted controller's registers reading enabled and ready at the
 /// run's sample, and returns the run's outcome, concluded with the drain's
@@ -1247,6 +1261,7 @@ fn driven<N: Native>(
     .map(|(outcome, _watchdog)| outcome)
 }
 
+#[unit_fixture]
 /// Asserts that a run whose stop succeeded drained its storage after the
 /// controller proved its stop: the quiesce that proved the stop saw the
 /// controller attached and every storage mapping still mapped, and after
@@ -1271,6 +1286,7 @@ fn assert_drained_after_the_proven_stop(
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[unit_fixture]
 /// Asserts that a run whose stop failed left the storage unfinalized: the
 /// quiesce that proved the stop saw the controller attached and every
 /// storage mapping still mapped, and after the error every storage mapping
@@ -1309,6 +1325,7 @@ fn a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop
     assert_drained_after_the_proven_stop(ADDRESS, &seen, &storage, &log);
 }
 
+#[unit_fixture]
 fn serving_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
@@ -1318,10 +1335,12 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     .expect("the soak's arena")
 }
 
+#[unit_fixture]
 fn smoke_storage() -> Storage<TestPlatform> {
     soak_storage(&SMOKE, TestPlatform::heap(4096))
 }
 
+#[unit_fixture]
 fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
     let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery())
         .expect("the soak's storage configuration");
@@ -1336,6 +1355,7 @@ const SMALL_BODIES: SoakConfig = SoakConfig {
     ..SMOKE
 };
 
+#[unit_fixture]
 fn logged_soak_storage() -> (Storage<TestPlatform>, Log) {
     let (platform, log) = logged_platform(None);
     let storage = soak_storage(&SMALL_BODIES, platform);
@@ -1350,6 +1370,7 @@ fn logged_soak_storage() -> (Storage<TestPlatform>, Log) {
 /// The scripted namespace advertises `QUEUE_ENTRIES` as its maximum I/O queue size.
 const QUEUE_ENTRIES: u32 = 256;
 
+#[unit_fixture]
 fn granting(
     address: &str,
     registration: &mut ArenaRegistration<'_>,
@@ -1453,6 +1474,7 @@ fn a_stop_refused_at_unregistration_after_a_run_returns_its_error_with_the_stora
 
 type Register = for<'a> fn(&'a Environment, &'a BufferArena<TestPlatform>) -> ArenaRegistration<'a>;
 
+#[unit_fixture]
 /// A driver leased from another registration supplies the mismatched stop
 /// proof that triggers the refusal.
 fn assert_a_stop_refused_at_the_record_leaves_the_storage_mapped(
@@ -1524,6 +1546,7 @@ fn a_stop_refused_at_unregistration_after_a_verify_failure_returns_its_error_wit
     assert_undrained_after_the_failed_stop(&seen, &storage, &log);
 }
 
+#[unit_fixture]
 /// Whether `env` counts exactly `live` registrations. The count is a private
 /// field; the environment's `Debug` form shows it through a shared
 /// reference, so the read works while a registration borrows the
@@ -1573,6 +1596,7 @@ fn the_registration_is_still_held_when_the_controller_proves_its_stop() {
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[unit_fixture]
 pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
     NvmeBinding {
         volume: "vol-0a".into(),
@@ -1773,6 +1797,7 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
+#[unit_fixture]
 /// A refusal must preserve the soak store's presence and contents both before and after the first `usable` run.
 /// The result lists each refusal that differs from the expected one or changes the store, with the epochs of the
 /// two `usable` sessions.
@@ -2026,6 +2051,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     );
 }
 
+#[unit_fixture]
 /// `receipted` must return the single-reach refusal before the callback can truncate an existing receipt.
 fn each_single_reach_row_ends_by_its_reach_code(
     context: &str,

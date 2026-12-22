@@ -34,6 +34,7 @@ enum Held {
 /// session of generation 1, a later attempt of it, and a later generation.
 const TENURES: [(u64, u32); 3] = [(1, 0), (1, 7), (4, 2)];
 
+#[unit_fixture]
 /// The probe of `slot` holding `held`: the decode of the encoded root, or of a zeroed block.
 ///
 /// # Errors
@@ -68,11 +69,13 @@ fn probe(slot: Slot, held: Held) -> Result<Probed, String> {
     }
 }
 
+#[unit_fixture]
 /// The decision over slots holding `a` and `b` under `session`.
 fn decided(a: Held, b: Held, session: &Session) -> Result<Decision, String> {
     Ok(decide(&probe(Slot::A, a)?, &probe(Slot::B, b)?, session))
 }
 
+#[unit_fixture]
 /// Every case of `cases(s)` whose decision under a tenure's session `s` differs from the one the case expects, one
 /// line each, over every tenure of [`TENURES`]. The sessions and probes are dropped before the caller asserts.
 fn failures(cases: impl Fn(u64) -> Vec<(Held, Held, Decision)>) -> Vec<String> {
@@ -101,6 +104,7 @@ fn failures(cases: impl Fn(u64) -> Vec<(Held, Held, Decision)>) -> Vec<String> {
 
 const STALE: Decision = Decision::Refused(MetadataOutcome::StaleSession);
 
+#[unit_fixture]
 fn reset(session: u64, first: Slot) -> Decision {
     Decision::Reset {
         format: FORMAT,
@@ -109,6 +113,7 @@ fn reset(session: u64, first: Slot) -> Decision {
     }
 }
 
+#[unit_fixture]
 /// The placements of the root `high` the refusing tests share: alone beside an invalid slot, beside each lower valid
 /// root, and in both slots, with `high` in slot A and in slot B.
 fn placements(high: Held, s: u64) -> Vec<(Held, Held, Decision)> {

@@ -42,6 +42,7 @@ const OBJECT_COMMANDS: u64 = 4;
 /// three times, so four retries fall inside them.
 const SILENT_TURNS: u64 = 400;
 
+#[unit_fixture]
 /// A client of peer 0 whose window is one fragment, so its GET grants the first fragment alone.
 fn one_fragment_client<'m>(
     pool: &'m super::packet::PacketPool<'m>,
@@ -62,6 +63,7 @@ fn one_fragment_client<'m>(
     )
 }
 
+#[unit_fixture]
 /// One turn of the link, the device and the owner at `turn`, the client taking no part in it.
 fn turn_without_the_client(
     owner: &mut TestOwner<'_, '_, '_>,
@@ -76,6 +78,7 @@ fn turn_without_the_client(
     ]);
 }
 
+#[unit_fixture]
 /// Read commands the volume accepted for the GET of a one-fragment client that acknowledges nothing, on a
 /// volume reading `ahead` commands ahead: the count after each of `SILENT_TURNS` owner turns, and the owner's
 /// active requests after the last of them.
@@ -116,6 +119,7 @@ fn commands_for_a_silent_client(ahead: u8) -> (Vec<u64>, u32) {
     (counts, owner.census().active)
 }
 
+#[unit_fixture]
 fn the_silent_client_fills_its_buffers(ahead: u8) {
     let bound = u64::from(BUFFERS_PER_READ) + u64::from(ahead);
     assert!(

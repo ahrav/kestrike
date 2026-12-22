@@ -103,6 +103,7 @@ const FORWARDS: [(&str, &str, &str, Forward); 14] = [
     ),
 ];
 
+#[unit_fixture]
 /// Every difference between `rules` and `catalog`, each side named.
 fn differences(rules: &BTreeSet<String>, catalog: &BTreeSet<String>) -> Vec<String> {
     let mut out: Vec<String> = rules
@@ -117,6 +118,7 @@ fn differences(rules: &BTreeSet<String>, catalog: &BTreeSet<String>) -> Vec<Stri
     out
 }
 
+#[unit_fixture]
 fn corpus() -> &'static syntax::Corpus {
     static CORPUS: std::sync::LazyLock<syntax::Corpus> =
         std::sync::LazyLock::new(|| syntax::Corpus::new(&syntax::read(), true));
@@ -1769,6 +1771,7 @@ fn ast_fixture(sources: &[(&str, &str)], prune: bool) -> syntax::Corpus {
     syntax::Corpus::new(&sources, prune)
 }
 
+#[unit_fixture]
 fn ast_scan(text: &str) -> syntax::Report {
     ast_fixture(&[("fixture.rs", text)], false).scan()
 }
@@ -1786,6 +1789,7 @@ fn assert_ast_refusal(report: &syntax::Report, reason: &str) {
     );
 }
 
+#[unit_fixture]
 fn assert_refusal_includes(report: &syntax::Report, reason: &str) {
     assert!(report.rules.is_empty(), "{report:?}");
     assert!(
@@ -1797,6 +1801,7 @@ fn assert_refusal_includes(report: &syntax::Report, reason: &str) {
     );
 }
 
+#[unit_fixture]
 fn assert_ast_rules(report: syntax::Report, expected: &[&str]) {
     assert!(report.failures.is_empty(), "{report:#?}");
     let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
@@ -5093,6 +5098,7 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     assert!(printed.ends_with('\n'));
 }
 
+#[unit_fixture]
 fn assert_one_failure(report: &syntax::Report, end: &str) {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1, "{report:?}");
@@ -8498,6 +8504,7 @@ fn a_shared_or_lossy_source_path_fails_the_scan() {
     );
 }
 
+#[unit_fixture]
 fn assert_failure_contains(report: &syntax::Report, part: &str) {
     assert!(
         report.failures.iter().any(|failure| failure.contains(part)),

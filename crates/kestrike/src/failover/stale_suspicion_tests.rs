@@ -243,6 +243,7 @@ fn stamped(suspicion: Suspicion, since: u64) -> Suspicion {
     Suspicion { since, ..suspicion }
 }
 
+#[unit_fixture]
 /// The run the property requires: the suspicion nominates under its own generation, declines
 /// `StaleSuspicion` against the newer one, and the regathered suspicion nominates the newer target.
 fn required() -> Run {

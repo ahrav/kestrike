@@ -10,6 +10,7 @@ use super::ledger::{
 };
 use super::trace::Event;
 
+#[unit_fixture]
 /// A descriptor with one submission-site point, plus an exclusion-site
 /// point when `undecided`, under process death.
 fn descriptor(undecided: bool) -> Descriptor {

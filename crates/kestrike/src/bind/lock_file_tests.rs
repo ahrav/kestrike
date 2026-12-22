@@ -28,10 +28,12 @@ use super::binder::BindError;
 use super::fixture::{Live, StandInOverflow, euid, temp_base};
 use super::lock::{LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 
+#[unit_fixture]
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&temp_base(), &format!("lock-file-{name}"), 0o700)
 }
 
+#[unit_fixture]
 /// The permission bits of `dir`'s `bind.lock`.
 fn mode(dir: &Path) -> u32 {
     fs::metadata(dir.join("bind.lock")).unwrap().mode() & 0o7777

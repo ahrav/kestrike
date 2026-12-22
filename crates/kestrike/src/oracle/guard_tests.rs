@@ -691,6 +691,7 @@ pub(crate) fn test_source(path: &str) -> bool {
     name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
 }
 
+#[unit_fixture]
 /// Cargo binds each dependency key as a crate root, replacing `-` with `_`,
 /// even when `package` names a different source package.
 fn manifest_crates(manifest: &str) -> Vec<String> {
@@ -787,6 +788,7 @@ fn the_parser_is_a_dependency_only_under_the_contract_cfg() {
     assert!(contract_table(commented).is_empty());
 }
 
+#[unit_fixture]
 /// The crates the `cfg(protocol_contract)` dev-dependency table of
 /// `manifest` names: the lines after its header line up to the next table
 /// header.
@@ -849,6 +851,7 @@ extra = ["dep:plain"]
     );
 }
 
+#[unit_fixture]
 /// `literal_spans` returns the inclusive byte offsets of each comment,
 /// string and character lexeme in `text`.
 fn literal_spans(text: &str) -> Vec<(usize, usize)> {

@@ -45,6 +45,7 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+#[unit_fixture]
 /// Binds a scripted controller at `bdf`, whose function shows in sysfs what `function` writes there and the mark.
 fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
     let setup = bound(bdf);
@@ -62,6 +63,7 @@ fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
 }
 
 impl Rig {
+    #[unit_fixture]
     fn station(&self) -> Station<'_, '_, '_> {
         Station {
             host: self.setup.host(),
@@ -79,6 +81,7 @@ impl Rig {
         Found::read(&self.setup.host().pci(&entry.bdf))
     }
 
+    #[unit_fixture]
     /// The bound claim of the device entry the locked mappings file holds, whose bind recorded the mark the
     /// fixture host shows: what a withheld run's caller takes ahead of its environment.
     fn claim(&self) -> BoundClaim {
@@ -87,6 +90,7 @@ impl Rig {
     }
 }
 
+#[unit_fixture]
 /// Writes the attributes of a function in `state` whose command register is `command` and whose first region
 /// holds the words `cc` and `csts`.
 fn function(dir: &Path, state: &str, command: u16, (cc, csts): (u32, u32)) {
@@ -101,6 +105,7 @@ fn function(dir: &Path, state: &str, command: u16, (cc, csts): (u32, u32)) {
     std::fs::write(dir.join("resource0"), region).unwrap();
 }
 
+#[unit_fixture]
 /// A function in D0 that decodes memory, whose controller the last user left enabled and ready.
 fn left_enabled(dir: &Path) {
     function(dir, "D0", 0x0406, (0x0046_0001, 1));
@@ -118,11 +123,13 @@ const BARRED: [Call; 8] = [
     Call::ChangedList,
 ];
 
+#[unit_fixture]
 /// Whether a barred call reached the scripted layer.
 fn reached() -> bool {
     calls().iter().any(|call| BARRED.contains(call))
 }
 
+#[unit_fixture]
 /// The lines every withheld run of a function `left_enabled` opens with, for the run word `word` at `bdf`.
 fn opening(word: &str, bdf: &str) -> [String; 5] {
     [
@@ -142,6 +149,7 @@ fn opening(word: &str, bdf: &str) -> [String; 5] {
     ]
 }
 
+#[unit_fixture]
 /// A `counts` line with every counted kind at zero.
 fn zero_counts(at: u32, calls: u32) -> String {
     format!(
@@ -150,6 +158,7 @@ fn zero_counts(at: u32, calls: u32) -> String {
     )
 }
 
+#[unit_fixture]
 /// Scripts the controller ID the bound controller's Identify data carries.
 fn controller_id(id: u16) {
     SCRIPT.with_borrow_mut(|script| script.controller.as_mut().unwrap().cntlid = id);
@@ -196,6 +205,7 @@ fn the_pending_form_says_every_line_in_its_form_and_hands_the_library_no_command
     assert!(!attached().contains(bdf));
 }
 
+#[unit_fixture]
 fn no_wait() {
     panic!("a stop run does not wait");
 }
@@ -362,6 +372,7 @@ fn a_kill_run_says_it_waits_with_the_controller_attached_and_no_stop_asked() {
     }
 }
 
+#[unit_fixture]
 /// Hands the seam one call of each counted kind and returns their results. Each call carries what its contract
 /// asks of a caller: handles the scripted layer treats as opaque, a payload of the call's length and a callback.
 /// A withheld run's seam refuses each call ahead of the layer below; one that let a call through would hand

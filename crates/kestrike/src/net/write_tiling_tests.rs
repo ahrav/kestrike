@@ -44,6 +44,7 @@ struct Seen {
     extent: Option<std::ops::Range<u64>>,
 }
 
+#[unit_fixture]
 /// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key, or `None` when
 /// no slot or more than one stores it. The storage writes a slot's key hash when it binds the slot's object,
 /// so the slot is the one the upload's record took.
@@ -60,6 +61,7 @@ fn extent_of(scene: &Scene<'_, '_>) -> Option<std::ops::Range<u64>> {
         .then_some(range.start as u64..range.end as u64)
 }
 
+#[unit_fixture]
 /// Uploads `len` bytes under `NAME` until the client decides the attempt, and returns what the oracle and the
 /// device boundary show. The scene is gone when this returns.
 fn upload(len: u64) -> Seen {
@@ -95,6 +97,7 @@ fn upload(len: u64) -> Seen {
     seen.expect("the scene ran its body")
 }
 
+#[unit_fixture]
 /// Judges one upload of `len` bytes whose record takes at least `least` write commands.
 fn judge(len: u64, least: usize) {
     let seen = upload(len);

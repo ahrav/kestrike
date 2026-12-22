@@ -21,12 +21,14 @@ use crate::index::{BucketView, PAIRS, ShardIndex, is_occupied};
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
+#[unit_fixture]
 /// Positions of the `ready` index: `B + A` physical buckets of three pairs.
 fn positions(storage: &Storage<TestPlatform>) -> usize {
     let shard = storage.index_geometry().unwrap().shards()[0];
     (shard.base + shard.overflow) * PAIRS
 }
 
+#[unit_fixture]
 /// Runs funded close-service calls until one reports the pass complete,
 /// at most 1024 of them, so a sweep that stops advancing fails the test.
 fn service_all(storage: &Storage<TestPlatform>) -> Vec<ClosingReport> {
@@ -348,6 +350,7 @@ fn an_empty_shard_is_decided_under_one_gate_attempt() {
     assert_eq!(next.positions_visited, 0);
 }
 
+#[unit_fixture]
 /// A closed engine whose every slot holds an eligible retired record, with
 /// its index stage done, so its next close-service call runs the volume
 /// stage.
@@ -370,6 +373,7 @@ fn retired_volume(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// The steps one unbounded service call spends on `storage`, measured by
 /// running it: a twin built the same way spends the same in its volume
 /// stage, since every probe, bundle and return visit follows from the
@@ -720,6 +724,7 @@ fn a_found_pair_naming_another_incarnation_poisons_the_shard_during_the_sweep() 
     assert_eq!(storage.live_pool().unwrap().refs(id.slot_index()), 1);
 }
 
+#[unit_fixture]
 /// The groups of a table whose extent work bound equals `groups - 1`, the
 /// probes a retired pass makes after visiting held slots of bitmap word 0:
 /// summary word 0 marks no other word, so one summary word per later group.
@@ -740,6 +745,7 @@ fn held_volume_groups() -> usize {
     panic!("no group count matches its extent work bound");
 }
 
+#[unit_fixture]
 fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     let config = super::config::StorageConfig {
         engine_budget: 1 << 27,
@@ -753,6 +759,7 @@ fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     )
 }
 
+#[unit_fixture]
 /// One volume-stage call on a closed engine whose retired pass, from slot
 /// 0, reads summary word 0 and bitmap word 0, visits held retired slots of
 /// that word and then reads summary words to the end of its lap, with the

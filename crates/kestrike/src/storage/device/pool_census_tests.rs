@@ -49,6 +49,7 @@ fn arena() -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// The sum the property equates with the pool's count.
 fn sum(report: &BufferPoolReport) -> u32 {
     report.free

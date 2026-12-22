@@ -33,6 +33,7 @@ const SECOND_NONCE: [u8; 16] = [0x0D; 16];
 const THIRD_NONCE: [u8; 16] = [0x0E; 16];
 const PEER: PeerId = PeerId(0);
 
+#[unit_fixture]
 /// One ring per end over the one client principal, under key epoch 1.
 fn ring() -> KeyRing {
     KeyRing::load(
@@ -59,6 +60,7 @@ fn delivered<R>(
     take(&frame)
 }
 
+#[unit_fixture]
 /// The owner's answer to the client's HELLO `step`.
 fn challenged(
     owner: &mut Sessions,
@@ -71,6 +73,7 @@ fn challenged(
     })
 }
 
+#[unit_fixture]
 /// The client's CONFIRM for the owner's CHALLENGE `step`.
 fn answered(client: &mut Sessions, ring: &KeyRing, step: &Bootstrap) -> Bootstrap {
     let datagram = bootstrap_datagram(ring, PEER, step, Direction::OwnerToClient);
@@ -119,6 +122,7 @@ struct Scene {
     ready: Bootstrap,
 }
 
+#[unit_fixture]
 fn scene() -> Scene {
     let ring = ring();
     let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);

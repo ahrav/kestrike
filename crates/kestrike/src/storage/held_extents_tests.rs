@@ -170,6 +170,7 @@ fn retired(
     retired_slots(storage)
 }
 
+#[unit_fixture]
 /// Persists the journal and lets certification and service run when `reclaim`; returns the ledger's
 /// retired slots afterwards and the device units by which its free bytes rose.
 fn reclaim_step(
@@ -186,6 +187,7 @@ fn reclaim_step(
     (after.slots.retired, (after.raw.free - free) / IO_UNIT)
 }
 
+#[unit_fixture]
 /// The oracle run: two keys published twice each, with the first retired extent reclaimed when `reclaim`.
 fn oracle_run(reclaim: bool) -> Run {
     let (storage, arena) = (storage(8), arena(4));
@@ -242,6 +244,7 @@ fn oracle_run(reclaim: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The wide run: five objects under five keys, the second invalidated and reclaimed before the last two.
 fn wide_run() -> Run {
     let (storage, arena) = (storage(8), arena(4));
@@ -286,11 +289,13 @@ fn wide_run() -> Run {
     }
 }
 
+#[unit_fixture]
 /// The lengths in units of `run`'s publications, in publication order.
 fn lens(run: &Run) -> Vec<u64> {
     run.log.spans.iter().map(|&(_, (_, len))| len).collect()
 }
 
+#[unit_fixture]
 /// Judges an oracle run: the oracle's verdict first, then the scenario's own list of held spans.
 fn judge(run: &Run) {
     let verdict = run.verdict.expect("an oracle run");

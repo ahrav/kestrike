@@ -223,6 +223,7 @@ fn coverage_holds_its_hull_and_page_bounds() {
     assert!(coverage.covers(&key(&mut rng, 0), CacheVersion(u64::MAX)));
 }
 
+#[unit_fixture]
 fn slots_of(coverage: &Coverage) -> BTreeMap<Entry, usize> {
     coverage
         .full_slots()
@@ -388,6 +389,7 @@ impl SetModel {
         }
     }
 
+    #[unit_fixture]
     fn add(&mut self, key: [u8; 32], interval: Interval) {
         let page = page_of(&key, PAGES);
         let at = usize::from(page);
@@ -412,6 +414,7 @@ impl SetModel {
         }
     }
 
+    #[unit_fixture]
     fn saturate(&mut self, page: u16) {
         let at = usize::from(page);
         if !self.saturated[at] {
@@ -421,6 +424,7 @@ impl SetModel {
         }
     }
 
+    #[unit_fixture]
     fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.saturated[usize::from(page_of(key, PAGES))]
             || self
@@ -429,6 +433,7 @@ impl SetModel {
                 .is_some_and(|held| held.iter().any(|interval| interval.contains(version)))
     }
 
+    #[unit_fixture]
     fn entries(&self) -> Vec<Entry> {
         self.keys
             .iter()
@@ -520,6 +525,7 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
     }
 }
 
+#[unit_fixture]
 /// decoded_merge merges over decoded entries: it drops the key's intervals that the new one contains, appends it,
 /// and past the interval bound replaces the key's intervals with their hull.
 fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {

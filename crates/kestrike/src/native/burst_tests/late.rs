@@ -13,6 +13,7 @@ struct Left {
     contained: u32,
 }
 
+#[unit_fixture]
 fn episode(late: RecoveryStage, reading: Duration) -> Left {
     let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
     let published = Arc::new(Mutex::new(None));
@@ -59,6 +60,7 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
     }
 }
 
+#[unit_fixture]
 /// The registration runs `RecoveryStage::Recheck`; the port records the other stages.
 fn through(last: RecoveryStage) -> Vec<RecoveryStage> {
     let at = RECOVERY_STAGES.iter().position(|stage| *stage == last);

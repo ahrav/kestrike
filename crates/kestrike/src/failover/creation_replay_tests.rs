@@ -197,6 +197,7 @@ const FIXTURES: [(&str, &str); 26] = [
         include_str!("creation_replay_fixtures/step_2194.itf.json"),
     ),
 ];
+#[unit_fixture]
 /// The shard record of model creation 1, or of creation 2 for any other `id`.
 fn creation(id: u64) -> ShardRecord {
     match id {
@@ -280,6 +281,7 @@ enum Driver {
 /// record is zero in every field.
 type Seen = ((bool, u64, u64), [(bool, u64, bool); 2], (u64, u64, u64));
 
+#[unit_fixture]
 /// The [`Seen`] of a model state.
 fn modeled(model: &Value) -> Result<Seen, String> {
     let number = |v: &Value, key: &str| v[key].as_u64().ok_or(format!("model {key}"));
@@ -310,6 +312,7 @@ fn modeled(model: &Value) -> Result<Seen, String> {
     ))
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the event's `(act, op, key, res)` of every state, `init` first.
 ///
 /// # Errors

@@ -44,6 +44,7 @@ pub(crate) fn execution_bytes() -> Execution {
     execution(b"incarnation-7")
 }
 
+#[unit_fixture]
 pub(crate) fn rerun_execution() -> Execution {
     execution(b"incarnation-8")
 }
@@ -187,6 +188,7 @@ impl Locals {
         self.standing.borrow().is_some()
     }
 
+    #[unit_fixture]
     pub(crate) fn set_standing(&self, stands: bool) {
         *self.standing.borrow_mut() = self.record.clone().filter(|_| stands);
     }
@@ -339,6 +341,7 @@ pub(crate) fn fresh_for(reach: Reach) -> Fresh {
     }
 }
 
+#[unit_fixture]
 fn restart_holder() -> Holder {
     restart_fixture::restart().holder
 }
@@ -370,10 +373,12 @@ fn shard_now(store: &Shared) -> ShardRecord {
     restart_fixture::shard_now(store)
 }
 
+#[unit_fixture]
 fn shard_version(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
 
+#[unit_fixture]
 fn restarted(
     store: &Shared,
     script: &mut Script,
@@ -393,15 +398,18 @@ fn activated(
         .map(|(acquired, read)| (acquired, read.read().value().label))
 }
 
+#[unit_fixture]
 fn restart_script() -> Script {
     Script::new(restart_fixture::own())
 }
 
+#[unit_fixture]
 fn fresh_script() -> Script {
     Script::new(fresh_fixture::own())
 }
 
 impl Script {
+    #[unit_fixture]
     pub(crate) fn mapping(self, mapped: Reach) -> Self {
         Self { mapped, ..self }
     }
@@ -416,6 +424,7 @@ pub(crate) fn fenced_under(store: &Shared, session: &Session) -> bool {
     })
 }
 
+#[unit_fixture]
 fn restart_mints_behind_its_bump() {
     let store = restart_store(single(restart_fixture::shard_record(3), instance()));
     let before = shard_version(&store);
@@ -443,6 +452,7 @@ fn restart_mints_behind_its_bump() {
     assert_eq!(restarted.fenced().own(), restart_fixture::own());
 }
 
+#[unit_fixture]
 fn fresh_bumps_before_its_connect() {
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let mut local = Locals::default();
@@ -515,10 +525,12 @@ impl Store for FailingPage {
     }
 }
 
+#[unit_fixture]
 fn failing_page(store: &Shared) -> Client<FailingPage, crate::storage::store::sim::MemLog> {
     Client::open(FailingPage(store.clone(), 1), Default::default()).unwrap()
 }
 
+#[unit_fixture]
 fn page_fence(store: &Shared, page: u16) -> u64 {
     client(store)
         .read::<CoveragePage>(Key::Page(shard(), page))
@@ -527,6 +539,7 @@ fn page_fence(store: &Shared, page: u16) -> u64 {
         .fence
 }
 
+#[unit_fixture]
 /// The stopped attempt's fence stands on page 0 and page 1 keeps the fence it held before the run.
 fn assert_partial_fence(store: &Shared, refused: &Refused, seeded: u64) {
     let target = refused
@@ -545,15 +558,18 @@ fn assert_partial_fence(store: &Shared, refused: &Refused, seeded: u64) {
     assert_eq!(page_fence(store, 1), seeded, "page 1 keeps its fence");
 }
 
+#[unit_fixture]
 /// Whether the hold of `local`'s own record stands.
 fn hold_of(local: &impl HoldSource) -> Result<bool, Local> {
     local.held(&local.local()?)
 }
 
+#[unit_fixture]
 fn reruns(refused: &Refused, role: crate::host::Role) -> bool {
     !crate::host::recover::single_exit(refused, role).0.parks()
 }
 
+#[unit_fixture]
 fn bound_by(holder: &Holder, execution: Execution) -> Option<TenureBinding> {
     Some(TenureBinding {
         instance: holder.instance,
@@ -572,6 +588,7 @@ enum RestartCrash {
     Release,
 }
 
+#[unit_fixture]
 /// Each row runs with the hold absent and standing. The hold stands behind a stop ahead of the acknowledged bump,
 /// and the rerun, whose record names nothing, releases it behind its own bump.
 fn restart_crash_table(reach: Reach, held: bool) {
@@ -748,6 +765,7 @@ fn the_restart_crash_table_reaches_fb_again_from_the_e_it_reads() {
     }
 }
 
+#[unit_fixture]
 /// A record of `attempts` that names a checkpoint a session of `epoch` captured, which the restart's predicate
 /// admits for every even `epoch` in `2..=2 * attempts`.
 fn naming(attempts: u32, epoch: u32) -> ShardRecord {
@@ -830,6 +848,7 @@ fn negative_control_a_restart_that_skips_the_check_of_its_committed_record_under
     committed_name_under_the_hold(Plant::IgnoresHoldAndCommittedCheck);
 }
 
+#[unit_fixture]
 /// `IgnoresHold` lets a restart under the hold bump a record that names a checkpoint, so the run reaches the check of
 /// its committed record. `IgnoresHoldAndCommittedCheck` lets the bump proceed when `record.checkpoint` is `Some` and
 /// makes `committed_names` return `false`.
@@ -1161,6 +1180,7 @@ const LANDS: [Lands; 4] = [
     Lands::Both,
 ];
 
+#[unit_fixture]
 /// Names in the shard record a checkpoint or a suffix of the session its attempt counter gives, by another client.
 fn lands(store: &Shared, landed: Lands) {
     use crate::failover::records::{Ancestry, Suffix};
@@ -1199,6 +1219,7 @@ fn lands(store: &Shared, landed: Lands) {
     other.replace(&read, next).unwrap();
 }
 
+#[unit_fixture]
 /// `E` behind the stop of `row`.
 fn fresh_e_behind(row: FreshCrash) -> u32 {
     match row {
@@ -1214,6 +1235,7 @@ fn fresh_e_behind(row: FreshCrash) -> u32 {
     }
 }
 
+#[unit_fixture]
 /// Whether the hold stands behind the stop of `row`: from its write, behind the host-local record's, to its release,
 /// behind the acknowledged confirming write.
 fn hold_behind(row: FreshCrash) -> bool {
@@ -1228,6 +1250,7 @@ fn hold_behind(row: FreshCrash) -> bool {
     }
 }
 
+#[unit_fixture]
 /// Whether the next start refuses under the hold and leaves it standing: a restart at `E = 1` whose record names a
 /// checkpoint or ancestry that no tenure of the attachment judged.
 fn hold_stays(row: FreshCrash, landed: Lands) -> bool {
@@ -1235,6 +1258,7 @@ fn hold_stays(row: FreshCrash, landed: Lands) -> bool {
     named && fresh_e_behind(row) == 1 && hold_behind(row)
 }
 
+#[unit_fixture]
 /// The rows and landings the table runs: a name lands only behind a bump, and the `Named` row brings its own.
 fn fresh_cases() -> impl Iterator<Item = (FreshCrash, Lands)> {
     FRESH_ROWS
@@ -1265,6 +1289,7 @@ const FRESH_ROWS: [FreshCrash; 16] = [
     FreshCrash::Named,
 ];
 
+#[unit_fixture]
 /// The second return value is true when `refused.check` matches the check expected for `row`.
 fn fresh_stop<L: HoldRecords>(
     store: &Shared,
@@ -1379,6 +1404,7 @@ fn fresh_stop<L: HoldRecords>(
     (refused, matches)
 }
 
+#[unit_fixture]
 fn fresh_next_start<L: HoldRecords + HoldSource>(
     store: &Shared,
     reach: Reach,
@@ -1496,6 +1522,7 @@ fn fresh_next_start<L: HoldRecords + HoldSource>(
     assert_eq!(reopened.session().target().attempts, served.attempts + 1);
 }
 
+#[unit_fixture]
 /// The next start at `E = 1` over a record that names a checkpoint or ancestry. Under the hold a checkpoint refuses
 /// `Unconfirmed` and ancestry alone `SuffixOnly`, each before the connect and with the record as it stood. Behind a
 /// release the checkpoint is the restart's warm source.
@@ -1551,6 +1578,7 @@ fn fresh_next_start_over_a_name(
     assert_eq!(hold_of(local), held, "{row:?}: the refusal leaves the hold");
 }
 
+#[unit_fixture]
 fn fresh_crash_table() {
     for reach in reaches() {
         for (row, landed) in fresh_cases() {
@@ -1608,6 +1636,7 @@ fn negative_control_a_restart_that_ignores_the_hold() {
     with_plant(Plant::IgnoresHold, fresh_crash_table);
 }
 
+#[unit_fixture]
 fn fresh_crash_table_over_files() {
     use crate::bind::authority_tests::{hold_files, marker_files, owner_records, owner_setup};
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -1683,6 +1712,7 @@ fn negative_control_a_fresh_sequence_that_connects_before_its_bump() {
     with_plant(Plant::ConnectBeforeBump, fresh_bumps_before_its_connect);
 }
 
+#[unit_fixture]
 fn unready_restart_ends_with_its_code() {
     let record = single(restart_fixture::shard_record(3), instance());
     let store = restart_store(record);
@@ -1754,6 +1784,7 @@ fn each_pair_of_reach_and_statement_ends_with_the_sequences_code() {
     }
 }
 
+#[unit_fixture]
 fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
@@ -1763,6 +1794,7 @@ fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'s
     (refused, script.calls())
 }
 
+#[unit_fixture]
 fn refused_before_device(record: ShardRecord, volume: VolumeRecord) -> SingleReachCheck {
     let store = created(record, |shared| restart_fixture::store(shared, volume));
     let (refused, calls) = restart_refuses(&store, &restart_fixture::sample());
@@ -2185,10 +2217,12 @@ fn single_reach_check_local_on_an_absent_local_record() {
     assert_eq!(shard_now(&store), record);
 }
 
+#[unit_fixture]
 fn fresh_refuses(store: &Shared, local: &mut Locals, script: &mut Script) -> Refused {
     activated(store, local, script).map(drop).unwrap_err()
 }
 
+#[unit_fixture]
 /// A new execution inherits `store` and `local` from the refused fresh start.
 fn next_start(
     store: &Shared,
@@ -2213,6 +2247,7 @@ fn next_start(
     (warm.map_err(|refused| refused.check), script.calls())
 }
 
+#[unit_fixture]
 fn next_start_opens_cold_and_releases(store: &Shared, local: &Locals) {
     let attempts = shard_now(store).attempts;
     assert!(local.stands(), "the stop left the hold standing");
@@ -2223,6 +2258,7 @@ fn next_start_opens_cold_and_releases(store: &Shared, local: &Locals) {
     assert!(!local.stands(), "released behind its own bump");
 }
 
+#[unit_fixture]
 fn next_start_refuses(store: &Shared, local: &Locals, check: SingleReachCheck) {
     let before = (shard_now(store), shard_version(store));
     assert!(local.stands(), "the stop left the hold standing");
@@ -2668,6 +2704,7 @@ enum Raced {
     LaterAttemptAndPages,
 }
 
+#[unit_fixture]
 fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
     use crate::storage::store::{Outcome, Write};
     move || {
@@ -2774,6 +2811,7 @@ fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
     }
 }
 
+#[unit_fixture]
 fn fresh_with_a_confirm_reply(
     store: &Shared,
     write: usize,
@@ -2783,6 +2821,7 @@ fn fresh_with_a_confirm_reply(
     fresh_with_a_confirm_reply_over(store, write, reply, before, &mut Locals::default())
 }
 
+#[unit_fixture]
 fn fresh_with_a_confirm_reply_over(
     store: &Shared,
     write: usize,
@@ -3189,6 +3228,7 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         .expect("a same-value rewrite confirms");
 }
 
+#[unit_fixture]
 pub(crate) fn named_checkpoint() -> crate::failover::records::NamedCheckpoint {
     crate::failover::records::NamedCheckpoint {
         slot: 1,
@@ -3316,6 +3356,7 @@ fn an_eight_byte_observable_is_the_execution_and_a_longer_one_its_sha256_prefix(
     assert_ne!(execution(b"a"), execution(b"b"));
 }
 
+#[unit_fixture]
 /// The position of `check`'s variant in `SingleReachCheck`. The match names every variant and no wildcard, so a new
 /// variant fails to compile here until it takes a position.
 pub(crate) fn variant(check: &SingleReachCheck) -> usize {
@@ -3357,6 +3398,7 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
 pub(crate) const VARIANTS: usize = 30;
 
+#[unit_fixture]
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
     let later = crate::storage::session_at(3, 40).get();
@@ -3443,6 +3485,7 @@ fn a_driver_that_states_single_reach_for_another_pair_refuses_before_the_bump() 
     assert_eq!(script.calls(), ["start", "ready"]);
 }
 
+#[unit_fixture]
 /// Each pair lists the recorded `Reach` first and the device-mapped `Reach` second.
 fn crossed() -> [(Reach, Reach); 2] {
     let attached = identity_reach(DeviceKind::Hdd, (0x1d0f, 0x8061));
@@ -3602,6 +3645,7 @@ fn a_sequence_started_for_shared_reach_refuses_before_any_device_call() {
     assert_eq!(shard_now(&store), record);
 }
 
+#[unit_fixture]
 fn releases_one_commit(parked: Shared) -> impl FnOnce() + 'static {
     move || {
         let released = parked.release();
@@ -3615,6 +3659,7 @@ fn releases_one_commit(parked: Shared) -> impl FnOnce() + 'static {
     }
 }
 
+#[unit_fixture]
 fn third_execution() -> Execution {
     execution(b"incarnation-9")
 }
@@ -3744,6 +3789,7 @@ fn a_lost_bump_that_commits_behind_the_rerun_s_read_refuses_the_rerun_s_bump_and
     }
 }
 
+#[unit_fixture]
 fn logged(
     store: &Shared,
     log: &crate::storage::store::sim::MemLog,
@@ -3878,12 +3924,14 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
     }
 }
 
+#[unit_fixture]
 fn fences(store: &Shared) -> Vec<u64> {
     (0..shard_now(store).pages.get())
         .map(|page| page_fence(store, page))
         .collect()
 }
 
+#[unit_fixture]
 fn coverage_refusal_then_boundary(
     store: &Shared,
     holder: Holder,
@@ -3965,6 +4013,7 @@ fn each_role_passes_a_mint_refusal_and_then_a_coverage_refusal_and_fences_every_
     }
 }
 
+#[unit_fixture]
 fn fresh_refused_with_no_write(
     record: ShardRecord,
     volume: VolumeRecord,
@@ -4168,6 +4217,7 @@ fn single_reach_check_origin_on_a_volume_of_snapshot_or_clone_lineage() {
     }
 }
 
+#[unit_fixture]
 fn rewrites_the_same_value(writer: Shared) -> impl FnOnce() + 'static {
     move || {
         let mut other = client(&writer);

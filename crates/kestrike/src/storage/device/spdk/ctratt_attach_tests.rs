@@ -128,6 +128,7 @@ fn refused(ctratt: u32, seen: &Attach) {
     );
 }
 
+#[unit_fixture]
 /// Judges the control: the same script with CTRATT bit 0 set attaches.
 fn attaches(ctratt: u32, seen: &Attach) {
     assert_eq!(ctratt & 1, 1, "premise: CTRATT bit 0 is set");

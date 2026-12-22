@@ -19,6 +19,7 @@ use super::window_tests::{
     config, derivations, errors, get_tags, inject_packed, run_windows, submitted, windowed, windows,
 };
 
+#[unit_fixture]
 /// The 192 bytes of `header` as a GET frame from `peer`, tagged under that peer's key.
 fn frame(scene: &Scene<'_, '_>, peer: usize, header: &Header) -> Vec<u8> {
     let frame = scene.sealed(peer, header, &[], |_| {});
@@ -26,6 +27,7 @@ fn frame(scene: &Scene<'_, '_>, peer: usize, header: &Header) -> Vec<u8> {
     frame
 }
 
+#[unit_fixture]
 /// The datagram accounts `(received, handled, dropped)` of `report`.
 fn datagrams_of(report: &OwnerReport) -> (u64, u64, u64) {
     (report.received, report.handled, report.dropped)
@@ -45,6 +47,7 @@ fn moved((a, b, c): (u64, u64, u64), (x, y, z): (u64, u64, u64)) -> (u64, u64, u
     (x - a, y - b, z - c)
 }
 
+#[unit_fixture]
 /// The next `count` GET frames of key `name` from `peer`, at wire slots 0 up and generation `generation`.
 fn gets(
     scene: &mut Scene<'_, '_>,
@@ -61,6 +64,7 @@ fn gets(
         .collect()
 }
 
+#[unit_fixture]
 /// The next canonical ACK from `peer` for `request`, naming a manifest of one 1,000-byte fragment that no read of the
 /// owner's sent: the owner admits it to the session and the serve core counts it stale.
 fn ack(scene: &mut Scene<'_, '_>, peer: usize, request: u64) -> Header {
@@ -543,6 +547,7 @@ enum Shape {
 }
 
 impl Shape {
+    #[unit_fixture]
     /// GET frames the datagram carries.
     fn gets(self) -> usize {
         match self {
@@ -553,6 +558,7 @@ impl Shape {
     }
 }
 
+#[unit_fixture]
 /// The windows one receive step of `shapes` forms under a window capacity of `capacity`: the sum of
 /// [`run_windows`] over the maximal runs of GET frames, lone or packed, that the ACKs separate.
 fn windows_over(shapes: &[Shape], capacity: usize) -> super::owner::Windows {
@@ -743,6 +749,7 @@ fn a_refused_frame_in_a_group_of_three_leaves_the_other_two_tagged() {
     }
 }
 
+#[unit_fixture]
 /// The header crc folds this thread ran: one for each header `parse` checks through its crc and one for each header
 /// an encoder seals, on a CPU that runs the aarch64 or the x86_64 fold.
 fn header_folds() -> usize {
@@ -750,6 +757,7 @@ fn header_folds() -> usize {
     runs(Kernel::CrcLanes) + runs(Kernel::CrcChains)
 }
 
+#[unit_fixture]
 /// Whether this CPU runs a header crc fold that counts itself.
 fn folds_are_counted() -> bool {
     use crate::isa_witness::detected;
@@ -1168,6 +1176,7 @@ fn step(
     outcome.expect("the scene ran")
 }
 
+#[unit_fixture]
 /// Runs the frame list of `prepare` in every partition into datagrams and asserts each leaves the outcome the
 /// all-lone partition leaves, in fewer datagrams. Returns the all-lone outcome and the partition count.
 fn equal_in_every_partition(
@@ -1184,6 +1193,7 @@ fn equal_in_every_partition(
     (lone.outcome, count)
 }
 
+#[unit_fixture]
 /// The statuses of the ERROR frames among `sent`, by request, in send order.
 fn refusals(step: &Step, peer: usize) -> Vec<(u64, Status)> {
     step.sent[peer]
@@ -1193,6 +1203,7 @@ fn refusals(step: &Step, peer: usize) -> Vec<(u64, Status)> {
         .collect()
 }
 
+#[unit_fixture]
 /// A GET frame of key `name` from `peer` for `request` under the session's next sequence, as a list item.
 fn get(scene: &mut Scene<'_, '_>, peer: usize, request: u64, name: u8) -> Item {
     let get = scene.get(peer, request, name);
@@ -1269,6 +1280,7 @@ fn a_get_past_a_full_table_is_refused_in_every_partition() {
     assert_eq!((lone.census.retired, lone.reads), (1, 1));
 }
 
+#[unit_fixture]
 /// The frames of the busy wire slot list: a hit at slot 0, a hit at the same slot under the next generation, and a
 /// hit at slot 1, with the first two in the order `order` gives.
 fn busy_slot(order: [u64; 2]) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item> {
@@ -1471,6 +1483,7 @@ fn a_pending_put_data_group_and_a_stranger_between_packed_datagrams_keep_their_h
     assert_eq!((lone.get_frames, lone.reads), (4, 4));
 }
 
+#[unit_fixture]
 /// The frames of the replay window list from peer 1: a PUT DATA fragment at sequence `d` and GETs at `d + 127` and
 /// `d + 128`, the fragment first or last.
 fn across_the_window(fragment_first: bool) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item> {
@@ -1623,6 +1636,7 @@ fn a_get_ahead_of_its_copy_is_one_request_in_every_partition() {
     assert_eq!((lone.get_frames, lone.sessions.duplicate), (3, 0));
 }
 
+#[unit_fixture]
 /// The frames of a straddling list from peer 0: after the session admitted sequence `s + 131`, `count` GETs at
 /// sequences `s + first` up, naming wire slots 0 up under generation 2. Under a replay window of 128 the frames
 /// below `s + 4` are stale, and they name a key the owner does not hold; the frames from `s + 4` on name a key it
@@ -1966,6 +1980,7 @@ fn a_copy_of_a_handled_packed_datagram_moves_only_its_accounts() {
     });
 }
 
+#[unit_fixture]
 /// What a copy of a handled datagram must leave unchanged: the serve report, the census, the lookups, the read
 /// commands the device accepted and the datagrams the owner sent.
 fn untouched(

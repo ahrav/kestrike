@@ -48,6 +48,7 @@ enum Loss {
     AtReading(usize),
 }
 
+#[unit_fixture]
 fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
     crate::storage::warm_sim::inline(|| {
         staged_over(warm_volume_certified(0), |mut stage| {
@@ -178,6 +179,7 @@ struct Queued {
     earlier: Option<u32>,
 }
 
+#[unit_fixture]
 fn publish_snapshot(
     duties: &mut CountedDuties<'_>,
     fault: Fault,
@@ -215,6 +217,7 @@ fn publish_snapshot(
     })
 }
 
+#[unit_fixture]
 fn named_by_the_store(store: &Shared) -> Option<NamedCheckpoint> {
     let store = store.0.borrow();
     let item = store.current(&Key::Shard(shard()))?;
@@ -242,10 +245,12 @@ const COMPLETIONS: [Completion; 3] = [
     Completion::AdoptedOverUnsettled,
 ];
 
+#[unit_fixture]
 fn lane(fault: Fault, completion: Completion) -> Granted {
     crate::storage::warm_sim::inline(|| lane_inline(fault, completion))
 }
 
+#[unit_fixture]
 fn lane_inline(fault: Fault, completion: Completion) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
         let lane_requests = Requests::default();

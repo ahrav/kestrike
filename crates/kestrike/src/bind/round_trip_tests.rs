@@ -59,6 +59,7 @@ impl State {
     }
 }
 
+#[unit_fixture]
 /// Puts `state` and `address_lines` on the fixture's ENI, as `ip` lists them.
 fn install(kernel: &FakeKernel, state: &State, address_lines: String) {
     let mut outputs = kernel.outputs.borrow_mut();
@@ -75,6 +76,7 @@ struct Replayed {
     routes: Vec<Vec<String>>,
 }
 
+#[unit_fixture]
 /// Parses each command of a release batch on `ens6`.
 ///
 /// # Panics
@@ -145,6 +147,7 @@ fn expected(state: &State) -> Replayed {
     }
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over `state`, reads the record back and releases;
 /// returns what the release batch restores, addresses and routes sorted.
 fn round_trip(state: &State, address_lines: String) -> Result<Replayed, BindError> {
@@ -368,6 +371,7 @@ fn a_main_table_multicast_route_binds_and_replays_unchanged() {
     );
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over `route_lines` and `address_lines`. A refused
 /// bind must have written nothing and returns `None`; an admitted one
 /// releases and returns the release batch's commands in order.
@@ -375,6 +379,7 @@ fn released_batch(address_lines: &str, route_lines: &str) -> Option<Vec<String>>
     released_beside(address_lines, route_lines, "")
 }
 
+#[unit_fixture]
 /// As [`released_batch`], on a host whose complete route listing holds
 /// `host_lines`: the routes of other devices and of no device, each as `ip`
 /// lists it outside a listing by device. Behind them the listing holds the
@@ -553,6 +558,7 @@ fn a_main_table_route_ip_replays_into_the_local_table_refuses_the_bind() {
     assert!(admitted.is_empty(), "{}", admitted.join("\n"));
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over its one address, its prefix route, `route`
 /// and a later route, on a kernel that refuses release's replay of `route`.
 fn bind_over_route(route: &str) -> (Fixture, super::binder::Binder<FakeKernel>) {
@@ -870,6 +876,7 @@ fn a_route_listed_with_a_route_offload_flag_refuses_the_bind() {
 
 const LIFETIME: &str = "ens6\\       valid_lft forever preferred_lft forever\n";
 
+#[unit_fixture]
 /// A state whose device holds 10.0.1.5/24 and `second`/8 at scope global,
 /// with the routes Linux 6.12 lists for the two, and its address listing.
 fn two_prefixes(second: Ipv4Addr) -> (State, String) {
@@ -931,6 +938,7 @@ fn an_address_beside_the_loopback_range_at_scope_global_binds_and_replays() {
     assert_eq!(replayed, expected(&state));
 }
 
+#[unit_fixture]
 /// The route commands of a release batch, in batch order, without the
 /// device word.
 fn route_commands(batch: &[String]) -> Vec<String> {
@@ -1757,6 +1765,7 @@ fn an_address_of_a_zero_network_brings_no_prefix_route_to_a_gateway() {
     );
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI over its one address, its prefix route and
 /// `route`, with `text` written to the host file `path`. Returns whether
 /// the bind was admitted; a refusal must name `routes` and write nothing.

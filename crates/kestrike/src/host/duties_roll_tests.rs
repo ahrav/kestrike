@@ -54,6 +54,7 @@ pub(super) fn reset() {
     RESUMED.with(|cell| cell.set(None));
 }
 
+#[unit_fixture]
 /// The machines that started since the last [`reset`].
 pub(super) fn starts() -> u32 {
     STARTS.with(Cell::get)
@@ -118,6 +119,7 @@ impl BusySeal {
         }
     }
 
+    #[unit_fixture]
     /// Each check that failed.
     pub(super) fn failures(&self) -> Vec<String> {
         [
@@ -241,6 +243,7 @@ struct Rolled {
     after: ShardRecord,
 }
 
+#[unit_fixture]
 fn roll_then_restart(trigger: Trigger, seed: u64) -> Result<Rolled, String> {
     let volume = warm_volume_certified(0);
     let before = shard_record(&volume.0);
@@ -263,6 +266,7 @@ fn roll_then_restart(trigger: Trigger, seed: u64) -> Result<Rolled, String> {
     })
 }
 
+#[unit_fixture]
 fn assert_rolled(trigger: Trigger) {
     let Rolled {
         kind,
@@ -323,6 +327,7 @@ fn control_an_abrupt_roll_before_the_seal_loses_an_acknowledged_mutation() {
     assert!(failure.contains(": served "), "{failure}");
 }
 
+#[unit_fixture]
 /// Runs a tenure whose roll is due from its first turn, with `act` called after each turn, and returns its exit.
 fn rolled_tenure(
     mut act: impl FnMut(
@@ -363,6 +368,7 @@ fn rolled_tenure(
     })
 }
 
+#[unit_fixture]
 /// A tenure whose stored shard record names no standby: its handoff raises `roll_due` and no roll starts, no drain
 /// stage begins and no attempt is consumed while the record stays unnamed. At the bound of J blocks the log refuses
 /// an append `Exhausted`, a FILL is refused `History` before its acknowledgment and its key answers missing, an
@@ -537,6 +543,7 @@ enum Dropped {
     Outage,
 }
 
+#[unit_fixture]
 /// Both cases wait until the log's head reaches its bound before naming the standby. `Dropped::Ceiling` also waits
 /// until the stored record shows the cut at that bound with the tenure's suffix dropped. While the roll is sealed and
 /// the test awaits resumption, `Dropped::Outage` schedules three unavailable store responses per turn to cover two
@@ -756,6 +763,7 @@ enum Opens {
     AfterTheResume,
 }
 
+#[unit_fixture]
 /// A roll beside a published wire fill whose first PUT RESULT waits behind blocked sends: the client uploads an
 /// empty object, sends toward it block once it holds the owner's READY, the fill publishes, and the tenure then
 /// raises a roll with or without a capture (`publish`) under a deadline of `cap_us`. The link opens as `opens` says.
@@ -771,6 +779,7 @@ fn roll_beside_a_queued_result(publish: bool, opens: Opens, cap_us: u64) -> Vec<
 /// roll's deadline, whether a first PUT RESULT waited before that turn's duties ran, and the withdrawal's cause.
 type LeftServing = (i128, bool, Option<Cause>);
 
+#[unit_fixture]
 /// [`roll_beside_a_queued_result`] with the first turn after the roll started on which the authority left `Serving`:
 /// that turn's clock reading less the roll's deadline, whether a first PUT RESULT waited before that turn's duties
 /// ran, and the withdrawal's cause.
@@ -1111,6 +1120,7 @@ fn a_step_that_finds_the_capture_mutex_held_starts_no_roll_and_cancels_none() {
     assert!(STARTED.with(Cell::get).is_some(), "the roll started");
 }
 
+#[unit_fixture]
 /// A bound roll, raised by a placement refusal planted before the tenure's first Publish, whose first turn in `Sealed`
 /// runs with the capture mutex held: returns each check
 /// of [`BusySeal`] that failed, and a failure when the tenure ends otherwise than `Rerun::Planned`.
@@ -1294,6 +1304,7 @@ fn a_roll_whose_owner_withdrew_submits_no_certify() {
     assert_eq!(after, 0, "the shard record's commits after the withdrawal");
 }
 
+#[unit_fixture]
 /// A roll whose tenure answers one GET of a warm object in each drain stage: once the owner reports a stage, the
 /// client sends the GET, and the duties' turns wait until the client has its answer, so the roll stays in that
 /// stage. Each GET returns the warm object's bytes, the stage holds until the answer arrives, and the roll then
@@ -1385,6 +1396,7 @@ fn control_a_drain_that_refuses_hits_fails_the_roll_s_get_test() {
     );
 }
 
+#[unit_fixture]
 /// A roll whose workload holds wire-style INVALIDATEs: before the roll and in its stage 1 the tenure holds one
 /// interval entry every other turn, alternating between two coverage pages. Each entry the duties acknowledge is
 /// acknowledged on a turn after a page commit later than its hold, with the stored page covering it, and no entry is
@@ -1702,6 +1714,7 @@ enum Unreconciled {
     Settling,
 }
 
+#[unit_fixture]
 /// Serves a warm tenure to the first turn at which a due roll starts, then applies each of `cases` there in turn:
 /// the start check fails, and the driver's entry point starts no machine, activates no roll and begins no drain
 /// stage. With each case undone the check holds again, and the roll ends the tenure with `Rerun::Planned`.
@@ -1942,6 +1955,7 @@ const PINNED: [&str; 3] = [
     "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 58; removals 60; checks 72",
 ];
 
+#[unit_fixture]
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required
 /// history fills; that tenure's open settles with the log closed, its due Publish raises the floor, the open reserves
 /// its suffix, and the tenure acknowledges mutations and serves every earlier acknowledged one.
@@ -1995,6 +2009,7 @@ fn control_an_open_that_stops_on_a_full_region_stalls_the_next_tenure() {
     assert!(failure.contains("stalled"), "{failure}");
 }
 
+#[unit_fixture]
 /// After two unpublished rolls the third tenure's log stays closed, and every Publish of its capture passes is
 /// refused (a planted stale epoch), which quarantines each free checkpoint slot. The tenure reaches the slot bound
 /// with no suffix of its own and exits by `trigger` on its confirmed record: the bound roll for

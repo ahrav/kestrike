@@ -154,6 +154,7 @@ pub(crate) fn reuses(adopted: &[(ShardGeneration, u32)]) -> bool {
     (1..adopted.len()).any(|at| adopted[..at].contains(&adopted[at]))
 }
 
+#[unit_fixture]
 /// Asserts that the [`Arm::Unavailable`] scheduled before a refusal is still pending, so the refusal issued no
 /// request: a read through the store consumes it.
 #[track_caller]
@@ -174,6 +175,7 @@ pub(crate) fn withdrawn<S: Store, L: WatermarkLog>(client: &mut Client<S, L>) {
     );
 }
 
+#[unit_fixture]
 /// Asserts that `client`'s read of `key` raises the regression alarm and withdraws it.
 #[track_caller]
 fn regresses<S: Store, L: WatermarkLog>(client: &mut Client<S, L>, key: Key) {
@@ -587,6 +589,7 @@ fn watermark_regression_refuses() {
     );
 }
 
+#[unit_fixture]
 /// A store holding, under `key`, bytes no record codec decodes at the first version and `value` at the second, as
 /// a record first written in a format this build does not read and then rewritten leaves it.
 fn undecodable_then(key: Key, value: Vec<u8>) -> Shared {
@@ -1548,6 +1551,7 @@ const DYNAMO_OTHERS: [&str; 4] = [
     "UnrecordedException",
 ];
 
+#[unit_fixture]
 /// `code` bare and after each namespace a code arrives under: the table service's, three of its request layer's
 /// and one no service uses.
 fn dynamo_forms(code: &str) -> Vec<String> {
@@ -1583,6 +1587,7 @@ struct DynamoTable {
 struct TableExchange(std::rc::Rc<std::cell::RefCell<DynamoTable>>);
 
 impl TableExchange {
+    #[unit_fixture]
     fn reply_next_write(&self, reply: Result<Version, Fault>) {
         self.0.borrow_mut().reply = Some(reply);
     }
@@ -1698,6 +1703,7 @@ fn dynamo_classifies_recorded_errors() {
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
 
+#[unit_fixture]
 /// A client over the production class and a fresh table, with handles on the table and on the client's log.
 fn over_dynamo() -> (OverDynamo, TableExchange, MemLog) {
     let table = TableExchange::default();
@@ -1721,6 +1727,7 @@ struct DynamoWrite {
     item_kept: bool,
 }
 
+#[unit_fixture]
 /// Runs `call` on `client` with `reply` scripted for its write, and reads what it did.
 fn dynamo_write(
     (client, table, log): (&mut OverDynamo, &TableExchange, &MemLog),
@@ -1748,6 +1755,7 @@ fn dynamo_write(
     }
 }
 
+#[unit_fixture]
 fn dynamo_bump(
     created: &Read<ShardRecord>,
 ) -> impl FnOnce(&mut OverDynamo) -> Result<Version, StoreError> + '_ {
@@ -1758,6 +1766,7 @@ fn dynamo_bump(
     }
 }
 
+#[unit_fixture]
 fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
     client
         .create(Key::Shard(shard()), record())
@@ -2228,6 +2237,7 @@ fn create_shard_checks_its_record_first() {
     );
 }
 
+#[unit_fixture]
 /// A store holding, under `page`, bytes no page codec decodes at the first version and the empty page at the
 /// second, as a page first written in a format this build does not read and then rewritten leaves it.
 fn undecodable_then_empty(page: Key) -> Shared {
@@ -2555,6 +2565,7 @@ fn published() -> Shared {
     store
 }
 
+#[unit_fixture]
 fn volume_with(pairs: Vec<crate::failover::records::RecordedPair>) -> VolumeRecord {
     use crate::failover::records::{AttachmentEvent, EventKind};
     VolumeRecord {
@@ -2804,6 +2815,7 @@ type Replace = fn(
     ShardRecord,
 ) -> Result<Read<ShardRecord>, StoreError>;
 
+#[unit_fixture]
 /// Asserts that `replace` refuses `next` over `read` by `rule` before any request: the unavailable arm scheduled
 /// before the call is still pending after it.
 #[track_caller]
@@ -3190,6 +3202,7 @@ impl WatermarkLog for Counted {
     }
 }
 
+#[unit_fixture]
 /// The keys of the shard's first `pages` coverage pages, after creating the shard with that many pages.
 fn paged(store: &Shared, pages: u16) -> Vec<Key> {
     client(store)
@@ -3824,6 +3837,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
+#[unit_fixture]
 fn bumped_witness(store: &Shared) -> (Client<Shared, MemLog>, Enrolled, crate::storage::Session) {
     let mut writer = client(store);
     let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -4915,6 +4929,7 @@ fn a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor() {
     );
 }
 
+#[unit_fixture]
 fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
     ShardRecord {
         spare: None,
@@ -4923,6 +4938,7 @@ fn single_reach(reach: crate::failover::records::Reach) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn single_reach_store(reach: crate::failover::records::Reach) -> Shared {
     let store = Shared::new();
     let shared = single_reach(crate::failover::records::Reach::Shared);

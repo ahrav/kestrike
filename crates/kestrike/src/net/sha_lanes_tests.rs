@@ -6,10 +6,12 @@ use crate::storage::seeded::SplitMix64;
 use super::sha_lanes::K;
 use super::sha_lanes::{BLOCK_LEN, Block, Lanes, State, lone};
 
+#[unit_fixture]
 fn states(rng: &mut SplitMix64) -> State {
     std::array::from_fn(|_| rng.next_u64() as u32)
 }
 
+#[unit_fixture]
 fn blocks(rng: &mut SplitMix64, count: usize) -> Vec<Block> {
     (0..count)
         .map(|_| std::array::from_fn(|_| rng.next_u64() as u8))
@@ -87,6 +89,7 @@ fn equal_starts_over_equal_blocks_stay_equal_and_match_the_digest_of_a_block() {
     assert_eq!(digest[..], Sha256::digest(b"abc")[..]);
 }
 
+#[unit_fixture]
 /// Runs `G` chains through `lanes` at 0, 1, 2, 3, 7 and 129 blocks, each chain's blocks read at every alignment within a 16-byte line and from a distinct start state, then the two published FIPS 180-4 messages in each chain position beside seeded chains; every chain must end at its own expected state, so a lane that took another lane's state, block or position fails.
 fn chains_match_the_reference<const G: usize>(
     lanes: Lanes,
@@ -273,6 +276,7 @@ fn every_chain_count_refuses_unequal_lengths_before_compressing() {
     assert_eq!(quad, start);
 }
 
+#[unit_fixture]
 /// `composed` uses `compress256` as the reference for one chain's HMAC tail.
 #[cfg(target_arch = "aarch64")]
 fn composed(
@@ -291,6 +295,7 @@ fn composed(
     expected(outer, &[block])
 }
 
+#[unit_fixture]
 /// Per-chain draws for `start`, `middle` and `outer` help expose lane mix-ups in the comparison with [`composed`].
 #[cfg(target_arch = "aarch64")]
 fn tails_match_the_composition<const G: usize>(lanes: Lanes, fused: bool) {
@@ -360,6 +365,7 @@ fn the_tail_kernel_runs_one_pass_per_group_and_matches_its_three_compressions() 
     assert_eq!(kernels.map(runs), before, "the portable lanes run no tail");
 }
 
+#[unit_fixture]
 /// `keyed_state` returns the SHA-256 chaining state after the RFC 2104 inner or outer key block.
 #[cfg(target_arch = "aarch64")]
 fn keyed_state(key: &[u8], pad: u8) -> State {
@@ -397,6 +403,7 @@ fn the_tail_computes_the_rfc_4231_vectors_in_every_chain_position() {
     }
 }
 
+#[unit_fixture]
 #[cfg(target_arch = "aarch64")]
 fn published_tail_in_every_position<const G: usize>(
     rng: &mut SplitMix64,
@@ -448,6 +455,7 @@ fn published_tail_in_every_position<const G: usize>(
     }
 }
 
+#[unit_fixture]
 /// Each output lane holds the sum modulo 2^32 of a SHA-256 schedule word of `block` and its corresponding `K` constant.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2")]

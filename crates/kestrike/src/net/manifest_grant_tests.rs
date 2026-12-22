@@ -21,11 +21,13 @@ const REFUSED: FrameError = FrameError::Field {
     field: Field::Grant,
 };
 
+#[unit_fixture]
 /// The fragment count of a manifest of `metadata` and `body` bytes: 8192-byte fragments, the last one partial.
 fn fragments(metadata: u32, body: u32) -> u32 {
     (u64::from(metadata) + u64::from(body)).div_ceil(8192) as u32
 }
 
+#[unit_fixture]
 /// What the frame code answers for a PUT READY of this manifest and `grant`, against the property's sentence;
 /// `None` when all three entries agree with it, otherwise what each answered.
 fn disagreement(metadata: u32, body: u32, grant: u32) -> Option<String> {

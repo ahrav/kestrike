@@ -866,6 +866,7 @@ pub(crate) fn mutate(trace: &mut CaptureTrace, oracle: CaptureOracle) {
     }
 }
 
+#[unit_fixture]
 fn rejected_live_and_reloaded(trace: &CaptureTrace, oracle: CaptureOracle) {
     assert!(!oracle.judge(trace));
     let reload = serde_json::from_slice(&serde_json::to_vec(trace).unwrap()).unwrap();
@@ -1995,6 +1996,7 @@ fn forget_join_returns_whether_the_pass_in_flight_held_the_released_mark_and_cle
     assert_eq!(proof(&c), Ok(1));
     assert!(!c.forget_join());
 }
+#[unit_fixture]
 /// A closed tenure before its drain: keys 1 to 3 belong to a proved cut, and the tenure's suffix is open.
 fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
@@ -2025,6 +2027,7 @@ fn tenure() -> (crate::net::ownership::Shard, u64) {
         SUFFIX_SESSION,
     )
 }
+#[unit_fixture]
 fn drain_closed(s: &Storage<TestPlatform>) -> usize {
     let mut removed = 0;
     for _ in 0..8 {
@@ -2035,6 +2038,7 @@ fn drain_closed(s: &Storage<TestPlatform>) -> usize {
     }
     removed
 }
+#[unit_fixture]
 fn finalize_closed(mut s: Storage<TestPlatform>) {
     let _ = s.certify(&mut budget()).unwrap();
     for _ in 0..8 {
@@ -2199,6 +2203,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
 }
 /// The session `open_suffix` opens its log under.
 const SUFFIX_SESSION: u64 = (3 << 32) | 2;
+#[unit_fixture]
 /// Opens `log` under [`SUFFIX_SESSION`] at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed
 /// and nothing durable.
 fn open_suffix(log: &mut super::suffix::SuffixLog) {
@@ -2242,6 +2247,7 @@ fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::Suff
         .append(0, &insert(slot))
         .map(|position| position >> 32)
 }
+#[unit_fixture]
 /// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
 fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {
     let tenure = tenure();
@@ -2331,6 +2337,7 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
     assert_eq!(capture.suffix.seal_cut(), 7);
 }
 
+#[unit_fixture]
 /// A capture with a pass in flight whose suffix holds block 5, sealed by the pass's start, block 6, sealed after it,
 /// and a record in the open block 7. Returns it with the bytes block 5 hands its writer, taken once and given back
 /// as a failed write.
@@ -2366,6 +2373,7 @@ fn a_pass_over_two_sealed_blocks_and_an_open_one() -> (Capture, Box<[u8; super::
     (capture, bytes)
 }
 
+#[unit_fixture]
 /// Takes and writes every block the suffix of `capture` still hands out, and returns their LSNs with the first
 /// one's bytes.
 fn write_out(capture: &mut Capture) -> (Vec<u64>, Option<Box<[u8; super::delta::UNIT_LEN]>>) {
@@ -2450,6 +2458,7 @@ fn without_a_poison_the_pass_keeps_its_cut_and_the_open_block_drains_too() {
     assert_eq!(capture.suffix.durable(), 8);
 }
 
+#[unit_fixture]
 /// A resident capture member, inserted before the pass starts, whose locator was rewritten into a sequence handle it does not own, so its return's side-list copy in `capture_remove` panics in `capture_entry`. Returns the member's transfer.
 fn corrupt_returned_member(
     s: &Storage<TestPlatform>,
@@ -2518,6 +2527,7 @@ fn a_returned_member_copy_panic_during_unwinding_poisons_the_gate_and_capture_se
     assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
 }
 
+#[unit_fixture]
 /// Runs `call`, which must panic, and returns the states of the pool gate and the capture mutex afterwards. With `unwinding`, a destructor of a thread that is already unwinding from an unrelated panic makes the call and catches its panic there.
 fn lock_states_after_a_panicking_call(
     s: &Storage<TestPlatform>,
@@ -2551,6 +2561,7 @@ fn lock_states_after_a_panicking_call(
     )
 }
 
+#[unit_fixture]
 /// A retirement of a resident capture member whose locator names a sequence it does not own: `abandon` takes the pool gate and `retire_held`'s entry copy panics in `capture_entry`. The locks' states afterwards.
 fn a_retired_corrupt_member(
     unwinding: bool,
@@ -2578,6 +2589,7 @@ fn a_retired_corrupt_member(
     })
 }
 
+#[unit_fixture]
 /// A parked retirement of a resident capture member whose locator is then rewritten into a sequence it does not own: the service walk's park pass takes the pool gate and `retire_held`'s entry copy panics in `capture_entry`. The locks' states afterwards.
 fn a_serviced_corrupt_parked_member(
     unwinding: bool,
@@ -2652,6 +2664,7 @@ fn a_serviced_parked_member_copy_panic_during_unwinding_poisons_the_gate_and_cap
     );
 }
 
+#[unit_fixture]
 /// A service call over a retired slot that carries a waiting mark made under an earlier prefix, with a retired-summary bit set past the retired words: the call clears the waiting set under the pool gate before its passes begin, and `clear_waiting` indexes the waiting words by that bit and panics. The locks' states afterwards.
 fn a_serviced_stale_waiting_set_under_a_corrupt_summary(
     unwinding: bool,
@@ -2700,6 +2713,7 @@ fn a_service_waiting_clear_panic_during_unwinding_poisons_the_gate() {
     );
 }
 
+#[unit_fixture]
 /// Starts a pass whose side list would hold `usize::MAX / 2` entries: the reservation's byte size overflows, so the
 /// allocator is never asked and the refusal is deterministic.
 fn start_with_an_unreservable_side_list(capture: &mut Capture) -> Result<u32, CaptureError> {
@@ -2720,6 +2734,7 @@ fn start_with_an_unreservable_side_list(capture: &mut Capture) -> Result<u32, Ca
     )
 }
 
+#[unit_fixture]
 /// The refusal from `capture`, whose counter is `before`: the counter stays, no pass is in flight, the refusal
 /// repeats with the same result, and the next accepted start is pass `before + 1`.
 fn allocation_refusal_keeps_the_counter(mut capture: Capture, before: u32) {

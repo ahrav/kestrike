@@ -54,6 +54,7 @@ struct Observed {
     complete: bool,
 }
 
+#[unit_fixture]
 /// Runs the schedule on a port that proves `proven_stops` stops before every later stop is unproven.
 fn schedule(proven_stops: u32, fault: Fault) -> Observed {
     let storage = storage(8);
@@ -116,6 +117,7 @@ fn schedule(proven_stops: u32, fault: Fault) -> Observed {
     observed
 }
 
+#[unit_fixture]
 /// Asserts what the owner discloses for a lost link: the device's chains stay out through the close, and the closed
 /// owner, its volume quiesced, stays blocked by the one draining GET.
 fn assert_custody_retained_and_close_blocked(seen: &Observed) {

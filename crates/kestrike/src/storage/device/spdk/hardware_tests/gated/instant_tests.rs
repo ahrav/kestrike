@@ -116,6 +116,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
     }
 }
 
+#[unit_fixture]
 /// The crash reader's own list of its words, as its refusal states it: the words between "one of" and the
 /// line's end, whatever their count.
 fn crash_list() -> Vec<String> {
@@ -334,6 +335,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     }
 }
 
+#[unit_fixture]
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
 fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
@@ -621,6 +623,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     }
 }
 
+#[unit_fixture]
 fn refused_as(refused: &str, why: &str) {
     let stated = refused.contains("states the start 3, no earlier start");
     assert!(
@@ -629,6 +632,7 @@ fn refused_as(refused: &str, why: &str) {
     );
 }
 
+#[unit_fixture]
 /// `held_to_its_start` begins a writes record of the start 3 and requires `hold` to refuse it beside no start
 /// record of that start, beside one of another cycle and beside the cycle's start record with no tenure record.
 /// It leaves both records standing, and `hold` then passes. The record's header states the digest of that start
@@ -906,6 +910,7 @@ fn lingering() -> Lingering {
     }
 }
 
+#[unit_fixture]
 fn worded_as(cycle: &mut Cycle, arm: Option<&str>, instant: Option<&str>) {
     for (short, value) in [(ARM, arm), (INSTANT, instant)] {
         match value {

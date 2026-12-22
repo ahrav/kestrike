@@ -36,6 +36,42 @@
 
 ::core::include!("mod.rs");
 
+// The worker keeps no unit test and no fixture of one. It brings in the
+// tree's attributes, as the test roots do, and each root macro here drops
+// what the tree hands it.
+#[macro_use]
+extern crate unit_test_attribute;
+
+macro_rules! library_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use command_unit_test;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
     crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));

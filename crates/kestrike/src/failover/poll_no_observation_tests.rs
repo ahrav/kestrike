@@ -34,6 +34,7 @@ use crate::storage::store_tests::record;
 /// One case: what it replaced, the verdict the check returned and the verdict the rule names.
 type Case = (String, Verdict, Verdict);
 
+#[unit_fixture]
 /// The cases whose verdict differs from the rule's, one line each.
 fn refuted(cases: Vec<Case>) -> Vec<String> {
     cases
@@ -43,6 +44,7 @@ fn refuted(cases: Vec<Case>) -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 /// `record` under the ID of a volume no shard record of these tests names.
 fn of_another_volume(record: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -51,6 +53,7 @@ fn of_another_volume(record: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `record` under another volume's ID, retired and with a layout below the floor.
 fn retired_elsewhere(record: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -63,6 +66,7 @@ fn retired_elsewhere(record: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// The retirement a listing that holds `FOREIGN` requests for `holder`'s volume in `role` under `target`.
 fn foreign_retires(holder: &Holder, role: Role, target: Target) -> Verdict {
     let trigger = Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));
@@ -110,6 +114,7 @@ impl Owner {
         }
     }
 
+    #[unit_fixture]
     fn full(&self) -> Reads<'_> {
         Reads {
             shard: Some(&self.shard),
@@ -141,6 +146,7 @@ impl Standby {
         }
     }
 
+    #[unit_fixture]
     fn full(&self) -> Reads<'_> {
         Reads {
             shard: Some(&self.shard),
@@ -172,6 +178,7 @@ impl Fresh {
         }
     }
 
+    #[unit_fixture]
     fn full(&self) -> Reads<'_> {
         Reads {
             shard: Some(&self.shard),

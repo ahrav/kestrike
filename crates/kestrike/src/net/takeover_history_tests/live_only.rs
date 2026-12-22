@@ -43,6 +43,7 @@ struct Seen {
     judged: Result<Vec<Preserved>, Verdict>,
 }
 
+#[unit_fixture]
 /// The objects A published under the trusted reading, each with the bytes its label names.
 fn trusted() -> Vec<(u8, Vec<u8>)> {
     (1..LIVE_ONLY).map(|n| (n, content(n, first(n)))).collect()

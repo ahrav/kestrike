@@ -30,6 +30,7 @@ fn storage() -> Storage<TestPlatform> {
     prefixed_storage_with(|volume| volume.metadata_commands = 2)
 }
 
+#[unit_fixture]
 fn buffers() -> BufferArena<TestPlatform> {
     super::bootstrap_tests::arena_maintaining(2, 4096)
 }
@@ -74,6 +75,7 @@ fn settle(dev: &mut Device<'_, '_>) {
     dev.control.clear_capture();
 }
 
+#[unit_fixture]
 /// Device ranges of the commands the device accepted inside the metadata prefix since the capture was cleared.
 fn metadata_submissions(dev: &Device<'_, '_>) -> Vec<u64> {
     let metadata = test_layout().units * super::super::IO_UNIT as u64;
@@ -92,6 +94,7 @@ fn metadata_submissions(dev: &Device<'_, '_>) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The premises that leave the serving table as the only reason for a refusal: the tenure's state is `state`, and
 /// the volume is neither lost nor closed, its readiness does not stop metadata, and its metadata is open.
 fn premises(dev: &Device<'_, '_>, state: State, when: &str) {
@@ -115,6 +118,7 @@ fn premises(dev: &Device<'_, '_>, state: State, when: &str) {
     );
 }
 
+#[unit_fixture]
 /// Ticks the volume and the device `TICKS` times and returns the unit result the ticks left, if any.
 fn ticks(dev: &mut Device<'_, '_>) -> Option<UnitDone> {
     let mut out = Vec::with_capacity(16);
@@ -125,6 +129,7 @@ fn ticks(dev: &mut Device<'_, '_>) -> Option<UnitDone> {
     dev.volume.take_unit()
 }
 
+#[unit_fixture]
 /// The checks after a refused staging: the stage recorded no written unit, so abandoning it frees its slot
 /// instead of quarantining it, and later ticks submit no metadata command and end no unit command.
 fn judge_nothing_staged(

@@ -21,10 +21,12 @@ const KEY: [u8; 32] = [7; 32];
 /// A deadline no case reaches: one minute, in microseconds.
 const FAR_US: u64 = 60_000_000;
 
+#[unit_fixture]
 fn shell(entries: u32) -> Arc<Shell> {
     Shell::new(Table::new(entries, LIMITS))
 }
 
+#[unit_fixture]
 /// A get whose deadline no case reaches.
 fn get(handle: &Handle) -> Ticket {
     let submitted = handle.get(KEY, 0, handle.now_us() + FAR_US);
@@ -427,6 +429,7 @@ fn a_completion_reads_a_present_status_and_endpoint_as_given_and_absence_never_a
     assert!(completion.bytes().is_empty());
 }
 
+#[unit_fixture]
 /// The runtime's clock once it reads later than `than_us`.
 fn later(handle: &Handle, than_us: u64) -> u64 {
     loop {
@@ -576,6 +579,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     assert_eq!(in_use, 0);
 }
 
+#[unit_fixture]
 /// The table's own late result: the result of a get published behind its cancel, which is dropped and counted.
 fn late_result(shell: &Shell, handle: &Handle) {
     let ticket = get(handle);
@@ -620,6 +624,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
     );
 }
 
+#[unit_fixture]
 /// The other entry's buffer of a table of two that `shell` keeps alive, shown by a loan of it at both caps of the table, which is returned.
 fn the_other_entry_s_buffer_stands(shell: &Shell) {
     let mut lent = shell.lock.lend().expect("the other entry is free");
@@ -744,6 +749,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     drop(lent);
 }
 
+#[unit_fixture]
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
 fn two_runtimes() -> ([Arc<Shell>; 2], [Ticket; 2]) {
     let (reused, fresh) = (shell(1), shell(1));
@@ -892,6 +898,7 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
     );
 }
 
+#[unit_fixture]
 /// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key and the request the turn holds for it.
 fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit) {
     let handle = shell.handle();

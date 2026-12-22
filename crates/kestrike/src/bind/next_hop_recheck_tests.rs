@@ -54,6 +54,7 @@ enum Change {
 }
 
 impl Change {
+    #[unit_fixture]
     /// Makes the change and answers whether the host took it.
     fn make(self, host: &Host) -> bool {
         match self {
@@ -86,6 +87,7 @@ enum OtherRecord {
 }
 
 impl OtherRecord {
+    #[unit_fixture]
     /// The line of the record that names its device.
     fn device_line(self) -> String {
         match self {
@@ -139,6 +141,7 @@ impl OtherRecord {
     }
 }
 
+#[unit_fixture]
 /// Whether the record `text` names another device than the fixture's ENI: it holds `device_line`, and it
 /// holds the ENI's address nowhere.
 fn names_another_device(text: &str, device_line: &str) -> bool {
@@ -161,6 +164,7 @@ struct Premises {
     rewritten: Option<bool>,
 }
 
+#[unit_fixture]
 fn premises_formed() -> Premises {
     Premises {
         record_names_another_device: true,
@@ -192,6 +196,7 @@ struct Judged {
     driver: Option<String>,
 }
 
+#[unit_fixture]
 /// The helper runs one ENI-only bind. At `consultRecords`, the act tries to acquire the ENI's device lock and
 /// applies `change` before the ownership check reads the record `other_record`.
 fn bind_while(change: Change, other_record: OtherRecord) -> (Premises, Judged) {
@@ -213,6 +218,7 @@ enum Hold<'a> {
     InsideTheCheck { starts_as: &'a str },
 }
 
+#[unit_fixture]
 fn bind_over(
     change: Change,
     record: &str,
@@ -324,6 +330,7 @@ fn bind_over(
     (premises, judged)
 }
 
+#[unit_fixture]
 /// A bind that refused at the recheck: `Changed`, no neighbor change, no driver write, no record.
 fn refused_before_the_next_hops(driver: Option<&str>) -> Judged {
     Judged {

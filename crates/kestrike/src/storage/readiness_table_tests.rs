@@ -107,6 +107,7 @@ struct Cell {
     admission_closed: bool,
 }
 
+#[unit_fixture]
 /// Runs one cell on a fresh storage.
 fn cell(
     state: State,
@@ -152,6 +153,7 @@ fn cell(
     }
 }
 
+#[unit_fixture]
 /// Every cell of the table, with the authority published before the events and after them.
 fn cells() -> Vec<Cell> {
     let mut cells = Vec::new();
@@ -165,6 +167,7 @@ fn cells() -> Vec<Cell> {
     cells
 }
 
+#[unit_fixture]
 /// The refusal the table's entry names.
 fn refusal(fill: Fill) -> Option<ReserveError> {
     match fill {
@@ -175,6 +178,7 @@ fn refusal(fill: Fill) -> Option<ReserveError> {
     }
 }
 
+#[unit_fixture]
 /// Fails under the premise's name unless every cell reached its state with the storage's own admission open.
 fn premises(cells: &[Cell]) {
     assert_eq!(cells.len(), 7 * 6 * 2, "premise: every cell ran");

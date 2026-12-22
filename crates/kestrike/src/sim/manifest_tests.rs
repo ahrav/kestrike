@@ -67,6 +67,7 @@ pub(crate) fn sample(profile: &str, executable: &str, platform: &str) -> String 
     text(&sample_lines(profile, executable, platform))
 }
 
+#[unit_fixture]
 fn lines() -> Vec<(String, String)> {
     sample_lines("upload", EXECUTABLE, "x86_64-linux")
 }
@@ -78,6 +79,7 @@ pub(crate) fn text(lines: &[(String, String)]) -> String {
         .collect()
 }
 
+#[unit_fixture]
 fn with(key: &str, value: &str) -> String {
     edited(lines(), &[(key, value)])
 }

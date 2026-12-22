@@ -30,6 +30,7 @@ pub(super) fn pieces(unit: u32, at: u64) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 fn decided_on(slot_a: &[u64]) -> Vec<u64> {
     [slot_a, &[4096], &CANDIDATES[..]].concat()
 }

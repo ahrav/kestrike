@@ -56,10 +56,12 @@ fn label(state: LabelState, id: FormatId) -> Option<Label> {
     Some(Label { state, id })
 }
 
+#[unit_fixture]
 pub(super) fn bring_up_over(device: &Media, held: Option<Label>, fail: &[Option<Outcome>]) -> Run {
     bring_up_after(device, (held, u32::from(held.is_some())), fail)
 }
 
+#[unit_fixture]
 pub(super) fn bring_up_after(
     device: &Media,
     held: (Option<Label>, u32),
@@ -68,6 +70,7 @@ pub(super) fn bring_up_after(
     bring_up_stepped(device, held, fail, STEPPED)
 }
 
+#[unit_fixture]
 fn bring_up_stepped(
     device: &Media,
     (held, attempts): (Option<Label>, u32),
@@ -228,6 +231,7 @@ fn rise_moving(
     panic!("the bring-up never ended");
 }
 
+#[unit_fixture]
 pub(super) fn other_device() -> Media {
     let other = media(MEDIA);
     let run = bring_up_over(&other, None, &[]);
@@ -266,6 +270,7 @@ pub(super) fn enrolled(run: &Run) -> FormatId {
     id.expect("an enrolled label")
 }
 
+#[unit_fixture]
 fn other_device_refused(held: Option<Label>) {
     let other = other_device();
     let run = unchanged(&other, || bring_up_over(&other, held, &[]));
@@ -285,6 +290,7 @@ fn a_blank_device_under_no_label_enrolls_pending_ahead_of_its_format_and_commits
     enrolled(&run);
 }
 
+#[unit_fixture]
 fn the_format_takes_the_pending_label_s_id() {
     let device = media(MEDIA);
     let run = bring_up_over(&device, None, &[]);
@@ -321,6 +327,7 @@ fn roots_of_another_id_than_the_pending_label_hold_the_bring_up_with_the_label_p
     );
 }
 
+#[unit_fixture]
 fn a_refused_commit_holds_short_of_live() {
     let device = media(MEDIA);
     let run = bring_up_over(
@@ -456,6 +463,7 @@ struct HandedOver {
     enrolled: bool,
 }
 
+#[unit_fixture]
 fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOver {
     use crate::host::serve::tests::turns;
     let world = World::new();
@@ -532,6 +540,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
     }
 }
 
+#[unit_fixture]
 fn held_unwritten(case: &str, run: &HandedOver, held: Option<Label>) {
     assert!(
         matches!(run.exit, Some(Exit::Held { .. })),
@@ -698,6 +707,7 @@ struct Acts {
     driver_calls: usize,
 }
 
+#[unit_fixture]
 fn one_turn(
     owner: &mut Serving<'_, '_, '_>,
     control: &SimControl,
@@ -995,6 +1005,7 @@ impl Drop for Planted {
     }
 }
 
+#[unit_fixture]
 fn formatted() -> (Media, FormatId) {
     let device = media(MEDIA);
     let run = bring_up_over(&device, None, &[]);
@@ -1002,12 +1013,14 @@ fn formatted() -> (Media, FormatId) {
     (device, id)
 }
 
+#[unit_fixture]
 fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
     let device = media(MEDIA);
     substitute(&device, substituted.as_ref().unwrap_or(own), &[]);
     device
 }
 
+#[unit_fixture]
 fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&Run)) {
     let pending = held.map(|label| label.id);
     let run = bring_up_after(&cut_with(own, None), (held, 1), &[]);
@@ -1517,11 +1530,13 @@ fn a_shared_record_s_sequences_hand_the_bring_up_no_label_and_no_enrollment() {
     assert_eq!(restarted.authority.label(), Labeled::Shared);
 }
 
+#[unit_fixture]
 fn warm_run(label: Labeled) -> (Run, usize) {
     let (run, residents, _) = warm_run_over(label, |_| {});
     (run, residents)
 }
 
+#[unit_fixture]
 /// `plant` receives the warm volume's device bytes before the bring-up. The third value is true when the device's
 /// bytes after the run equal its bytes after `plant`.
 fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, bool) {
@@ -1958,6 +1973,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
     }
 }
 
+#[unit_fixture]
 fn warm_single_reach() -> (crate::storage::store::sim::Shared, Media) {
     let (shared, _) = warm_run(Labeled::Shared);
     let own = shared.format.expect("the roots' format ID");
@@ -2236,6 +2252,7 @@ struct Enrolled {
     readiness: Option<Readiness>,
 }
 
+#[unit_fixture]
 fn enroll_through(
     store: &crate::storage::store::sim::Shared,
     device: &Media,
@@ -2305,6 +2322,7 @@ fn enroll_through(
     }
 }
 
+#[unit_fixture]
 fn both_roots(at: &[u8], end: &[u8], blank: &[u8]) -> bool {
     let slot = ROOT_SLOTS / 2;
     at[..ROOT_SLOTS] == end[..ROOT_SLOTS]
@@ -2312,10 +2330,12 @@ fn both_roots(at: &[u8], end: &[u8], blank: &[u8]) -> bool {
         && at[slot..ROOT_SLOTS] != blank[slot..ROOT_SLOTS]
 }
 
+#[unit_fixture]
 fn store_copy(store: &crate::storage::store::sim::Shared) -> crate::storage::store::sim::Shared {
     crate::storage::store::sim::Shared(Rc::new(std::cell::RefCell::new(store.0.borrow().clone())))
 }
 
+#[unit_fixture]
 fn rerun(store: &crate::storage::store::sim::Shared, device: &Media) -> Run {
     use crate::host::recover_reach_tests::{recovered, tenure};
     let store = store_copy(store);
@@ -2324,6 +2344,7 @@ fn rerun(store: &crate::storage::store::sim::Shared, device: &Media) -> Run {
     live_from(tenure(recovery), &control, &store)
 }
 
+#[unit_fixture]
 fn single_store() -> crate::storage::store::sim::Shared {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::tests::{fresh_store, single};
@@ -2427,6 +2448,7 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
 /// `SOURCE_BOUND` limits the size of an accepted source file, in bytes.
 const SOURCE_BOUND: u64 = 1 << 20;
 
+#[unit_fixture]
 /// `production_sources` selects regular `.rs` files under `dir`, skipping any whose path relative to `root` contains
 /// `test`.
 fn production_sources(
@@ -2483,6 +2505,7 @@ fn production_sources(
 
 const PLANTED_WITNESS: &str = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }";
 
+#[unit_fixture]
 fn witness_minting(client: &str) -> Result<(), String> {
     if !client.contains("pub struct Enrolled(Read<ShardRecord>);") {
         return Err("the witness's read is private to the store client".to_owned());

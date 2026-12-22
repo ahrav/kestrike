@@ -26,6 +26,7 @@ const PAIRS: u8 = 14;
 /// The shard's limit `N`: above the 28 pairs of the longest chain a test fills, so the limit never refuses.
 const LIMIT: usize = 32;
 
+#[unit_fixture]
 /// Key `n` of the chain: the seam gives keys whose first byte is 0x10 one tag and one base bucket.
 fn colliding(n: u8) -> Key {
     let mut colliding = key(0x10);
@@ -33,6 +34,7 @@ fn colliding(n: u8) -> Key {
     colliding
 }
 
+#[unit_fixture]
 /// A one-shard storage of depth bound `depth` whose seam puts every colliding key in one chain, with the
 /// first `count` colliding keys published, their allocations in placement order, and the shard's overflow
 /// buckets.
@@ -52,6 +54,7 @@ fn chain_of(depth: usize, count: u8) -> (Storage<TestPlatform>, Vec<AllocationId
     (storage, published, overflow)
 }
 
+#[unit_fixture]
 /// Publishes colliding key `n` and returns the insert's own result with the shard report right after it. A
 /// refused owner's block is returned once the report is read.
 fn insert(storage: &Storage<TestPlatform>, n: u8) -> (Result<(), PublishError>, ShardReport) {
@@ -73,6 +76,7 @@ type Premises = (u64, bool, bool);
 /// still returns every published key in order.
 type Judged = (Result<(), PublishError>, bool, bool);
 
+#[unit_fixture]
 /// What the insert of one more key into a chain filled through `depth` overflow buckets shows: the premises
 /// that leave the depth bound as the only cause of a refusal, then the insert's result, whether the report
 /// is unchanged and whether the scan still returns every published key in order.

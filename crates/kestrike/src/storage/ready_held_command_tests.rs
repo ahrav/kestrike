@@ -138,6 +138,7 @@ fn run(hold: bool, publish_early: bool) -> Shown {
     }
 }
 
+#[unit_fixture]
 /// The premises of a run whose first write command is held: the whole payload was taken, every unit of the
 /// record is submitted, and the held command alone, one whole buffer, has no terminal.
 fn held_premises(shown: &Shown) {

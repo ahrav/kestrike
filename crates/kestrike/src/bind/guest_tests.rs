@@ -35,6 +35,7 @@ use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
 use super::wc::WcManifest;
 
+#[unit_fixture]
 fn input(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see scripts/tool.sh guest-binder"))
 }
@@ -46,6 +47,7 @@ fn report(line: &str) {
 /// The kernel's partition rescan request, `_IO(0x12, 95)`.
 const BLKRRPART: libc::c_ulong = 0x125f;
 
+#[unit_fixture]
 /// Writes `table` as the namespace's first 512 bytes and asks the kernel to
 /// rescan its partitions, then waits up to five seconds until the first
 /// partition's sysfs entry exists when `present`, or is gone otherwise.
@@ -78,6 +80,7 @@ fn repartition(namespace: &str, table: &[u8; 512], present: bool) {
 /// first block and block count, little-endian, sit 8 and 12 bytes in.
 const ENTRY: usize = 446;
 
+#[unit_fixture]
 /// An MBR with one Linux partition of 8,192 blocks at block 2,048.
 fn one_partition() -> [u8; 512] {
     let mut table = [0u8; 512];
@@ -94,6 +97,7 @@ fn number(name: &str) -> (u32, u32) {
     device_number(&text).unwrap()
 }
 
+#[unit_fixture]
 /// Creates a block device node at `path` for device `(major, minor)`.
 fn block_node(path: &Path, (major, minor): (u32, u32)) {
     let _ = fs::remove_file(path);
@@ -109,6 +113,7 @@ fn block_node(path: &Path, (major, minor): (u32, u32)) {
     assert_eq!(made, 0, "mknod {}", path.display());
 }
 
+#[unit_fixture]
 /// `vendor:device` in hexadecimal, as `lspci -n` prints a PCI identity.
 fn pci_identity(text: &str) -> (u16, u16) {
     let (vendor, device) = text.split_once(':').expect("a vendor:device PCI identity");

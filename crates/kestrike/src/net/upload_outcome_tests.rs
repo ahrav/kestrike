@@ -205,6 +205,7 @@ pub(super) fn reply(
     reply
 }
 
+#[unit_fixture]
 /// Runs `check` on one upload of session [`SESSION`] that is admitted and
 /// undecided, and whose BEGIN no send call took.
 fn with_admitted(check: impl FnOnce(&mut UploadCore<'_>, &mut ClientRequests<'_>, RequestId)) {
@@ -238,6 +239,7 @@ fn begin(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, id: Reque
     assert!(core.receive(requests, SESSION, &authority, 10));
 }
 
+#[unit_fixture]
 /// [`begin`], then prepares an empty shape and sends its PREPARE, which leaves
 /// the upload undecided with its shape at the owner.
 fn prepare(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, id: RequestId) {
@@ -246,6 +248,7 @@ fn prepare(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, id: Req
     assert_eq!(sent(core, requests, 20), [Kind::PutPrepare]);
 }
 
+#[unit_fixture]
 /// Runs `check` on one retained upload of session [`SESSION`] that reached
 /// its outcome as `reached` says.
 fn with_upload(
@@ -299,6 +302,7 @@ fn the_end_of_its_session_and_the_client_s_close_leave_each_known_outcome() {
     }
 }
 
+#[unit_fixture]
 /// Alternates the client's close and the end of upload `id`'s session, twice each, starting with the close when
 /// `close_first` is set and with the session's end otherwise, and checks after each call that the upload's outcome
 /// is still `outcome`.
@@ -590,6 +594,7 @@ fn an_upload_that_ended_unknown_is_settled_by_the_same_frames() {
     });
 }
 
+#[unit_fixture]
 /// Offers upload `id`, which ended `Unknown`, a PUT RESULT admitted under `session`, which must take it and
 /// publish the upload.
 fn settles_the_unknown_upload(
@@ -616,6 +621,7 @@ fn negative_control_a_result_of_another_session_leaves_the_unknown_upload() {
     });
 }
 
+#[unit_fixture]
 /// Each pair records the call result and subsequent outcome for `id`, in `close`, `abandon`, `close` order. A
 /// skipped first `close` contributes `(false, initial outcome)`.
 fn closed_and_abandoned(

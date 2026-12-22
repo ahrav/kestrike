@@ -22,6 +22,7 @@ const NAMES: [[&str; 3]; 5] = [
     ["failover", "::", "Reach"],
 ];
 
+#[unit_fixture]
 fn reads_reach(text: &str) -> bool {
     text.contains("Reach")
         && tokens(text)
@@ -29,6 +30,7 @@ fn reads_reach(text: &str) -> bool {
             .any(|window| NAMES.iter().any(|name| window == name))
 }
 
+#[unit_fixture]
 fn readers(sources: &[(String, String)]) -> Vec<String> {
     let outside = |path: &str| !READERS.iter().any(|dir| path.starts_with(dir));
     sources

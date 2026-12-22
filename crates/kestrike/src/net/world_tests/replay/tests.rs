@@ -31,6 +31,7 @@ const TURN: u8 = 4;
 const DRAW_IDENTITY: u8 = 1;
 const SELECTION: u8 = 3;
 
+#[unit_fixture]
 /// The semantic records of `bytes` between `Begin` and the terminal, as
 /// `reseal` hands them to an edit.
 fn records(bytes: &[u8], manifest: &Manifest) -> Vec<[u8; RECORD]> {
@@ -41,6 +42,7 @@ fn records(bytes: &[u8], manifest: &Manifest) -> Vec<[u8; RECORD]> {
     kept
 }
 
+#[unit_fixture]
 /// Indices, among `records`, of each decision's identity record.
 fn decisions(records: &[[u8; RECORD]]) -> Vec<usize> {
     (0..records.len())
@@ -48,6 +50,7 @@ fn decisions(records: &[[u8; RECORD]]) -> Vec<usize> {
         .collect()
 }
 
+#[unit_fixture]
 /// The records of the decision starting at `at`.
 fn decision(records: &[[u8; RECORD]], at: usize) -> std::ops::Range<usize> {
     let end = (at + 1..records.len())
@@ -56,11 +59,13 @@ fn decision(records: &[[u8; RECORD]], at: usize) -> std::ops::Range<usize> {
     at..end
 }
 
+#[unit_fixture]
 /// Replays `bytes` in process and says whether it reproduced.
 fn reproduced(bytes: &[u8], _: &super::Identity) -> Result<bool, String> {
     Ok(matches!(replay(bytes), Ok((Replayed::Reproduced, _))))
 }
 
+#[unit_fixture]
 /// Reduces `original` and counts the candidates whose identity the
 /// catalog holds. Every such candidate holds its enabling conditions, and
 /// no candidate panics. The reducer catches a panic inside `run`, so the
@@ -285,6 +290,7 @@ fn a_refused_peer_setup_draw_diverges() {
     );
 }
 
+#[unit_fixture]
 /// The failure identity `regression` keeps: a violation of `obligation`
 /// whose full identity equals the one `original` records.
 fn same_identity(
@@ -701,6 +707,7 @@ fn a_refused_link_draw_diverges() {
     );
 }
 
+#[unit_fixture]
 /// The bundle a run of `profile` records before its panic, and the panic.
 fn panicked(profile: &str) -> (Vec<u8>, String) {
     let manifest = manifest(profile);
@@ -710,6 +717,7 @@ fn panicked(profile: &str) -> (Vec<u8>, String) {
     (sink, panic)
 }
 
+#[unit_fixture]
 /// Says in process whether `bytes` reproduces `identity`: a violation's
 /// bundle replays to its digest, and a panicked run's manifest reruns to
 /// the same panic and the same bundle.
@@ -877,6 +885,7 @@ fn a_reduction_stops_at_its_step_bound() {
     assert_eq!(reduced.conditions, ["boundary-checked"]);
 }
 
+#[unit_fixture]
 /// A bundle of `manifest` that records `failure` surfacing at `site` as a
 /// complete violation, and a stop event naming `checked` stopped
 /// boundaries when `checked` is given.
@@ -884,6 +893,7 @@ fn violating(manifest: &Manifest, failure: &Failure, site: Site, checked: Option
     violation_bundle(manifest, failure, Some(site), checked)
 }
 
+#[unit_fixture]
 /// [`violating`] with the identity event recorded only when `site` is
 /// given.
 fn violation_bundle(

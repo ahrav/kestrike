@@ -28,6 +28,7 @@ fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
     super::lookup_tests::publish(storage, key(n), deadline * SECOND, &body(n)).slot_index()
 }
 
+#[unit_fixture]
 /// As `ready`, with the index at a quarter load, so a table full of
 /// residents does not meet `IndexFull` under an unlucky hash key.
 fn roomy(slots: usize) -> Storage<TestPlatform> {
@@ -51,10 +52,12 @@ fn roomy(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
     storage.expire_step(&mut generous()).unwrap()
 }
 
+#[unit_fixture]
 fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
@@ -62,6 +65,7 @@ fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
     }
 }
 
+#[unit_fixture]
 /// Queues `samples`, each in seconds.
 fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     let scaled: Vec<Option<u64>> = samples
@@ -71,6 +75,7 @@ fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(&scaled);
 }
 
+#[unit_fixture]
 /// The domain's in-flight count and the volume's expiry cursor.
 fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
     let live = storage.live_pool().unwrap();
@@ -79,6 +84,7 @@ fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
     (tables.domain.in_flight, tables.state.cursor_expiry)
 }
 
+#[unit_fixture]
 /// The pool's deadline bound.
 fn earliest_deadline(storage: &Storage<TestPlatform>) -> u32 {
     let live = storage.live_pool().unwrap();
@@ -179,6 +185,7 @@ fn a_missing_sample_skips_the_stage() {
     assert_eq!(in_flight_and_cursor(&storage), before);
 }
 
+#[unit_fixture]
 /// The pending mark's slot and incarnation, read without taking it.
 fn pending_identity(storage: &Storage<TestPlatform>) -> (u64, u32) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -661,6 +668,7 @@ enum Omit {
     PassMinimum,
 }
 
+#[unit_fixture]
 /// A bind behind the expiry cursor mid-pass, the cursor at slot 14 before
 /// the pass wraps, with the earliest deadline: once the sample reaches it,
 /// the resident is the sweep's candidate within `ceil(count / visits) + 1`

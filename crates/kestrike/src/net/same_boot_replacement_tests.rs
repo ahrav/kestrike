@@ -58,6 +58,7 @@ struct Seen {
 
 const PEER: PeerId = PeerId(0);
 
+#[unit_fixture]
 /// One GET of a multi-chunk object whose first owner read the device holds. With `replace` the client
 /// then opens a new session; without it the owner is driven for as many turns with nothing else
 /// happening. The read is then released.

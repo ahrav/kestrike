@@ -37,6 +37,7 @@ const PEER: usize = 1;
 /// The key the upload publishes, the one `ready_upload` prepares.
 const NAME: u8 = 5;
 
+#[unit_fixture]
 /// `datagram`, a PUT DATA datagram toward the owner tagged under `ring`, with its last `cut` body bytes
 /// removed and every field derived from the body recomputed: the datagram length, the body crc, the
 /// header crc and the tag. With `cut` 0 the result equals `datagram`.
@@ -59,6 +60,7 @@ fn resized(ring: &KeyRing, datagram: &[u8], cut: usize) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// The object of the scenario's upload: three whole fragments, so fragment 0 is not the last.
 fn object() -> Vec<u8> {
     payload(3 * FRAGMENT_LEN as usize, 4107)
@@ -128,6 +130,7 @@ struct Upload {
     intact: bool,
 }
 
+#[unit_fixture]
 /// The PUT replies the owner sent the uploading peer after `datagram` arrived.
 fn deliver(scene: &mut Scene<'_, '_>, datagram: &[u8]) -> Vec<Header> {
     scene.nets[PEER].borrow_mut().inject(1, datagram);
@@ -135,6 +138,7 @@ fn deliver(scene: &mut Scene<'_, '_>, datagram: &[u8]) -> Vec<Header> {
     scene.replies(PEER)
 }
 
+#[unit_fixture]
 fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
     replies
         .iter()
@@ -143,6 +147,7 @@ fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Uploads the object as fragments 1, 0, 2 over a ready upload, after the cut fragment 0 when `cut`.
 /// When the cut fragment draws a PUT reply the upload stops there, with the later steps empty.
 fn upload(cut: bool) -> Upload {

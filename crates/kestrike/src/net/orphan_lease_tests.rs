@@ -42,6 +42,7 @@ const STEPS: [(&str, u32); 9] = [
     ("B's last lease dropped", 0),
 ];
 
+#[unit_fixture]
 /// Starts a GET on `client`, answers it with a START of four fragments and the four DATA frames, each in a lease
 /// of `pool`, and takes the four fragments as the application does. Returns the request, its START and the four
 /// leases in fragment order, or the premise that failed.
@@ -75,6 +76,7 @@ fn handed_out<'p>(
     Ok((id, start, leases))
 }
 
+#[unit_fixture]
 /// Runs the steps and returns `reserved()` after each step of `STEPS`, or the premise that failed. Every
 /// fixture has ended when it returns.
 fn readings() -> Result<Vec<u32>, String> {

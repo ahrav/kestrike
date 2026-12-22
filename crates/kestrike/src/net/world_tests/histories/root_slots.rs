@@ -418,6 +418,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn probe(
         first: crate::storage::MetadataOutcome,
         last: crate::storage::MetadataOutcome,

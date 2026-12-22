@@ -41,6 +41,7 @@ fn key(n: u64) -> [u8; 32] {
     key
 }
 
+#[unit_fixture]
 fn interval(low: u64, high: u64) -> Interval {
     Interval::new(CacheVersion(low), CacheVersion(high)).unwrap()
 }
@@ -84,6 +85,7 @@ fn fencings_of_equal_inputs_and_steps_print_alike() {
     assert_eq!(format!("{one:?}"), format!("{other:?}"));
 }
 
+#[unit_fixture]
 /// The writes the store has acknowledged on `entry`'s page.
 fn replies(store: &Shared, entry: &Entry) -> usize {
     let at = page_of(&entry.0, record().pages);
@@ -103,6 +105,7 @@ fn committed(store: &Shared, entry: &Entry, fence: u64) -> bool {
         && decode_entries(&value.entries).is_some_and(|entries| entries.contains(entry))
 }
 
+#[unit_fixture]
 /// Runs one INVALIDATE under every store arm and checks the oracle: an acknowledgment needs an acknowledged reply
 /// to the page write and the entry committed in the page under the tenure's fence. `ack_on_submit` acknowledges at
 /// submission instead, the mutation the oracle catches.
@@ -207,6 +210,7 @@ enum Boundary {
     ClientRetry,
 }
 
+#[unit_fixture]
 /// Tenure 0 runs one INVALIDATE to `boundary` and crashes; tenure 1 fences every page. Whether tenure 0
 /// acknowledged is what its own steps returned, and an acknowledged INVALIDATE is in tenure 1's coverage, which
 /// refuses a racing FILL of each covered version.

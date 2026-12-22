@@ -832,6 +832,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
     }
 }
 
+#[unit_fixture]
 /// The accounts of a passing run: each tenure's activation number with its retained members and the members it
 /// served.
 fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {

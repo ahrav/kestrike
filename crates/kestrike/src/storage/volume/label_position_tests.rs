@@ -17,6 +17,7 @@ use super::super::sealed_sim_tests::{another_version, place_sectored, planted};
 use super::super::volume_tests::storage as plain;
 use super::{OTHER, below};
 
+#[unit_fixture]
 fn reset() -> Root {
     Root::reset(
         below(),
@@ -25,10 +26,12 @@ fn reset() -> Root {
     )
 }
 
+#[unit_fixture]
 fn atomic_root(unit: u32, format: FormatId, slot: Slot) -> Vec<u8> {
     root_of_unit(unit, format, below(), slot)
 }
 
+#[unit_fixture]
 /// For an 8,192-byte atomic unit, `ruling` places a valid `format` root at byte 4,096. That offset is slot B of the
 /// sealed layout when `sealed` is true and of the 4,096-byte atomic layout otherwise. At both 8,192-byte layout slot
 /// starts (0 and 8,192), `ruling` fills the eight magic bytes with `0xA5`.
@@ -131,6 +134,7 @@ fn unchanged(store: &Media, opened: impl FnOnce() -> Opened) -> Opened {
     opened
 }
 
+#[unit_fixture]
 fn the_ruling_s_image_ends_other_device() {
     for sealed in [true, false] {
         for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
@@ -179,6 +183,7 @@ fn the_label_s_own_root_at_another_position_ends_format_mismatch() {
 
 const ALL: [u64; 8] = [0, 4096, 8192, 12_288, 16_384, 20_480, 24_576, 28_672];
 
+#[unit_fixture]
 fn every_block(unit: u32) -> Vec<u64> {
     (ALL.into_iter())
         .filter(|at| at % u64::from(unit) == 0)
@@ -349,6 +354,7 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
     }
 }
 
+#[unit_fixture]
 /// `closed_during_the_read_at` attaches over a blank device under no label, on a sealed area when `sealed` is true and
 /// on a 4,096-byte atomic area otherwise. It holds the read that starts at device byte `at`, closes the volume, and
 /// returns the outcome, the device starts of the reads and the answer of `Volume::format`.
@@ -503,6 +509,7 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
     }
 }
 
+#[unit_fixture]
 fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     use super::super::bootstrap_tests::run;
     let _unit = Unit::hold(unit);
@@ -523,6 +530,7 @@ fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     }
 }
 
+#[unit_fixture]
 fn own_roots(unit: u32) -> Media {
     let layout = Layout {
         unit,

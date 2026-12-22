@@ -23,6 +23,7 @@ use super::{ReadEvent, ReadOp, ReadStatus, TickReport};
 /// Live reads of each test.
 const LIVE: usize = 3;
 
+#[unit_fixture]
 /// One device step, then a call whose output has one spare slot: it reports nothing and pushes nothing.
 fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     control.tick(8);
@@ -31,6 +32,7 @@ fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     assert!(narrow.is_empty(), "a call without room pushes no event");
 }
 
+#[unit_fixture]
 /// One device step, then a call whose output has `room` spare slots; returns the outcomes it delivered.
 fn roomy(
     volume: &mut TestVolume<'_, '_>,
@@ -44,6 +46,7 @@ fn roomy(
     dones(&mut out)
 }
 
+#[unit_fixture]
 /// `room` counts spare slots. When `held` is true, the device retains the short reads' commands through the
 /// first call with spare slots.
 fn lost_reads_end_within_the_bound(room: usize, held: bool) {

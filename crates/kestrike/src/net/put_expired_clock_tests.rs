@@ -60,6 +60,7 @@ enum Got {
     Other(Option<Outcome>, usize),
 }
 
+#[unit_fixture]
 fn got(outcome: Option<Outcome>, bytes: &[u8], object: &[u8]) -> Got {
     match outcome {
         Some(Outcome::Missing) if bytes.is_empty() => Got::Missing,
@@ -68,6 +69,7 @@ fn got(outcome: Option<Outcome>, bytes: &[u8], object: &[u8]) -> Got {
     }
 }
 
+#[unit_fixture]
 fn terminals(replies: &[Header]) -> Vec<(Kind, Option<Status>)> {
     replies
         .iter()
@@ -76,6 +78,7 @@ fn terminals(replies: &[Header]) -> Vec<(Kind, Option<Status>)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Uploads `object` under [`TTL_MS`] prepared at [`PREPARED_AT`], with the storage clock moved to `late`
 /// before the frames and turns that finish the upload's writes and try its publication.
 fn upload(object: &[u8], late: u64) -> Seen {
@@ -119,6 +122,7 @@ fn upload(object: &[u8], late: u64) -> Seen {
     seen.expect("the scene ran its body")
 }
 
+#[unit_fixture]
 /// What an upload that expired before its publication leaves.
 fn expired() -> Seen {
     Seen {

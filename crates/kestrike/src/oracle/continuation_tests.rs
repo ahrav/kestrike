@@ -42,6 +42,7 @@ fn start(row: &Row) -> u32 {
     row.ordinals().map(|(_, at)| at.0).min().unwrap_or(0)
 }
 
+#[unit_fixture]
 /// `history`'s rows in completion order, as a recorder streams them.
 fn streamed(history: &History) -> Vec<Row> {
     let mut rows = history.rows().to_vec();
@@ -175,12 +176,14 @@ fn finished(continuation: &Continuation) -> Verdict {
     widened(continuation, continuation.finish())
 }
 
+#[unit_fixture]
 /// Whole and segmented checks of `history` agree at every single cut and
 /// with a cut at every ordinal, and return the whole verdict.
 fn agrees_at_every_cut(history: &History) -> Verdict {
     agrees_fed(history, |rows, cuts| fed(rows, cuts, LIMITS, |_| 0))
 }
 
+#[unit_fixture]
 /// [`agrees_at_every_cut`] with each segmented check's continuation built
 /// by `feed` from the streamed rows and the cuts.
 fn agrees_fed(history: &History, feed: impl Fn(&[Row], &[u32]) -> Continuation) -> Verdict {
@@ -196,6 +199,7 @@ fn agrees_fed(history: &History, feed: impl Fn(&[Row], &[u32]) -> Continuation) 
     whole
 }
 
+#[unit_fixture]
 /// A write quota returns after its own command's terminal while the command
 /// slot's next incarnation is held: the quota and its command share one
 /// compact index.
@@ -325,6 +329,7 @@ fn a_frontier_keeps_every_admissible_state_across_a_cut() {
     }
 }
 
+#[unit_fixture]
 /// The recovered lookup treats a write completion as durable payload
 /// evidence, and a released checkpoint after the recovered lookup retains a
 /// leaked buffer.
@@ -347,6 +352,7 @@ fn leak_after_unadmitted_recovery() -> History {
     sealed(&rows)
 }
 
+#[unit_fixture]
 /// A sampled lookup, then a lookup on another key invoked after it with a
 /// lower sample: the shared timeline regresses across any cut between them.
 fn regressed_clock() -> History {
@@ -514,6 +520,7 @@ fn cross_cut_controls_fail_by_name_under_every_cut() {
     }
 }
 
+#[unit_fixture]
 /// A failed owner's isolated stop retains a buffer, which it then returns.
 fn isolated_release() -> History {
     let mut r = Recorder::new(1);
@@ -523,6 +530,7 @@ fn isolated_release() -> History {
     r.finish()
 }
 
+#[unit_fixture]
 /// Hits on unpublished labels of two keys: the first key in key order names
 /// the violation under every cut.
 fn two_keys_unpublished() -> History {
@@ -1172,6 +1180,7 @@ fn a_release_judges_only_its_own_incarnations_publications() {
     assert_eq!(judged(&rows, &[]), check(&sealed(&rows)));
 }
 
+#[unit_fixture]
 /// The continuation fed `rows` cut before each ordinal of `cuts`, each cut
 /// declaring its pending operations as [`cut_with`] does and, when
 /// `tenure_cuts`, the lowest place among the rows not yet fed as its tenure

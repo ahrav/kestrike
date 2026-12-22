@@ -68,6 +68,7 @@ fn stating(row: Row, count: &str) -> String {
     format!("BATCH {{\"row\": \"{word}\", \"seed\": 7, \"count\": {count}, \"concurrency\": 8}}")
 }
 
+#[unit_fixture]
 /// The `BATCH` line of [`stating`] with no count.
 fn countless(row: Row) -> String {
     let word = row.word();
@@ -117,6 +118,7 @@ fn judged_in(pairs: &[(&str, OsString)]) -> (i32, String) {
     (status, String::from_utf8(out).unwrap())
 }
 
+#[unit_fixture]
 fn printed(out: &str) -> Value {
     let line = out
         .strip_prefix("\nRESULT ")
@@ -261,6 +263,7 @@ fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
     );
 }
 
+#[unit_fixture]
 /// The status, `ok` and the reason code that the checker prints for `record`.
 fn judged_of(record: &Value) -> (i32, Value, Value) {
     let (_scratch, status, out) = judged(Some(&format!("{record}\n")));
@@ -563,6 +566,7 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
     );
 }
 
+#[unit_fixture]
 /// Runs the ignored case `judged` in a child of the test executable, by its exact name, over the state directory `state`, with the file `out` as the child's standard output and `limit` as the size limit of the files it writes. The child spawns under the crate's interlock for children. Returns the child's exit status.
 fn judged_in_a_child(state: &Path, out: &Path, limit: Option<u64>) -> std::process::ExitStatus {
     use std::os::unix::process::CommandExt;
@@ -654,6 +658,7 @@ fn a_refused_variable_of_the_checker_exits_2_with_no_line() {
     }
 }
 
+#[unit_fixture]
 /// The result of the cell's `check` for a refused open with no owner to ask: the object whose members the cell's result line prints.
 fn cell_result() -> Value {
     let scratch = Scratch::new();

@@ -16,6 +16,7 @@ use crate::storage::store::Key;
 
 const SHARD: u32 = hosts::FAULTED as u32 + 1;
 
+#[unit_fixture]
 fn window(report: &Report) -> &Window {
     let actor = owner_actor(hosts::FAULTED);
     let mut windows = report.degraded.windows.iter();
@@ -24,10 +25,12 @@ fn window(report: &Report) -> &Window {
         .expect("the restart cell's store window")
 }
 
+#[unit_fixture]
 fn incarnations(report: &Report) -> &[Incarnation] {
     &report.degraded.restarts.incarnations
 }
 
+#[unit_fixture]
 /// The positions in the log of the restarts of [`SHARD`] that ran in its owner's process. The log also holds the
 /// incarnations of other hosts' owner processes: the takeover periods of the shard's standby after a held restart.
 fn own_at(report: &Report) -> Vec<usize> {
@@ -37,12 +40,14 @@ fn own_at(report: &Report) -> Vec<usize> {
     own.map(|(at, _)| at).collect()
 }
 
+#[unit_fixture]
 /// The restarts of [`SHARD`] that ran in its owner's process, in order.
 fn restarts(report: &Report) -> Vec<&Incarnation> {
     let own = own_at(report).into_iter();
     own.map(|at| &incarnations(report)[at]).collect()
 }
 
+#[unit_fixture]
 /// The place of the rerun rule's failure in `report`. Every clause of the rule returns one text, so a control
 /// names its clause by the place.
 fn rerun_place(report: &Report) -> String {
@@ -52,6 +57,7 @@ fn rerun_place(report: &Report) -> String {
     }
 }
 
+#[unit_fixture]
 /// The position in the log of the takeover of [`SHARD`] by its standby that returned a tenure.
 fn superseding_at(report: &Report) -> Option<usize> {
     let standby = report.shards[hosts::FAULTED].standby.get();
@@ -78,6 +84,7 @@ fn activated_on(report: &Report, shard: u32) -> Vec<Tenure> {
     of_shard.skip(1).map(|(_, tenure, _)| *tenure).collect()
 }
 
+#[unit_fixture]
 fn window_cell(config: &Config) -> Report {
     let report = passing(config);
     let window = window(&report);
@@ -103,6 +110,7 @@ fn window_cell(config: &Config) -> Report {
     report
 }
 
+#[unit_fixture]
 /// The reads and writes `of` sent on its shard's volume record and on its shard record.
 fn records_sent(report: &Report, of: &Incarnation) -> [(u64, u64); 2] {
     let cell = (report.shards.iter()).find(|cell| cell.placement.shard.get() == of.shard);
@@ -117,6 +125,7 @@ fn records_sent(report: &Report, of: &Incarnation) -> [(u64, u64); 2] {
     ]
 }
 
+#[unit_fixture]
 /// Adds `reads` reads and `writes` writes of `key` to incarnation `at` of `report`, to its actor's whole-run counts
 /// and to its actor's counts in the store window that faults the actor, from the snapshot that closes the span of
 /// the incarnation's round on, so the incarnation's requests, the span's and the run's stay equal.
@@ -127,11 +136,13 @@ fn send_more(report: &mut Report, at: usize, key: Key, (reads, writes): (u64, u6
     });
 }
 
+#[unit_fixture]
 /// Counts one more stopped request of `key` in incarnation `at` of `report`, wherever [`send_more`] adds a request.
 fn stop_more(report: &mut Report, at: usize, key: Key) {
     count_more(report, at, key, &|sent| sent.stopped += 1);
 }
 
+#[unit_fixture]
 /// The first incarnation of `report` an outage stopped at its one request, with the key of that request.
 fn stopped_at(report: &Report) -> (usize, Key) {
     let rows = incarnations(report).iter().enumerate();
@@ -144,6 +155,7 @@ fn stopped_at(report: &Report) -> (usize, Key) {
         .expect("an incarnation stopped at its one request")
 }
 
+#[unit_fixture]
 /// Applies `add` to the count of `key` in incarnation `at` of `report`, in its actor's whole-run counts and in its
 /// actor's counts in the store window that faults the actor, from the snapshot that closes the span of the
 /// incarnation's round on.
@@ -182,6 +194,7 @@ fn count_more(
     }
 }
 
+#[unit_fixture]
 /// Takes one read of `key` from incarnation `at` of `report`, from its actor's whole-run counts and from its actor's
 /// counts in the store window that faults the actor, from the snapshot that closes the span of the incarnation's
 /// round on, so the incarnation's requests, the span's and the run's stay equal.
@@ -216,6 +229,7 @@ fn send_fewer(report: &mut Report, at: usize, key: Key) {
     }
 }
 
+#[unit_fixture]
 /// `actor`'s whole-run count of `key` in `report`'s incarnation log, added at zero when the log holds none.
 fn total(report: &mut Report, actor: u32, key: Key) -> &mut crate::storage::store::sim::Sent {
     let totals = &mut report.degraded.restarts.totals;
@@ -227,6 +241,7 @@ fn total(report: &mut Report, actor: u32, key: Key) -> &mut crate::storage::stor
     &mut totals[at].1
 }
 
+#[unit_fixture]
 /// Sets `report`'s whole-run counts to the sum of its incarnations' requests, after an alteration that removed
 /// incarnations.
 fn retotal(report: &mut Report) {
@@ -243,6 +258,7 @@ fn retotal(report: &mut Report) {
     }
 }
 
+#[unit_fixture]
 /// Adds one read of `key` by `actor` to the snapshot that closes the fault span of `report`'s first store window, and
 /// with `first` to the one that closes its first recovery window instead: a request inside the span and outside
 /// every incarnation.
@@ -258,6 +274,7 @@ fn stray(report: &mut Report, actor: u32, key: Key, first: bool) {
     }
 }
 
+#[unit_fixture]
 /// Removes the reads of incarnation `at`'s volume record and shard record from the incarnation, from its actor's
 /// whole-run counts and from its actor's counts in the store window that faults the actor, from the snapshot that
 /// closes the span of the incarnation's round on, so the incarnation's requests, the span's and the run's stay equal.
@@ -296,6 +313,7 @@ fn drop_reads(report: &mut Report, at: usize) {
     }
 }
 
+#[unit_fixture]
 /// Moves incarnation `at`, the first of its kind after the heal, two rounds later, past the first recovery window
 /// and with its requests out of that window's counts, and logs in its round an incarnation of the other kind, a
 /// takeover for a restart and a restart for a takeover, that sent one read of the volume record and ended refused.
@@ -336,6 +354,7 @@ fn delay(report: &mut Report, at: usize) {
     }
 }
 
+#[unit_fixture]
 /// Moves incarnation `at` to `round`, past its actor's store window and first recovery window, and takes its
 /// requests out of the window's two snapshots; the whole-run counts keep them. A returned takeover the hosts logged
 /// for a moved takeover moves with it.
@@ -365,6 +384,7 @@ fn move_past(report: &mut Report, at: usize, round: u64) {
     }
 }
 
+#[unit_fixture]
 /// Removes every incarnation of `at` but the first from `report`, with its record reads out of its span's counts
 /// and of the whole-run counts.
 fn keep_first(report: &mut Report, at: &[usize]) {
@@ -378,6 +398,7 @@ fn keep_first(report: &mut Report, at: &[usize]) {
     });
 }
 
+#[unit_fixture]
 /// Logs after incarnation `at`, eight rounds later and past the first recovery window, a standby wait of the same
 /// process with nine reads of `record`, counted in its actor's whole-run counts.
 fn wait_later(report: &mut Report, at: usize, record: Key) {
@@ -404,6 +425,7 @@ fn a_restart_under_a_store_outage_refuses_with_no_device_command_and_serves_at_t
     restart_outage_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn restart_outage_on(root: u64) {
     let report = window_cell(&Config::restart(root, Cell::Outage));
     let window = window(&report);
@@ -452,6 +474,7 @@ fn a_restart_under_store_latency_waits_its_charged_rounds_and_serves_at_its_firs
     restart_latency_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn restart_latency_on(root: u64) {
     let report = window_cell(&Config::restart(root, Cell::Latency));
     let [restarted] = incarnations(&report) else {
@@ -479,6 +502,7 @@ fn a_restart_whose_bump_reply_is_unknown_commands_nothing_more_and_a_later_resta
     restart_unknown_on(1, true);
 }
 
+#[unit_fixture]
 pub(super) fn restart_unknown_on(root: u64, commit: bool) {
     let config = Config::restart(root, Cell::Unknown { commit });
     let report = match commit {
@@ -633,6 +657,7 @@ pub(super) fn restart_unknown_on(root: u64, commit: bool) {
     assert!(superseded(&twice));
 }
 
+#[unit_fixture]
 pub(super) fn kill_cells_on(root: u64) {
     for cell in [Cell::StaleCurrentRead, Cell::LostWrite] {
         let config = Config::restart(root, cell);
@@ -741,6 +766,7 @@ pub(super) fn kill_cells_on(root: u64) {
     }
 }
 
+#[unit_fixture]
 /// The restart cell whose step-1 record read fails after the role read passed, run by the scheduled aggregate on roots
 /// 1 and 2: H3's first restart after its return reads its role, then `host::recover` refuses at step 1's shard-record
 /// read (`Check::Records`), which `host::recover::restart_exit` ends `Exit::Rerun(Rerun::Records)`; the fleet's rerun
@@ -934,6 +960,7 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
     assert_eq!([beyond[1], beyond[2]].map(witness), [unreached; 2]);
 }
 
+#[unit_fixture]
 /// The live control of the record-read cell, run by the scheduled aggregate on root 1: with each rerun of a refused
 /// restart dropped (plant `DroppedRerun`), the restart that step 1's failed record read refused has no next
 /// incarnation, s3 is never restarted, and the run fails [`oracles::RESTART_RERUN`] by its clause for a cell with no
@@ -967,6 +994,7 @@ fn a_dropped_bump_and_a_stale_current_read_end_the_restart_in_a_regression_that_
     kill_cells_on(1);
 }
 
+#[unit_fixture]
 /// The restart cells' live planted controls on the outage cell, run by the scheduled aggregate: a Report after each
 /// refused restart, a request storm inside the window and a heal the run drops each fail their rule.
 pub(super) fn restart_planted_controls_on(root: u64) {
@@ -999,6 +1027,7 @@ pub(super) fn restart_planted_controls_on(root: u64) {
     }
 }
 
+#[unit_fixture]
 pub(super) fn scheduled_controls_on(root: u64) {
     let texts = [
         (
@@ -1578,11 +1607,13 @@ fn each_restart_cell_has_its_own_identity_and_name() {
 
 const TAKEN: u32 = hosts::TAKEN as u32 + 1;
 
+#[unit_fixture]
 fn takeovers(report: &Report) -> Vec<&Incarnation> {
     let incarnations = incarnations(report).iter();
     incarnations.filter(|of| of.shard == TAKEN).collect()
 }
 
+#[unit_fixture]
 fn takeover_cell(config: &Config) -> Report {
     let report = passing(config);
     let last = *takeovers(&report).last().expect("a takeover of s2");
@@ -1606,6 +1637,7 @@ fn a_takeover_under_a_store_outage_refuses_before_its_compare_and_swap_and_compl
     takeover_outage_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn takeover_outage_on(root: u64) {
     use super::restarting::Takeover;
     let report = takeover_cell(&Config::takeover(root, Takeover::Outage));
@@ -1767,6 +1799,7 @@ fn a_takeover_under_store_latency_waits_its_charged_rounds_and_completes_later()
     takeover_latency_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn takeover_latency_on(root: u64) {
     use super::restarting::Takeover;
     let report = takeover_cell(&Config::takeover(root, Takeover::Latency));
@@ -1794,6 +1827,7 @@ fn an_unknown_takeover_compare_and_swap_that_committed_ends_in_a_lineage_restart
     takeover_unknown_on(1, true);
 }
 
+#[unit_fixture]
 pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
     use super::restarting::Takeover;
     let config = Config::takeover(root, Takeover::Unknown { commit });
@@ -1956,6 +1990,7 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
     }
 }
 
+#[unit_fixture]
 /// The retake rule and its witness against altered reports of the takeover cell whose compare-and-swap did not
 /// commit: a repeated takeover whose bring-up opened no session, one from another record, a refused takeover logged
 /// as a wait, or with the record one attempt above the one it read or with the retake's returned target, a
@@ -2443,6 +2478,7 @@ fn retake_altered(report: &Report) {
     assert_eq!(long, Some(oracles::TAKEOVER_RETAKEN));
 }
 
+#[unit_fixture]
 /// The live controls of the two rules the fleet's reruns and repeated nominations reach, run by the scheduled
 /// aggregate: with each rerun of a refused restart dropped, the outage cell's refused incarnation has no next one and
 /// fails [`oracles::RESTART_RERUN`]; with the repeated nomination dropped, the lost compare-and-swap's standby takes
@@ -2473,6 +2509,7 @@ pub(super) fn rerun_and_retake_controls_on(root: u64) {
     assert_eq!(attempts, [Some("TakeOver")]);
 }
 
+#[unit_fixture]
 /// The takeover cells' live planted controls on the outage cell, run by the scheduled aggregate: a Report after each
 /// refused takeover and a request storm inside the window each fail their rule.
 pub(super) fn takeover_planted_controls_on(root: u64) {
@@ -4522,6 +4559,7 @@ fn a_window_is_read_against_the_episodes_the_run_played() {
     assert_eq!(judged(&played(1)), Some(oracles::UNSCRIPTED));
 }
 
+#[unit_fixture]
 /// Takes the requests of incarnation `at` of `report` out of its actor's whole-run counts, and each row they leave
 /// with no request out of those counts.
 fn uncount(report: &mut Report, at: usize) {
@@ -4536,6 +4574,7 @@ fn uncount(report: &mut Report, at: usize) {
     totals.retain(|(_, sent)| *sent != Default::default());
 }
 
+#[unit_fixture]
 /// `report` with a copy of the first incarnation of owner process `from` logged at the last round a report can hold
 /// under owner process `to`, for the shard of cell `cell`, whose rules of its own shard no cell's judgment reads.
 /// The whole-run counts stay as they are, so they hold none of the copy's requests.
@@ -4632,6 +4671,7 @@ fn one_more_incarnation_at_the_last_round_fails_the_bound_of_every_restart_and_t
     }
 }
 
+#[unit_fixture]
 /// `report`, the takeover outage cell's, with one more incarnation of the taker's process for the taken shard logged
 /// after the takeover that serves, in that takeover's round, which lies in the first recovery window: a run of the
 /// process that ended `ending` under the record the takeover left, with no command and no target, and `sent` as its
@@ -4711,6 +4751,7 @@ fn an_incarnation_that_waits_sends_no_more_than_its_role_read() {
     }
 }
 
+#[unit_fixture]
 /// Moves the last tenure `shard` activated in `report` to `host`: its activation, and the owner of every version of
 /// the shard's record at that tenure's attempt count, so one host owns the attempt and a version authorizes the
 /// activation.
@@ -4730,6 +4771,7 @@ fn activated_by(report: &mut Report, shard: u32, host: Host) {
     named.for_each(|record| record.owner = host);
 }
 
+#[unit_fixture]
 /// Alters `report` to the evidence of a run in which `shard` activated one more tenure on its owner's host between
 /// its boot and its first logged incarnation, read with that tenure in the boot's place: the record history holds
 /// one more version of the boot's record, one attempt above it, and every later version one attempt higher; the
@@ -4775,6 +4817,7 @@ fn boot_unlogged(report: &mut Report, shard: u32) {
     }
 }
 
+#[unit_fixture]
 /// Asserts, for the report of `config` and the shard of its cell `cell`, that the shard's last activation with its
 /// record's versions at that attempt moved to another host fails the rule `minted` at that tenure, on a host that
 /// neither owns the shard nor stands by for it and on the one of the shard's seeded owner and standby that did not
@@ -4896,6 +4939,7 @@ fn the_refused_restarts_of_an_outage_start_where_the_cell_s_host_returns() {
     }
 }
 
+#[unit_fixture]
 /// In the cell whose old host returns, an incarnation of H0 for a shard H3 took over, with the shard's two tenures
 /// at or below the record it read: the boot tenure on H0 and then H3's tenure.
 fn inheriting(returning: &Report) -> (&Incarnation, Tenure, Tenure) {

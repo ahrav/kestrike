@@ -39,6 +39,7 @@ fn reserved() -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 /// The same record read after the census: the tenure moved to `owner` at `E = 3`, still with no standby.
 fn moved(owner: u64) -> ShardRecord {
     ShardRecord {
@@ -56,6 +57,7 @@ fn entry() -> Entry {
     }
 }
 
+#[unit_fixture]
 /// The census of zone 1 listing that entry alone.
 fn census() -> Census {
     listing(ZONE, shard(1), entry())
@@ -76,6 +78,7 @@ fn attached() -> VolumeRecord {
     active
 }
 
+#[unit_fixture]
 /// The same volume record after host 30 detached; hosts 11 and 21 hold live attaches, so a call that asked about
 /// the owner instead of the entry's host would still see a live attach.
 fn detached() -> VolumeRecord {
@@ -94,11 +97,13 @@ fn detached() -> VolumeRecord {
     active
 }
 
+#[unit_fixture]
 /// The live-attach term of the predicate `Reconciler::release` builds, the whole predicate when `lost` is false.
 fn live(active: &VolumeRecord) -> impl Fn(Host) -> bool + '_ {
     |asked| active.live(asked).is_some()
 }
 
+#[unit_fixture]
 /// What admitting host 30, a candidate with one free attachment slot, for shard 2 over `census` returns: the
 /// reservation of shard 1 counts against that slot while the census lists it (HEADROOM).
 fn admit_second(census: &Census) -> Result<Option<Census>, Refusal> {

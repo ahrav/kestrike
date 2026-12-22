@@ -47,6 +47,7 @@ fn retire(arena: &BufferArena<TestPlatform>, pool: &PacketPool<'_>) -> u32 {
     top
 }
 
+#[unit_fixture]
 /// Asserts that the view admits no data by either route while `free` buffers are free: a data lease refuses, and a control lease, granted while a buffer is free, refuses its conversion and stays a control lease.
 fn assert_no_data_admitted(pool: &PacketPool<'_>, free: u32, at: &str) {
     assert_eq!(
@@ -72,6 +73,7 @@ fn assert_no_data_admitted(pool: &PacketPool<'_>, free: u32, at: &str) {
     );
 }
 
+#[unit_fixture]
 /// Retires every buffer of a view of `count` buffers and `reserve` control buffers, one at a time, with no data lease live. The cap falls by one per retirement to 0 at `count - reserve` retirements; from there to the last buffer it stays 0, the report says the capacity is lost with no shortfall, no data is admitted, each retirement lowers the free count by one, and a control lease is granted while a buffer is left.
 fn retire_past_zero(count: u32, reserve: u32) {
     let arena = test_arena(count, STRIDE);

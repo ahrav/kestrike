@@ -66,6 +66,7 @@ fn published() -> (Storage<TestPlatform>, Vec<Key>) {
     (storage, keys)
 }
 
+#[unit_fixture]
 /// Clears this thread's count of hash passes; publishing derives too.
 fn clear_derivations() {
     DERIVATIONS.with(|count| count.set(0));
@@ -84,6 +85,7 @@ struct Record {
     lane_width: usize,
 }
 
+#[unit_fixture]
 /// One batch lookup of the published keys on a budget of `steps`, on a fresh storage.
 fn batch(steps: usize) -> (Result<(), BatchError>, Record) {
     let (storage, keys) = published();
@@ -118,6 +120,7 @@ fn batch(steps: usize) -> (Result<(), BatchError>, Record) {
     (entered, record)
 }
 
+#[unit_fixture]
 /// Scalar lookups of the first `count` published keys in order on one budget of `steps`, on a fresh
 /// storage, every lease held until the last lookup returns, as a batch's outputs hold them.
 fn scalar(steps: usize, count: usize) -> Record {
@@ -152,6 +155,7 @@ fn scalar(steps: usize, count: usize) -> Record {
     record
 }
 
+#[unit_fixture]
 /// The steps one hit of the first key costs, measured by a scalar lookup on a fresh storage.
 fn hit_charge() -> usize {
     let alone = scalar(GENEROUS, 1);
@@ -167,6 +171,7 @@ fn hit_charge() -> usize {
     GENEROUS - alone.remaining
 }
 
+#[unit_fixture]
 /// The published keys, as `published` draws them.
 fn expected_keys() -> Vec<Key> {
     (0..WIDTH as u8).map(|n| key(0x40 + n)).collect()

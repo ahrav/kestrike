@@ -24,6 +24,7 @@ const NAME: u8 = 5;
 /// the BEGIN's remaining time.
 const TTL_MS: u32 = 60_000;
 
+#[unit_fixture]
 /// What a refused PREPARE must leave alone: peer 1's wire slot 1 with its
 /// retained row and binding, the request census and the PUT occupancy.
 fn evidence(scene: &Scene<'_, '_>) -> String {
@@ -35,6 +36,7 @@ fn evidence(scene: &Scene<'_, '_>) -> String {
     )
 }
 
+#[unit_fixture]
 /// The PREPARE frames that differ from the recorded one of `serial` and
 /// `body_len` in one recorded field each, with the field's name. The
 /// header's `total` and `count` follow a changed length.
@@ -98,6 +100,7 @@ fn changed(
     ]
 }
 
+#[unit_fixture]
 /// Sends every changed PREPARE to the retained row and checks that each
 /// draws `ConflictingRequest` and leaves all of the evidence as it was, then that
 /// the original PREPARE still draws `terminal`.

@@ -69,21 +69,25 @@ fn key(page: u16, n: u8) -> [u8; 32] {
     key
 }
 
+#[unit_fixture]
 /// The covered key.
 fn covered() -> [u8; 32] {
     key(PAGE, 1)
 }
 
+#[unit_fixture]
 /// The interval of three versions from `low`.
 fn interval(low: u64) -> Interval {
     Interval::new(CacheVersion(low), CacheVersion(low + 2)).expect("premise: low is below high")
 }
 
+#[unit_fixture]
 /// The ascending and the descending order of the covered intervals' low versions.
 fn orders() -> [Vec<u64>; 2] {
     [LOWS.to_vec(), LOWS.iter().rev().copied().collect()]
 }
 
+#[unit_fixture]
 /// The limits of the hull cases: the scenario's interval bound and the record's page bytes.
 fn limits() -> Limits {
     Limits {
@@ -92,6 +96,7 @@ fn limits() -> Limits {
     }
 }
 
+#[unit_fixture]
 /// The intervals `value` holds for `key`, in ascending order.
 fn intervals_of(value: &CoveragePage, key: &[u8; 32]) -> Vec<Interval> {
     let mut held: Vec<Interval> = decode_entries(&value.entries)
@@ -104,6 +109,7 @@ fn intervals_of(value: &CoveragePage, key: &[u8; 32]) -> Vec<Interval> {
     held
 }
 
+#[unit_fixture]
 /// Judges one reader of a blocked set, `blocks`, named `what`: it blocks the covered key's versions inside
 /// `expected` alone, and no version of another key of the page or of a key of page 0.
 fn judge_key_alone(
@@ -126,6 +132,7 @@ fn judge_key_alone(
     }
 }
 
+#[unit_fixture]
 /// The exact blocked set of page 1's value `value` beside an empty page 0.
 fn blocked_set(value: &CoveragePage) -> Coverage {
     Coverage::of_pages(record().pages, &[CoveragePage::default(), value.clone()])

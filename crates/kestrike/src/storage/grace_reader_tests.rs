@@ -89,11 +89,13 @@ impl Seen {
         self.filled[0]
     }
 
+    #[unit_fixture]
     /// The judged slot in `state` at that incarnation.
     fn slot_in(&self, state: SlotState) -> (SlotState, u32) {
         (state, self.at().1 as u32)
     }
 
+    #[unit_fixture]
     /// The judged slot under its next incarnation, as the only claim a round made.
     fn reclaimed(&self) -> Vec<(u32, u64)> {
         vec![(self.at().0, self.at().1 + 1)]
@@ -224,6 +226,7 @@ fn run(interval: bool) -> Option<Seen> {
     catch_unwind(AssertUnwindSafe(|| history(interval))).ok()
 }
 
+#[unit_fixture]
 /// The premises both tests share: the filling publications took every slot of the storage once, so
 /// the fill ended at a refusal, and the invalidation retired key 1's slot at its incarnation.
 fn premises(seen: &Seen) {

@@ -47,6 +47,7 @@ enum End {
     Cancel,
 }
 
+#[unit_fixture]
 /// (abandoned commands, quarantined buffers, free buffers, buffers) of the table and the pool.
 fn custody(volume: &TestVolume<'_, '_>, arena: &BufferArena<TestPlatform>) -> (u32, u32, u32, u32) {
     let pool = arena.report(PoolKind::ReadResponse);
@@ -58,6 +59,7 @@ fn custody(volume: &TestVolume<'_, '_>, arena: &BufferArena<TestPlatform>) -> (u
     )
 }
 
+#[unit_fixture]
 /// Steps until a `Done` arrives, at most eight times, and returns the `Done` events.
 fn until_done<'a>(
     volume: &mut TestVolume<'_, 'a>,
@@ -75,6 +77,7 @@ fn until_done<'a>(
     Vec::new()
 }
 
+#[unit_fixture]
 fn an_ended_read_keeps_custody_until_the_terminal(end: End) {
     let storage = storage(1);
     let arena = arena();

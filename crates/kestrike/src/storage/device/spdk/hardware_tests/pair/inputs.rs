@@ -72,6 +72,7 @@ pub(super) fn run(value: Option<&str>) -> Result<Run, String> {
         .ok_or_else(|| format!("{RUN} is {value:?}: it names one run of {words}"))
 }
 
+#[unit_fixture]
 /// The bound [`SECONDS`]' value gives.
 ///
 /// # Errors

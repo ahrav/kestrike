@@ -45,6 +45,7 @@ const ATTEMPTS: u32 = 8;
 /// The clock step of every run. It divides `R` and every event time, so each retry is seen at its own time.
 const STEP: u64 = 250;
 
+#[unit_fixture]
 /// The waits between consecutive `times`, the first measured from `from`.
 fn waits(from: u64, times: &[u64]) -> Vec<u64> {
     let mut last = from;
@@ -69,6 +70,7 @@ struct OwnerRun {
     live: bool,
 }
 
+#[unit_fixture]
 /// The frames the owner sends when polled at `now_us`, as kind and fragment index.
 fn owner_poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u32)> {
     let mut sent = Vec::new();
@@ -80,6 +82,7 @@ fn owner_poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u32)> {
     sent
 }
 
+#[unit_fixture]
 /// Serves one GET of a two-fragment object whose frames go out at 0, then steps the clock to `until_us`.
 /// With `ack_at`, an ACK that moves the receipt base to fragment 1 arrives at that time; no other ACK arrives.
 fn owner_run(until_us: u64, ack_at: Option<u64>) -> OwnerRun {
@@ -125,6 +128,7 @@ fn owner_run(until_us: u64, ack_at: Option<u64>) -> OwnerRun {
     }
 }
 
+#[unit_fixture]
 /// The owner's first poll sends START and both fragments, which is what the retries wait on.
 fn assert_owner_sent(run: &OwnerRun) {
     assert_eq!(
@@ -177,6 +181,7 @@ struct ClientRun {
     live: bool,
 }
 
+#[unit_fixture]
 /// The frames the client sends when polled at `now_us`.
 fn client_poll(client: &mut Fetcher<'_>, now_us: u64) -> Vec<Header> {
     let mut sent = Vec::new();
@@ -187,6 +192,7 @@ fn client_poll(client: &mut Fetcher<'_>, now_us: u64) -> Vec<Header> {
     sent
 }
 
+#[unit_fixture]
 /// Fetches one object whose GET goes out at 0, then steps the clock to `until_us`. With `start_at`, the START
 /// of a four-fragment object arrives at that time; with `data_at`, its fragment 0 arrives at that time. No
 /// other frame arrives and the application takes no fragment.

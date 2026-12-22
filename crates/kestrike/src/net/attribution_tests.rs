@@ -20,6 +20,7 @@ const SECOND: u64 = 1_000_000_000;
 
 const TURN_US: u64 = 100;
 
+#[unit_fixture]
 fn saturate(scene: &mut Scene<'_, '_>) {
     for slot in [0, 1] {
         scene.owner.start_request_slot_at(slot, GENERATION_LIMIT);
@@ -44,11 +45,13 @@ fn saturate(scene: &mut Scene<'_, '_>) {
     );
 }
 
+#[unit_fixture]
 fn pressure(report: &ServeReport) -> (u64, u64, u64) {
     let causes = report.refused_pressure;
     (causes.busy, causes.peer, causes.table)
 }
 
+#[unit_fixture]
 fn attributed(report: &ServeReport) {
     let (busy, peer, table) = pressure(report);
     assert_eq!(
@@ -387,6 +390,7 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
 
 type Maintaining<'s, 'a, 'm> = super::owner_tests::TestOwner<'s, 'a, 'm>;
 
+#[unit_fixture]
 fn maintaining<'s, 'a, 'm>(
     storage: &'s crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
     device: Device<'s, 'a>,
@@ -447,6 +451,7 @@ fn negative_control_a_late_sample_in_the_outage_runs_the_sweep() {
     clock_outage(Some(20 * SECOND));
 }
 
+#[unit_fixture]
 /// Publishes one resident that expires at 10 s and one without a deadline and maintains them over a valid sample.
 /// It then maintains them during the outage with `sample` as the clock's only sample, which must leave the expired
 /// resident and the expiry cursor, and then over a returned clock, whose first funded call removes the resident.
@@ -613,6 +618,7 @@ struct History {
     put: PutReport,
 }
 
+#[unit_fixture]
 /// When `refuse` is true, the last turn refuses one GET against its peer's share and one against the table.
 fn refusal_history(refuse: bool) -> (History, (u64, u64, u64)) {
     let mut seen = None;
@@ -696,6 +702,7 @@ pub(super) fn accounted(report: &super::OwnerReport) -> Option<&'static str> {
     None
 }
 
+#[unit_fixture]
 /// Injects into `scene` toward the owner what `case` builds, polls, and
 /// returns the report before and after.
 fn examined(
@@ -802,6 +809,7 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
     }
 }
 
+#[unit_fixture]
 /// The session table refuses this CONFIRM: its epoch exceeds peer 0's
 /// session epoch by two.
 fn inject_confirm(scene: &mut Scene<'_, '_>) {

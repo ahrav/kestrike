@@ -32,6 +32,7 @@ fn confirmed(
     delivered(rings, step, |frame| owner.on_confirm(frame))
 }
 
+#[unit_fixture]
 /// A session frame of the client: a GET in session `epoch` at session sequence `sequence`.
 fn session_frame(rings: &(KeyRing, KeyRing), epoch: u64, sequence: u64) -> Vec<u8> {
     let get = get(epoch, sequence, CLIENT_NONCE);
@@ -62,6 +63,7 @@ struct Scene {
     report: SessionReport,
 }
 
+#[unit_fixture]
 fn scene() -> Scene {
     let rings = rings();
     let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);

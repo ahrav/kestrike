@@ -203,6 +203,7 @@ fn num(v: &Value, what: &str) -> Result<u64, String> {
     v.as_u64().ok_or_else(|| format!("model {what}"))
 }
 
+#[unit_fixture]
 fn flag(v: &Value, what: &str) -> Result<bool, String> {
     v.as_bool().ok_or_else(|| format!("model {what}"))
 }
@@ -243,6 +244,7 @@ fn members(set: &Value, what: &str) -> Result<BTreeSet<u64>, String> {
         .collect()
 }
 
+#[unit_fixture]
 fn token_key(v: &Value, what: &str) -> Result<(u64, u64), String> {
     match v["#tup"].as_array().map(Vec::as_slice) {
         Some([shard, attempt]) => Ok((num(shard, what)?, num(attempt, what)?)),
@@ -426,6 +428,7 @@ fn volume_of(v: u64) -> Result<VolumeId, String> {
     VolumeId::new(&name).ok_or_else(|| format!("model volume {v}"))
 }
 
+#[unit_fixture]
 fn number_of(volume: VolumeId) -> Result<u64, String> {
     let name = volume.as_str();
     let parsed = match (name.strip_prefix("vol-0a"), name.strip_prefix("vol-0c")) {
@@ -459,6 +462,7 @@ fn first(s: u64) -> Result<ShardRecord, String> {
     })
 }
 
+#[unit_fixture]
 fn token_of(s: u64, attempt: u64) -> Result<String, String> {
     let receipt = Receipt {
         request: request_of(s)?,
@@ -483,6 +487,7 @@ struct Seen {
     calls: BTreeSet<(u64, u64)>,
 }
 
+#[unit_fixture]
 fn modeled(st: &Value) -> Result<Seen, String> {
     let mut shards = Vec::new();
     let mut receipts = Vec::new();
@@ -685,6 +690,7 @@ impl Replay {
         }
     }
 
+    #[unit_fixture]
     /// Stores each shard's record and the record of its first volume, which names no shard. Volume 1's is the
     /// record `Reconciler::provision` creates, the model's `PROVISIONED`; volume 2's reads active.
     fn seed(&self) -> Result<(), String> {
@@ -716,6 +722,7 @@ impl Replay {
         Ok(())
     }
 
+    #[unit_fixture]
     fn seen(&self) -> Result<Seen, String> {
         let mut shards = Vec::new();
         let mut receipts = Vec::new();
@@ -1031,6 +1038,7 @@ impl Replay {
         }
     }
 
+    #[unit_fixture]
     /// Requires the pending message of a process the model stops at `pc` to be the request the model names there.
     fn pending(&mut self, run: &Running, proc: &Value, pc: &str) -> Result<(), String> {
         if run.early {
@@ -1179,6 +1187,7 @@ impl Replay {
         }
     }
 
+    #[unit_fixture]
     fn call(
         &mut self,
         run: &mut Running,
@@ -1244,6 +1253,7 @@ impl Replay {
     }
 }
 
+#[unit_fixture]
 fn parked_call(run: &Running, proc: &Value) -> Result<(String, u64), String> {
     let attempt = num(&proc["rc"]["attempt"], "attempt")?;
     let (token, asked) = run.op.call()?;
@@ -1288,6 +1298,7 @@ fn expected(run: &Running, proc: &Value, pc: &str) -> Result<(bool, Key), String
     })
 }
 
+#[unit_fixture]
 fn leaf(act: &str, taken: &str) -> Option<&'static str> {
     Some(match (act, taken) {
         ("init", "init") => "init",
@@ -1312,10 +1323,12 @@ struct Replayed {
     created: Vec<(String, VolumeId)>,
 }
 
+#[unit_fixture]
 fn process(st: &Value, p: usize) -> Result<&Value, String> {
     at(&st["procs"], p as u64, "procs")
 }
 
+#[unit_fixture]
 fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     let (states, _) = states(json, MODEL, "loss")?;
     let mut replay = Replay {

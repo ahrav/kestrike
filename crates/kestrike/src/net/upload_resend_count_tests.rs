@@ -98,6 +98,7 @@ fn poll(
     }
 }
 
+#[unit_fixture]
 /// Runs one upload against an owner that never answers, except that, when `begins` is set, its AUTHORITY
 /// arrives in the step that sent the BEGIN for the `begins`-th time and `prepare` follows at once.
 fn episode(begins: Option<usize>) -> Seen {
@@ -157,6 +158,7 @@ fn episode(begins: Option<usize>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The times of `count` sends one retry interval apart, the first at `from_us`.
 fn one_interval_apart(kind: Kind, from_us: u64, count: u64) -> Vec<(u64, Kind)> {
     (0..count)
@@ -186,6 +188,7 @@ fn a_begin_to_a_silent_owner_is_sent_attempts_plus_one_times_an_interval_apart_t
     );
 }
 
+#[unit_fixture]
 /// What an episode whose AUTHORITY arrives after `begins` BEGINs shows: the PREPARE is sent
 /// `ATTEMPTS + 1` times, one interval apart, and the upload then ends `Unknown`.
 fn the_prepare_gets_its_own_resends_after(begins: usize) {

@@ -169,6 +169,7 @@ fn a_path_component_above_the_carry_ahead_of_a_slot_s_last_is_read_past() {
     assert_eq!(registered_files(&record, false), Some(vec!["nvme1n1"]));
 }
 
+#[unit_fixture]
 /// What a scan makes of a record fed as `pieces`: what the record reads
 /// as, and the names the scan hands over. The scan's carry is one of
 /// [`CARRY`] bytes, and the call asserts that the scan left it no larger.

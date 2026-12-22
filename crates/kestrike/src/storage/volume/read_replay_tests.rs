@@ -182,6 +182,7 @@ impl<'a> Driven<'a> for Record<'_, 'a> {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace against the record of [`RANGES`]; see [`replay_on`].
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String)>, String> {
     let storage = storage_reading_ahead_by(2, 1);

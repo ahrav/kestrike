@@ -36,11 +36,13 @@ fn landed(units: &[Box<[u8; UNIT_LEN]>], limits: LoadLimits) -> Verdict {
     fed(Fed::under(units.len(), limits, 4), units)
 }
 
+#[unit_fixture]
 fn caused(entries: &[CaptureEntry], limits: LoadLimits) -> Verdict {
     let load = slot_load(entries, limits);
     (load.verdict, load.cause)
 }
 
+#[unit_fixture]
 fn slot_load(entries: &[CaptureEntry], limits: LoadLimits) -> SlotLoad {
     let units = encode(Crc32c::detect(), checkpoint(5), entries, u32::MAX).unwrap();
     loaded(Fed::under(units.len(), limits, 4), &units)
@@ -61,6 +63,7 @@ fn at(start: u64, units: u32) -> u64 {
     ExtentLocator::new(start, units).unwrap().bits()
 }
 
+#[unit_fixture]
 fn reader(by: BlockWrite, units: usize) -> Fed {
     match by {
         BlockWrite::Atomic => Fed::new(units, 4),
@@ -68,6 +71,7 @@ fn reader(by: BlockWrite, units: usize) -> Fed {
     }
 }
 
+#[unit_fixture]
 fn slot(write: BlockWrite, entries: &[CaptureEntry]) -> Vec<Box<[u8; UNIT_LEN]>> {
     let members = (entries, Counted::of(entries));
     let seal = (Crc32c::detect(), write);

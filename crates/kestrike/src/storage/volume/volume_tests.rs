@@ -469,6 +469,7 @@ fn turn<'a>(
     report.expect("the round polled the volume")
 }
 
+#[unit_fixture]
 /// Reserves an extent for `metadata_len` and `body_len` bytes, writes the record `record_at` builds there through a write set in buffer-sized commands, ticks until every command succeeded and ends the set.
 fn write_record<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -1218,6 +1219,7 @@ struct BudgetedTicks {
     record_bytes: u64,
 }
 
+#[unit_fixture]
 /// Six reads of three-chunk records under bursts of two submits and three terminals and a byte budget of
 /// `validate_bytes`, each granted its next command at every chunk and ticked until all six ended `Complete`.
 ///
@@ -1765,6 +1767,7 @@ fn a_loss_latched_inside_a_turn_s_pick_ends_the_read_lost_with_no_chunk() {
     }
 }
 
+#[unit_fixture]
 fn completed(out: &[ReadEvent<'_>]) -> Vec<ReadOp> {
     out.iter()
         .filter_map(|event| match event {
@@ -1859,6 +1862,7 @@ fn held_chunks_exhaust_the_response_pool_and_a_live_read_waits_without_failing()
     assert_eq!(delivered.bytes, first.payload[start as usize..]);
 }
 
+#[unit_fixture]
 /// Requires that `disk`, which a refused attach returned, is the driver half of `control`'s device: a call on it reaches that control.
 fn returned_driver(disk: &mut SimDisk, control: &SimControl) {
     let calls = control.driver_calls();
@@ -2550,6 +2554,7 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
     assert_eq!(delivered.ranges.len(), 4, "one chunk per 12 KiB command");
 }
 
+#[unit_fixture]
 /// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
 /// requires the refusal to change nothing: `TableFull` with the same buffer and every byte of it back, no
 /// right installed in the slot's word, no command at the device, and the table's free and pending slots,

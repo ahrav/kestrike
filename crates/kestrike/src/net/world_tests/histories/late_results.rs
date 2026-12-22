@@ -423,6 +423,7 @@ mod tests {
         step("hold-writes", always, hold_writes_dropping),
     ));
 
+    #[unit_fixture]
     /// The end of `lr1-put-result-in-time` under `root` with `script` in place of its own and, when
     /// `untapped`, with the tap out of its witnesses and its premise.
     fn ended_under(root: u64, script: &'static [Step], untapped: bool) -> (End, Option<Failure>) {

@@ -153,6 +153,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     }
 }
 
+#[unit_fixture]
 /// A shape the sizing's layout admits and its storage refuses: half the fixture's bytes hold neither the resident pattern nor the headroom watermark.
 fn starved() -> Shape {
     Shape {
@@ -170,6 +171,7 @@ fn own() -> Pair {
     crate::failover::fresh::tests::own()
 }
 
+#[unit_fixture]
 fn mismatched() -> [Pair; 3] {
     let foreign = gate_fixture::foreign();
     let keyed = Pair {
@@ -352,6 +354,7 @@ where
     tenured
 }
 
+#[unit_fixture]
 fn tenure_of(rig: &mut Sim<'_>, doubled: &mut Doubled, setup: &Setup, ordinal: u64) -> Tenured {
     tenured_by(rig, doubled, setup, Run::of(ordinal))
 }
@@ -365,10 +368,12 @@ fn record_in(dir: &std::path::Path, name: &str) -> serde_json::Value {
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
 }
 
+#[unit_fixture]
 fn no_store(setup: &Setup) -> bool {
     no_store_in(&setup.state)
 }
 
+#[unit_fixture]
 fn no_store_in(state: &std::path::Path) -> bool {
     absent(&state.join(crate::soak::STORE_DIR))
 }
@@ -381,10 +386,12 @@ fn absent(path: &std::path::Path) -> bool {
     }
 }
 
+#[unit_fixture]
 fn store_records(setup: &Setup) -> BTreeMap<String, Vec<u8>> {
     store_in(&setup.state)
 }
 
+#[unit_fixture]
 fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     let store = state.join(crate::soak::STORE_DIR);
     match std::fs::symlink_metadata(&store) {
@@ -417,11 +424,13 @@ pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
         .value()
 }
 
+#[unit_fixture]
 pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     client.read::<ShardRecord>(Key::Shard(shard)).unwrap()
 }
 
+#[unit_fixture]
 fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
     seeded_with(setup, |shard, _| change(shard), (true, volume));
 }
@@ -538,6 +547,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(Some(named.session), open["session"].as_u64());
 }
 
+#[unit_fixture]
 /// A seccomp filter that answers `sched_getaffinity` with `action` and admits every other call.
 pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 4] {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -706,6 +716,7 @@ fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once(
     assert_eq!(shard_record(&setup).checkpoint, None);
 }
 
+#[unit_fixture]
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
@@ -819,6 +830,7 @@ fn a_pair_other_than_the_local_record_s_or_the_driver_s_is_refused_ahead_of_the_
     }
 }
 
+#[unit_fixture]
 fn refused_with_pair(setup: &Setup, run: Run<'_>, pinned: Option<Pair>) {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
@@ -1328,6 +1340,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
+#[unit_fixture]
 fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
@@ -1340,6 +1353,7 @@ fn copied(setup: &Setup) -> DeviceLock {
     locked_new(&dir).unwrap()
 }
 
+#[unit_fixture]
 fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     let made = std::fs::File::create_new(dir.join("bind.lock"))?;
     let lock = crate::bind::OwnerLock::acquire(dir)?;
@@ -1384,6 +1398,7 @@ fn direct() -> Direct {
     Direct::new(super::owner::limits().unwrap())
 }
 
+#[unit_fixture]
 fn untouched(rig: &Spdk<'_, '_>) -> bool {
     rig.registration.is_none() && rig.started.is_empty() && rig.io.is_none()
 }
@@ -1660,6 +1675,7 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
 /// What an incarnation left of a park: the park's exit, and the status in the link's cell.
 type Parked = (Option<crate::host::Exit>, Option<crate::host::link::Status>);
 
+#[unit_fixture]
 /// A tenure over `doubled` that serves and then ends through a request to retire: a publisher's client marks
 /// the bound volume's record as modified inside the open record's publication, and the duties take that as
 /// the request. Returns the tenure, what its incarnation left of a park, and the rig's counts of stops and
@@ -2164,10 +2180,12 @@ fn a_failed_turn_clock_advances_each_reading_past_the_patience_and_raises_the_st
     }
 }
 
+#[unit_fixture]
 fn undrained() -> Stopped {
     Stopped::Unfinished("the serving loop ended with no drain".to_owned())
 }
 
+#[unit_fixture]
 /// `clock_ended` returns `true` if the open's submission preceded the clock's failure.
 ///
 /// It treats a numeric `first_publish.turn_us` in the start record as evidence of the open's submission. A numeric
@@ -2316,6 +2334,7 @@ fn a_serving_end_with_no_drain_leaves_no_socket_in_the_locked_directory() {
     }
 }
 
+#[unit_fixture]
 fn names_a_publish(name: &str, bytes: &[u8]) -> bool {
     let turn = |start: serde_json::Value| start["first_publish"]["turn_us"].is_u64();
     name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(turn)
@@ -2599,6 +2618,7 @@ fn an_accepted_line_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_r
     }
 }
 
+#[unit_fixture]
 fn rewritten_in_place(path: &std::path::Path) -> bool {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -2756,6 +2776,7 @@ fn an_accepted_open_whose_record_name_is_absent_or_unreadable_at_the_return_read
 
 const TAIL: &[u8] = b"another writer's tail\n";
 
+#[unit_fixture]
 /// `grown_in_place` appends `TAIL` to the file at `path`, which keeps its inode, and returns the bytes ahead of
 /// the append, or `None` where the open for the append fails.
 fn grown_in_place(path: &std::path::Path) -> Option<Vec<u8>> {
@@ -2771,6 +2792,7 @@ fn grown_in_place(path: &std::path::Path) -> Option<Vec<u8>> {
     Some(line)
 }
 
+#[unit_fixture]
 /// `run_past_the_read_limit` returns the run name that makes a fresh setup's tenure write an open record of
 /// `state::TEXT_LIMIT + 1` bytes: the accepted line, or the refused line where `refused` is set.
 fn run_past_the_read_limit(refused: bool) -> String {
@@ -2929,6 +2951,7 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 /// The file of the host-local record of `setup`: its device and inode, and its bytes. A persist of the record
 /// installs a new file, of another inode, whatever bytes it holds.
 fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
@@ -2938,6 +2961,7 @@ fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
 
 type Outgoing = Arc<std::sync::Mutex<Option<Option<Vec<u8>>>>>;
 
+#[unit_fixture]
 fn at_the_sync(
     dir: &std::path::Path,
     outgoing: &Outgoing,
@@ -2956,6 +2980,7 @@ fn at_the_sync(
     })
 }
 
+#[unit_fixture]
 fn arrival(
     dir: &std::path::Path,
     bytes: &[u8],
@@ -2970,6 +2995,7 @@ fn arrival(
     }
 }
 
+#[unit_fixture]
 fn spare_of(accepted: &[u8]) -> Vec<u8> {
     let mut line: serde_json::Value = serde_json::from_slice(accepted).unwrap();
     for (member, value) in [("open", "refused"), ("reason_code", "record")] {
@@ -3401,6 +3427,7 @@ const WITNESSED: u64 = 64;
 
 const PLACED: u64 = 256;
 
+#[unit_fixture]
 fn watched(path: &Path, done: &AtomicBool, reads: &AtomicU64, until: Instant) -> io::Result<u64> {
     let mut vacant = 0_u64;
     while !done.load(Ordering::Acquire) && Instant::now() < until {
@@ -3613,6 +3640,7 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_na
     }
 }
 
+#[unit_fixture]
 /// For the calling thread's lifetime, the filter answers `renameat2` with `ENOSYS` and allows every other system
 /// call.
 fn answer_renameat2_with_enosys() {
@@ -3696,6 +3724,7 @@ fn words(bytes: &[u8]) -> (String, String) {
     (word("open"), word("reason_code"))
 }
 
+#[unit_fixture]
 fn refusal_rows(vacant: bool) {
     let arena = shape().arena(TestPlatform::heap(4096));
     let placed = |state| {
@@ -3802,6 +3831,7 @@ fn a_state_path_with_no_entry_leaves_the_refusal_record_in_the_locked_directory(
     refusal_rows(true);
 }
 
+#[unit_fixture]
 /// On success, `bound_at` leaves `owner.sock` in `dir` after dropping the listener. The bind address runs through
 /// a descriptor of `dir`, so it fits a socket address at any length of `dir`.
 fn bound_at(dir: &std::path::Path) -> io::Result<()> {
@@ -4406,6 +4436,7 @@ fn a_shape_of_one_read_operation_opens_fresh_with_two_puts_beside_one_read_backe
     );
 }
 
+#[unit_fixture]
 /// Requires `left <= right` with the two sides reading `stated`, so each check names both of its sides.
 fn within(what: &str, (left, right): (u64, u64), stated: (u64, u64)) {
     assert_eq!((left, right), stated, "{what}");
@@ -6873,6 +6904,7 @@ fn the_planner_the_preflight_checked_is_the_planner_the_tenure_attaches_under() 
     assert_eq!((rig.plans.get(), drivers.get(), rig.sim.stops), (1, 1, 1));
 }
 
+#[unit_fixture]
 pub(super) fn arena_of(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
@@ -7298,6 +7330,7 @@ enum Suffix {
     Unreadable,
 }
 
+#[unit_fixture]
 fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
     use crate::failover::records::{Ancestry, Suffix};
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
@@ -7320,6 +7353,7 @@ fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecor
     client.replace(&read, next).unwrap()
 }
 
+#[unit_fixture]
 fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
     let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(suffix, None);
     let written = behind.version().get() - named.version().get();
@@ -7339,6 +7373,7 @@ fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardReco
 
 type Reads = [crate::storage::store::Read<ShardRecord>; 2];
 
+#[unit_fixture]
 fn a_tenure_over_a_suffix(
     suffix: Suffix,
     fault: Option<crate::soak::Fault>,

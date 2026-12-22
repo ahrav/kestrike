@@ -147,6 +147,7 @@ impl ControlPlane for Listing {
 
 const FOREIGN: &str = "i-0eeeeeeeeeeeeeee0";
 
+#[unit_fixture]
 fn foreign_listing() -> Vec<String> {
     let mut listed = clean_listing();
     listed.push(FOREIGN.to_owned());
@@ -197,6 +198,7 @@ fn view_duties<'w>(stage: &Stage<'w>, plane: Option<Listing>) -> (ViewDuties<'w>
     (duties, store)
 }
 
+#[unit_fixture]
 fn enroll_b(store: &Shared) {
     let mut client = store_client(store);
     let read = client
@@ -269,6 +271,7 @@ fn reads_feed_the_freshness_clock_at_their_send_times() {
     });
 }
 
+#[unit_fixture]
 fn deferral(planted: bool) -> (Exit, bool, bool) {
     SNAPSHOT_AFTER_READS.with(|plant| plant.set(planted));
     let outcome = staged(|mut stage| {
@@ -831,6 +834,7 @@ fn a_failed_volume_read_admits_an_older_listing_of_a_standby_whose_entry_binds_i
     }
 }
 
+#[unit_fixture]
 /// Serves the stage of `volume` until a view that read the volume record after the listing's adoption produced the
 /// binding, fails every later volume read, and requires that the views judging that listing, which names C, retire
 /// nothing while the tenure serves. `entry` is the kind of C's entry when it binds C's instance.
@@ -948,6 +952,7 @@ fn a_view_that_read_its_volume_record_judges_attach_events_by_the_lookup_bound_p
     });
 }
 
+#[unit_fixture]
 /// Binds C's instance in C's entry of the stored volume record and moves the entry to `kind`, as the reconciler's
 /// standby attach binds it and its end of the attach marks it.
 fn bind_c(store: &Shared, kind: EventKind) {
@@ -980,6 +985,7 @@ pub(super) fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord
     ));
 }
 
+#[unit_fixture]
 /// Serves `stage` under the clean listing of the owner and C, fails every volume read once the tenure is open and
 /// the listing adopted, and requires five further views, each unobserved, with the tenure serving throughout.
 fn serves_through_failed_volume_reads(mut stage: Stage<'_>) {
@@ -1069,6 +1075,7 @@ fn a_failed_volume_read_still_retires_a_duplicate_own_attachment() {
     }
 }
 
+#[unit_fixture]
 fn stage_commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
@@ -1333,6 +1340,7 @@ fn the_unbounded_binding_retires_a_standby_attached_after_the_last_volume_read()
     assert!(judged >= 1);
 }
 
+#[unit_fixture]
 /// Runs the history of B attached after the last volume read, returns the exit, the authority's withdrawal and the
 /// number of views with a failed volume read whose snapshot listing named B.
 fn attached_after_the_binding(unbounded: bool) -> (Exit, Option<Cause>, usize) {
@@ -1573,6 +1581,7 @@ fn negative_control_a_view_across_a_clock_fault_keeps_its_copy_for_the_cause() {
     viewed_across_a_fault(true);
 }
 
+#[unit_fixture]
 /// The history of a view submitted before a clock fault and adopted after it. `planted` sets the planted defect
 /// under which `Duties::viewed` keeps its snapshot's copy of the Report across the fault.
 fn viewed_across_a_fault(planted: bool) {

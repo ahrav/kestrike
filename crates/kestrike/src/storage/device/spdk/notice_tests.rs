@@ -77,6 +77,7 @@ fn attach_with<'l>(
     )
 }
 
+#[unit_fixture]
 fn free(setup: &Setup, bdf: &str) -> bool {
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
     !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
@@ -89,6 +90,7 @@ const READS: [Call; 4] = [
     Call::NamespaceFacts,
 ];
 
+#[unit_fixture]
 fn names_the_connected_controller(wanted: &[Call]) -> bool {
     let log = calls();
     SCRIPT.with_borrow(|script| {
@@ -103,6 +105,7 @@ fn count(log: &[Call], wanted: Call) -> usize {
     log.iter().filter(|&&call| call == wanted).count()
 }
 
+#[unit_fixture]
 fn admin_answers(log: &[Call], answers: &[(usize, Answer)]) -> Vec<Answer> {
     (answers.iter())
         .filter(|&&(at, _)| log[at] == Call::Admin)
@@ -242,6 +245,7 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
 const NOTICED_REQUESTS: u32 = 8192;
 const START_REQUESTS: u32 = 4096;
 
+#[unit_fixture]
 /// With `Some(change)`, the script holds list reads. At the next admin poll, the notice applies `change` before
 /// setting `default_requests` to [`NOTICED_REQUESTS`].
 fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Script)) -> Accepted {

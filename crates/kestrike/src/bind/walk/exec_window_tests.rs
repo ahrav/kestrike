@@ -92,6 +92,7 @@ impl Swapped {
         }
     }
 
+    #[unit_fixture]
     /// Walks the table with one walker on a kernel that reports table sizes
     /// and resolves `kcmp`.
     fn walk(after: char) -> Option<Vec<Node>> {

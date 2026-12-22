@@ -28,11 +28,13 @@ impl Dir {
         Self(dir)
     }
 
+    #[unit_fixture]
     pub(super) fn command(&self) -> u16 {
         let config = fs::read(self.0.join("config")).unwrap();
         u16::from_le_bytes([config[4], config[5]])
     }
 
+    #[unit_fixture]
     pub(super) fn reset_written(&self) -> String {
         let reset = self.0.join("reset");
         fs::set_permissions(&reset, fs::Permissions::from_mode(0o600)).unwrap();

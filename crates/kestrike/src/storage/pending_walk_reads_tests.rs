@@ -106,6 +106,7 @@ struct Seen {
     approved: usize,
 }
 
+#[unit_fixture]
 /// Walks `start..SLOTS` of a fresh copy of the levels with `funds`, visiting every member.
 fn walked(start: usize, mut funds: Counted) -> Seen {
     let mut levels = Reads::new();
@@ -130,6 +131,7 @@ fn walked(start: usize, mut funds: Counted) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Each read the walk made is one the funds approved.
 fn every_read_was_funded(seen: &Seen, when: &str) {
     assert!(

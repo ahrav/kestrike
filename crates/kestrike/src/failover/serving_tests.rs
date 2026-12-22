@@ -36,6 +36,7 @@ fn rows(session: &Session) -> (Token, [Machine; 6]) {
     )
 }
 
+#[unit_fixture]
 fn events(token: Token) -> [Event; 14] {
     [
         own(1, 1, 1),
@@ -59,6 +60,7 @@ fn events(token: Token) -> [Event; 14] {
     ]
 }
 
+#[unit_fixture]
 /// The declared cell of each event in `row`: `m` moved, `s` stayed, `x` rejected, `a` admitted, with the state after the event.
 fn declared_events(row: usize) -> [(char, State); 11] {
     use State::{Closed as C, PreBoundary as P, Recovering as R, Serving as S, Withdrawn as W};
@@ -123,6 +125,7 @@ fn declared_events(row: usize) -> [(char, State); 11] {
     }
 }
 
+#[unit_fixture]
 fn declared(row: usize) -> [(char, State); 14] {
     let events = declared_events(row);
     let state = match row {
@@ -441,6 +444,7 @@ fn stale_token_sends_and_writes_nothing() {
     assert_eq!(serving.admit_at(Operation::Fill, current, 1), Ok(current));
 }
 
+#[unit_fixture]
 /// The causes that observe a later tenure, written out so the table tests judge `Cause::shows_successor` against a
 /// list of their own.
 fn successor(cause: Cause) -> bool {
@@ -450,6 +454,7 @@ fn successor(cause: Cause) -> bool {
     )
 }
 
+#[unit_fixture]
 /// The causes that request the flip when they withdraw, written out as [`successor`] is.
 fn retires(cause: Cause) -> bool {
     matches!(
@@ -996,6 +1001,7 @@ fn each_retained_guard_refuses_beside_its_accepted_twin() {
     assert_eq!(fills.admit_at(Operation::Read, token, 1), Ok(token));
 }
 
+#[unit_fixture]
 fn serving_unbounded() -> (Token, Machine) {
     let session = crate::storage::next_session();
     let bounds = Bounds::new(4, 2, u64::MAX, 10, 20, 5).unwrap();
@@ -1007,6 +1013,7 @@ fn serving_unbounded() -> (Token, Machine) {
     (token, machine)
 }
 
+#[unit_fixture]
 fn deposition_run(late: bool) {
     for cause in [
         Cause::Flipped,
@@ -1180,6 +1187,7 @@ fn one_sided_partition_withholds() {
     assert_eq!(machine.admit_at(Operation::Get, token, 8 * S), Ok(token));
 }
 
+#[unit_fixture]
 fn outage(hit: impl Fn(&Machine, Token, u64) -> bool) {
     let (token, mut machine) = serving_unbounded();
     machine.step(Event::Refresh { at: S });
@@ -1278,6 +1286,7 @@ fn missing_peer_age_is_no_evidence() {
     assert_eq!(machine.admit_at(Operation::Get, token, now), Ok(token));
 }
 
+#[unit_fixture]
 fn guest_stop(in_flight: bool) -> Option<u64> {
     let (token, mut machine) = serving_unbounded();
     for read in 0..=3 {
@@ -1353,6 +1362,7 @@ const CONFLICT: u16 = 0x83;
 /// The preempt abort status code, written out as [`CONFLICT`] is.
 const ABORT: u16 = 0x1b;
 
+#[unit_fixture]
 /// [`serving_unbounded`] with its own read at time zero, failed reads sent at seconds one to five and a peer read
 /// half a second after each, so its availability withhold refuses a GET later than `W_US` after time zero.
 fn withholding() -> (Token, Machine) {
@@ -1369,6 +1379,7 @@ fn withholding() -> (Token, Machine) {
     (token, machine)
 }
 
+#[unit_fixture]
 /// Machines in all five states, each with the token the test submits as its own. Two are before the boundary: one
 /// built by [`Machine::new`], whose token the crossing issues, with the token of another session, and one built by
 /// [`Machine::issued`] with the token it holds. Six are of one session and take its token: recovering, serving reads
@@ -1400,6 +1411,7 @@ fn machines() -> Vec<(Token, Machine)> {
     all
 }
 
+#[unit_fixture]
 /// Each operation, with a reply of lineage 1, the lineage of every issued token, and a reply of lineage 2.
 fn operations() -> [Operation; 5] {
     [

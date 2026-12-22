@@ -39,6 +39,7 @@ const HEADER_CRC_AT: usize = 160;
 /// The header bytes the header crc covers, with the crc field zero.
 const CRC_COVERED: usize = 176;
 
+#[unit_fixture]
 /// The statuses the first two tests try: every listed status, zero, the first unlisted number and the largest.
 fn statuses() -> impl Iterator<Item = u16> {
     (0..=29).chain([u16::MAX])
@@ -57,6 +58,7 @@ fn listed(kind: u8, status: u16) -> bool {
     }
 }
 
+#[unit_fixture]
 /// The first version 3 vector of each kind, in wire order: its kind, parsed header and whole datagram.
 fn bases() -> Vec<(Kind, Header, Vec<u8>)> {
     let mut bases: Vec<(Kind, Header, Vec<u8>)> = Vec::new();
@@ -79,6 +81,7 @@ fn bases() -> Vec<(Kind, Header, Vec<u8>)> {
     bases
 }
 
+#[unit_fixture]
 /// `base` with its status bytes set to `status` and its header crc recomputed.
 fn with_status(base: &[u8], status: u16) -> Vec<u8> {
     let mut bytes = base.to_vec();
@@ -87,6 +90,7 @@ fn with_status(base: &[u8], status: u16) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 fn status_refused(kind: Kind) -> FrameError {
     FrameError::Field {
         kind,

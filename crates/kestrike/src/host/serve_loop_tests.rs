@@ -167,6 +167,7 @@ impl Rounds<'_> {
         now
     }
 
+    #[unit_fixture]
     /// Replaces the faults of the link's direction toward the client.
     pub(crate) fn fault_toward_client(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(CLIENT_END, faults);
@@ -189,6 +190,7 @@ impl Rounds<'_> {
             .count()
     }
 
+    #[unit_fixture]
     /// Whether the datagram carrying `ordinal` reached end `toward` whole.
     pub(crate) fn delivered(&self, toward: usize, ordinal: u64) -> bool {
         let net = self.net.borrow();
@@ -647,6 +649,7 @@ pub(crate) fn observe(store: &Shared, owner: &mut TestOwner<'_>, now: u64) {
     owner.observe_shard_view(volume_id(), record.as_ref(), volume.as_ref(), None, now);
 }
 
+#[unit_fixture]
 /// The tick at which `owner`'s report closed its first-safe-hit span.
 fn first_hit(owner: &TestOwner<'_>) -> Option<u64> {
     owner
@@ -876,6 +879,7 @@ pub(crate) fn read_held(rounds: &Rounds<'_>, sent: &mut Option<RequestId>) -> bo
     sent.is_some() && rounds.control.pending() > 0
 }
 
+#[unit_fixture]
 /// Runs a stop with a GET's read held at the device, as `script` extends it, and returns the kept owner's
 /// teardown. `script` takes the rounds and the turns since the stop.
 fn stopped_with_a_held_read<'w>(
@@ -1322,6 +1326,7 @@ fn a_stale_preempt_on_a_serving_tenure_reruns_through_the_lineage_arm_and_serves
     assert_eq!(done, expected);
 }
 
+#[unit_fixture]
 /// Clears every holder bit on `registry` at round `at`, and records in `cause` the withdrawal a duty sees.
 fn unheld_at<'c>(
     registry: &'c Control,
@@ -1502,6 +1507,7 @@ fn a_turn_that_shows_an_exit_ends_with_it_when_the_stop_flag_is_set() {
     });
 }
 
+#[unit_fixture]
 /// The exit `ended` names for a `Live` owner after `events` reached its authority, with the owner torn down.
 fn mapped(events: &[Event]) -> Option<Exit> {
     staged(|mut stage| {
@@ -1756,6 +1762,7 @@ fn a_refused_recovery_line_is_attempted_once() {
     }
 }
 
+#[unit_fixture]
 fn attempted_once(answer: Answer) {
     staged(|mut stage| {
         stage.rounds.sink.set(answer);

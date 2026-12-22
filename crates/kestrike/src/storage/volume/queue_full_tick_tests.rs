@@ -248,6 +248,7 @@ fn idle(waiting: u32, granted: bool) -> Poll {
     }
 }
 
+#[unit_fixture]
 fn completes_exactly(observed: &Observed) {
     assert_eq!(
         observed.first_commands, READS,

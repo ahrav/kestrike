@@ -24,6 +24,7 @@ use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 use super::word;
 
+#[unit_fixture]
 /// The domain's retired charge.
 fn retired_units(storage: &Storage<TestPlatform>) -> u64 {
     let mut access = storage.live_pool().unwrap().lock().unwrap();
@@ -49,6 +50,7 @@ fn visit(storage: &Storage<TestPlatform>) -> (ServiceReport, Vec<Event>) {
     (report, log.events)
 }
 
+#[unit_fixture]
 /// Takes the last extent off `object`, as a visit returns it.
 fn pop(object: &mut Object) -> u32 {
     let index = object.extents.len() - 1;
@@ -77,6 +79,7 @@ fn end(
     }
 }
 
+#[unit_fixture]
 /// Visits `object`'s slot until its final return: each visit before the
 /// last returns the last held extent and leaves the slot's identity, and
 /// the final one frees the slot. Returns the visits it took.
@@ -155,6 +158,7 @@ fn every_prefix_returns_one_extent_per_visit_and_the_slot_at_the_last() {
     }
 }
 
+#[unit_fixture]
 /// Stands for one right on `slot`'s word, as a fill's write in flight or
 /// a volume read holds one, or gives it back.
 fn right(storage: &Storage<TestPlatform>, slot: usize, held: bool) {
@@ -357,6 +361,7 @@ fn a_right_withheld_alone_holds_the_sequence_at_every_cut() {
     }
 }
 
+#[unit_fixture]
 /// Visits a retired three-extent object whose last extent the device
 /// holds, judged by a free-set check of that extent: every returned
 /// extent lies outside the device's. A right on the slot stands for the
@@ -405,6 +410,7 @@ fn negative_control_a_cancel_that_frees_a_device_held_extent_fails() {
     device_held(true);
 }
 
+#[unit_fixture]
 /// The return a visit makes, called while `rights` rights still hold a
 /// retired three-extent object.
 fn return_under_rights(rights: usize) {

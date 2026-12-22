@@ -46,6 +46,7 @@ impl Drop for InvalidateOnDrop<'_, '_> {
     }
 }
 
+#[unit_fixture]
 /// What the locks read after an invalidation panicked inside `clear` under the pool hold of
 /// `clear_member`: whether the pool gate reads poisoned and whether the capture mutex does.
 /// `None` when a premise failed to form: the pool gate was not open before the call, the

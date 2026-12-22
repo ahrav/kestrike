@@ -61,6 +61,7 @@ fn words(high: impl Fn(u64) -> u64) -> Vec<u64> {
     words.into_iter().map(high).collect()
 }
 
+#[unit_fixture]
 /// Reduces every word against every count and returns the first result that is out of range or differs
 /// from the independent reduction, with how many results reached the last third of their range.
 fn reduce_all(words: &[u64]) -> (Option<(u64, usize, usize)>, usize) {

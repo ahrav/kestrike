@@ -1017,11 +1017,13 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         }
     }
 
+    #[unit_fixture]
     /// The transport and the source buffer, for the teardown behind the last turn.
     fn into_parts(self) -> (D, Buffer<'a>) {
         (self.link, self.source)
     }
 
+    #[unit_fixture]
     /// Makes this end a pinger's: every slot's header holds `word`, which each of its requests then names its
     /// pinger by, and the end takes the datagrams answered under that word alone.
     fn name_pinger(&mut self, word: u64) {
@@ -1031,6 +1033,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         }
     }
 
+    #[unit_fixture]
     /// Makes this end a responder's on a port: it answers a pinger's ask with what `read` gives of its
     /// transport, the port's allowance counters or none.
     fn count_by(&mut self, read: fn(&D) -> Counters) {

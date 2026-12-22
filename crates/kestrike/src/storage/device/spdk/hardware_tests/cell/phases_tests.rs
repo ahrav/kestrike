@@ -32,6 +32,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
 
+#[unit_fixture]
 /// `released` maps successful waits to `Ok(())` so tests can compare outcomes while retaining each `Cut`.
 fn released(
     step: &mut Step,
@@ -338,10 +339,12 @@ struct Faults {
     exchange: Option<(u64, bool)>,
 }
 
+#[unit_fixture]
 fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch {
     strained::<AMPLE>(plan, tape, scratch, faults)
 }
 
+#[unit_fixture]
 /// `POLLS` limits each wait governed by `Rig::PATIENCE`.
 fn strained<const POLLS: usize>(
     plan: &Plan,
@@ -444,6 +447,7 @@ impl Phase {
             .collect()
     }
 
+    #[unit_fixture]
     fn gets(&self) -> Vec<&Row> {
         self.rows.iter().filter(|row| row.op == "get").collect()
     }
@@ -570,16 +574,19 @@ fn the_reader_of_the_samples_form_keeps_a_mismatched_get_in_its_phase_and_refuse
     assert!(std::panic::catch_unwind(|| form(&filled)).is_err());
 }
 
+#[unit_fixture]
 fn acked(phase: &Phase) -> Vec<u64> {
     (phase.of("fill", "acked").iter())
         .map(|row| row.key)
         .collect()
 }
 
+#[unit_fixture]
 fn cut_of(ran: &Ran) -> Option<&str> {
     ran.cut.as_ref().map(|cut| cut.what.as_str())
 }
 
+#[unit_fixture]
 fn times_each(keys: impl Iterator<Item = u64>) -> [usize; 8] {
     let mut times = [0; 8];
     for key in keys {
@@ -588,6 +595,7 @@ fn times_each(keys: impl Iterator<Item = u64>) -> [usize; 8] {
     times
 }
 
+#[unit_fixture]
 fn offsets(phase: &Phase, from_us: u64) -> Vec<(u64, u64)> {
     (phase.gets().iter())
         .map(|row| (row.intended_us - from_us, row.key))
@@ -604,12 +612,14 @@ pub(crate) fn lines_of(tape: &str, section: &str) -> Vec<Value> {
         .collect()
 }
 
+#[unit_fixture]
 fn taped(tape: &str, section: &str) -> Vec<(u64, u64)> {
     (lines_of(tape, section).iter())
         .map(|row| (row[0].as_u64().unwrap_or(0), row[2].as_u64().unwrap()))
         .collect()
 }
 
+#[unit_fixture]
 fn opens(ran: &Ran) -> Vec<(Opened, &str, bool, bool)> {
     (ran.opens.iter())
         .map(|open| {
@@ -1340,6 +1350,7 @@ fn a_refill_past_its_cap_cuts_the_run() {
     assert_eq!(ran.opens.len(), 3);
 }
 
+#[unit_fixture]
 pub(crate) fn refill_gone(scratch: &Scratch) -> (Watch, Watch) {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
@@ -2058,6 +2069,7 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
     assert_eq!((rows, cuts), (3 * 8 + 2 * 3, 3 * 10 + 2 * 15 + 18));
 }
 
+#[unit_fixture]
 fn reading_of(watch: &Watch, at_us: u64) -> u64 {
     watch.log.iter().position(|&read| read == at_us).unwrap() as u64 + 1
 }
@@ -2850,11 +2862,13 @@ pub(crate) fn gate() -> ((PipeWriter, PipeReader), Step) {
     ((release, word), Step::new(stepped(go, ready)).unwrap())
 }
 
+#[unit_fixture]
 fn secs(seconds: u64) -> u64 {
     const _: () = assert!(WATCH.as_micros() == SECOND_US as u128);
     seconds * SECOND_US
 }
 
+#[unit_fixture]
 fn ticks(step_s: u64) -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -2863,6 +2877,7 @@ fn ticks(step_s: u64) -> impl FnMut() -> Option<u64> {
     }
 }
 
+#[unit_fixture]
 fn micro_ticks() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -2915,6 +2930,7 @@ fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_pag
     assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
 }
 
+#[unit_fixture]
 /// `packet_pipe` returns the read end and the write end of a packet-mode pipe, whose write end holds `O_DIRECT` in its status flags.
 fn packet_pipe() -> (OwnedFd, OwnedFd) {
     let mut ends = [0; 2];
@@ -2929,6 +2945,7 @@ fn packet_pipe() -> (OwnedFd, OwnedFd) {
     (read, written)
 }
 
+#[unit_fixture]
 fn packet_gate() -> (PipeWriter, PipeReader, Step) {
     let (go, release) = packet_pipe();
     let (word, ready) = std::io::pipe().unwrap();
@@ -3205,6 +3222,7 @@ fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() 
     }
 }
 
+#[unit_fixture]
 fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(run()));
@@ -3333,6 +3351,7 @@ struct Stalled {
     asked: Arc<AtomicUsize>,
 }
 
+#[unit_fixture]
 fn asleep(first: usize, later: fn(usize) -> Option<usize>) -> (Stalled, Step) {
     parked(0, first, later, None)
 }
@@ -3380,12 +3399,14 @@ impl Counted {
         self.waited.as_ref().err().map(String::as_str)
     }
 
+    #[unit_fixture]
     /// When a look ends the wait, a final clock reading precedes the next turn, giving `reads == turns + 2`. A cutoff at the reading after a turn gives `reads == turns + 1`.
     fn ended_at_a_look(&self) -> bool {
         self.turns + 2 == self.reads
     }
 }
 
+#[unit_fixture]
 fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
     let (mut reads, mut turns) = (0, 0);
     let mut read = || {
@@ -3400,6 +3421,7 @@ fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u6
     }
 }
 
+#[unit_fixture]
 fn waited_within(
     mut step: Step,
     mut clock: impl FnMut() -> Option<u64> + Send + 'static,
@@ -3833,6 +3855,7 @@ fn captured_on(
     None
 }
 
+#[unit_fixture]
 fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
     within(move || captured(&mut pipe, Instant::now() + HELD)).flatten()
 }
@@ -3870,6 +3893,7 @@ fn line_on(
     Some(String::from_utf8(line).unwrap())
 }
 
+#[unit_fixture]
 /// The writer thread lets `read` drain inputs larger than the one-page pipe. `HELD` bounds the wait for the write result after `read` returns.
 fn fed<T>(
     bytes: Vec<u8>,
@@ -3994,6 +4018,7 @@ pub(crate) enum Release {
     Closed,
 }
 
+#[unit_fixture]
 fn starter(
     (mut release, word): (PipeWriter, PipeReader),
     steps: &AtomicUsize,
@@ -4030,6 +4055,7 @@ fn starter(
 
 const WALL: Duration = Duration::from_secs(60);
 
+#[unit_fixture]
 fn walled<'c>(now: &'c Cell<u64>) -> impl FnMut() -> Option<u64> + 'c {
     let until = Instant::now() + WALL;
     move || {
@@ -4040,6 +4066,7 @@ fn walled<'c>(now: &'c Cell<u64>) -> impl FnMut() -> Option<u64> + 'c {
 
 type Stepped = Vec<(u64, usize)>;
 
+#[unit_fixture]
 fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped, Vec<String>) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
@@ -4063,10 +4090,12 @@ fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped
     })
 }
 
+#[unit_fixture]
 fn released_ahead(plan: &Plan, lines: &str) -> Ran {
     released_over(plan, TAPE, lines, None).0
 }
 
+#[unit_fixture]
 fn released_over(
     plan: &Plan,
     tape: &str,
@@ -4088,6 +4117,7 @@ fn released_over(
     (ran, String::from_utf8(written).unwrap())
 }
 
+#[unit_fixture]
 fn steps_between(stepped: &[(u64, usize)], from_us: u64, to_us: u64) -> Vec<usize> {
     let between = stepped
         .iter()
@@ -4143,6 +4173,7 @@ fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_fi
     }
 }
 
+#[unit_fixture]
 /// The saturation-to-restart interval includes both the clean stop and any restart gate wait.
 fn stop_us(ran: &Ran) -> u64 {
     let (_, _, phases) = form(ran.samples.text());
@@ -4364,6 +4395,7 @@ fn the_restart_s_gate_cuts_a_turn_with_an_unknown_deadline_and_takes_no_reading(
     assert_eq!((missed, calls), (cut("clock"), 1));
 }
 
+#[unit_fixture]
 fn drained_plan() -> (Plan, String) {
     let text = r#"{"read_ops":2,"read_commands":8,"read_ahead":1,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
     let mut plan = planned(20_000);
@@ -4374,6 +4406,7 @@ fn drained_plan() -> (Plan, String) {
     (plan, tape)
 }
 
+#[unit_fixture]
 /// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
 pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
     let (plan, tape) = drained_plan();
@@ -4415,6 +4448,7 @@ const ONE_DRAINED_HIT: [(&str, u64, u64); 5] = [
 
 const DRAINED_CUT: &str = "saturation: 1 of its hits reported from the draining state";
 
+#[unit_fixture]
 /// Gated and ungated runs share the same cut contract: when the draining state reports the first saturation `get` as a hit, sampling ends with saturation closed.
 fn cut_at_its_drained_hit(ran: &Ran) -> Vec<Phase> {
     assert_eq!(counts(ran), ONE_DRAINED_HIT);

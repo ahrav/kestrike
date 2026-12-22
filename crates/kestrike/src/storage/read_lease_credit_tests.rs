@@ -230,6 +230,7 @@ fn run(read: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 fn reserved_after(run: &Run, step: Step) -> Option<usize> {
     run.seen
         .reserved
@@ -238,6 +239,7 @@ fn reserved_after(run: &Run, step: Step) -> Option<usize> {
         .and_then(|&(_, reserved)| reserved)
 }
 
+#[unit_fixture]
 /// The oracle passes Custody and Resources over the rows of `run`.
 fn judge(run: &Run) {
     assert_eq!(

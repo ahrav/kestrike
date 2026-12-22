@@ -114,6 +114,7 @@ impl Kernel for ChangingKernel {
     }
 }
 
+#[unit_fixture]
 /// The guard's outcome for the fixture volume's controller, put on
 /// `vfio-pci` with its group device named `<prefix><group>`: `Ok` when
 /// accepted, otherwise the step it was refused at, or `in use` for a busy

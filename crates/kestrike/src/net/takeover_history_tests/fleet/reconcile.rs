@@ -468,11 +468,13 @@ impl ReconLog {
         }
     }
 
+    #[unit_fixture]
     /// The cap warning, (cap, shards), of reconciler `r`'s latest tick status.
     pub(crate) fn cap_below_of(&self, r: usize) -> Option<(usize, usize)> {
         self.cap_below.get(&r).copied()
     }
 
+    #[unit_fixture]
     /// The consecutive ticks of reconciler `r`, ending at its latest, whose status reports the zone host hold.
     pub(crate) fn held_ticks_of(&self, r: usize) -> u32 {
         self.zone_held.get(&r).copied().unwrap_or(0)

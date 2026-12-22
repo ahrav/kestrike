@@ -87,6 +87,7 @@ struct Recovered {
     judged: Vec<(u8, Result<(), String>)>,
 }
 
+#[unit_fixture]
 /// The oracle's verdict of object `n`'s history. `captured` says the named checkpoint holds its entry,
 /// `excluded` is the frozen identity of a REMOVE record of it on the media, and `held` is whether the
 /// successor's index holds it, with whether its bytes read back exactly.
@@ -126,6 +127,7 @@ fn judge(n: u8, captured: bool, excluded: Option<u64>, held: Option<bool>) -> Re
     }
 }
 
+#[unit_fixture]
 /// Tenure A's capture, the owner's suffix with the REMOVE record of object [`REMOVED`] in the state `block`,
 /// host loss, C's takeover and warm attach, a lookup of every captured key at `Live`, and the oracle's
 /// judgment of each object's history.
@@ -217,6 +219,7 @@ fn recovered(block: Block) -> Recovered {
     }
 }
 
+#[unit_fixture]
 /// Every object but `left_out`, each read back exactly.
 fn all_but(left_out: Option<u8>) -> Vec<(u8, bool)> {
     (1..=COUNT)
@@ -225,6 +228,7 @@ fn all_but(left_out: Option<u8>) -> Vec<(u8, bool)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The premises of a run: the checkpoint captured every object, the store recorded the suffix, the log
 /// sealed the one block, the warm load ended open and the volume went live.
 fn assert_premises(seen: &Recovered, block: Block) {

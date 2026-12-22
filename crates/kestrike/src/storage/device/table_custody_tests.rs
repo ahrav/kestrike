@@ -297,6 +297,7 @@ fn run(old: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Asserts the oracle's verdict first, then what the polls showed against `stale`, the stale completions the run injected.
 fn judge(seen: &Seen, stale: u64) {
     // No buffer incarnation has two exclusive custodians at once.

@@ -129,6 +129,7 @@ fn bound(
     seen
 }
 
+#[unit_fixture]
 /// The outcome of a bind the first write-combining check refuses, on each host: the refusal
 /// `expected` accepts, and nothing after the check ran.
 fn refused_before_everything(

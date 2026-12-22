@@ -316,6 +316,7 @@ fn the_authority_pair_of_the_head_form_is_the_gate_fixture_s_read_and_of_the_sta
     }
 }
 
+#[unit_fixture]
 fn group_entries(group: &str) -> Vec<&str> {
     let (mut depth, mut from, mut entries) = (0usize, 0usize, Vec::new());
     for (at, c) in group.char_indices() {
@@ -337,6 +338,7 @@ fn group_entries(group: &str) -> Vec<&str> {
     entries
 }
 
+#[unit_fixture]
 fn soak_names(text: &str) -> std::collections::BTreeSet<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let ident = |text: &str| -> String { text.chars().take_while(|c| word(*c)).collect() };
@@ -509,6 +511,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
+#[unit_fixture]
 /// `uncommented` strips line comments and nested block comments. It recognizes `//` and `/*` as comment openers even inside string literals.
 fn uncommented(source: &str) -> String {
     let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
@@ -887,6 +890,7 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+#[unit_fixture]
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
 fn braced<'a>(source: &'a str, open: &str) -> &'a str {
     assert_eq!(source.matches(open).count(), 1, "{open:?}");
@@ -895,6 +899,7 @@ fn braced<'a>(source: &'a str, open: &str) -> &'a str {
     &source[from..closing.max(from)]
 }
 
+#[unit_fixture]
 /// `methods` lists the names of the `fn` and `unsafe fn` items that open a line of `block` behind exactly `indent` blanks.
 fn methods(block: &str, indent: usize) -> Vec<&str> {
     let pad = " ".repeat(indent);
@@ -2049,6 +2054,7 @@ const REPLACEMENTS: [(&str, &str, &str); 62] = [
     ),
 ];
 
+#[unit_fixture]
 /// `place` names the line of `text` that holds the byte at `byte`, with the line's text.
 fn place(name: &str, text: &str, byte: usize) -> String {
     let before = &text.as_bytes()[..byte.min(text.len())];
@@ -2108,6 +2114,7 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
     }
 }
 
+#[unit_fixture]
 /// `digest_stated` reads the digest for `name` from the recipe line `<digest>  $tree/$cell/<name>`.
 fn digest_stated(name: &str) -> &'static str {
     let recipe = include_str!("start-commit-recipe.md");
@@ -2166,6 +2173,7 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
     assert_eq!(returns.count(), 1, "{added:#?}");
 }
 
+#[unit_fixture]
 fn patched(start: &str, patch: &str, path: &str) -> String {
     let lines: Vec<&str> = start.split_inclusive('\n').collect();
     let header = format!("+++ b/{path}\n");
@@ -2230,6 +2238,7 @@ fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
     pin
 }
 
+#[unit_fixture]
 fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
     let mut git = std::process::Command::new("git");
     for (name, _) in std::env::vars_os() {
@@ -2246,6 +2255,7 @@ fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
     output_quiet(&mut git).expect("git starts")
 }
 
+#[unit_fixture]
 fn shallow(root: &std::path::Path) -> bool {
     let told = git_in(root, &["rev-parse", "--is-shallow-repository"]);
     assert!(
@@ -2369,6 +2379,7 @@ fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
     }
 }
 
+#[unit_fixture]
 /// `one_hunk` requires one hunk whose changes follow `#[cfg(test)]` and end with one blank context line. The added lines must form one contiguous block in `file`, directly behind a `#[cfg(test)]` line and ahead of a blank line. Any removed line found in `file` causes `one_hunk` to return `Err`.
 fn one_hunk(patch: &str, file: &str) -> Result<(), String> {
     let lines: Vec<&str> = patch.lines().collect();
@@ -2459,6 +2470,7 @@ fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
     );
 }
 
+#[unit_fixture]
 fn test_tick() -> &'static str {
     let patch = include_str!("tick.patch");
     let removed = "\n-pub(super) const INSTALL_RUN: usize = ";
@@ -2466,6 +2478,7 @@ fn test_tick() -> &'static str {
     &patch[from..from + patch[from..].find(";\n").expect("the removed line's end")]
 }
 
+#[unit_fixture]
 /// `selects` compares five source lines exactly, including indentation. The test definition must select `unset` for an unset variable, select the non-test `INSTALL_RUN` value for the accepted setting, and name the variable and setting in the fallback `panic!`.
 fn selects(warm: &str, unset: &str) -> Result<(), String> {
     let after = |from: &str, to: &str| -> Result<&str, String> {
@@ -2520,6 +2533,7 @@ fn the_seam_keeps_the_test_tick_unset_selects_the_shipped_definition_s_value_and
     }
 }
 
+#[unit_fixture]
 fn tick_uses(warm: &str) -> Vec<String> {
     let (mut code, mut rest) = (String::new(), warm);
     while let Some(open) = rest.find("/*") {
@@ -2829,15 +2843,18 @@ fn fenced() -> [&'static str; 3] {
     blocks.try_into().expect("three command blocks")
 }
 
+#[unit_fixture]
 fn blocks() -> [&'static str; 2] {
     let [first, later, _] = fenced();
     [first, later]
 }
 
+#[unit_fixture]
 fn reader() -> &'static str {
     fenced()[2]
 }
 
+#[unit_fixture]
 fn defined<'a>(block: &'a str, name: &str) -> Result<&'a str, String> {
     let open = format!("\n{name}() {{\n");
     let count = block.matches(&open).count();
@@ -2853,20 +2870,24 @@ fn defined<'a>(block: &'a str, name: &str) -> Result<&'a str, String> {
     Ok(&block[from..from + end + 3])
 }
 
+#[unit_fixture]
 fn function<'a>(block: &'a str, name: &str) -> &'a str {
     defined(block, name).unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
+#[unit_fixture]
 fn worded_as_a_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+#[unit_fixture]
 fn opening(line: &str) -> Option<&str> {
     let name = line.strip_suffix("() {")?;
     let named = !name.is_empty() && name.bytes().all(worded_as_a_name);
     named.then_some(name)
 }
 
+#[unit_fixture]
 fn redefined(block: &str) -> Option<String> {
     let squeezed = |line: &str| -> String { line.split_whitespace().collect() };
     let keyword = |line: &str| {
@@ -2898,11 +2919,13 @@ fn redefined(block: &str) -> Option<String> {
     ))
 }
 
+#[unit_fixture]
 fn commands(block: &str) -> Vec<&str> {
     let raw: Vec<&str> = block.split('\n').collect();
     top_level(block).into_iter().map(|at| raw[at]).collect()
 }
 
+#[unit_fixture]
 fn top_level(block: &str) -> Vec<usize> {
     let mut inside = false;
     let outside = |(_, line): &(usize, &str)| {
@@ -2915,6 +2938,7 @@ fn top_level(block: &str) -> Vec<usize> {
     lines.filter(outside).map(|(at, _)| at).collect()
 }
 
+#[unit_fixture]
 fn probe_id() -> String {
     let name = "built_at_the_shipped_tick";
     let defined = format!("\npub(crate) fn {name}() {{\n");
@@ -2924,6 +2948,7 @@ fn probe_id() -> String {
     format!("{cell}measure::{name}")
 }
 
+#[unit_fixture]
 /// `sequenced` requires lines matching `keys` to reproduce `keys` in order and multiplicity. On mismatch, the error reports the observed sequence of matching lines.
 fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if block.contains('\r') {
@@ -5334,10 +5359,12 @@ fn ran_under(
     )
 }
 
+#[unit_fixture]
 fn os(text: &str) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(text)
 }
 
+#[unit_fixture]
 fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
     if dirs.iter().any(|dir| !dir.is_absolute()) {
         return None;
@@ -5347,11 +5374,13 @@ fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
     std::env::join_paths(ahead.chain(std::env::split_paths(&inherited))).ok()
 }
 
+#[unit_fixture]
 fn executable(path: &std::path::Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
 }
 
+#[unit_fixture]
 fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
     let mut held: Vec<(String, String)> = (std::fs::read_dir(kind).unwrap())
         .map(|entry| {
@@ -5369,6 +5398,7 @@ fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
     held
 }
 
+#[unit_fixture]
 /// `between` returns the text of `source` from the first `from` through the first `to` behind it.
 fn between<'s>(source: &'s str, from: &str, to: &str) -> &'s str {
     let start = source.find(from).unwrap_or_else(|| panic!("{from}"));
@@ -5376,6 +5406,7 @@ fn between<'s>(source: &'s str, from: &str, to: &str) -> &'s str {
     &source[start..start + length + to.len()]
 }
 
+#[unit_fixture]
 fn upto<'s>(source: &'s str, from: &str, to: &str) -> &'s str {
     let text = between(source, from, to);
     &text[..text.len() - to.len()]
@@ -5420,6 +5451,7 @@ fn calls(root: &std::path::Path) -> Vec<String> {
     calls
 }
 
+#[unit_fixture]
 fn verifies(kind: &std::path::Path) -> bool {
     let Ok(pair) = std::fs::read_to_string(kind.join(PAIR)) else {
         return false;
@@ -6511,6 +6543,7 @@ fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_i
     assert_eq!(left, 0, "the row's scratch directory is removed: {text}");
 }
 
+#[unit_fixture]
 /// The locales of the host, as `locale -a` lists them, in which GNU grep reads a line as no text, each
 /// with a directory name whose bytes are no text of its encoding: a name in UTF-8 under the first listed
 /// of four encodings that are neither C nor UTF-8, and a name that holds the byte `0xe9` alone under the
@@ -10098,6 +10131,7 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 }
 
 impl Bound {
+    #[unit_fixture]
     pub(crate) fn on(driver: &str) -> Self {
         Self::under(Scratch::new(), driver)
     }
@@ -10150,6 +10184,7 @@ impl Bound {
         }
     }
 
+    #[unit_fixture]
     /// The bytes of a record of the other volume, written at `dir`'s mappings name.
     fn other_at(&self, dir: &std::path::Path) -> Vec<u8> {
         let held = self.held_at(dir);
@@ -10163,6 +10198,7 @@ impl Bound {
         renew(&self.scratch, dir, made);
     }
 
+    #[unit_fixture]
     pub(crate) fn overrides(&self) -> (String, String) {
         let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
         (read(&self.restored), read(&self.untouched))
@@ -10188,6 +10224,7 @@ fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
     entries.iter().map(std::ffi::OsString::from).collect()
 }
 
+#[unit_fixture]
 fn overrides(restored: &str, untouched: &str) -> (String, String) {
     (restored.to_owned(), untouched.to_owned())
 }
@@ -10509,6 +10546,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     drop(locked(&bound.state));
 }
 
+#[unit_fixture]
 fn handing<T>(hook: impl FnMut(Handing) + 'static, act: impl FnOnce() -> T) -> T {
     HANDING.set(Some(Box::new(hook)));
     let value = act();
@@ -10730,6 +10768,7 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
+#[unit_fixture]
 /// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
@@ -10780,6 +10819,7 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
     in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
+#[unit_fixture]
 fn a_mounted_handoff_is_refused() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
@@ -11267,6 +11307,7 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     vacated(Handing::Created, false);
 }
 
+#[unit_fixture]
 fn re_point(
     state: &std::path::Path,
     aside: &std::path::Path,
@@ -11281,6 +11322,7 @@ fn re_point(
     }
 }
 
+#[unit_fixture]
 fn released_in(bound: &Bound, aside: &std::path::Path) {
     assert_eq!(
         listing(aside),
@@ -11291,6 +11333,7 @@ fn released_in(bound: &Bound, aside: &std::path::Path) {
     drop(locked(aside));
 }
 
+#[unit_fixture]
 fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
     let copy = bound.other_at(dir);
     std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
@@ -11301,6 +11344,7 @@ const STAGED: &str = "a staging file planted at the path\n";
 const EIO_AT_MAPPINGS: &str =
     "release: mappings failed: Input/output error (os error 5); device now ";
 
+#[unit_fixture]
 fn re_pointed_at_the_write() {
     let bound = Bound::on("nvme");
     let aside = bound.state.with_file_name("aside");
@@ -11320,6 +11364,7 @@ fn re_pointed_at_the_write() {
     released_in(&bound, &aside);
 }
 
+#[unit_fixture]
 fn re_pointed_at_the_unlink_with_its_sync_failing() {
     let bound = Bound::on("nvme");
     let aside = bound.state.with_file_name("aside");
@@ -11377,6 +11422,7 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     released_in(&bound, &aside);
 }
 
+#[unit_fixture]
 fn re_pointed_to_a_link_ahead_of_the_mark() {
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
@@ -11423,6 +11469,7 @@ fn re_pointed_to_a_link_ahead_of_the_mark() {
     assert_eq!(bound.overrides(), devices);
 }
 
+#[unit_fixture]
 fn re_pointed_ahead_of_the_clear(stale: bool, admitted: bool) {
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
@@ -11473,6 +11520,7 @@ fn re_pointed_ahead_of_the_clear(stale: bool, admitted: bool) {
     released_in(&bound, &aside);
 }
 
+#[unit_fixture]
 fn re_pointed_at_a_refused_write() {
     let bound = Bound::on("nvme");
     let (record, devices) = (bound.record(), bound.overrides());
@@ -11518,6 +11566,7 @@ fn re_pointed_at_a_refused_write() {
     drop(locked(&aside));
 }
 
+#[unit_fixture]
 fn re_pointed_at_a_failed_unlink() {
     let bound = Bound::on("nvme");
     let record = bound.record();
@@ -11571,6 +11620,7 @@ impl Drop for Reopened {
     }
 }
 
+#[unit_fixture]
 /// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
 fn closed_directories_refuse_lookups() -> bool {
     let scratch = Scratch::new();
@@ -11586,10 +11636,12 @@ fn closed_directories_refuse_lookups() -> bool {
     }
 }
 
+#[unit_fixture]
 fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     unread_copy(|_| {});
 }
 
+#[unit_fixture]
 /// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path.
 fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
     if !closed_directories_refuse_lookups() {
@@ -11678,6 +11730,7 @@ fn the_unread_copy_s_row_reopens_its_handoff_directory_when_it_unwinds() {
     );
 }
 
+#[unit_fixture]
 fn vacated(at: Handing, marked: bool) {
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
@@ -11909,6 +11962,7 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
     assert_eq!(read, Ok(Some(SERIAL.to_owned())), "another host's instance");
 }
 
+#[unit_fixture]
 pub(crate) fn restated(path: &std::path::Path, field: &str, value: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     let own = |line: &str| line.split_once('=').is_some_and(|(name, _)| name == field);
@@ -12286,12 +12340,14 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     drop(locked(&bound.state));
 }
 
+#[unit_fixture]
 fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     let guard = bound_by(moved, SysfsKernel, AMPLE);
     assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
     guard.written(&moved.restored, last)
 }
 
+#[unit_fixture]
 fn unbound_by_its_guard<'m, K: Kernel>(
     moved: &'m Bound,
     kernel: K,
@@ -12306,6 +12362,7 @@ fn unbound_by_its_guard<'m, K: Kernel>(
     (guard, link, drivers.join("nvme/bind"))
 }
 
+#[unit_fixture]
 fn bound_by<'m, K: Kernel>(moved: &'m Bound, kernel: K, left: Left<'m>) -> Restoring<'m, K> {
     let (guard, link, bind) = unbound_by_its_guard(moved, kernel, left);
     guard.written(&moved.restored, "nvme").unwrap();
@@ -12758,10 +12815,12 @@ fn opened_or_ended(bind: &std::path::Path) -> std::fs::File {
     }
 }
 
+#[unit_fixture]
 fn writer_of(path: &std::path::Path) -> std::fs::File {
     writer_within(path, std::time::Duration::from_secs(10))
 }
 
+#[unit_fixture]
 fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs::File {
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::Instant;
@@ -13072,6 +13131,7 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
     drop(locked(&bound.state));
 }
 
+#[unit_fixture]
 fn waited_in<'r>(refusal: &'r str, head: &str) -> (u128, &'r str) {
     let rest = (refusal.strip_prefix(head)).unwrap_or_else(|| panic!("{refusal}"));
     let (ms, rest) = (rest.split_once(" ms of waiting: ")).unwrap_or_else(|| panic!("{refusal}"));
@@ -13679,6 +13739,7 @@ fn the_kernel_read_polls_a_listing_answer_of_the_resolution_and_ends_at_one_that
     }
 }
 
+#[unit_fixture]
 fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
     use crate::oracle::guard_tests::{attribute_names_path, tokens};
     let own = ["binding/kinds.rs", "binding/kinds_tests.rs"];
@@ -13870,6 +13931,7 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
     }
 }
 
+#[unit_fixture]
 fn at_the_read(action: &str) -> String {
     format!(
         "stat() {{\n  local name=\"${{!#}}\"\n  if [ \"${{name#/dev/fd/}}\" = \"$name\" ]; then\n    \

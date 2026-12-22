@@ -46,6 +46,7 @@ fn wide() -> Storage<TestPlatform> {
     two_shards([32, 32])
 }
 
+#[unit_fixture]
 /// [`wide`] with visible limits of four and six keys on its two index shards.
 fn tight() -> Storage<TestPlatform> {
     two_shards([4, 6])
@@ -195,6 +196,7 @@ fn written_bodies(
     (store, entries, units(&storage))
 }
 
+#[unit_fixture]
 /// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
 /// `version` where every fill of [`written`] begins at version 0.
 fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
@@ -323,6 +325,7 @@ pub(super) fn decoded_from(
     slot.load()
 }
 
+#[unit_fixture]
 /// A load that names `entries` with their fingerprints under `storage`'s hasher, routed to their destinations, as a
 /// guard that accepted them would hand it over.
 fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLoad {
@@ -334,6 +337,7 @@ fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLo
     SlotLoad::handed(shards)
 }
 
+#[unit_fixture]
 /// `entries`, each with its key's routing fingerprint under `storage`'s hasher.
 fn printed(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> Vec<(CaptureEntry, u64)> {
     let index = storage.index().unwrap();
@@ -345,6 +349,7 @@ fn printed(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> Vec<(Ca
     printed.collect()
 }
 
+#[unit_fixture]
 /// Takes every entry of `load`'s destinations as one chunk whose entries all carry the first entry's fingerprint.
 fn collided(load: &mut SlotLoad) -> Chunk {
     let chunks = load.shards.iter_mut().flat_map(std::mem::take);
@@ -426,6 +431,7 @@ pub(super) fn stage(volume: &TestVolume<'_, '_>) -> Option<Stage> {
     volume.metadata.warm.as_ref().map(|warm| warm.stage)
 }
 
+#[unit_fixture]
 /// Ticks `volume` until its warm bootstrap reaches `at`, and fails after 64 ticks.
 pub(super) fn reach(volume: &mut TestVolume<'_, '_>, control: &SimControl, at: Stage) {
     for _ in 0..64 {
@@ -450,12 +456,14 @@ pub(super) fn settle(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     }
 }
 
+#[unit_fixture]
 /// Each lane's install merge and the pairs each destination published.
 fn progress(volume: &TestVolume<'_, '_>) -> (Vec<super::Merge>, Vec<usize>) {
     let warm = volume.metadata.warm.as_ref().unwrap();
     (warm.merges.clone(), warm.published.clone())
 }
 
+#[unit_fixture]
 /// The lanes `storage`'s warm bootstrap splits over and the index geometry its publication groups follow.
 fn split(storage: &Storage<TestPlatform>) -> (usize, &crate::index::ValidatedIndex) {
     let index = storage.index().unwrap();
@@ -836,6 +844,7 @@ fn the_root_gate_filter_leaves_out_one_probe_of_each_slot_and_counts_every_other
     }
 }
 
+#[unit_fixture]
 /// The free and placeable units of the relaunched pool before any load.
 fn pristine(storage: &Storage<TestPlatform>) -> (u64, u64) {
     units(storage)
@@ -1965,6 +1974,7 @@ fn an_overlap_across_a_mark_band_edge_refuses_before_any_table_write() {
     );
 }
 
+#[unit_fixture]
 /// A storage of 512 slots over four index shards whose warm bootstrap runs four lanes of 128 slots each.
 fn many() -> Storage<TestPlatform> {
     let fills = [2, 2, 2, 2];
@@ -2852,6 +2862,7 @@ fn a_withdrawal_landing_inside_the_commit_hold_keeps_the_attempt_withheld() {
     });
 }
 
+#[unit_fixture]
 /// The resident slots the pool's slot words name, counted word by word.
 fn resident_words(storage: &Storage<TestPlatform>) -> usize {
     let resident = super::super::super::tables::SlotState::Resident.bits();
@@ -2955,6 +2966,7 @@ fn failures_in_one_lane_of_several_fold_or_fail_closed() {
     );
 }
 
+#[unit_fixture]
 /// [`wide`] under the deterministic seam that routes keys by their first byte, so a load's shard populations repeat.
 fn wide_spread() -> Storage<TestPlatform> {
     let mut storage = wide();
@@ -3049,6 +3061,7 @@ fn planted(
     planted.collect()
 }
 
+#[unit_fixture]
 /// The conversion of one destination holding `held` in two chunks, the second starting a quarter in, and the
 /// destination's collision check, run inline on the measuring thread over 4,096 slots and payload units: the
 /// conversion, the destination's publication pairs, the bytes the two allocated at their peak and the
@@ -3727,6 +3740,7 @@ struct Counts {
     freed: u64,
 }
 
+#[unit_fixture]
 /// The values of coverage page `page` of [`PAGES`] before and after its saturation, built by the merge function under
 /// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
 /// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
@@ -3755,11 +3769,13 @@ fn published() -> [([u8; 32], Vec<u8>); 2] {
     [1, 2].map(|n| (key(n), payload(&key(n), &[n; 40])))
 }
 
+#[unit_fixture]
 /// [`loaded_from`] on a relaunch of [`narrow`] for the entries [`written`] captured, each at version 0.
 fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
     loaded_from(narrow, written(2), 0, pages)
 }
 
+#[unit_fixture]
 /// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
 /// them, on a relaunch of `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as
 /// premises that keys 1 and 2 lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and
@@ -4131,6 +4147,7 @@ fn repeated_finds_exactly_the_equal_words() {
 /// What a storage's finalization returned.
 type Finalized = Result<super::super::super::Finalization, super::super::super::FinalizeError>;
 
+#[unit_fixture]
 /// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
 /// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
 /// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
@@ -4319,6 +4336,7 @@ fn a_clean_inspection_is_never_followed_by_a_warm_install_it_misses() {
     }
 }
 
+#[unit_fixture]
 /// Reaches the install stage over a written set of three, plants a domain head past the slot table so the install's
 /// fold indexes past the records under the capture hold, runs `call` on the volume, and returns the capture mutex's
 /// state after it.
@@ -4473,6 +4491,7 @@ type Caused = (
     (u64, u64, u64),
 );
 
+#[unit_fixture]
 fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
     let (store, entries, _) = written(2);
     relaunch(
@@ -4500,6 +4519,7 @@ fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
     )
 }
 
+#[unit_fixture]
 fn reason(refusal: LoadRefusal, cause: Option<LoadCause>) -> String {
     let code = format!("LoadRefusal::{refusal:?}");
     match cause {
@@ -4508,6 +4528,7 @@ fn reason(refusal: LoadRefusal, cause: Option<LoadCause>) -> String {
     }
 }
 
+#[unit_fixture]
 fn shown(refusal: LoadRefusal, cause: Option<LoadCause>, clocked: Option<ClockReason>) -> String {
     match clocked {
         Some(clocked) => format!("{} {clocked}", reason(refusal, cause)),
@@ -5117,6 +5138,7 @@ fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_save
     );
 }
 
+#[unit_fixture]
 fn uncaused(volume: &TestVolume<'_, '_>, refusal: LoadRefusal) {
     assert_eq!(
         volume.metadata_outcome(),

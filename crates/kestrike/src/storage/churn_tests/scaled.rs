@@ -225,6 +225,7 @@ fn a_short_run_fails_by_its_first_member() {
     );
 }
 
+#[unit_fixture]
 /// Fires into `w` every witness the geometry run requires of a geometry
 /// but the write custody across a failed terminal: the shared reserve and
 /// fragmentation situations and faults.

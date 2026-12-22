@@ -82,6 +82,7 @@ pub(super) fn errors(sent: &[Header]) -> Vec<(u64, Status)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Injects `count` GETs of the published key 1, slots 0 to 3 from peer 0 and
 /// then from peer 1, generation `generation`.
 fn inject_hits(scene: &mut Scene<'_, '_>, count: usize, generation: u64) {
@@ -97,6 +98,7 @@ pub(super) fn inject_packed(scene: &mut Scene<'_, '_>, peer: usize, frames: &[Ve
     scene.nets[peer].borrow_mut().inject(1, &frames.concat());
 }
 
+#[unit_fixture]
 /// Injects the GET frames `headers` from `peer`: one datagram each, or back to back in one packed datagram.
 fn inject_gets(scene: &mut Scene<'_, '_>, peer: usize, headers: &[Header], packed: bool) {
     if packed {
@@ -172,6 +174,7 @@ fn every_ready_get_submits_its_first_command_in_the_receiving_poll() {
     }
 }
 
+#[unit_fixture]
 /// The next CANCEL from `peer` for `request`, under the session's fields.
 pub(super) fn cancel_frame(scene: &mut Scene<'_, '_>, peer: usize, request: u64) -> Header {
     let get = scene.get(peer, request, 1);
@@ -187,6 +190,7 @@ pub(super) fn cancel_frame(scene: &mut Scene<'_, '_>, peer: usize, request: u64)
     }
 }
 
+#[unit_fixture]
 /// Injects `header` from `peer` sealed under a tag with one byte flipped,
 /// so it parses and fails authentication.
 fn inject_forged(scene: &mut Scene<'_, '_>, peer: usize, header: &Header) {
@@ -287,6 +291,7 @@ enum Barrier {
     Forged,
 }
 
+#[unit_fixture]
 /// Injects `barrier` from peer 1, whose session holds the PUT grant, naming
 /// request slot 3; an ACK acknowledges the read `start` began there.
 fn inject_barrier(scene: &mut Scene<'_, '_>, barrier: Barrier, start: &Header) {
@@ -609,6 +614,7 @@ fn each_gets_lookup_spends_its_own_allowance() {
     }
 }
 
+#[unit_fixture]
 /// Arms a panic at the pin of the lookup after the next `skip` lookups on
 /// this thread.
 fn panic_at_pin(skip: usize) {
@@ -642,6 +648,7 @@ fn an_unwind_mid_receive_poisons_admission_and_keeps_admitted_custody() {
     }
 }
 
+#[unit_fixture]
 fn unwind_mid_receive(packed: bool) {
     windowed(8, 8, |mut scene| {
         let before = submitted(&scene.control);
@@ -743,6 +750,7 @@ fn a_window_hashes_each_key_once() {
     }
 }
 
+#[unit_fixture]
 fn window_hashes_each_key_once(packed: bool) {
     windowed(8, 8, |mut scene| {
         let hits: Vec<Header> = (0..4)
@@ -811,6 +819,7 @@ fn an_unwind_mid_window_releases_its_receive_leases_and_empties_the_lookahead() 
     }
 }
 
+#[unit_fixture]
 fn unwind_mid_window(packed: bool) {
     windowed(8, 8, |mut scene| {
         let hits: Vec<Header> = (0..3)
@@ -957,6 +966,7 @@ fn consecutive_windows_at_the_same_ordinals_keep_their_own_keys() {
     });
 }
 
+#[unit_fixture]
 fn window_tags() -> usize {
     super::owner::WINDOW_TAGS.with(|count| count.replace(0))
 }
@@ -981,6 +991,7 @@ fn a_window_tags_only_the_frames_its_ring_admits() {
     }
 }
 
+#[unit_fixture]
 fn window_tags_only_admitted_frames(packed: bool) {
     windowed(8, 8, |mut scene| {
         let before = submitted(&scene.control);

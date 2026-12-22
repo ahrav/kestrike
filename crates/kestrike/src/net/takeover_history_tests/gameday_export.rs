@@ -97,10 +97,12 @@ fn host_name(host: Host) -> String {
     format!("h{}", host.get())
 }
 
+#[unit_fixture]
 fn instance(host: Host) -> String {
     format!("i-h{}", host.get())
 }
 
+#[unit_fixture]
 fn shard_name(shard: u32) -> String {
     format!("s{shard}")
 }
@@ -109,17 +111,20 @@ fn key(shard: u32, n: u8) -> String {
     format!("s{shard}/object-{n}")
 }
 
+#[unit_fixture]
 /// The SHA-256 of object `n`'s bytes as the generator seeded them before the fault.
 fn reference(n: u8) -> String {
     hex(&Sha256::digest(content(n, first(n))))
 }
 
+#[unit_fixture]
 fn json_file(value: &Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(value).expect("a JSON value encodes");
     bytes.push(b'\n');
     bytes
 }
 
+#[unit_fixture]
 fn json_lines(rows: impl IntoIterator<Item = Value>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for row in rows {
@@ -147,6 +152,7 @@ struct Seed {
     change: usize,
 }
 
+#[unit_fixture]
 fn seeded(shard: u32, versions: &[ShardRecord]) -> Seed {
     let first = versions.first().expect("a seeded shard record");
     let change = (versions.iter())
@@ -167,12 +173,14 @@ fn seeded(shard: u32, versions: &[ShardRecord]) -> Seed {
     }
 }
 
+#[unit_fixture]
 fn fleet_shard(shards: &[ShardReport], shard: u32) -> &ShardReport {
     (shards.iter())
         .find(|of| of.placement.shard.get() == shard)
         .unwrap_or_else(|| panic!("shard {shard} is a shard of the fleet"))
 }
 
+#[unit_fixture]
 /// `witness` returns the package's witness keys in `taken` order, the witness rows by ascending sweep round with
 /// ties in `taken` order, and the latest sweep round; within each shard the keys and rows follow ascending object
 /// number.
@@ -239,6 +247,7 @@ fn witness(
     (keys, rows, latest)
 }
 
+#[unit_fixture]
 /// `export` returns the evidence files for `report`'s host loss. It requires `report` to come from
 /// `Scenario::HostLoss`, to record exactly one host loss and one crash, and the same host must own every shard
 /// taken by the loss.
@@ -453,6 +462,7 @@ fn export(report: &Report) -> Files {
     files
 }
 
+#[unit_fixture]
 /// `seal` writes `injection/collected.json` at `time` over `files`: the SHA-256 of every file's bytes but
 /// `package.json` and the seal's own, as the stop controller's `seal` names the files it reads.
 fn seal(files: &mut Files, time: &Value) {
@@ -583,6 +593,7 @@ const RULES: [&str; 11] = [
     "witness-first-hit",
 ];
 
+#[unit_fixture]
 /// `record["rules"]` must have exactly the keys in [`RULES`]. Each rule's `result` must be `"outside"` for
 /// [`OUTSIDE`], `"disproven"` for the remaining rules in `named`, and `"held"` otherwise.
 fn assert_results(record: &Value, named: &[&str]) {
@@ -603,6 +614,7 @@ fn assert_results(record: &Value, named: &[&str]) {
     assert_eq!(read, expected, "{record:#}");
 }
 
+#[unit_fixture]
 fn graded(record: &Value) -> (&str, &str, &str) {
     let word = |key: &str| {
         record[key]
@@ -612,6 +624,7 @@ fn graded(record: &Value) -> (&str, &str, &str) {
     (word("mode"), word("run_status"), word("verdict"))
 }
 
+#[unit_fixture]
 fn disproven(code: i32, record: &Value, named: &[&str]) -> Vec<Vec<String>> {
     assert_eq!(code, 1, "{record:#}");
     assert_eq!(
@@ -630,6 +643,7 @@ fn disproven(code: i32, record: &Value, named: &[&str]) -> Vec<Vec<String>> {
         .collect()
 }
 
+#[unit_fixture]
 /// Tests judge the same root 1 run, either unchanged or through a modified copy.
 fn root_one() -> Report {
     static REPORT: OnceLock<Report> = OnceLock::new();
@@ -638,6 +652,7 @@ fn root_one() -> Report {
     report.clone()
 }
 
+#[unit_fixture]
 fn lines(files: &Files, path: &str) -> Vec<Value> {
     let text = std::str::from_utf8(&files[path]).expect("UTF-8");
     text.lines()
@@ -645,10 +660,12 @@ fn lines(files: &Files, path: &str) -> Vec<Value> {
         .collect()
 }
 
+#[unit_fixture]
 fn shard_number(name: &str) -> u32 {
     name[1..].parse().expect("a shard name")
 }
 
+#[unit_fixture]
 fn assert_restates(report: &Report, files: &Files) {
     let loss = i64::try_from(report.hosts.fired[0].expect("the loss fired")).expect("a round");
     let seeded_owner = |shard: u32| fleet_shard(&report.shards, shard).owner;
@@ -755,6 +772,7 @@ fn assert_restates(report: &Report, files: &Files) {
     assert_eq!(package["interval"], latest + 1 - loss);
 }
 
+#[unit_fixture]
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
     (payload.downcast_ref::<String>().map(String::as_str))
         .or_else(|| payload.downcast_ref::<&str>().copied())
@@ -1197,6 +1215,7 @@ fn a_package_host_list_past_the_fleet_directorys_bound_is_refused() {
     assert!(stderr.contains(&words), "{stderr}");
 }
 
+#[unit_fixture]
 /// `admission` judges `files` with the game-day judge, applies `state` to the record it wrote, and asks the tool
 /// `readiness-admission`, started through the launcher, about that stated record under the seal `pinned`. With
 /// `absent` set to true, `admission` removes the evidence directory before it starts the tool. It returns the
@@ -1240,12 +1259,14 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")
 }
 
+#[unit_fixture]
 /// The SHA-256 of the export's seal, computed here apart from both judges: the digest the stop controller's `seal`
 /// prints and an inputs entry pins.
 fn pinned_seal(files: &Files) -> String {
     hex(&Sha256::digest(&files["injection/collected.json"]))
 }
 
+#[unit_fixture]
 /// `fresh_image` returns the freshly built `gameday-judge` executable's SHA-256 digest, which the tool prints
 /// under `--identity` even when a missing `--evidence` path causes exit status 2.
 fn fresh_image() -> String {

@@ -55,6 +55,7 @@ fn arena_receiving(receive: u32, (read_len, receive_len): (u32, u32)) -> BufferA
     pools_with(platform, (16, read_len), (receive, receive_len), 4096, 2)
 }
 
+#[unit_fixture]
 fn storage_of(shape: AttachShape) -> Storage<TestPlatform> {
     storage_changed(|config| shaped(config, shape))
 }
@@ -66,6 +67,7 @@ fn shaped(config: &mut crate::storage::StorageConfig, shape: AttachShape) {
     volume.write_join = shape.write_join;
 }
 
+#[unit_fixture]
 /// [`storage_of`] sized for an owner of `puts` PUTs, an even count: a fill record for each over its two index shards, the two lease credits each fill holds, and a low mark at the structural floor of `puts` promises.
 fn storage_admitting(shape: AttachShape, puts: u32) -> Storage<TestPlatform> {
     storage_with_fills(puts as usize / 2, |config| {
@@ -76,6 +78,7 @@ fn storage_admitting(shape: AttachShape, puts: u32) -> Storage<TestPlatform> {
     })
 }
 
+#[unit_fixture]
 fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, TestPlatform> {
     Attachment {
         storage,
@@ -85,6 +88,7 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
     }
 }
 
+#[unit_fixture]
 fn acquired<'a>(
     gate: &HostGate,
     disk: Reserving,
@@ -94,6 +98,7 @@ fn acquired<'a>(
     acquired_on(gate, disk, arena, clock, Box::new(ZeroClock))
 }
 
+#[unit_fixture]
 /// [`acquired`] whose tenure's authority holds `serving` as its serving clock.
 fn acquired_on<'a>(
     gate: &HostGate,
@@ -289,6 +294,7 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
     assert_eq!(exit, Exit::Stopped);
 }
 
+#[unit_fixture]
 fn refused_before_the_attach((queue_depth, max_transfer): (u32, u32), refusal: ShapeRefusal) {
     let gate = HostGate::serving();
     let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);

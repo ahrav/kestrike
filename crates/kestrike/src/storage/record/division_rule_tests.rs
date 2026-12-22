@@ -133,6 +133,7 @@ fn rule(payload: u128, chunk: u128) -> Rule {
     }
 }
 
+#[unit_fixture]
 /// The payload bytes of the `index`-th window that holds a payload byte, as offsets into the payload.
 fn rule_chunk(rule: &Rule, chunk: u128, index: u128) -> (u128, u128) {
     let window = rule.first + index;
@@ -151,6 +152,7 @@ fn config(units: u128) -> (ValidRecordConfig, u128) {
     (valid, chunk)
 }
 
+#[unit_fixture]
 /// The window indexes whose boundaries a test visits under `chunk`-byte windows: the first windows, powers
 /// of two with their neighbours, window 1000, the middle window, and the last three windows that start
 /// below 2^33.
@@ -178,6 +180,7 @@ fn window_indexes(chunk: u128) -> Vec<u128> {
     indexes
 }
 
+#[unit_fixture]
 /// The byte counts a test visits under `chunk`-byte windows, each at most `limit`, sorted and distinct.
 fn byte_counts(chunk: u128, limit: u128) -> Vec<u128> {
     let mut counts = vec![
@@ -218,6 +221,7 @@ fn byte_counts(chunk: u128, limit: u128) -> Vec<u128> {
     counts
 }
 
+#[unit_fixture]
 /// Two `u32` lengths that sum to `payload`, the first as large as it can be.
 fn split(payload: u128) -> (u32, u32) {
     let first = payload.min(u128::from(u32::MAX));
@@ -250,6 +254,7 @@ impl Disagreements {
         }
     }
 
+    #[unit_fixture]
     fn assert_none(self, claim: &str) {
         assert!(
             self.total == 0,
@@ -509,6 +514,7 @@ fn layout_of(valid: &ValidRecordConfig, payload: u128) -> RecordLayout {
     layout
 }
 
+#[unit_fixture]
 /// Judges every chunk of `layout`, whose payload is `payload` bytes under `chunk`-byte windows, against the
 /// rule and returns the first disagreement: the layout's header, first window, chunk count and record
 /// length are the rule's, chunk `index` is the payload bytes of window `first + index`, lies inside that
@@ -562,6 +568,7 @@ fn every_chunk_is_its_windows_payload(
     Ok(())
 }
 
+#[unit_fixture]
 /// Judges every chunk of the layout of each of `payloads` under windows of `units` units. `past` states
 /// whether each layout's header must reach past window 0, which is the premise the list was chosen for.
 fn judge_every_chunk(found: &mut Disagreements, units: u128, payloads: &[u128], past: bool) {
@@ -582,6 +589,7 @@ fn judge_every_chunk(found: &mut Disagreements, units: u128, payloads: &[u128], 
     }
 }
 
+#[unit_fixture]
 /// Payload lengths under 4096-byte windows with the header inside window 0. They run from 1 byte to
 /// `(c / 4 - 29) * c`, one byte below the first payload of `past_window_0`, and bracket two kinds of
 /// boundary: where the record reaches the end of window 0 or 2, and where the chunk table gains an entry.
@@ -611,6 +619,7 @@ fn inside_window_0() -> Vec<u128> {
     ]
 }
 
+#[unit_fixture]
 /// Payloads above `(c / 4 - 29) * c` bytes under 4096-byte windows, whose header reaches past window 0: the
 /// first such payload, whose header ends where window 1 starts, and longer ones whose headers end inside
 /// window 1 and window 2.
@@ -688,6 +697,7 @@ fn no_chunk_follows_the_last() {
     found.assert_none("no chunk follows the last");
 }
 
+#[unit_fixture]
 /// The payload whose record, header plus payload, is `end` bytes under `chunk`-byte windows, searched with the
 /// rule. A header grows by a table entry at each window of payload, so a few record lengths have no
 /// payload; the tests ask for lengths that have one.

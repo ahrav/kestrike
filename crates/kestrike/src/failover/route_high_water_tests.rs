@@ -34,6 +34,7 @@ fn tenure(generation: u64, epoch: u32, host: u8) -> Tenure {
     }
 }
 
+#[unit_fixture]
 fn frame(generation: u64, epoch: u32, host: u8, kind: FrameKind) -> HolderFrame {
     HolderFrame {
         tenure: tenure(generation, epoch, host),
@@ -41,6 +42,7 @@ fn frame(generation: u64, epoch: u32, host: u8, kind: FrameKind) -> HolderFrame 
     }
 }
 
+#[unit_fixture]
 fn dark(generation: u64, epoch: u32) -> HighWater {
     HighWater::Dark {
         generation: ShardGeneration::new(generation).unwrap(),
@@ -48,6 +50,7 @@ fn dark(generation: u64, epoch: u32) -> HighWater {
     }
 }
 
+#[unit_fixture]
 /// Every frame of the scenario: each kind at each tenure.
 fn frames() -> Vec<HolderFrame> {
     let mut frames = Vec::new();
@@ -68,6 +71,7 @@ fn pair(route: HighWater) -> (u64, u32) {
     (route.generation().get(), route.epoch().get())
 }
 
+#[unit_fixture]
 /// Folds `frames` through `merge` from `start` and returns the route after each frame.
 fn fold(start: Option<HighWater>, frames: &[HolderFrame]) -> Vec<HighWater> {
     let mut route = start;
@@ -81,6 +85,7 @@ fn fold(start: Option<HighWater>, frames: &[HolderFrame]) -> Vec<HighWater> {
         .collect()
 }
 
+#[unit_fixture]
 /// Every route some sequence of the scenario's frames reaches from no route: the closure of `merge` over them.
 fn reachable(frames: &[HolderFrame]) -> Vec<HighWater> {
     let mut routes: Vec<HighWater> = Vec::new();

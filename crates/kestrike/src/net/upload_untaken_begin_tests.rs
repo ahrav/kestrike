@@ -157,6 +157,7 @@ fn run(begin: Begin, end: End) -> Result<Seen, String> {
     }
 }
 
+#[unit_fixture]
 /// What an upload whose BEGIN a send call reached shows after `end`: `Unknown` with nothing more to
 /// send, or, after a cancel, no outcome yet and a PUT CANCEL staged for the owner to answer.
 fn reached(end: End) -> Result<Seen, String> {

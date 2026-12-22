@@ -10,6 +10,7 @@ use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
+#[unit_fixture]
 /// A reservation step of shard 1 by host 2 that the census refused with `refusal`.
 fn reserve(refusal: crate::failover::standbys::Refusal) -> Refused {
     let target = Target {
@@ -30,6 +31,7 @@ const H1: u64 = 1002;
 const H3: u64 = 1004;
 const H5: u64 = 1006;
 
+#[unit_fixture]
 fn passing(config: &Config) -> Report {
     let report = run_shared(config).expect("a run inside the limits");
     assert_eq!(
@@ -50,6 +52,7 @@ pub(super) fn taken(report: &Report) -> Vec<(u32, u64)> {
     taken
 }
 
+#[unit_fixture]
 fn last_records(report: &Report) -> Vec<ShardRecord> {
     let histories = report.evidence.histories.iter();
     histories
@@ -57,6 +60,7 @@ fn last_records(report: &Report) -> Vec<ShardRecord> {
         .collect()
 }
 
+#[unit_fixture]
 /// The hosts that versions of the shard's record named standby under an unchanged owner, in version order: one entry
 /// per designation write.
 fn designated(report: &Report, shard: u32) -> Vec<u64> {
@@ -69,6 +73,7 @@ fn designated(report: &Report, shard: u32) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 fn blocked(report: &Report, shard: u32) -> Option<Blocker> {
     let mut settled = report.evidence.settled.iter();
     settled
@@ -76,6 +81,7 @@ fn blocked(report: &Report, shard: u32) -> Option<Blocker> {
         .and_then(|settled| settled.blocker)
 }
 
+#[unit_fixture]
 /// The decisions of a host run less its runnable-actor decisions, of which the run recorded one for each round since
 /// its hosts started.
 fn beyond_actor_turns(report: &Report) -> u64 {
@@ -94,6 +100,7 @@ fn the_boot_survey_lists_every_named_standby_and_the_fleet_settles_with_six_cens
     the_boot_survey_lists_every_named_standby_and_the_fleet_settles_with_six_census_entries_on(1);
 }
 
+#[unit_fixture]
 fn the_boot_survey_lists_every_named_standby_and_the_fleet_settles_with_six_census_entries_on(
     root: u64,
 ) {
@@ -249,6 +256,7 @@ fn after_a_host_loss_the_reconciler_reenrolls_four_standbys_and_every_shard_sett
     after_a_host_loss_the_reconciler_reenrolls_four_standbys_and_every_shard_settles_on(1);
 }
 
+#[unit_fixture]
 fn after_a_host_loss_the_reconciler_reenrolls_four_standbys_and_every_shard_settles_on(root: u64) {
     let report = passing(&Config::reenroll(root));
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
@@ -390,6 +398,7 @@ fn a_lost_standby_host_moves_its_slots_to_running_hosts_with_no_takeover() {
     a_lost_standby_host_moves_its_slots_to_running_hosts_with_no_takeover_on(1);
 }
 
+#[unit_fixture]
 fn a_lost_standby_host_moves_its_slots_to_running_hosts_with_no_takeover_on(root: u64) {
     // LOST-NEEDS-TWO-CLASSES: while H5's reports stop and the zone double lists its instance running with healthy
     // checks, past twice the loop's silence window, no census slot, shard record or designation changes.
@@ -444,6 +453,7 @@ fn after_owner_and_standby_loss_fresh_hosts_take_the_retained_volumes_over_warm(
     after_owner_and_standby_loss_fresh_hosts_take_the_retained_volumes_over_warm_on(1);
 }
 
+#[unit_fixture]
 fn after_owner_and_standby_loss_fresh_hosts_take_the_retained_volumes_over_warm_on(root: u64) {
     let report = passing(&Config::double_loss(root));
     let taken = taken(&report);
@@ -494,6 +504,7 @@ fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_s
     );
 }
 
+#[unit_fixture]
 fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_suspicion_at_it_on(
     root: u64,
 ) {
@@ -652,6 +663,7 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// the first round past this bound.
 const ALONE_HORIZON: u64 = 200;
 
+#[unit_fixture]
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
 /// stalled at its settle in the first round past [`ALONE_HORIZON`], and the report is the fleet's as the stall left
@@ -741,6 +753,7 @@ fn the_census_full_witnesses_read_only_s5() {
     );
 }
 
+#[unit_fixture]
 fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_recover_warm_on(
     root: u64,
 ) {
@@ -797,6 +810,7 @@ fn a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes
     a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes_on(1);
 }
 
+#[unit_fixture]
 fn a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes_on(root: u64) {
     let survivor = passing(&Config::attach_survivor(root));
     assert!(taken(&survivor).contains(&(3, H1)));
@@ -855,6 +869,7 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create()
     a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_on(1);
 }
 
+#[unit_fixture]
 fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_on(root: u64) {
     let report = run_shared(&Config::foreign(root)).expect("a run inside the limits");
     assert!(report.planted);
@@ -984,6 +999,7 @@ fn a_foreign_registrant_report_whose_s0_ends_unserved_with_no_blocker_fails_f5_u
     assert_eq!(unpublished.1, Verdict::Fail(unsettled, "shard 1".into()));
 }
 
+#[unit_fixture]
 /// The foreign-registrant run on `root` with `knob` set on its fleet before it plays.
 fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let config = Config::foreign(root);
@@ -996,6 +1012,7 @@ fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     fleet.play_script(draws).expect("a run inside the limits")
 }
 
+#[unit_fixture]
 /// What the retired-park controls read: s0's blocker, F5's verdict judged from the report's evidence
 /// ([`Report::judged`]), and the statuses the park of s0's `Retire` exit sent its agent, `None` with no such park.
 fn retired_park(report: &Report) -> (Option<Blocker>, Verdict, Option<u32>) {
@@ -1007,6 +1024,7 @@ fn retired_park(report: &Report) -> (Option<Blocker>, Verdict, Option<u32>) {
     (blocked(report, 1), report.judged().settles, published)
 }
 
+#[unit_fixture]
 /// The retired-park control on `root`: with its parked process publishing no status, the retired s0 raises no
 /// `RetirementRequested`, F5 fails it unsettled, and s0's `Retire` park sent its agent no status.
 pub(super) fn retired_park_unpublished_on(root: u64) {
@@ -1054,6 +1072,7 @@ fn two_reconcilers_over_one_census_converge_on_one_designation_per_need() {
     two_reconcilers_over_one_census_converge_on_one_designation_per_need_on(1);
 }
 
+#[unit_fixture]
 fn two_reconcilers_over_one_census_converge_on_one_designation_per_need_on(root: u64) {
     let report = passing(&Config::racing(root));
     let recon = &report.recon;
@@ -1256,6 +1275,7 @@ fn a_reservation_arm_fires_only_on_its_shards_new_slot_in_its_zones_census() {
     assert!(!aimed(empty, other), "a census of another zone");
 }
 
+#[unit_fixture]
 /// A loop incarnation's crash boundary aimed at `aim` with a passing arm, over an empty store of its own, and its
 /// effect state.
 fn crash_boundary(
@@ -1279,6 +1299,7 @@ fn crash_boundary(
     (crashing, effects)
 }
 
+#[unit_fixture]
 /// Whether a crash boundary aimed at `aim` fires its arm on one write of `value` to `key`: a write at the version of
 /// `seed`, which the store holds under the key, or a create where no seed is given.
 fn arm_fires(
@@ -1307,6 +1328,7 @@ fn arm_fires(
     effects.borrow().dead
 }
 
+#[unit_fixture]
 /// The record of volume `vol-0a` with the attach entry of H1's instance, and the record a write that adds the attach
 /// entry of H2's instance proposes.
 fn attach_records() -> (VolumeRecord, VolumeRecord) {
@@ -1658,6 +1680,7 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
     }
 }
 
+#[unit_fixture]
 /// One crash-table cell: the reconciler crashed once at the cell's effect, with the written key one commit further
 /// for an acknowledged or committed ending and unchanged for a lost one, and restarted once, F4 held after every
 /// tick, the repaired shard took one designation for each need (a `Fresh` cell's fresh host and then its standby),
@@ -1728,6 +1751,7 @@ fn crash_cell_converges(cell: CrashCell) -> String {
     name
 }
 
+#[unit_fixture]
 /// The attach requests a converged crash cell's s0 volume takes, each instance with its count in first-request
 /// order. The instances are those of the hosts `report`'s record history designates standby of s0, in designation
 /// order: the cut need's candidate first, requested twice after a lost attach request, and a `Fresh` cell's standby
@@ -1749,11 +1773,13 @@ fn requests_of(cell: CrashCell, report: &Report) -> Vec<(String, usize)> {
     instances.zip(counts).collect()
 }
 
+#[unit_fixture]
 /// Whether the attach requests `report` logged on s0's volume are the ones [`requests_of`] gives for `cell`.
 fn requests_as_planned(cell: CrashCell, report: &Report) -> bool {
     report.evidence.requests[0].1 == requests_of(cell, report)
 }
 
+#[unit_fixture]
 /// Whether `cell` is one of the fast tier's enrollment cells: one cell of each call, the ending turning with the
 /// call and the fresh flag alternating, so the five fast cells reach all three endings and both layouts.
 fn fast_cell(cell: &CrashCell) -> bool {
@@ -1761,6 +1787,7 @@ fn fast_cell(cell: &CrashCell) -> bool {
     cell.ending as usize == call % 3 && cell.fresh == (call % 2 == 1)
 }
 
+#[unit_fixture]
 /// Runs the fast cell of `call`; the scheduled case runs the other cells.
 fn crash_cells_converge(call: reconcile::Call) {
     let cells: Vec<String> = (CrashCell::all().into_iter())
@@ -1984,6 +2011,7 @@ fn census_and_settle_controls_fail_f4_and_f5_by_name() {
     assert_eq!(dropped.0.rule(), Some(uncovered));
 }
 
+#[unit_fixture]
 /// F4 and F5 over `report` after `edit` altered a copy of it, judged as the run judges them ([`Report::judged`]).
 fn rejudged(report: &Report, edit: impl FnOnce(&mut Report)) -> (Verdict, Verdict) {
     let mut report = report.clone();
@@ -1993,6 +2021,7 @@ fn rejudged(report: &Report, edit: impl FnOnce(&mut Report)) -> (Verdict, Verdic
     (census, verdicts.settles)
 }
 
+#[unit_fixture]
 /// Ends `shard` in `report` unserved with no blocker, as a shard with no standby and no entered blocker ends.
 fn unsettle(report: &mut Report, shard: u32) {
     let at = (report.evidence.settled.iter_mut()).find(|of| of.shard.get() == shard);
@@ -2001,6 +2030,7 @@ fn unsettle(report: &mut Report, shard: u32) {
     settled.blocker = None;
 }
 
+#[unit_fixture]
 /// The census and settle controls on `root`, each failing by its rule.
 fn census_and_settle_controls_on(root: u64) {
     use oracles::{
@@ -2030,6 +2060,7 @@ fn census_and_settle_controls_on(root: u64) {
     assert!(dropped.evidence.censuses.iter().all(|&len| len <= 6));
 }
 
+#[unit_fixture]
 /// The unplanted census-full and re-enrollment runs pass F4 and F5 on `root`, and removing s5's enrollment steps in
 /// the full census, which strands s5 with no designation, fails F5 by `oracles::UNSETTLED`. The scheduled
 /// case runs this on roots 1 and 2; the fast tier's census-full and re-enrollment cases pass the same siblings on root
@@ -2057,6 +2088,7 @@ fn a_standby_loss_report_whose_s2_ends_with_no_standby_and_no_blocker_fails_f5_u
     assert_eq!(dropped.1, Verdict::Fail(unsettled, "shard 3".into()));
 }
 
+#[unit_fixture]
 /// Control: with s2's `Standby` need skipped after its standby host H5 is lost, s2 keeps serving beside a lost
 /// standby that its volume enrolls and the census lists, and F5 fails by `UNSETTLED` on `root`.
 fn standby_need_dropped_on(root: u64) {
@@ -2492,6 +2524,7 @@ fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions() {
     a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions_on(1);
 }
 
+#[unit_fixture]
 fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions_on(root: u64) {
     let unrepaired = beyond_actor_turns(&passing(&Config::host_loss(root)));
     for config in [Config::racing(root), Config::double_loss(root)] {
@@ -2508,6 +2541,7 @@ fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions_on(ro
     }
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root, then each run replayed to an equal report and a tape one byte short
 /// refused.
 pub(super) fn a_repair_run_replays_its_recording_and_a_short_tape_is_refused_on(root: u64) {
@@ -3336,6 +3370,7 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
     assert_eq!(judged.rule(), Some(roles), "{judged:?}");
 }
 
+#[unit_fixture]
 /// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on H3, the standby
 /// that takes s0 and s1 over, and on a fresh host that takes a shard over after a double loss. The plant's index
 /// names a host by member index.
@@ -3395,6 +3430,7 @@ fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_loss() {
     fleet.lost(host);
 }
 
+#[unit_fixture]
 /// `config`'s started fleet, which holds a zone double, less the double of its first member's zone.
 fn less_the_first_members_double(config: &Config) -> Fleet<'_> {
     let mut draws = super::draws::Draws::record(config.root);

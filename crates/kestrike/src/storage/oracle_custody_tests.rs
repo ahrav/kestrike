@@ -69,6 +69,7 @@ pub(super) fn in_use(arena: &BufferArena<TestPlatform>) -> BTreeSet<(u32, u64)> 
         .collect()
 }
 
+#[unit_fixture]
 fn outstanding(volume: &TestVolume<'_, '_>) -> CommandToken {
     let pending: Vec<CommandToken> = volume
         .table_tokens()
@@ -263,6 +264,7 @@ impl Watch {
         self.rec.release(extent(at), Custodian::Storage);
     }
 
+    #[unit_fixture]
     fn submitted(
         &mut self,
         volume: &TestVolume<'_, '_>,
@@ -278,6 +280,7 @@ impl Watch {
         (token, response)
     }
 
+    #[unit_fixture]
     fn completed(&mut self, (token, response): (Instance, Instance)) {
         self.rec.terminal(token, Outcome::Complete);
         self.rec.release(response, Custodian::Storage);
@@ -361,6 +364,7 @@ impl Watch {
     }
 }
 
+#[unit_fixture]
 fn statuses_at(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64) -> Vec<ReadStatus> {
     let mut out = Vec::with_capacity(16);
     let mut done = Vec::new();
@@ -385,11 +389,13 @@ fn judged(rows: Vec<Row>) -> Verdict {
     check(&Recorder::rebuilt(rows))
 }
 
+#[unit_fixture]
 fn is_return(row: &Row, kind: ResourceKind) -> bool {
     matches!(row.kind, ActionKind::Release | ActionKind::Terminal)
         && row.resource().is_some_and(|r| r.kind == kind)
 }
 
+#[unit_fixture]
 fn held_read_across_invalidation() -> Vec<Row> {
     let storage = storage(8);
     let arena = arena(4);
@@ -566,6 +572,7 @@ fn a_report_that_disagrees_with_the_live_count_cannot_pass() {
     );
 }
 
+#[unit_fixture]
 fn cancelled_read(stop: QuiesceMode) -> Vec<Row> {
     let storage = storage(8);
     let arena = arena(4);
@@ -711,6 +718,7 @@ struct Returned {
     keep: (u64, u64),
 }
 
+#[unit_fixture]
 fn delayed_nic_return() -> Returned {
     let storage = storage(8);
     let arena = arena(4);

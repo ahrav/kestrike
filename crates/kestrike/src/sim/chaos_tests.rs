@@ -29,6 +29,7 @@ const GOLDEN: [(u16, &str, Point); 3] = [
     (3, "exchange-lost", Point::ExchangeLost),
 ];
 
+#[unit_fixture]
 fn chooser() -> (Rc<RefCell<Chooser>>, u32) {
     let mut registered = sites(ACTOR);
     registered.push(OTHER);
@@ -38,6 +39,7 @@ fn chooser() -> (Rc<RefCell<Chooser>>, u32) {
     (Rc::new(RefCell::new(chooser)), incarnation)
 }
 
+#[unit_fixture]
 /// A reach of `point` inside a production action.
 fn reach(point: Point) -> bool {
     acting(|| fire(point))
@@ -401,6 +403,7 @@ fn every_row_is_complete() {
     }
 }
 
+#[unit_fixture]
 /// What `row` leaves unstated or misplaces: odds below one, an empty
 /// function or one in a trait impl, or an empty outcome, permitting text
 /// or cause.

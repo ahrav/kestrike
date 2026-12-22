@@ -71,6 +71,7 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// Records the premise `name` when `formed`, and says whether the test goes on.
     fn premise(&mut self, formed: bool, name: &'static str) -> bool {
         if formed {
@@ -79,6 +80,7 @@ impl Seen {
         formed
     }
 
+    #[unit_fixture]
     /// Fails the test under the first of `wanted` that did not form.
     fn require(&self, wanted: &[&'static str]) {
         for name in wanted {
@@ -152,6 +154,7 @@ fn step(
     Some(took)
 }
 
+#[unit_fixture]
 /// Uploads the object with its fragments supplied in `order`: the first alone, the other two once
 /// the client polled the owner's reply to it.
 fn upload_in(order: [u32; 3]) -> Seen {
@@ -220,6 +223,7 @@ fn upload_in(order: [u32; 3]) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The judgments both tests share, after `seen`'s premises: no receipt passed what the owner held,
 /// the reply to the first fragment left the client's base at `answered_base`, the upload published,
 /// and the oracle passed the recorded rows with Resources activated.

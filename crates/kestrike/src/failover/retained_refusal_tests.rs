@@ -141,6 +141,7 @@ fn run(bump: Arm, retention_fails: bool) -> Outcome {
     }
 }
 
+#[unit_fixture]
 /// The read `(g, owner, E)`: the seeded record's target at `E = 0`.
 fn read_target() -> Target {
     Target::of(&shard_record(0))

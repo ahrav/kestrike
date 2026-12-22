@@ -128,6 +128,7 @@ fn observe(fault: impl FnOnce(&Storage<TestPlatform>)) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The scene before any invalidation: the resident mapped and counted, the attempt's record live.
 fn untouched(resident: AllocationId) -> Seen {
     Seen {
@@ -140,6 +141,7 @@ fn untouched(resident: AllocationId) -> Seen {
     }
 }
 
+#[unit_fixture]
 fn history_refused() -> Observed {
     observe(|storage| {
         storage.with_suffix(|log| log.require()).unwrap();

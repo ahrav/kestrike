@@ -38,6 +38,7 @@ const TWO: usize = EXTENT_PAYLOAD as usize + 1000;
 /// The charge of a promise of [`TWO`].
 const PROMISED: u64 = 64;
 
+#[unit_fixture]
 fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
@@ -90,6 +91,7 @@ fn report(storage: &Storage<TestPlatform>) -> DomainReport {
     storage.domain_report().unwrap()
 }
 
+#[unit_fixture]
 /// A direct claim whose record charges `units` units, held until dropped.
 fn claim(
     storage: &Storage<TestPlatform>,
@@ -102,6 +104,7 @@ fn claim(
     )
 }
 
+#[unit_fixture]
 /// Judges the report of `storage` in a state whose free units are `free`
 /// and whose escrow is `escrow`: the two fields against the formula,
 /// then `claimable_units` against the claim check on both sides of it.
@@ -163,6 +166,7 @@ fn judge(storage: &Storage<TestPlatform>, free: u64, escrow: u64) {
     }
 }
 
+#[unit_fixture]
 /// Free units of the fixture with `residents` residents.
 fn free_with(residents: u8) -> u64 {
     (UNITS - usize::from(residents) * RESIDENT) as u64

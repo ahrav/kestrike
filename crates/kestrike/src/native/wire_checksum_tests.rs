@@ -71,6 +71,7 @@ const L4: Field = Field {
     none: sys::RTE_MBUF_F_RX_L4_CKSUM_NONE as u64,
 };
 
+#[unit_fixture]
 /// The premise the tests' inputs rest on: each field is two bits, its four
 /// values are the four settings of those bits with UNKNOWN zero and NONE both
 /// bits, and the two fields share no bit. A layout that departs from this
@@ -99,6 +100,7 @@ fn premise_two_disjoint_two_bit_fields() {
     assert_eq!(IP.mask & L4.mask, 0, "premise: the two fields share no bit");
 }
 
+#[unit_fixture]
 /// The verdict the property states for a descriptor whose two fields hold
 /// `ip` and `l4` and that passes every other check: the IP field is judged
 /// first, and only GOOD in both passes.
@@ -112,6 +114,7 @@ fn stated(ip: u64, l4: u64) -> Result<(), Refused> {
     }
 }
 
+#[unit_fixture]
 /// A frame from the client's first port to the owner, with a descriptor of one
 /// segment, the IPv4/UDP packet type and `ol_flags`.
 fn frame(ol_flags: u64) -> (RxMeta, Vec<u8>) {
@@ -136,6 +139,7 @@ fn frame(ol_flags: u64) -> (RxMeta, Vec<u8>) {
     (meta, bytes)
 }
 
+#[unit_fixture]
 /// Every pair of field values with its names, the both-GOOD pair first.
 fn pairs() -> Vec<(String, u64, u64)> {
     IP.values()

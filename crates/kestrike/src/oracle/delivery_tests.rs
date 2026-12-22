@@ -239,6 +239,7 @@ fn delivery_rules_each_reject_their_wrong_history() {
     assert_violates(&s.finish(), Obligation::Contain);
 }
 
+#[unit_fixture]
 fn delivered(edit: impl FnOnce(&mut Vec<Row>)) -> History {
     let mut s = Script::new();
     s.publish(K, A, BODY);

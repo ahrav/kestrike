@@ -17,6 +17,7 @@ use crate::storage::store::Refusal;
 use crate::storage::store::sim::Arm;
 use crate::storage::store_tests::client;
 
+#[unit_fixture]
 /// The entry `recovery` fills encodes and decodes to itself, so the field rules accept it.
 #[track_caller]
 fn round_trips(recovery: Recovery) {
@@ -31,6 +32,7 @@ fn round_trips(recovery: Recovery) {
     );
 }
 
+#[unit_fixture]
 fn reported_refusal(kind: RecoveryKind, refusal: RecoveryRefusal) -> Recovery {
     let mut status = RecoveryStatus::NO_ATTEMPT;
     status.start(kind, 100);
@@ -604,6 +606,7 @@ fn each_check_variant_reads_the_label_of_its_name() {
     }
 }
 
+#[unit_fixture]
 fn census<C: core::fmt::Debug>(
     rows: Vec<(C, Option<StoreClass>)>,
     refusal: impl Fn(&C) -> RecoveryRefusal,
@@ -637,6 +640,7 @@ const TERMINAL: [Carried; 2] = [
     (StoreError::Refused(Refusal::Denied), StoreClass::Refused),
 ];
 
+#[unit_fixture]
 fn restart_checks(
     (store, class): Carried,
     (fence, fenced): Carried,
@@ -692,6 +696,7 @@ fn restart_checks(
     ]
 }
 
+#[unit_fixture]
 fn takeover_checks(
     (store, class): Carried,
     (fence, fenced): Carried,
@@ -753,6 +758,7 @@ fn takeover_checks(
     ]
 }
 
+#[unit_fixture]
 fn fresh_checks(
     (store, class): Carried,
     (fence, fenced): Carried,
@@ -1141,6 +1147,7 @@ fn sealed(attach: Target, reported: super::FellBack) -> crate::failover::report:
     carried[0]
 }
 
+#[unit_fixture]
 fn drops() -> [Target; 4] {
     let first = Target {
         attempts: 2,

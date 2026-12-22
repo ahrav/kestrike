@@ -184,6 +184,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn deliver(ordinal: u64, device: DeviceRange) -> Captured {
         Captured::Delivered {
             token: CommandToken::from_raw(ordinal),

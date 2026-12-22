@@ -216,6 +216,7 @@ fn history(steps: &[Step]) -> History {
     script.finish()
 }
 
+#[unit_fixture]
 /// Asserts that the run's history passes the client judgment and that the route admitted only the frame offered
 /// before `raise`.
 fn assert_refused(raise: Raise, raised: HighWater) {

@@ -56,6 +56,7 @@ const HELD: [u64; 4] = [3, 2, 1, 3];
 /// A reservation kept out of its destructor, with the test's record of what it owns.
 type Claimed<'s> = (ManuallyDrop<ExtentReservation<'s, TestPlatform>>, Owner);
 
+#[unit_fixture]
 /// Claims slots 0 to 3 for extents of [`HELD`] units, which must adjoin
 /// from unit 0 in that order and leave the last unit free.
 fn four<'s>(
@@ -132,6 +133,7 @@ struct View {
     longest: u64,
 }
 
+#[unit_fixture]
 fn view(storage: &Storage<TestPlatform>) -> View {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
@@ -162,6 +164,7 @@ fn units(runs: &[(u64, u64)]) -> BTreeSet<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The maximal runs `(start, len)` of `units`, in address order.
 fn runs(units: &BTreeSet<u64>) -> Vec<(u64, u64)> {
     let mut runs: Vec<(u64, u64)> = Vec::new();
@@ -174,6 +177,7 @@ fn runs(units: &BTreeSet<u64>) -> Vec<(u64, u64)> {
     runs
 }
 
+#[unit_fixture]
 /// The checks every claim and every return ends with: each live record
 /// names the units the test recorded for it and none of them is free, and
 /// the index's longest run is the bitmap's.
@@ -204,6 +208,7 @@ fn others_kept(seen: &View, live: &[Owner], event: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// Claims `slot` for an object of `body` bytes and adds it to `live`. The
 /// claim's units, read from the slot's record under the gate, must have
 /// been free, must leave the free set and must be units no live record
@@ -259,6 +264,7 @@ fn claim<'s>(
     Ok((reservation, owner))
 }
 
+#[unit_fixture]
 /// Returns `owner`'s extent: its reservation ends with the gate free and
 /// one funded service call returns the retired slot. The free set must gain
 /// exactly the units the slot's record named, as maximal runs, the ledger's

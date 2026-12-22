@@ -67,6 +67,7 @@ fn host(vfio: bool) -> Fixture {
     fixture
 }
 
+#[unit_fixture]
 /// A `resource` file of `ROWS` rows whose row `row` holds `RANGE` with `flags`. Row 0 is the plain BAR
 /// unless `row` is 0, and every other row is unused.
 fn resource(row: usize, flags: &str) -> String {
@@ -79,6 +80,7 @@ fn resource(row: usize, flags: &str) -> String {
         .collect()
 }
 
+#[unit_fixture]
 /// Writes `text` as the fixture ENI's `resource` file and returns the mapping check's answer under each
 /// evidence, in `EVIDENCE`'s order.
 fn answers(fixture: &Fixture, text: &str) -> [Result<(), WcError>; 3] {

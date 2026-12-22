@@ -186,6 +186,7 @@ impl Churn {
         assert_eq!(self.census(step), Ok(()), "census after: {step}");
     }
 
+    #[unit_fixture]
     /// Reserves a record of `metadata` and `body` bytes under key `n` and records it, or returns `None` when
     /// admission or the reservation refuses.
     fn reserve(
@@ -245,6 +246,7 @@ impl Churn {
         self.recorded(slot).phase = Phase::Resident;
     }
 
+    #[unit_fixture]
     /// Reserves, writes and publishes one record; false when the reservation was refused.
     fn publish_new(&mut self, n: u8, sizes: (usize, usize)) -> bool {
         match self.reserve(n, sizes) {
@@ -292,6 +294,7 @@ impl Churn {
         self.recorded(slot).phase = Phase::Retired;
     }
 
+    #[unit_fixture]
     /// The slot of the one live allocation reserved under key `n`.
     fn slot_of(&self, n: u8) -> usize {
         let mut keyed = self.live.iter().filter(|allocation| allocation.key == n);

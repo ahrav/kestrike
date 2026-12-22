@@ -43,6 +43,7 @@ use crate::index::{Identity, Key, KeyHasher, ShardIndex, summary_bits};
 /// The panic `Volume::write_at` raises when the slot's word refuses the install.
 const REFUSED: &str = "a filling slot's count is nonzero or its word names another object";
 
+#[unit_fixture]
 /// [`submit_panics_over`] a set of one whole-buffer command and a set of two, each in its first interval.
 fn first_submit_panics_on(plant: impl Fn(u64) -> u64) {
     for units in [4, 8] {
@@ -50,6 +51,7 @@ fn first_submit_panics_on(plant: impl Fn(u64) -> u64) {
     }
 }
 
+#[unit_fixture]
 /// Begins a set of `units` units, runs `earlier` intervals of one whole-buffer command each to their
 /// terminals, replaces the slot's word with `plant` of it, and checks that the next interval's first submit
 /// panics before the driver call, after the write guard checked it, with nothing changed. A check that fails
@@ -337,6 +339,7 @@ fn a_full_array_reclaims_around_an_ended_fill_whose_write_is_at_the_device() {
     }
 }
 
+#[unit_fixture]
 /// Runs the scenario with A's write held at the device or completed before A ends, as `held` says, and checks that
 /// fill B's first receive leaves `sets` write sets in the array.
 fn reclaims_around(held: bool, sets: u32) {
@@ -559,6 +562,7 @@ enum Layout {
 }
 
 impl Layout {
+    #[unit_fixture]
     /// The layout's pair of hash keys.
     fn hash_keys(self) -> (u64, u64) {
         match self {
@@ -568,6 +572,7 @@ impl Layout {
     }
 }
 
+#[unit_fixture]
 /// Runs `case` under each layout. A case that fails unwinds through a guard that names its layout on the error
 /// stream, so the failure of a test that runs both layouts names the one it failed under.
 fn under_each_layout(case: impl Fn(Layout)) {
@@ -886,6 +891,7 @@ struct Run {
     landing: Option<Landing>,
 }
 
+#[unit_fixture]
 /// Runs the held-write scenario on one storage of eight slots and [`UNITS`] payload units and one simulated device
 /// that records its write attempts once the volume is bootstrapped, with the late terminal `late` names and fill B
 /// under the key `refill`, and returns its readings. The storage's keyed hash is `layout`'s fixed pair, installed
@@ -1585,6 +1591,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     }
 }
 
+#[unit_fixture]
 /// The byte range on the media that the device recorded `attempt` on: from the attempt's start, the length of the
 /// bytes the device recorded for it.
 fn landed_range(attempt: &Attempt) -> Range<usize> {
@@ -1615,6 +1622,7 @@ fn delivered_since(
     delivered
 }
 
+#[unit_fixture]
 /// Releases `commands` and steps the device once, which delivers their terminals alone: every other command at the
 /// device stays held. One step is one controller round of a disk tick and a volume poll, and the terminals reach
 /// the volume in that step because the round runs the tick ahead of the poll: the fixture lists them in that order
@@ -1659,6 +1667,7 @@ fn deliver(dev: &mut Device<'_, '_>, commands: &[CommandToken], written: usize) 
     attempts.pop()
 }
 
+#[unit_fixture]
 /// Plants an index pair for `key` that names `stale` and admits the key's tag in its chain's summary, past the
 /// publication's bracket: the shard's sequence word and its count of visible keys stay as they were. A lookup of
 /// `key` then reaches the pair, where a pair in the bucket alone leaves the summary to prove the key absent.
@@ -1688,6 +1697,7 @@ fn no_reservation_overlaps(hold: &Hold) {
     );
 }
 
+#[unit_fixture]
 /// Judges the hold and its release in the case `sibling` names. While the held command is outstanding the slot
 /// counts one right, the write set outlives its fill, each service pass holds the slot, and the storage refuses a
 /// reservation for want of units with the fill's nine units held. Ahead of each delivery of siblings' terminals
@@ -1745,6 +1755,7 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     ended
 }
 
+#[unit_fixture]
 /// Judges that no delivery behind the fill's end changed what a recovery reads: the metadata region's bytes, the
 /// neighbour's bytes, the index's sequence word, count of visible keys and bindings, and the membership with its
 /// entries are equal across each window, from the snapshot ahead of a delivery, one terminal or the siblings' two
@@ -1815,6 +1826,7 @@ fn recovery_reads_the_same(ended: &Ended) {
     }
 }
 
+#[unit_fixture]
 /// Judges, one window at a time, that each delivery behind the fill's end changed the media on the range of its
 /// written command alone. The recorded attempt of a window's written terminal lies on the range its command
 /// submitted, and the media behind the delivery equals its reading ahead of the delivery with that attempt's bytes
@@ -1869,6 +1881,7 @@ fn landed(run: &Run) -> &Landing {
     landing
 }
 
+#[unit_fixture]
 /// Judges one read of the reused extent behind the landing: it delivered no byte and ended in `refusal`, the
 /// header's identity refusal.
 fn read_refused_by_identity((status, delivered): (ReadStatus, usize), refusal: HeaderMismatch) {
@@ -1883,6 +1896,7 @@ fn read_refused_by_identity((status, delivered): (ReadStatus, usize), refusal: H
     );
 }
 
+#[unit_fixture]
 /// Step 8's judge of the stale-attempt tests: the read through the lease and the keyed read of the refill's key
 /// were each refused by identity. A landing that holds no keyed read fails it. So does a keyed read that the
 /// volume refused ahead of the device read, at its registration, its lookup or the read's admission: no header
@@ -1901,6 +1915,7 @@ fn refused_by_identity(landing: &Landing, refusal: HeaderMismatch) {
     read_refused_by_identity(keyed, refusal);
 }
 
+#[unit_fixture]
 /// Judges that the extent has one owner at the landing and that the landing reached no other object: fill B's slot
 /// is the one held slot of the slot table that names the extent, and the neighbour reads its own bytes. The landing
 /// writes the media alone, so the first reading shows the reuse granted the extent once.
@@ -2142,6 +2157,7 @@ fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_an
     });
 }
 
+#[unit_fixture]
 /// Runs the scenario with the slot's count set to zero while the held command is outstanding and judges step 3's
 /// no-overlap reading, which that state fails: service returns the slot under the write, and a reservation
 /// receives units of the fill's extent. `order` lists every reading the case takes between the abort and the

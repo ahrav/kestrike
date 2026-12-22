@@ -104,16 +104,19 @@ impl Drop for Restarted {
     }
 }
 
+#[unit_fixture]
 /// The medium rule the session replaces, kept as the control: one above the higher valid root generation.
 fn medium_rule(a: Option<u64>, b: Option<u64>) -> u64 {
     a.max(b).map_or(1, |highest| highest + 1)
 }
 
+#[unit_fixture]
 /// Whether successive attaches wrote strictly increasing values, which NO-REISSUE requires.
 fn strictly_increase(issued: &[u64]) -> bool {
     issued.windows(2).all(|pair| pair[0] < pair[1])
 }
 
+#[unit_fixture]
 fn probe(generation: u64) -> Probed {
     let root = Root::reset(
         generation,
@@ -148,6 +151,7 @@ fn identical_probes_issue_one_generation() {
     assert!(strictly_increase(&new));
 }
 
+#[unit_fixture]
 /// Three attaches over slots holding 5 in A and 4 in B. Each attach reads both slots, and `issue` gives the value it
 /// writes and the slot its first RESET copy goes to; the attach crashes before its second copy, and a stale
 /// generation-4 write then lands on the slot the first copy reached, so the next attach reads 5 and 4 again.
@@ -228,6 +232,7 @@ const STARTS: [u32; 2] = [0, 5];
 /// attempt the store's refusal or the encoded session its witness activated.
 type Bumps = (Result<u64, StoreError>, u32, [Result<u64, StoreError>; 2]);
 
+#[unit_fixture]
 /// One run from `E = start` at generation 3: a client reads the record and bumps `E`, with `arm` scheduled before
 /// the bump's write when one is given; a second client then re-reads the record and makes two attempts.
 fn bump_then_two_more(arm: Option<Arm>, start: u32) -> Bumps {
@@ -254,6 +259,7 @@ fn bump_then_two_more(arm: Option<Arm>, start: u32) -> Bumps {
     (first, reread, later)
 }
 
+#[unit_fixture]
 /// The encoded session of the acknowledged bump from `E = n` at generation 3: the even epoch `2n + 2`, one above
 /// the attempt's candidate epoch.
 fn session_from(n: u32) -> Result<u64, StoreError> {
@@ -385,6 +391,7 @@ struct Attempted {
     next: Session,
 }
 
+#[unit_fixture]
 /// One owner's attempt on the seeded store whose bump meets `arm`, then a second attempt.
 fn attempted(arm: Arm) -> Attempted {
     let store = seeded();

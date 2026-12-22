@@ -37,11 +37,13 @@ const MANIFEST: Manifest = Manifest {
     body_len: 4 * 8192,
 };
 
+#[unit_fixture]
 fn core() -> Core<Tx> {
     let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
     Core::<Tx>::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap()
 }
 
+#[unit_fixture]
 /// Admits a GET on wire slot `slot`, starts its read and hands it one chunk whose device hold is `hold`.
 /// Returns the GET's header and its request id; the premise is that the request retains the chunk.
 fn get_with_chunk(core: &mut Core<Tx>, slot: u16, hold: &Rc<Cell<bool>>) -> (Header, RequestId) {

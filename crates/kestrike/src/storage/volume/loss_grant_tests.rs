@@ -62,6 +62,7 @@ impl Rows {
         }
     }
 
+    #[unit_fixture]
     fn hold(self) {
         assert!(self.0.is_empty(), "rows that differ: {:#?}", self.0);
     }
@@ -71,6 +72,7 @@ fn row(site: &str, kind: &str) -> String {
     format!("{site} {kind}")
 }
 
+#[unit_fixture]
 fn exact(now: &Rc<Cell<u64>>) -> Box<OwnerClock> {
     Box::new(OwnerClock {
         strategy: Strategy::Honest {
@@ -94,6 +96,7 @@ enum ReportLatch {
     Deadline,
 }
 
+#[unit_fixture]
 /// A zero completion budget keeps the periodic Report submitted at `REPORTED` pending, so the caller can arm its
 /// latch before completion.
 fn periodic_report_pending(
@@ -122,6 +125,7 @@ fn periodic_report_pending(
     now.set(CERTIFIED);
 }
 
+#[unit_fixture]
 fn report_renewal(latch: ReportLatch) -> Renewal {
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
@@ -180,6 +184,7 @@ enum ReportKind {
     Unheld,
 }
 
+#[unit_fixture]
 /// When `unwinds` is set, the periodic Report terminal's loss query unwinds. The poll behind the delivering pick asks
 /// the driver first and finds no loss, so the terminal's query is the tick's second.
 fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
@@ -255,6 +260,7 @@ struct NamingSeen {
     latched: bool,
 }
 
+#[unit_fixture]
 fn naming_of<P: super::super::Platform, D: super::super::device::Disk>(
     volume: &super::Volume<'_, '_, P, D>,
     sent_at: u64,
@@ -283,6 +289,7 @@ impl super::super::ServingClock for UnwindsOnce {
     }
 }
 
+#[unit_fixture]
 fn naming_renewal(latch: NamingLatch) -> NamingSeen {
     let _gated = gated();
     let (arena, storage) = (plain_arena(), plain_storage(2));
@@ -366,6 +373,7 @@ struct PreBoundary {
     latched: bool,
 }
 
+#[unit_fixture]
 fn pre_boundary_renewal(latched: bool) -> PreBoundary {
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
@@ -410,6 +418,7 @@ struct Formatted {
     latched: bool,
 }
 
+#[unit_fixture]
 /// Bootstrap reaches `Unformatted` on fresh media.
 fn unformatted<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -421,6 +430,7 @@ fn unformatted<'s, 'a>(
     (volume, control)
 }
 
+#[unit_fixture]
 /// `Step::Begin` starts at `Loaded`; `Step::Complete` starts at `Replaying` so `complete_replay` has an active replay
 /// to finish.
 fn replaying<'s, 'a>(
@@ -447,6 +457,7 @@ fn replaying<'s, 'a>(
     (volume, control)
 }
 
+#[unit_fixture]
 fn replay(
     volume: &mut TestVolume<'_, '_>,
     storage: &Storage<TestPlatform>,
@@ -458,6 +469,7 @@ fn replay(
     }
 }
 
+#[unit_fixture]
 fn format(volume: &mut TestVolume<'_, '_>, control: &SimControl) -> Formatted {
     let before = writes(control).len();
     let drew = Cell::new(false);
@@ -478,6 +490,7 @@ fn format(volume: &mut TestVolume<'_, '_>, control: &SimControl) -> Formatted {
     }
 }
 
+#[unit_fixture]
 fn cold_replay(step: Step, latched: bool) -> Replayed {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (mut volume, control) = replaying(&storage, &arena, step);
@@ -492,6 +505,7 @@ fn cold_replay(step: Step, latched: bool) -> Replayed {
     }
 }
 
+#[unit_fixture]
 fn cold_format(latched: bool) -> Formatted {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (mut volume, control) = unformatted(&storage, &arena);
@@ -509,6 +523,7 @@ struct Unwound<T> {
     latched: bool,
 }
 
+#[unit_fixture]
 fn unwound<'s, 'a, T>(
     volume: &mut TestVolume<'s, 'a>,
     control: &SimControl,
@@ -527,6 +542,7 @@ fn unwound<'s, 'a, T>(
     }
 }
 
+#[unit_fixture]
 fn unwound_replay(step: Step) -> Unwound<Result<State, ReadinessError>> {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (mut volume, control) = replaying(&storage, &arena, step);
@@ -535,6 +551,7 @@ fn unwound_replay(step: Step) -> Unwound<Result<State, ReadinessError>> {
     })
 }
 
+#[unit_fixture]
 fn unwound_format() -> Unwound<Formatted> {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (mut volume, control) = unformatted(&storage, &arena);
@@ -833,6 +850,7 @@ struct Intake {
     accepted: usize,
 }
 
+#[unit_fixture]
 /// The third return value counts payload bytes through the end of the second segment.
 fn three_segments<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -848,6 +866,7 @@ fn three_segments<'s, 'a>(
     (dev, fill, through_second)
 }
 
+#[unit_fixture]
 fn intake(latched: bool) -> (Intake, usize) {
     use super::super::writable_tests::{bytes, wide};
     let (storage, buffers) = (wide(2, 8), super::super::volume_fixture::arena());
@@ -869,6 +888,7 @@ fn intake(latched: bool) -> (Intake, usize) {
     (seen, through_second)
 }
 
+#[unit_fixture]
 /// A `QueueFull` refusal leaves the second segment staged for retry. When `latched` is true, accepting the retry
 /// latches the loss.
 fn retried_intake(latched: bool) -> (Intake, usize) {
@@ -907,6 +927,7 @@ struct Boundary {
     released: Result<bool, ReceiveError>,
 }
 
+#[unit_fixture]
 /// A one-command budget submits the first extent's final payload segment and leaves its header staged. With the
 /// pool gate held, the retry returns `Lost` if accepting the staged header latches loss; otherwise, the gate blocks
 /// the next extent and the retry returns `TableFull`.
@@ -1028,6 +1049,7 @@ struct Gate {
     medium: bool,
 }
 
+#[unit_fixture]
 fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: &Registry) -> Gate {
     Gate {
         admissions: registry.admissions.len(),
@@ -1040,6 +1062,7 @@ fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: 
     }
 }
 
+#[unit_fixture]
 /// The gate step consumes `pending_fence`; when `latched` is true, its reach query consumes `gone_at_reach`.
 fn restart_gate(pending: Pair, latched: bool) -> Gate {
     let (arena, storage) = (reserving_arena(), reserving_storage());
@@ -1058,6 +1081,7 @@ fn restart_gate(pending: Pair, latched: bool) -> Gate {
     gate_seen(&volume, &registry)
 }
 
+#[unit_fixture]
 /// When `latched` is true, the reach query for the gate's `Report` verdict consumes `gone_at_reach`.
 fn judged_gate(latched: bool) -> Gate {
     let (arena, storage) = (reserving_arena(), reserving_storage());
@@ -1124,6 +1148,7 @@ struct Published {
     lookup: Result<(), LookupError>,
 }
 
+#[unit_fixture]
 fn publication(latch: Latch) -> Published {
     use super::super::portable::scripted::ScriptedClock;
     use super::super::publication::AFTER_BIND;

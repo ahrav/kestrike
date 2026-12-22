@@ -183,6 +183,7 @@ impl Gate {
         self.values[slot.expect("a gate manifest key")]
     }
 
+    #[unit_fixture]
     /// This manifest with `key` set to `value`, for a control that runs
     /// the gate at a smaller action count.
     pub(crate) fn with(mut self, key: &str, value: u64) -> Self {

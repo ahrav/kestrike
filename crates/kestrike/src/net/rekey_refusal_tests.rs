@@ -88,6 +88,7 @@ impl End {
         }
     }
 
+    #[unit_fixture]
     /// Calls `Sessions::rekey` with `entries`, key epoch [`NEXT_KEY_EPOCH`], boot [`NEXT_NONCE`] and `census`.
     fn rekey(&mut self, entries: &[KeyEntry<'_>], census: RequestCensus) -> Result<(), RekeyError> {
         self.table
@@ -95,6 +96,7 @@ impl End {
     }
 }
 
+#[unit_fixture]
 /// An owner end and a client end, each holding an active session for its peer 0 and, with `pending`, a
 /// pending handshake beside it.
 fn ends(pending: bool) -> (End, End) {
@@ -166,6 +168,7 @@ fn ends(pending: bool) -> (End, End) {
     (owner, client)
 }
 
+#[unit_fixture]
 /// After the refused re-keys the client's next HELLO carries its first boot nonce and the owner's CHALLENGE
 /// to it carries the owner's.
 fn next_handshake_carries_the_first_nonces(owner: &mut End, client: &mut End) {
@@ -184,6 +187,7 @@ fn next_handshake_carries_the_first_nonces(owner: &mut End, client: &mut End) {
     );
 }
 
+#[unit_fixture]
 /// The replacement keys each end's ring accepts: [`FRESH_KEY`] for the client principal, and on the owner the
 /// other principal's key as it was.
 fn fresh(peers: u16) -> Vec<KeyEntry<'static>> {
@@ -200,6 +204,7 @@ fn fresh(peers: u16) -> Vec<KeyEntry<'static>> {
     entries
 }
 
+#[unit_fixture]
 /// Re-keys both ends under `census`, with and without a pending handshake, and requires `Busy` with that
 /// census, every end's state as it was, and the first boot nonces in the next HELLO and CHALLENGE.
 fn refused_busy(census: RequestCensus) {

@@ -196,6 +196,7 @@ fn check(rows: &[Row]) -> Result<(), String> {
     Ok(())
 }
 
+#[unit_fixture]
 /// The libFuzzer dictionary text: frame constants big-endian as on the wire, with the retired version 2 and one above each cap as refusal boundaries.
 fn dictionary() -> String {
     let mut entries: Vec<(String, Vec<u8>)> = vec![

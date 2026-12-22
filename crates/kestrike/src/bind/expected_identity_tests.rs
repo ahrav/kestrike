@@ -93,6 +93,7 @@ struct Outcome {
     record: Option<Vec<u8>>,
 }
 
+#[unit_fixture]
 fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Outcome {
     let result = match binder.release(&[]) {
         Ok(()) => "Ok".to_owned(),

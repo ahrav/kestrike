@@ -4,6 +4,7 @@ use super::assignment_tests::{other_record, record, sample, verified};
 use super::record::{Binding, LocalRecord, RecordError};
 use super::records::Reach;
 
+#[unit_fixture]
 fn binding() -> Binding {
     record().binding().clone()
 }
@@ -11,6 +12,7 @@ fn binding() -> Binding {
 /// An AZ observation `admit` may make at most once.
 type Observe<'a> = Box<dyn FnOnce() -> Result<String, AdmissionError> + 'a>;
 
+#[unit_fixture]
 /// The admission-order witness over `admit`: the sample assignment admits, and with each check and every later
 /// observation bad the earliest check refuses, the AZ being observed only once the three earlier checks pass.
 fn refuses_in_order(

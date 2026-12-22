@@ -15,6 +15,7 @@ use crate::failover::report::status::StoreAlarm;
 use crate::failover::report::{Health, Watermark};
 use crate::net::ownership::Shard;
 
+#[unit_fixture]
 /// Whether `row` is a row whose firing names what matched: its condition is `in` and its window is one report.
 fn one_report_in(row: &Value) -> bool {
     row["condition"]["op"] == "in" && row["window"]["reports"] == 1
@@ -45,6 +46,7 @@ fn named<'i>(inputs: &'i [Input], source: &Value, reference: &Reference) -> Vec<
         .collect()
 }
 
+#[unit_fixture]
 /// What `fired`, a firing of `row` over `inputs`, names. The firing names one accepted record of the row's source,
 /// the row fired at that record's receive time, and the record's entry or zone part of the firing's series reads
 /// the named value at the named field.
@@ -69,6 +71,7 @@ fn names_its_record<'f>(row: &Value, inputs: &[Input], fired: &'f Fired) -> &'f 
     matched
 }
 
+#[unit_fixture]
 /// The reference of a firing that names what matched.
 fn reference(fired: &Fired) -> &Reference {
     let matched = fired.matched.as_ref();

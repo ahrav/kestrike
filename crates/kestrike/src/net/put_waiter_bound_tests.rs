@@ -27,6 +27,7 @@ use super::put_tests::{
     three_extents,
 };
 
+#[unit_fixture]
 /// `OWNER` with the run-waiter cap `W` at `run_waiters`.
 fn capped(run_waiters: u32) -> OwnerConfig {
     assert_eq!(
@@ -54,6 +55,7 @@ fn settle(scene: &mut Scene<'_, '_>) {
     panic!("premise: maintenance evicts the scene's published object");
 }
 
+#[unit_fixture]
 /// The PUTs waiting for a run after a poll, checked against the cap `cap`, the placements that wait, and `puts`.
 fn waiters(scene: &Scene<'_, '_>, cap: u32, at: &str) -> u32 {
     let counted = scene.owner.put_report().run_waiters;
@@ -74,6 +76,7 @@ fn waiters(scene: &Scene<'_, '_>, cap: u32, at: &str) -> u32 {
     counted
 }
 
+#[unit_fixture]
 /// The escrow one waiting three-extent PUT holds: its promise.
 fn one_promise() -> u64 {
     let charge = Cell::new(0);

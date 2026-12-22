@@ -124,6 +124,7 @@ fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
     }
 }
 
+#[unit_fixture]
 fn reserving(get_reserve: u32, peer_get_reserve: u32, puts: u32, peer_puts: u32) -> OwnerConfig {
     OwnerConfig {
         get_reserve,
@@ -228,6 +229,7 @@ fn negative_control_a_peer_put_cap_of_one_starts_a_begin_the_zero_cap_refuses() 
     zero_peer_cap(OWNER);
 }
 
+#[unit_fixture]
 /// Runs the owner under `run`, audits every turn against `run` with a zero per-peer PUT cap, and sends each peer a
 /// fresh BEGIN, which must be refused under request pressure, and then a GET it serves.
 fn zero_peer_cap(run: OwnerConfig) {
@@ -318,6 +320,7 @@ fn saturated_put_caps_with_a_timed_out_draining_put_leave_each_peer_a_get_inside
     });
 }
 
+#[unit_fixture]
 fn gets_beside_saturated_puts(retired: bool) -> (u32, Vec<Status>, u32, Reached) {
     let config = reserving(2, 1, 2, 1);
     let mut result = None;
@@ -353,6 +356,7 @@ fn gets_beside_saturated_puts(retired: bool) -> (u32, Vec<Status>, u32, Reached)
     result.expect("the scene ran")
 }
 
+#[unit_fixture]
 /// Asserts that a run of [`gets_beside_saturated_puts`] that holds `gets` GETs and refused `refused` admitted both
 /// GETs of the reserve.
 fn every_reserved_get_admitted(gets: u32, refused: &[Status]) {

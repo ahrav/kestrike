@@ -276,6 +276,7 @@ fn run(named: Named, frames: &[Late]) -> Result<Observed, &'static str> {
     })
 }
 
+#[unit_fixture]
 /// The successor as a frame that reached no upload leaves it: undecided, with the receipt READY gave it.
 fn untouched(frame: Late) -> After {
     After {

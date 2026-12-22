@@ -129,6 +129,7 @@ const RECORDED: [Recorded; 4] = [
 ];
 
 impl Recorded {
+    #[unit_fixture]
     fn binding(&self, bdf: &str, capacity: u64) -> NvmeBinding {
         NvmeBinding {
             kind: self.kind,
@@ -863,6 +864,7 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
     recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
 }
 
+#[unit_fixture]
 pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
@@ -955,6 +957,7 @@ pub(crate) fn on_detach(hook: Box<dyn FnOnce()>) {
     SCRIPT.with_borrow_mut(|script| script.detaching = Some(hook));
 }
 
+#[unit_fixture]
 /// `unit` comes from the derived profile.
 fn readings(
     recorded: &Recorded,
@@ -1007,6 +1010,7 @@ pub(super) const EARLY_DETACH: [Call; 7] = [
     Call::Detach,
 ];
 
+#[unit_fixture]
 fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     let durable = ACCEPTED[0];
     let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
@@ -1026,6 +1030,7 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     }
 }
 
+#[unit_fixture]
 fn unsupplied_record() -> DeviceAcceptance {
     let facts = super::super::identify_fixture::facts(NVME_CD01);
     let identity =
@@ -1049,6 +1054,7 @@ struct Local {
     verdicts: [SupplyVerdict; 4],
 }
 
+#[unit_fixture]
 fn local_cases() -> [Local; 7] {
     let (nvme, cd02, hdd) = (RECORDED[1], RECORDED[2], RECORDED[3]);
     let reads = |extended_host_id, reservations, share_fits| OwnershipReading {
@@ -1883,6 +1889,7 @@ fn an_inspection_s_driver_refuses_a_reservation_command_before_the_native_layer(
     stop(disk, registration);
 }
 
+#[unit_fixture]
 /// A matching checked read reaches `control`, and a read that differs in instance, boot or binding reaches the
 /// binding refusal with no native call and no lock entry. With `locked`, the test holds the device's lock across the
 /// control and a second round of the differing reads.
@@ -2104,6 +2111,7 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     }
 }
 
+#[unit_fixture]
 /// What the teardown after an attach whose configure refused `refusal`
 /// showed: whether the registration undid, how many finalizers the
 /// environment's finish ran, and whether the address stayed marked attached.
@@ -2859,6 +2867,7 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
     );
 }
 
+#[unit_fixture]
 fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -3089,6 +3098,7 @@ fn spdk_attach_error_connect() {
     DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
 }
 
+#[unit_fixture]
 /// The refusal of the restart's attach over `setup` under the fixture's local record.
 fn restart_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());

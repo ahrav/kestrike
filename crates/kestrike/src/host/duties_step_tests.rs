@@ -223,6 +223,7 @@ pub(super) fn step_duties_for<'w>(
     duties
 }
 
+#[unit_fixture]
 /// The capture counter and slot of the pass's stage while it writes or proves.
 fn pass_stage(duties: &CaptureDuties<'_>) -> Option<(u32, u32)> {
     match &duties.capture.as_ref()?.pass {
@@ -601,6 +602,7 @@ struct Planted {
     restarted_at: u64,
 }
 
+#[unit_fixture]
 /// Plants `refusal` as a pass's refused stage on an opened tenure under a policy that is never due, then
 /// serves until the next pass starts and three GETs completed. With `serving`, the refused pass served a publication
 /// due at its start; otherwise the publication comes due on the turn of the plant, while the pass ends.
@@ -737,6 +739,7 @@ fn a_start_refused_past_the_slot_bound_leaves_roll_due_clear() {
 /// step went out, the lane's outstanding jobs, and whether the set is on the owner thread.
 type Beside = (bool, usize, bool);
 
+#[unit_fixture]
 /// Calls `step` on duties whose lane holds a job's completion, with `writing` planted clear.
 fn step_beside(duties: &mut CaptureDuties<'_>, owner: &TestOwner<'_>, now: u64) -> Beside {
     let at = duties.step_at;
@@ -1284,6 +1287,7 @@ enum Altered {
     Rewritten,
 }
 
+#[unit_fixture]
 /// One cycle of seed 1 from the warm volume, then a second cycle whose expectation is altered as `how` says for the
 /// first object of [`KEYS`] that the first cycle changed that way. Returns the object, the second cycle's failure,
 /// the objects as the first cycle left them and the altered expectation. A seed whose first cycle changes no such
@@ -1393,6 +1397,7 @@ const PINNED: [&str; 3] = [
     "publishing: 2 seeds of 2 restarts; publications 8; fills 14; removals 14; checks 48",
 ];
 
+#[unit_fixture]
 /// The shard record's version in `store`.
 fn shard_version(store: &Shared) -> Version {
     Client::open(store.clone(), MemLog::default())
@@ -1560,6 +1565,7 @@ struct Withdrew {
     cause: Option<crate::failover::serving::Cause>,
 }
 
+#[unit_fixture]
 /// Runs a tenure under mutations and arms `how` on each turn whose sole lane job is a step, until a step write
 /// triggers the withdrawal. The inline lane runs the step at its submission, so the shard record's commit count
 /// shows whether that step wrote.
@@ -1747,6 +1753,7 @@ fn a_step_outstanding_during_the_unit_commands_holds_the_pass() {
     });
 }
 
+#[unit_fixture]
 /// With `writing` planted clear while the open's `holder` job, Confirm or Open, holds the set on the lane, a due
 /// step waits for the idle lane: it submits nothing and leaves the set with the job.
 fn a_step_due_beside_an_outstanding(holder: Open) {
@@ -1930,6 +1937,7 @@ struct Refused {
     cleared: bool,
 }
 
+#[unit_fixture]
 /// Adopts `refused` as a step's completion on an opened tenure with no job outstanding, then runs four step periods.
 fn planted_step_refusal(refused: WriteRefused, policy: Option<CapturePolicy>) -> Refused {
     let mut result = None;
@@ -2031,6 +2039,7 @@ struct Lost {
     abandoned: u64,
 }
 
+#[unit_fixture]
 /// Runs a tenure whose due publication starts a pass under a policy that is never due and loses the reply of that
 /// pass's Publish, whose write commits when `commit`; then serves 300 turns past the settling Confirm.
 fn lost_publish(commit: bool) -> Lost {
@@ -2165,6 +2174,7 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
     assert!(lost.restarted, "the publication still due started a pass");
 }
 
+#[unit_fixture]
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
 /// Publish of that tenure with an unknown outcome is unsettled, its publication due and both bits of the last suffix
 /// step's signal set. With `committed` the read the Confirm wrote names the checkpoint that Publish submitted;
@@ -2253,6 +2263,7 @@ struct Unsettled {
     settled: bool,
 }
 
+#[unit_fixture]
 /// Adopts `refused` as the completion of a settling Confirm on an opened tenure with no job outstanding, under a
 /// policy that is always due, then runs three view periods.
 fn planted_settling_refusal(refused: WriteRefused) -> Unsettled {
@@ -2498,6 +2509,7 @@ pub(super) fn default_signal() -> bool {
     DEFAULT_SIGNAL.with(Cell::get)
 }
 
+#[unit_fixture]
 /// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose one try of the
 /// capture mutex failed, over duties whose last step sampled a due handoff and a due publication: once with
 /// `roll_due` and the capture's `publish_due` clear and once with both set. Returns the first mismatch with: the
@@ -2583,6 +2595,7 @@ fn step_without_a_signal() -> Result<(), String> {
     result.expect("the tenure opened")
 }
 
+#[unit_fixture]
 fn floor_zero_log(
     write: crate::storage::device::BlockWrite,
     end: u64,

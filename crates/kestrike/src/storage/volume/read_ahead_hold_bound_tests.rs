@@ -224,6 +224,7 @@ fn bounded(read_ahead: u8) -> Vec<AtGrant> {
     grants
 }
 
+#[unit_fixture]
 /// Judges one run against the bound of `1 + read_ahead` commands and returns what it broke, premises first.
 fn judge(read_ahead: u8, run: &Run) -> Vec<String> {
     let mut broken = Vec::new();

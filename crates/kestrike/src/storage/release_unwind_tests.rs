@@ -10,6 +10,7 @@ use super::publish_tests::{budget, completed, index_config, key, storage};
 use super::release::ReturnTransfer;
 use super::test_platform::TestPlatform;
 
+#[unit_fixture]
 /// The transfer of a resident outside every capture pass whose locator was rewritten into a sequence handle it does not own, so its return's held walk panics under the pool gate.
 fn corrupt_return(s: &Storage<TestPlatform>) -> ReturnTransfer<'_, TestPlatform> {
     let bound = completed(s, key(1));

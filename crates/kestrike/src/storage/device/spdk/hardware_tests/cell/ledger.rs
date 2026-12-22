@@ -345,6 +345,7 @@ impl Book {
         }
     }
 
+    #[unit_fixture]
     /// To test append error handling, pass a `File` that rejects writes, its path as `name`, and its byte length as `len`. `room` and `append` refuse with `RESIZED` a `len` other than the file's length.
     #[cfg(test)]
     pub(crate) fn unlocked(file: File, name: &Path, keys: u64, len: u64) -> Self {

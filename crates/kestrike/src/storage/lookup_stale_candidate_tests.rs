@@ -36,16 +36,19 @@ const PUBLISHED: u8 = 0x61;
 /// The byte of a key nothing is published under.
 const ABSENT: u8 = 0x62;
 
+#[unit_fixture]
 /// The slot word with other incarnation bits than the pair copied.
 fn another_incarnation(word: u64) -> u64 {
     word ^ 1
 }
 
+#[unit_fixture]
 /// The slot word with a zero count.
 fn zero_count(word: u64) -> u64 {
     word & (REF - 1)
 }
 
+#[unit_fixture]
 /// The slot word with its lowest reserved bit set.
 fn reserved_bit(word: u64) -> u64 {
     word | (RESERVED & RESERVED.wrapping_neg())
@@ -133,6 +136,7 @@ fn run(fault: fn(u64) -> u64) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The premises every run shares: the published word was a well-formed word with a count at the pair's
 /// incarnation, and the fault changed it.
 fn premises(run: &Run) {
@@ -151,6 +155,7 @@ fn premises(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// Over the planted word: the lookup ends `Contended`, never `Missing`, counted once as a rejection
 /// before access, with no clock sample, no lease credit, no coordination attempt and the word as planted.
 fn refused_contended(run: &Run) {
@@ -168,6 +173,7 @@ fn refused_contended(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// The siblings of a run: over the word put back the same lookup returns the published object's lease on one
 /// clock sample with no rejection, leaving the word as published but for the visited bit a hit's retain sets;
 /// and the key with no pair is `Missing` with no rejection, no sample, no coordination attempt and the word as

@@ -34,6 +34,7 @@ fn begin(rows: u64) -> Event {
     }
 }
 
+#[unit_fixture]
 /// Applies `events` to `word` in order.
 fn apply(word: &Word, events: &[Event]) {
     for &event in events {
@@ -42,6 +43,7 @@ fn apply(word: &Word, events: &[Event]) {
     }
 }
 
+#[unit_fixture]
 /// A storage whose word took `events` and then, when one is given, the publication of `authority`.
 fn storage_at(events: &[Event], authority: Option<Authority>) -> Storage<TestPlatform> {
     let storage = super::owner_fixture::storage(8);
@@ -62,6 +64,7 @@ const TO_LIVE: [Event; 3] = [
     },
 ];
 
+#[unit_fixture]
 /// How many slots the free-slot set holds.
 fn free_slot_count(storage: &Storage<TestPlatform>) -> usize {
     let count = storage
@@ -79,11 +82,13 @@ fn free_slot_count(storage: &Storage<TestPlatform>) -> usize {
     (0..count).filter(|&slot| free.contains(slot)).count()
 }
 
+#[unit_fixture]
 /// Units the free runs of the extent bitmap hold.
 fn free_units(storage: &Storage<TestPlatform>) -> u64 {
     free_runs(storage).iter().map(|&(_, units)| units).sum()
 }
 
+#[unit_fixture]
 /// One refused reservation on `storage`, whose word reads `state`: it returns `refusal` after one take of
 /// the pool gate, charged that try and no update, and writes nothing.
 fn refuses(name: &str, storage: &Storage<TestPlatform>, state: State, refusal: ReserveError) {
@@ -214,6 +219,7 @@ fn a_fill_reservation_takes_each_refusal_of_the_readiness_word_under_the_gate_an
     }
 }
 
+#[unit_fixture]
 /// Publishes the authority's withdrawal on the paused storage, leaving its readiness at `Live` and its
 /// admission cutoff open, and zeroes the probe's counts for the steps that follow.
 fn withdraw_authority(cutoff: &AtomicBool) {

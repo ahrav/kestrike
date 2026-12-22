@@ -90,6 +90,7 @@ impl Execs {
         }
     }
 
+    #[unit_fixture]
     /// Lists the process table and walks it with one walker, as one round
     /// of `Host::opened` does, on a kernel that reports table sizes and
     /// resolves `kcmp`.

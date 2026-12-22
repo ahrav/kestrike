@@ -74,12 +74,14 @@ const STANDS: &str = "the end of fio-run is unproven: the entry cell-unstopped s
 
 const UNREAD: &str = "; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until this run's command has returned, fio-run and every fio process it started have exited and no process holds the node; ";
 
+#[unit_fixture]
 fn own_note() -> String {
     format!(
         "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once this run's command has returned, they have exited and no process holds the node, where no other command of the cell has run in this state directory since this record; where one has, a reboot alone lifts the mark; the operator removes the entry only where the state path has named the same directory since this record; where a mount, a link or a name on that path changed in between, a reboot alone lifts the entry"
     )
 }
 
+#[unit_fixture]
 fn unowned_note() -> String {
     format!(
         "{STANDS}{UNREAD}the entry holds this boot's id and is not read as the file this run lodged there, so its writer is unknown: it can be the mark of a driver's stop that was not proven, and a reboot of the host alone lifts it"
@@ -103,10 +105,12 @@ impl std::io::Write for Refusing {
     }
 }
 
+#[unit_fixture]
 fn raw_lines() -> Vec<String> {
     RAW_LINES.lines().map(str::to_owned).collect()
 }
 
+#[unit_fixture]
 /// The inputs of a characterization in `state`: those of the measure's cases under the class `characterization`, with a device node that names no file.
 fn characterizing(state: &Path) -> Inputs {
     Inputs {
@@ -179,6 +183,7 @@ fn fio_sha256() -> String {
     sha256_of(b"#!/bin/sh\nexit 0\n")
 }
 
+#[unit_fixture]
 /// The receipt that the stand-in writes from `template` in a run over `inputs` with `fio` as fio's program: each mark filled with what the run hands `fio-run`.
 fn receipt_filled(template: &str, inputs: &Inputs, fio: &Path) -> String {
     let named = |name: &str| {
@@ -205,6 +210,7 @@ fn lines_of(path: &Path) -> Result<Vec<String>, String> {
     }
 }
 
+#[unit_fixture]
 /// The digests of the files the stand-in's runs were handed, in the order [`StandIn::written`] states.
 fn handed(state: &Path) -> Vec<String> {
     lines_of(&state.join("handed")).unwrap_or_else(|unread| panic!("{unread}"))
@@ -234,6 +240,7 @@ fn golden() -> Sums {
     Sums::of_workload(&workload).expect("its sums")
 }
 
+#[unit_fixture]
 /// `aliased_input` returns the state's variable when listing an existing host device directory fails, regardless of the test fixture. `device_dir_listed` uses the driver's listing procedure to report the directory and error kind. `NotFound` satisfies the premise because the missing path contributes no entry to compare.
 fn device_dir_listed() {
     use std::os::fd::AsRawFd;
@@ -1033,6 +1040,7 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
     assert_eq!(kept.record["limit"], Value::Null);
 }
 
+#[unit_fixture]
 /// The read-write open succeeds before a reader connects. If the returned file holds the last write end, dropping it on return or unwind gives blocked readers EOF.
 fn held_fifo(at: &Path) -> std::fs::File {
     use std::os::unix::ffi::OsStrExt;
@@ -1044,17 +1052,20 @@ fn held_fifo(at: &Path) -> std::fs::File {
     both.expect("premise: the FIFO's two ends")
 }
 
+#[unit_fixture]
 /// Descriptor 3 supplies a writer so descriptor 4 can open `at` regardless of whether the case holds a writer. After the shell closes descriptor 3, a read from an empty FIFO on descriptor 4 blocks while a writer remains and returns EOF when the last writer closes. If an open fails, the shell exits with status 1.
 fn reading(at: &Path) -> String {
     let at = quoted(at);
     format!("exec 3<> {at} 4< {at} 3>&- || exit 1")
 }
 
+#[unit_fixture]
 /// If the FIFO `at` is empty, `read` blocks while a writer remains. The shell exits with status 1 when `read` finishes, whether it reads a line or reaches EOF.
 fn stalled_on(at: &Path) -> String {
     format!("{}; read -r word <&4; exit 1;", reading(at))
 }
 
+#[unit_fixture]
 /// The fixture holds the empty FIFO's writer open so the stand-in stays blocked in `arm` until the runner stops it at the limit. The clock reads the real time until the stand-in has recorded `starts` runs in `words`, and a time past every limit from then on.
 fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
     let fio = StandIn::whole().written(inputs);
@@ -1277,6 +1288,7 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     }
 }
 
+#[unit_fixture]
 /// The runner immediately unlinks its staging file, so the test uses directory modification times to locate the stage for each tool. The test resets both times at the swap and keeps stand-in writes outside both directories. By the final clock reading, only the locked directory's modification time has changed.
 fn staged_behind_a_swap(tool: &str, starts: usize) {
     use std::cell::{Cell, RefCell};

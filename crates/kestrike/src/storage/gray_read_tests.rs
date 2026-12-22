@@ -107,6 +107,7 @@ fn read(until: Option<u64>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The judgments of a gray read whose command is delayed to `until`, past the deadline.
 fn judge_gray(seen: &Seen, until: u64) {
     assert!(until > DEADLINE, "premise: the delay passes the deadline");

@@ -72,15 +72,18 @@ enum Behind {
     Closing,
 }
 
+#[unit_fixture]
 fn in_use() -> Result<(), IdentityError> {
     Err(IdentityError::InUse("nvme1n1".into()))
 }
 
+#[unit_fixture]
 /// The `fdinfo` text of the ring that holds the namespace registered.
 fn registration() -> String {
     ring_info(&["nvme1n1"])
 }
 
+#[unit_fixture]
 /// The answer of one check over the history: the ring of [`HOLDER`] holds
 /// the namespace registered, the host copies the process's table for a
 /// task, and the process closes its ring before the check begins. The host

@@ -49,6 +49,7 @@ pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)])
     on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
 
+#[unit_fixture]
 /// On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
 fn probed(
     whole: &HashMap<String, String>,
@@ -292,6 +293,7 @@ fn refused(from: &str, to: &str) -> String {
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+#[unit_fixture]
 fn taped(load: &[usize], rate: u64, open: &[(u64, usize)], saturation: &[(u64, usize)]) -> Tape {
     let mut text =
         format!("{{\"form\":1,\"kind\":\"made\",\"seed\":6,\"workload_sha256\":\"{ZEROS}\"}}\n");
@@ -1140,6 +1142,7 @@ fn a_volume_below_the_record_of_a_class_is_refused_at_the_plan_and_at_every_tape
     }
 }
 
+#[unit_fixture]
 pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
     let small = changed(
         "\"object_bytes\":[4096,1048576]",
@@ -1537,6 +1540,7 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     assert_eq!(usage_words().matches(walk).count(), 1);
 }
 
+#[unit_fixture]
 /// `usage_words` joins the usage's words with one space each, so a sentence matches across the usage's line breaks and indents.
 pub(crate) fn usage_words() -> String {
     let words: Vec<&str> = super::inputs::USAGE.split_whitespace().collect();

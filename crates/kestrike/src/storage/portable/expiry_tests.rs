@@ -8,6 +8,7 @@ use super::pair::PortableExpiry;
 const E: u64 = 1_700_000_000 * NANOS_PER_SECOND;
 const MAX_WIDTH: u64 = 4_000_000;
 
+#[unit_fixture]
 /// A trusted reading `[E, E + 2 ms]` under zero rate error.
 fn trusted(sample: Option<u64>, live_s: u32) -> Result<(u64, u32), Absent> {
     portable(E, E + 2_000_000, true, MAX_WIDTH, 0, sample, live_s)
@@ -149,6 +150,7 @@ fn seeded_pairs_never_outlive_the_live_deadline_through_the_rate_bound() {
 /// 2016-12-31T23:59:58Z in nanoseconds since the Unix epoch, two seconds before the leap second inserted at the end of 2016.
 const BEFORE_LEAP: u64 = 1_483_228_798 * NANOS_PER_SECOND;
 
+#[unit_fixture]
 fn contract_on(scale: ClockScale) -> ClockContract {
     ClockContract {
         scale,
@@ -158,6 +160,7 @@ fn contract_on(scale: ClockScale) -> ClockContract {
     }
 }
 
+#[unit_fixture]
 fn exact(at: u64) -> Reading {
     Reading {
         earliest: at,

@@ -8,6 +8,7 @@ use super::checks::{
 };
 use super::disk::SpdkConfig;
 
+#[unit_fixture]
 fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
     let mut out = [pad as i8; N];
     for (slot, byte) in out.iter_mut().zip(text.bytes()) {
@@ -269,6 +270,7 @@ fn a_changed_namespace_list_spares_a_namespace_it_does_not_name() {
     }
 }
 
+#[unit_fixture]
 fn mapping(nsid: u32, sector_size: u32, capacity: u64) -> crate::bind::NvmeBinding {
     crate::bind::NvmeBinding {
         nsid,

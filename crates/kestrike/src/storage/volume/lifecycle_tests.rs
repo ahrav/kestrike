@@ -72,6 +72,7 @@ struct Custody {
     record_held: bool,
 }
 
+#[unit_fixture]
 /// Reads the [`Custody`] of `volume` over `arena`.
 fn custody(volume: &TestVolume<'_, '_>, arena: &BufferArena<TestPlatform>) -> Custody {
     let report = volume.report();
@@ -126,6 +127,7 @@ fn negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing
     timed_out_read(true);
 }
 
+#[unit_fixture]
 /// A read that ends `TimedOut` at its deadline, held by the device through
 /// the tick before it, then a read cancelled before its deadline. With
 /// `released_early` the hold ends ahead of the deadline's step and the run
@@ -1072,6 +1074,7 @@ struct Census {
     outstanding_writes: u64,
 }
 
+#[unit_fixture]
 /// Takes the census and checks that every mapped read names a live record holding that token.
 fn census(volume: &mut TestVolume<'_, '_>, at: &str) -> Census {
     let (mut mapped_reads, mut mapped_writes) = (0, 0);

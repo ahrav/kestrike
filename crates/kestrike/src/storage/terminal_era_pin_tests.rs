@@ -64,6 +64,7 @@ fn attempt(
     }
 }
 
+#[unit_fixture]
 /// What a record that holds no pin and has counted `intervals` reports.
 fn unpinned(intervals: u64) -> RegistrationReport {
     RegistrationReport {
@@ -73,6 +74,7 @@ fn unpinned(intervals: u64) -> RegistrationReport {
     }
 }
 
+#[unit_fixture]
 /// What a record pinned at `era` on its first interval reports.
 fn pinned_at(era: u64) -> RegistrationReport {
     RegistrationReport {
@@ -98,6 +100,7 @@ struct Stored {
     reentry: Attempt,
 }
 
+#[unit_fixture]
 /// A holder enters at `BELOW`, the counter is stored at `counter`, the
 /// second registration is asked `ATTEMPTS` times, the holder's guard ends
 /// and the holder is asked once.
@@ -130,6 +133,7 @@ fn stored(counter: u64) -> Stored {
     }
 }
 
+#[unit_fixture]
 /// Asserts what every stored-counter run rests on: the holder pinned
 /// `BELOW`, the asked record started unpinned with no interval, and the
 /// stored counter is in the band exactly when `in_band`. Storing the

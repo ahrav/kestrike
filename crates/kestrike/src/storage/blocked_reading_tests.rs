@@ -38,6 +38,7 @@ const UNITS: usize = 16;
 /// The headroom watermark of the first test's volume, in units.
 const LOW_UNITS: u64 = 3;
 
+#[unit_fixture]
 /// An indexed storage of `UNITS` units and `SLOTS` slots whose maintenance keeps `LOW_UNITS` units and one
 /// slot free, with the clock at 1.
 fn watermarked() -> Storage<TestPlatform> {
@@ -86,6 +87,7 @@ fn fill(storage: &Storage<TestPlatform>) -> Option<Vec<crate::index::Key>> {
     Some(keys)
 }
 
+#[unit_fixture]
 /// One funded maintenance call's report, or `None` when the call did not return an open report.
 fn maintain(storage: &Storage<TestPlatform>) -> Option<MaintainReport> {
     match storage.maintain(&mut generous()) {
@@ -108,6 +110,7 @@ struct Grace {
     after: Option<DomainReport>,
 }
 
+#[unit_fixture]
 fn grace() -> Grace {
     let storage = watermarked();
     let mut ran = fill(&storage).is_some();

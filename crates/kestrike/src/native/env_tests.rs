@@ -137,6 +137,7 @@ fn the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_orde
     assert_eq!(arena.release().unwrap(), Released::Complete);
 }
 
+#[unit_fixture]
 /// The packet mempools over the registered arena: each charges exactly the
 /// heap bytes it allocates, a construction that fails inside DPDK frees
 /// them and charges nothing, each ops name resolves when its pool is created,
@@ -342,6 +343,7 @@ fn mempools(
     [stopped, other, later]
 }
 
+#[unit_fixture]
 /// Releases `pool` with the stop proof of the device it serves and returns the proof.
 fn released(pool: PacketMempool<'_>, stopped: DeviceStopped) -> DeviceStopped {
     pool.release(stopped)
@@ -379,6 +381,7 @@ fn capture_collects_the_log_and_restores_it() {
 const ROUTED: &str =
     "native::env_tests::a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone";
 
+#[unit_fixture]
 /// `on_a_pipe` restores descriptor 2 before returning `body`'s output as a `String` or resuming `body`'s panic. Invalid UTF-8 in the output causes a panic during the read.
 fn on_a_pipe(body: impl FnOnce()) -> String {
     use std::io::Read;
@@ -790,6 +793,7 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
     });
 }
 
+#[unit_fixture]
 /// The C library's standard error stream.
 unsafe fn stderr() -> *mut libc::FILE {
     unsafe extern "C" {
@@ -799,6 +803,7 @@ unsafe fn stderr() -> *mut libc::FILE {
     unsafe { stderr }
 }
 
+#[unit_fixture]
 fn dpdk_stream() -> *mut libc::FILE {
     // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
     unsafe { spdk_sys::rte_log_get_stream().cast() }
@@ -923,6 +928,7 @@ fn a_saved_capture_stream_outlives_restore_and_later_captures() {
     );
 }
 
+#[unit_fixture]
 fn saved_stream_spans_captures() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

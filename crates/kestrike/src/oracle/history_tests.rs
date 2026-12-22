@@ -155,6 +155,7 @@ fn a_golden_with_zero_activations_of_its_declared_obligation_fails() {
     assert!(!verdict.satisfies(&[Obligation::Bytes]));
 }
 
+#[unit_fixture]
 fn candidate_after(owner_history: impl FnOnce(&mut Script)) -> History {
     let mut s = Script::new();
     owner_history(&mut s);
@@ -209,6 +210,7 @@ fn a_candidate_follows_its_owner_keys_eligible_mapping() {
     assert_violates(&s.finish(), Obligation::History);
 }
 
+#[unit_fixture]
 fn ended_visible(
     cause: Option<VisibilityCause>,
     outcome: Outcome,
@@ -253,6 +255,7 @@ fn every_visibility_end_removes_its_label_for_the_rest_of_the_tenure() {
     );
 }
 
+#[unit_fixture]
 fn ended_while_open(
     cause: Option<VisibilityCause>,
     acknowledged: bool,
@@ -1822,6 +1825,7 @@ mod remote_put {
         }
     }
 
+    #[unit_fixture]
     fn failed_upload() -> History {
         let mut s = Script::new();
         let op = s.upload(K, A, BODY, true);
@@ -2092,6 +2096,7 @@ mod remote_put {
         );
     }
 
+    #[unit_fixture]
     /// `failed_upload` with every ordinal scaled by ten, so a row can be
     /// placed between two of its neighbours.
     fn spaced_failed_upload() -> Vec<Row> {
@@ -2104,6 +2109,7 @@ mod remote_put {
         rows
     }
 
+    #[unit_fixture]
     fn responded(rows: &[Row], kind: ActionKind) -> Ordinal {
         rows.iter()
             .find(|r| r.kind == kind)
@@ -2169,6 +2175,7 @@ mod remote_put {
         passes(&refused, &[Obligation::History]);
     }
 
+    #[unit_fixture]
     fn with_fragment(rows: &mut Vec<Row>, index: u32, byte: u8, after: Ordinal) {
         let op = rows[0].op;
         let mut fragment = Row::new(op, ActionKind::Fragment);
@@ -2299,6 +2306,7 @@ const REMOVED: &str = "a hit after a recorded removal of its label in the same t
 const BELOW_HIGH_WATER: &str = "a client accepted a response tagged below its high-water";
 const HIGH_WATER_FELL: &str = "a client's recorded high-water fell";
 
+#[unit_fixture]
 fn passes_history(history: &History) -> Activations {
     match check(history) {
         Verdict::Pass(activations) if activations.count(Obligation::History) > 0 => activations,
@@ -2891,6 +2899,7 @@ fn per_client_ordinal_cases() {
     }
 }
 
+#[unit_fixture]
 /// One history for each row only a shared ordinal lets the checker judge,
 /// each matching that one condition, with the operation it names: an
 /// untagged client row, an operation two clients share, a restart naming a

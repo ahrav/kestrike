@@ -770,6 +770,7 @@ impl Case<'_> {
         })
     }
 
+    #[unit_fixture]
     /// `successor` judges rule 6 alone and names the first part of it that fails.
     ///
     /// # Errors

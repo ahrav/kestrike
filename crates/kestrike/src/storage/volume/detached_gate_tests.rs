@@ -65,6 +65,7 @@ fn read(word: &Word) -> Reading {
     }
 }
 
+#[unit_fixture]
 /// The reading of a `Detached` word whose attach gate runs and whose fills refuse `refusal`.
 fn gated(refusal: ReserveError) -> Reading {
     Reading {
@@ -170,6 +171,7 @@ fn observe(scene: Scene) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises every scene shares: the storage was unattached before the attach and granted the reservation then, and the gate has not passed, so no medium command and no medium admission exists.
 fn premises(scene: Scene, seen: &Seen, authority: Serving, gate_commands: usize) {
     assert_eq!(

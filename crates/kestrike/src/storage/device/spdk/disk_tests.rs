@@ -310,6 +310,7 @@ pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'stat
     });
 }
 
+#[unit_fixture]
 /// A change of the namespaces `named` at the next admin poll ([`serve_notice`]): `change` is what SPDK's refresh
 /// behind the notice brings into its cache.
 pub(super) fn notice_of_at_next_admin_poll(
@@ -2166,6 +2167,7 @@ fn the_scripted_driver_s_zeroed_identify_refuses_the_profile_as_malformed() {
     );
 }
 
+#[unit_fixture]
 /// Submits one read through `disk`, picks its completion, and returns the refusal of the next submit, if any.
 fn read_then_submit(disk: &mut SpdkDisk<'_, Scripted>) -> Option<RefusalReason> {
     submit_one(disk, 0).unwrap();
@@ -2186,6 +2188,7 @@ fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its
     });
 }
 
+#[unit_fixture]
 pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
     SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
     assert!(
@@ -2194,6 +2197,7 @@ pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
     );
 }
 
+#[unit_fixture]
 fn submit_one(
     disk: &mut SpdkDisk<'_, Scripted>,
     token: u64,
@@ -2683,20 +2687,24 @@ fn a_refused_submit_whose_call_latched_the_loss_answers_device_gone() {
     }
 }
 
+#[unit_fixture]
 fn drained_pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (usize, bool) {
     let mut out = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
     (out.len(), disk.drained())
 }
 
+#[unit_fixture]
 fn polls() -> usize {
     calls().iter().filter(|call| **call == Call::Poll).count()
 }
 
+#[unit_fixture]
 fn admin_polls() -> usize {
     calls().iter().filter(|call| **call == Call::Admin).count()
 }
 
+#[unit_fixture]
 fn stop_and_detach(mut disk: SpdkDisk<'_, Scripted>, address: &str) {
     assert!(
         (0..4).any(|_| disk.quiesce() == QuiesceStatus::Stopped),
@@ -2749,20 +2757,24 @@ fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_de
     stop_and_detach(disk, "scripted:drained-true");
 }
 
+#[unit_fixture]
 fn last_poll_limit() -> Option<u32> {
     SCRIPT.with_borrow(|script| script.poll_limits.last().copied())
 }
 
+#[unit_fixture]
 fn picked(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (Vec<Completion>, bool) {
     let mut out = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
     (out, disk.drained())
 }
 
+#[unit_fixture]
 fn native_polls() -> (Vec<u32>, Vec<i32>) {
     SCRIPT.with_borrow(|script| (script.poll_limits.clone(), script.poll_returns.clone()))
 }
 
+#[unit_fixture]
 fn succeeded(token: u64) -> Completion {
     Completion {
         token: CommandToken::from_raw(token),

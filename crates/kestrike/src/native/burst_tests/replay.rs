@@ -104,14 +104,17 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
 
+#[unit_fixture]
 fn flag(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap()
 }
 
+#[unit_fixture]
 /// `Ok` when production's `real` equals the model's `model`, else the mismatch named `what` at state `i`.
 fn same<T: PartialEq + std::fmt::Debug>(
     what: &str,
@@ -126,6 +129,7 @@ fn same<T: PartialEq + std::fmt::Debug>(
     }
 }
 
+#[unit_fixture]
 /// Returns the text the replay compares with a recipe entry.
 fn recorded_action(act: &str, arg: &Value) -> String {
     match act {
@@ -139,6 +143,7 @@ fn recorded_action(act: &str, arg: &Value) -> String {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state, `init` first.
 ///
 /// # Errors

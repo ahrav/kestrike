@@ -35,6 +35,7 @@ const LENGTHS: [u32; 4] = [0, 1, 77, LOCATOR_LEN_LIMIT - 1];
 /// The slots of the validated configuration.
 const SLOTS: usize = 7;
 
+#[unit_fixture]
 /// A configuration whose volume holds `units` units, with the engine budget open so that validation
 /// refuses for no other cause than the volume's size.
 fn config(units: u64) -> StorageConfig {
@@ -57,6 +58,7 @@ fn config(units: u64) -> StorageConfig {
 /// construction.
 type Decoded = Result<(u64, u32, u64), LocatorError>;
 
+#[unit_fixture]
 /// What `ExtentLocator::new(start, len)` gave for each length of `LENGTHS`.
 fn built(start: u64) -> Vec<(u32, Decoded)> {
     LENGTHS
@@ -71,6 +73,7 @@ fn built(start: u64) -> Vec<(u32, Decoded)> {
         .collect()
 }
 
+#[unit_fixture]
 fn assert_lengths_inside_the_limit() {
     assert!(
         LENGTHS.iter().all(|&len| len < LOCATOR_LEN_LIMIT),

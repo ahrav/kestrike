@@ -26,6 +26,7 @@ const OTHER_INCARNATION: u32 = 8;
 /// Epochs of the stored and the supplied key; `Key::attachment` gives epoch 1.
 const EPOCHS: [u32; 3] = [1, 5, 0xFFFF_FFFE];
 
+#[unit_fixture]
 fn binding() -> Binding {
     Binding {
         instance: "i-0123456789abcdef0".into(),
@@ -41,6 +42,7 @@ fn key(epoch: u32, incarnation: u32) -> Key {
     )
 }
 
+#[unit_fixture]
 /// The sector an earlier run wrote for `binding` and `key` with the host ID `LANDED_HOST`.
 fn landed_sector(binding: Binding, key: Key) -> [u8; RECORD_BYTES] {
     LocalRecord::fresh(binding, key, || Some(LANDED_HOST))
@@ -56,6 +58,7 @@ struct Rerun {
     draws: usize,
 }
 
+#[unit_fixture]
 /// One call of `fresh` at `E = 0` for `binding` and `key` over what `existing` reads, with `RERUN_HOST` on offer.
 fn rerun(
     binding: Binding,

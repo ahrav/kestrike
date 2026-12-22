@@ -83,6 +83,7 @@ const OWNER: Limits = Limits {
     reserve_units: 1,
 };
 
+#[unit_fixture]
 /// The limits of `storage`, read from its live pool.
 fn limits(storage: &Storage<TestPlatform>) -> Limits {
     let descriptor = storage.pool_report().expect("a live pool").descriptor;
@@ -101,6 +102,7 @@ fn answers(served: &[Get], asked: impl Iterator<Item = u8>, held: &Held) -> bool
         && (served.iter().cloned()).all(|get| judged(held, get).is_ok())
 }
 
+#[unit_fixture]
 /// The keys the placement tenure fills, in order: the first `count` keys above the driver's key set whose placement
 /// window is the last one of the owner's pool. A fill takes the lowest free slot of its key's window and the warm
 /// volume's objects hold no slot of that window, so the `count`th key takes the window's `count`th slot; the case's
@@ -139,6 +141,7 @@ struct Placement {
     served: Vec<Get>,
 }
 
+#[unit_fixture]
 /// The placement tenure: the owner's tenure of the warm volume on the 64-slot storage, whose duties publish on their
 /// own. Behind its first Publish it fills `keys` in order, each once the fill before it published, and reads the
 /// slot of each by a lookup. It then answers one GET of each object it holds and stops once the record certifies its
@@ -305,6 +308,7 @@ fn unnamed(record: &ShardRecord) -> bool {
     (record.checkpoint, record.cut, record.ancestry) == (None, 0, Ancestry::default())
 }
 
+#[unit_fixture]
 /// The target's half of a handoff: the named standby's restart over the volume and the reservation table `left`
 /// holds, on the storage `make` builds. Its first bring-up runs through the restart fixture of the fallback's reach
 /// tests, which returns the bring-up's own result: a load that installed is read, and a bring-up that ended short
@@ -465,6 +469,7 @@ fn loaded(target: &AtTarget, held: &Held) -> bool {
         && next_holds(target, held, held)
 }
 
+#[unit_fixture]
 /// The owner's requested tenure over `volume`: the driver harness's tenure of the warm volume on the 64-slot
 /// storage, which receives one sealed transfer request once its duties are open. The limits of the storage the
 /// tenure ran on, read from the live pool its duties' lane holds, are asserted to be [`OWNER`].
@@ -482,6 +487,7 @@ fn requested_transfer(volume: Volume) -> Requested {
     left
 }
 
+#[unit_fixture]
 /// Whether the owner's requested tenure passed the cut rule and transferred: its exit is stopped, it started a
 /// transfer to the named standby and resumed nothing, the record names the standby owner with no standby two
 /// attempts above `attempts`, the record's count before the tenure, and the tracked exit reads exited.
@@ -546,6 +552,7 @@ struct Handed {
     target: Option<AtTarget>,
 }
 
+#[unit_fixture]
 /// One history of the fewer-slots case, with its premise asserted on the way: the placement tenure fills the last
 /// window from its first slot up to slot `last`, the owner's next tenure receives the transfer request, and where it
 /// transfers the standby restarts over a pool of 63 slots and index shards of 32 and 31 keys, since 64 visible keys
@@ -578,6 +585,7 @@ fn handed_to_fewer_slots(last: usize) -> Handed {
     })
 }
 
+#[unit_fixture]
 /// Asserts the placement tenure's part of the fewer-slots premise, for a fill order that puts the last placed key in
 /// slot `last`: the tenure ran on a storage of the limits [`OWNER`], the storage refused no fill's begin, reservation
 /// or publish, the tenure stopped and shut down with every accepted command returned, a lookup found the placed keys
@@ -608,6 +616,7 @@ fn assert_placed(placement: &Placement, last: usize) {
     );
 }
 
+#[unit_fixture]
 /// The four readings of the fewer-slots case over one history, in order: the cut rule passed and the transfer
 /// landed; the target's load was refused `Slot` with the cause `Limit`, its bring-up ended held and stored a verdict
 /// of drop; the fallback cleared the shard record and the status reports what it fell back on, for the tenure of the
@@ -665,6 +674,7 @@ fn a_handoff_to_a_target_of_one_pool_slot_fewer_clears_the_record_and_leaves_the
 const PAYLOAD_UNITS: u64 = 65;
 const UNITS_NAMED: u64 = 4;
 
+#[unit_fixture]
 /// The owner's storage with `reserve` units held back from loaded extents in place of the owner's one, so a load
 /// admits rows that name at most [`PAYLOAD_UNITS`] less `reserve` units. Slot count, volume, prefix and payload
 /// length are the owner's.
@@ -721,6 +731,7 @@ fn end(target: &AtTarget, held: &Held) -> End {
     }
 }
 
+#[unit_fixture]
 /// One history of the larger-reserve case, as its end and the target's readings: the owner's tenure of the warm
 /// volume receives the transfer request and transfers, and the standby restarts over the storage `make` builds, the
 /// owner's but for its reserve. The history's premise is asserted on the way: the owner's tenure ran on a storage of

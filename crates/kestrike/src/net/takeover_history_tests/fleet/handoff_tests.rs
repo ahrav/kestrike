@@ -7,6 +7,7 @@ const H1: u64 = 1002;
 const H4: u64 = 1005;
 const S6: u32 = HANDOFF_CELL as u32 + 1;
 
+#[unit_fixture]
 fn handed(report: &Report) -> &handoff::Handed {
     let handoffs = &report.hosts.handoffs;
     assert_eq!(handoffs.len(), 1, "{handoffs:?}");
@@ -20,6 +21,7 @@ fn handed(report: &Report) -> &handoff::Handed {
     handed
 }
 
+#[unit_fixture]
 fn from_transfer(report: &Report) -> Vec<ShardRecord> {
     let (_, versions) = &report.evidence.histories[HANDOFF_CELL];
     let at = (versions.iter())
@@ -44,6 +46,7 @@ fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_a
     assert_eq!((last.after_crash, last.rounds), (false, 20));
 }
 
+#[unit_fixture]
 pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm_on(
     root: u64,
 ) -> Report {
@@ -182,6 +185,7 @@ fn a_handoff_notes_the_outgoing_tenure_s_withdrawal_before_its_close_and_its_tea
     );
 }
 
+#[unit_fixture]
 /// Boots `config`'s fleet with its script emptied, steps it to the state the scripted handoff episode waits for
 /// (the fleet is booted, as `hosts::booted` reads it, and the handoff cell's standby waits) and runs `body` there,
 /// which drives the episode by hand. The run ends with `body`: a report would judge an episode its script did not
@@ -216,6 +220,7 @@ fn at_the_handoff(
     assert!(ran, "the fleet reached the handoff");
 }
 
+#[unit_fixture]
 /// The one row the host log lists for a handoff the test drove, which issued no transfer.
 fn unissued(fleet: &Fleet<'_>) -> handoff::Handed {
     let [handed] = &fleet.log.handoffs[..] else {
@@ -530,6 +535,7 @@ fn a_park_that_ends_at_a_rerun_exit_queues_a_first_refusal_from_the_round_it_end
     });
 }
 
+#[unit_fixture]
 /// Drives the ended-target handoff of the handoff cell by hand until its target parks, and returns the target's
 /// member: the target's wait reads the restart role, and its next incarnation refuses at the ended attach and parks.
 fn park_the_target<'w>(fleet: &mut Fleet<'_>, live: &mut Live<'w>, slots: &mut Slots<'w>) -> usize {
@@ -575,6 +581,7 @@ fn a_restart_queued_for_a_cell_whose_named_owner_is_parked_starts_no_second_inca
     });
 }
 
+#[unit_fixture]
 /// Hands the handoff cell off to its ended target, lets `queue` add an incarnation of the target's process to a
 /// queue, and runs the cell's restart, which a cleared stall queues and the host loop runs ahead of the reruns that
 /// are due. The restart refuses at the ended attach and parks the target. Returns the target's member, the tenure
@@ -778,6 +785,7 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
     assert_eq!(period(&planted, paused), (false, 0), "a paused target");
 }
 
+#[unit_fixture]
 /// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm. The
 /// host rules read the lineage witness missing, and the credit reads the failed settle verdict ahead of them, since
 /// no owner serves s6 when the run ends.
@@ -813,6 +821,7 @@ fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shar
     a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm_on(1);
 }
 
+#[unit_fixture]
 pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm_on(
     root: u64,
 ) {
@@ -1083,6 +1092,7 @@ fn an_ended_handoff_report_whose_shard_ends_unserved_with_no_blocker_fails_f5_un
     );
 }
 
+#[unit_fixture]
 /// The live control on `root`: a parked target whose health bit never drops leaves its shard unsettled.
 pub(super) fn unscaled_grace_on(root: u64) {
     let config = Config::handoff_ended(root).hostile(Plant::UnscaledGrace, HANDOFF_CELL as u32);
@@ -1163,6 +1173,7 @@ fn an_ended_handoff_report_listing_a_status_of_the_parked_host_fails_the_parked_
     );
 }
 
+#[unit_fixture]
 /// The live control on `root`: the run of a parked process that publishes an entryless withdrawn status lists the
 /// first one in the round its park began, and the parked-status rule fails it by that status's shard, its host and
 /// its round since the hosts started.
@@ -1677,6 +1688,7 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
     }
 }
 
+#[unit_fixture]
 /// The handoff scenarios and the fault cells on `root`, by name, that listed a dropped target
 /// (`HostLog::dropped_targets`), each with its rows, and those that listed a role change: a waiting process whose
 /// host the record named owner lost its period to the record's standby in the first, and ran it in the second.

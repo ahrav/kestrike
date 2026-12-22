@@ -34,6 +34,7 @@ fn a_host_share_splits_over_its_owners_and_refuses_a_part_too_small_for_its_larg
     assert!(IoShare::of(host(RESERVE, 10, 1), 1).is_none());
 }
 
+#[unit_fixture]
 /// The bytes `admitted` charges, each a tick and its bytes in tick order, put from `ticks` ticks before the last
 /// one's tick through that tick, both ends included.
 fn last_span(admitted: &[(u64, u64)], ticks: u64) -> u64 {

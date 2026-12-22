@@ -19,6 +19,7 @@ use super::super::word::{self, ANCHORED, LINKED, MARKER, REF};
 use super::ReadStatus;
 use super::journal_tests::storage_with;
 
+#[unit_fixture]
 /// Installs `restored` for writer session `writer` inside the caller's pool-gate hold, as one lane over every slot
 /// folded with capture serialization held, after abandoning any capture pass in flight. It returns
 /// [`Lane::install`](super::super::tables::Lane)'s refusal, which leaves the tables unchanged.
@@ -260,6 +261,7 @@ fn a_restored_slot_holds_one_anchor_and_its_historical_facts() {
     access.release();
 }
 
+#[unit_fixture]
 fn column(
     storage: &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
     slot: usize,

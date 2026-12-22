@@ -631,6 +631,7 @@ impl Writes {
         self.flying.iter().any(over)
     }
 
+    #[unit_fixture]
     /// `within` holds each line appended from here on to `limit` bytes where that is below [`LINE_LIMIT`]: a
     /// case reaches the bound with a write of a few pieces, behind its attach's line, which is longer.
     pub(crate) fn within(&mut self, limit: usize) {

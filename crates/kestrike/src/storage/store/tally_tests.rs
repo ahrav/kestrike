@@ -25,6 +25,7 @@ pub(crate) fn nonzero(tally: Tally) -> Vec<(RecordClass, Tallied, u64)> {
     cells
 }
 
+#[unit_fixture]
 fn page(at: u16) -> Key {
     Key::Page(shard(), at)
 }

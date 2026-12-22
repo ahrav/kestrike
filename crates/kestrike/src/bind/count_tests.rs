@@ -44,6 +44,7 @@ fn fixture() -> Fixture {
     fixture
 }
 
+#[unit_fixture]
 /// The fixture's writes of the controller's driver files, in order, as
 /// `<file>=<value>`.
 fn driver_writes(binder: &Binder<FakeKernel>) -> Vec<String> {
@@ -54,6 +55,7 @@ fn driver_writes(binder: &Binder<FakeKernel>) -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 /// What a bind that the count refused leaves: no driver write, the
 /// controller on `nvme` with no override, and no record.
 fn left_as_found(fixture: &Fixture, binder: &Binder<FakeKernel>) {
@@ -292,6 +294,7 @@ fn a_binder_the_kernel_refuses_the_canary_gets_no_answer() {
     assert_eq!(soft_size(&fixture.host, NAMESPACE), 4096);
 }
 
+#[unit_fixture]
 /// Puts another file at the namespace's node path, with the device's node
 /// kept aside, before the device call at `place`.
 fn substitute_before(fixture: &Fixture, binder: &Binder<FakeKernel>, place: usize) {

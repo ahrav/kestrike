@@ -15,6 +15,7 @@ const SETTLED: Duration = Duration::from_secs(60);
 const FILL: u8 = b'.';
 const LATE: &str = "the write did not end within 100ms";
 
+#[unit_fixture]
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::output_tests::{name}"), body);
 }
@@ -64,6 +65,7 @@ fn hung_up(reader: &std::fs::File) -> bool {
     polled(reader, 0, SETTLED) & libc::POLLHUP != 0
 }
 
+#[unit_fixture]
 fn unwaited() -> bool {
     let (_reader, writer) = pipe();
     let byte = [FILL];
@@ -99,6 +101,7 @@ fn drained(mut reader: std::fs::File) -> Vec<u8> {
     left
 }
 
+#[unit_fixture]
 fn timed_out(printed: std::io::Result<()>) {
     assert_eq!(
         printed.map_err(|error| (error.kind(), error.to_string())),
@@ -210,6 +213,7 @@ struct Scripted {
 }
 
 impl Scripted {
+    #[unit_fixture]
     fn stepping(steps: impl IntoIterator<Item = Step>) -> Self {
         Self {
             steps: steps.into_iter().collect(),

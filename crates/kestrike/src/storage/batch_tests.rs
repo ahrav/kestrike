@@ -83,6 +83,7 @@ fn reserved(storage: &Storage<TestPlatform>) -> usize {
     storage.lease_report().unwrap().reserved
 }
 
+#[unit_fixture]
 fn intervals(storage: &Storage<TestPlatform>, reader: &Registration<'_, TestPlatform>) -> u64 {
     storage
         .registration_report(reader.index())
@@ -101,16 +102,19 @@ fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(samples);
 }
 
+#[unit_fixture]
 fn samples(storage: &Storage<TestPlatform>) -> usize {
     storage.platform.samples_taken()
 }
 
+#[unit_fixture]
 /// Derivations on this thread since the last call; publishing derives too,
 /// so a test clears the count right before the batch it measures.
 fn derivations() -> usize {
     DERIVATIONS.with(|count| count.replace(0))
 }
 
+#[unit_fixture]
 /// Write hints on this thread since the last call: the batch's are the
 /// placement-window hints, [`WINDOW_LINES`] per route staged with a
 /// summary that admits its tag, and one record hint per candidate an
@@ -119,6 +123,7 @@ fn write_hints() -> usize {
     WRITE_HINTS.with(|count| count.replace(0))
 }
 
+#[unit_fixture]
 /// Read hints on this thread since the last call: the batch's are one
 /// summary line per route derived ahead; both bucket lines and the
 /// generation and version lines of the placement window's first and last
@@ -130,15 +135,18 @@ fn read_hints() -> usize {
     READ_HINTS.with(|count| count.replace(0))
 }
 
+#[unit_fixture]
 /// Room for a whole batch of hits, and for Miri's spurious weak failures.
 fn generous() -> WorkBudget {
     WorkBudget::new(if cfg!(miri) { 4096 } else { 1024 })
 }
 
+#[unit_fixture]
 fn empty<'s>(n: usize) -> Vec<BatchSlot<'s, TestPlatform>> {
     std::iter::repeat_with(|| None).take(n).collect()
 }
 
+#[unit_fixture]
 /// The refusal variant of every slot, `None` for a lease or an empty slot.
 fn refusals(outputs: &[BatchSlot<'_, TestPlatform>]) -> Vec<Option<LookupError>> {
     outputs
@@ -150,6 +158,7 @@ fn refusals(outputs: &[BatchSlot<'_, TestPlatform>]) -> Vec<Option<LookupError>>
         .collect()
 }
 
+#[unit_fixture]
 fn hits(outputs: &[BatchSlot<'_, TestPlatform>]) -> usize {
     outputs
         .iter()
@@ -600,6 +609,7 @@ fn close_and_invalidation_between_elements_affect_only_later_elements() {
     assert_eq!(reserved(&storage), 0);
 }
 
+#[unit_fixture]
 /// Runs `batch` on this thread paused before element `element` begins, while
 /// `action` runs on another thread.
 fn paused_at_element(
@@ -638,6 +648,7 @@ pub(super) fn arm(start: Arc<Barrier>, done: Arc<Barrier>, skip: usize) {
 /// lookahead.
 const WIDE: usize = DEPTH + 4;
 
+#[unit_fixture]
 /// The derivations a `WIDE` batch makes once it has asked for its first
 /// `asked` elements: the batch derives fingerprints in aligned groups of the
 /// hasher's lane width, so every group an ask reaches is derived whole.
@@ -882,6 +893,7 @@ fn one_pin_per_element_and_the_scalar_scratch_footprint() {
     assert_eq!(built(1), built(64));
 }
 
+#[unit_fixture]
 /// Arms a pause before every one of the next `count` elements, each waiting
 /// on the barriers once.
 fn arm_every(start: Arc<Barrier>, done: Arc<Barrier>, count: usize) {

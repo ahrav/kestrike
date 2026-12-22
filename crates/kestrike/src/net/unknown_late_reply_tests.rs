@@ -48,6 +48,7 @@ struct Seen {
     end: Option<UploadOutcome>,
 }
 
+#[unit_fixture]
 /// Prepares one upload, lets `tick` end it on `route` with no reply to its PREPARE, then delivers each
 /// frame of `late` under its session.
 fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, String> {
@@ -117,6 +118,7 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
     })
 }
 
+#[unit_fixture]
 /// The time, resend count and outcome with which `tick` ends the upload on `route`.
 fn unknown_on(route: Route) -> (u64, usize, Option<UploadOutcome>) {
     match route {

@@ -27,6 +27,7 @@ struct Seen {
     deepest: u64,
 }
 
+#[unit_fixture]
 /// The index's own offer: a full index keeps the larger of the offered run and its smallest entry.
 fn offer(index: &mut ExtentAllocator<'_>, start: u64, len: u64) {
     index.offer(start, len);
@@ -164,6 +165,7 @@ fn small_index_histories_agree_with_an_ordered_set() {
     }
 }
 
+#[unit_fixture]
 /// A full index that removes its smallest entry for every offered run, a smaller one included.
 fn offer_that_always_evicts(index: &mut ExtentAllocator<'_>, start: u64, len: u64) {
     if !index.index_full() {

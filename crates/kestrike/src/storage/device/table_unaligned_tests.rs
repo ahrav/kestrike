@@ -290,6 +290,7 @@ fn run(block_size: u32, op: Operation, len: u32) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises every run shares: the table reports the run's block size,
 /// and before the submit it holds nothing while the caller holds the buffer.
 fn premises(seen: &Seen, block_size: u32) {
@@ -310,6 +311,7 @@ fn premises(seen: &Seen, block_size: u32) {
     );
 }
 
+#[unit_fixture]
 /// The table's refusal: the submit is refused `Unaligned`
 /// with the caller's buffer back, application-owned, and neither the table
 /// nor the driver saw a command.
@@ -352,6 +354,7 @@ fn refused_unaligned(op: Operation, len: u32) {
     assert!(seen.stopped && seen.released, "{seen:?}");
 }
 
+#[unit_fixture]
 /// The sibling: the same steps with a length the block size divides are
 /// accepted, reach the driver once, and end in the command's own terminal.
 fn accepted_whole(block_size: u32, op: Operation, len: u32) {

@@ -24,6 +24,7 @@ const NONCE: [u8; 16] = *b"supplied nonce 1";
 const FRESH: [u8; 16] = *b"supplied nonce 2";
 const UNAVAILABLE: EntropyError = EntropyError::Unavailable { code: 5 };
 
+#[unit_fixture]
 /// A supplier that answers `outcome`, writing its nonce on success, and
 /// counts its calls in `calls`.
 fn supplier(
@@ -195,6 +196,7 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
     assert!(![[0; 16], NONCE, FRESH].contains(&other));
 }
 
+#[unit_fixture]
 /// The boot nonce and the charge of an owner the public start starts over a
 /// fresh stack.
 fn public_start() -> ([u8; 16], usize) {
@@ -219,6 +221,7 @@ fn public_start() -> ([u8; 16], usize) {
 /// The re-keyed entries at epoch 2.
 const NEW_KEYS: [[u8; 32]; 2] = [[0x7E; 32], [0x7F; 32]];
 
+#[unit_fixture]
 fn new_entries() -> [KeyEntry<'static>; 2] {
     [
         KeyEntry {
@@ -426,6 +429,7 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     assert!(![[0; 16], NONCE, FRESH].contains(&other));
 }
 
+#[unit_fixture]
 /// The boot nonce and the charge of a client the public initialize builds
 /// over fresh memory.
 fn public_initialize() -> ([u8; 16], usize) {

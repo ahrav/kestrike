@@ -64,10 +64,12 @@ pub(super) const CAPTURE_LINES: [&str; 6] = [
     r#"MEASURE {"target": "made.first-recovered-hit", "value": 3.000000, "low": 3.000000, "high": 3.000000}"#,
 ];
 
+#[unit_fixture]
 fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
+#[unit_fixture]
 /// The premise of each case that goes through `aliased_input` or `probing`. Those read the listing of the cell's device directory on the host that runs the case, and where that directory stands and cannot be listed they refuse by the state's variable, whatever the case put in its own directories. So where the directory stands and this case's user cannot list it, as the driver lists it, through one descriptor opened with no link followed, the case fails here, with the directory's name and the kind of the listing's error. A directory that does not stand has no entry to compare and holds the premise.
 fn device_dir_listed() {
     use std::os::fd::AsRawFd;
@@ -328,6 +330,7 @@ impl Run {
         })
     }
 
+    #[unit_fixture]
     /// The digests of the two sealed copies, the arm "none"'s first.
     fn digests(&self) -> (Option<&str>, Option<&str>) {
         let capture = self.copies.1.get().and_then(Option::as_ref);
@@ -335,6 +338,7 @@ impl Run {
         (none.map(Pinned::sha256), capture.map(Pinned::sha256))
     }
 
+    #[unit_fixture]
     /// The judge's words ahead of its targets for the samples copy `copy`.
     fn handed(&self, inputs: &Inputs, copy: Option<&Pinned>) -> String {
         let samples = copy.expect("a sealed copy").path();
@@ -361,6 +365,7 @@ fn the_fixture_publishes_the_capture_samples_behind_the_arm_none_s_verdict() {
     assert_eq!(sha256_of(&published), copy);
 }
 
+#[unit_fixture]
 fn membered(lines: &[&str]) -> Vec<String> {
     let member = ", \"members\": {\"warm_install_run\": 1048576}}";
     let membered = |line: &&str| format!("{}{member}", line.strip_suffix('}').unwrap());
@@ -623,6 +628,7 @@ fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
     assert!(!run.state.path().join("seen").exists());
 }
 
+#[unit_fixture]
 /// Writes a stand-in for the tools at `inputs.top` that prints as the judge does: a line of `lines` for each measure where it is handed no targets file, and where it is handed one, the lines of the measures whose row that file holds.
 fn judge_by_rows(inputs: &Inputs, lines: &[&str]) {
     let held = inputs.state.join("judge.out");
@@ -1381,6 +1387,7 @@ pub(super) fn once_free<T>(ask: impl FnMut() -> T, transient: impl Fn(&T) -> boo
     asked_within(std::time::Duration::from_secs(10), ask, transient)
 }
 
+#[unit_fixture]
 fn would_block<T>(taken: &std::io::Result<T>) -> bool {
     taken
         .as_ref()
@@ -1522,6 +1529,7 @@ fn the_owner_lock_s_refusal_is_asked_again_only_where_another_descriptor_holds_t
     assert!(!lock_busy(&Ok::<_, String>(())));
 }
 
+#[unit_fixture]
 /// The input checks retry admission on `LOCK_BUSY` for up to ten seconds because a child process can retain an inherited owner-lock descriptor until `exec`.
 fn probing_once_free(
     given: &Inputs,
@@ -2440,17 +2448,20 @@ fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_prefligh
     assert!(steps.is_sorted(), "{steps:?}");
 }
 
+#[unit_fixture]
 /// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn resealed_once_free(state: &Path, admitted: &AdmittedDir) -> Option<OwnerLock> {
     resealed_free(state, admitted, true)
 }
 
+#[unit_fixture]
 /// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`. The three names are pinned at this call, and not at an admission as the driver pins them: a case that holds the pin against a later write calls [`resealed_pinned`] with a pin of its own.
 fn resealed_free(state: &Path, admitted: &AdmittedDir, retired: bool) -> Option<OwnerLock> {
     let outputs = pinned_now(admitted);
     resealed_pinned(state, admitted, (retired, outputs.as_ref()))
 }
 
+#[unit_fixture]
 fn resealed_pinned(
     state: &Path,
     admitted: &AdmittedDir,
@@ -2462,10 +2473,12 @@ fn resealed_pinned(
     )
 }
 
+#[unit_fixture]
 fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
     acquired_attempting(held, || ())
 }
 
+#[unit_fixture]
 fn acquired_attempting(held: &Path, mut attempt: impl FnMut()) -> std::io::Result<OwnerLock> {
     let acquire = || {
         attempt();
@@ -2474,6 +2487,7 @@ fn acquired_attempting(held: &Path, mut attempt: impl FnMut()) -> std::io::Resul
     once_free(acquire, would_block)
 }
 
+#[unit_fixture]
 /// The first tuple element distinguishes skipped acquisition (`None`) from acquisition failure (`Some(Err(kind))`); the second holds the lock [`resealed_by`] returns. The helper retries `WouldBlock` while less than ten seconds have elapsed since the first attempt.
 fn resealed_behind(
     state: &Path,
@@ -2491,6 +2505,7 @@ fn resealed_behind(
     (ended.take(), handed)
 }
 
+#[unit_fixture]
 /// A `None` result means the reseal checks refused the reseal under the owner lock. Skipped or failed acquisition triggers the assertion.
 fn resealed_taken(
     state: &Path,
@@ -2502,11 +2517,13 @@ fn resealed_taken(
     handed
 }
 
+#[unit_fixture]
 fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     let lock = acquired_once_free(&admitted.held()).ok()?;
     super::measure::Outputs::under(&lock).ok()
 }
 
+#[unit_fixture]
 fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
     once_free(|| lifecycle(dir), would_block)
@@ -2622,6 +2639,7 @@ struct Swept {
     cut: String,
 }
 
+#[unit_fixture]
 /// A directory at `CAPTURE_SAMPLES` causes retirement to fail before any removal. `swept_refused` snapshots the resulting outputs while it still holds the admission lock.
 fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
     use super::super::cell::binding::held_state;
@@ -2650,6 +2668,7 @@ fn swept_refused(state: &Path, inputs: &Inputs) -> Swept {
     }
 }
 
+#[unit_fixture]
 fn sealed_behind(inputs: &Inputs, swept: &Swept, custody: Option<&OwnerLock>) -> (bool, i32) {
     use super::measure::{publishing_as, untouched};
     let pinned = untouched(custody, swept.outputs.as_ref());
@@ -2776,6 +2795,7 @@ fn an_entry_that_changed_at_a_pinned_name_and_an_unread_pin_give_no_lock() {
     assert!(Outputs::read(state.path()).is_ok(), "premise: a directory");
 }
 
+#[unit_fixture]
 /// A link or open descriptor keeps `entry` bound to the same file. `open_on` skips failed metadata lookups but counts a matching descriptor even if the descriptor closes after lookup.
 fn open_on(entry: (u64, u64)) -> usize {
     use std::os::unix::fs::MetadataExt;
@@ -2965,6 +2985,7 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     assert!(freed.is_ok(), "freed with the guard still held");
 }
 
+#[unit_fixture]
 /// The entry's refusal of a directory that the state rule refuses, asked again while the guard reads as held. The entry takes its guard ahead of the rule, and a parallel case that forks while an earlier entry's guard is open can keep a copy of that guard until its child's `exec`: the entry then answers [`HELD_BY_A_RUN`] ahead of the rule's refusal. Every other answer is returned at once and as it is, so a caller's comparison with the rule's own words accepts no other refusal.
 fn refused_once_free(ask: impl FnMut() -> Result<(), String>) -> Result<(), String> {
     let held = |entry: &Result<(), String>| {
@@ -3484,6 +3505,7 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
     );
 }
 
+#[unit_fixture]
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.
 fn probed(inputs: &Inputs) -> Device {
     Device {
@@ -3508,6 +3530,7 @@ fn owner(dir: &Path) -> u32 {
     own
 }
 
+#[unit_fixture]
 /// Makes `dir` state another run than the one of `inputs` and hold an earlier run's record, samples and capture samples, and returns that run's identity line.
 fn of_another_run(dir: &Path, inputs: &Inputs) -> String {
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
@@ -4454,6 +4477,7 @@ fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
     assert_eq!(told, 1, "{said:?}");
 }
 
+#[unit_fixture]
 /// Callers count diagnostic lines from the child run. `said_by_a_child` returns those lines only if `exact_child::credited` accepts the child's end for `id`.
 fn said_by_a_child(id: &str) -> Vec<String> {
     use std::time::{Duration, Instant};
@@ -5443,6 +5467,7 @@ fn recorded(span: Option<Saturated>) -> Value {
     amended(ended, None, None, driven).record["saturation"].clone()
 }
 
+#[unit_fixture]
 /// The member `saturation` of a run whose five phases read their clock at each of `readings` and whose saturation span ran from `begin_us` to `end_us`. The serving thread's processor clock gains 4,000 microseconds between two reads of it.
 fn metered_saturation(readings: &[u64], (begin_us, end_us): (u64, u64)) -> Value {
     let (mut left, spent) = (readings.iter().copied(), Cell::new(0u64));
@@ -5555,6 +5580,7 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
     assert_eq!(counts, (&json!(6), &json!(1), &json!(2), &json!(1)));
 }
 
+#[unit_fixture]
 /// The member `spans` of a run's record for the closed spans `spans` of its arm "none", with `saturation` as its saturation span.
 fn spans_recorded(spans: Vec<Phased>, saturation: Option<Saturated>) -> (Value, Value) {
     let ended = Ended {
@@ -6349,6 +6375,7 @@ fn a_run_whose_samples_file_was_not_published_is_refused_by_the_cell_s_words() {
     );
 }
 
+#[unit_fixture]
 /// Stands in for the cell's `kind_gate` on a tree whose cell holds none: the module's own gate.
 #[allow(
     dead_code,
@@ -6364,6 +6391,7 @@ fn kind_gate(
     gate(var, host, state, word).map(|steps| Box::new(steps) as Box<dyn Steps>)
 }
 
+#[unit_fixture]
 /// Stands in for the cell's `unwound` on a tree whose cell holds none: the module's own hand-back.
 #[allow(
     dead_code,
@@ -6374,6 +6402,7 @@ fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u6
     super::measure::unwound(device, standing, (binder, &admitted), limit_us)
 }
 
+#[unit_fixture]
 /// The run's guard on the directory at `state`, asked again for up to ten seconds while its refusal reads that another run holds the directory: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of a guard this case released among them, and the guard reads as held until then.
 fn guarded_once_free(state: &Path) -> AdmittedDir {
     let held = |taken: &Result<AdmittedDir, String>| {
@@ -6397,12 +6426,14 @@ type Gate = fn(
     Kind<'_>,
 ) -> Result<Box<dyn Steps>, i32>;
 
+#[unit_fixture]
 /// The cell's gate, where this tree's cell holds a `kind_gate`. A glob import in a block names an item ahead of the enclosing module's, so the stand-in above answers only on a tree whose cell holds none, and the comparison there holds the module's gate to itself. The block names nothing else, so no other item of the cell's measure file is taken by its name here.
 fn cell_gate() -> Gate {
     use super::super::cell::measure::*;
     kind_gate
 }
 
+#[unit_fixture]
 /// The cell's hand-back of an unfinished bind, where this tree's cell holds an `unwound`, by the same rule as [`cell_gate`].
 fn cell_unwound() -> fn(&Device, Standing, &dyn Steps, u64) -> Released {
     use super::super::cell::measure::*;
@@ -6986,6 +7017,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     assert_eq!(ended.record["capture"]["samples_sha256"], digest.as_str());
 }
 
+#[unit_fixture]
 /// `published_refused` calls [`published_as`] with `EIO` scripted for `refused`. If publication reaches `refused`, `at_refusal` runs once, just before the failure. The returned flag is true exactly when `refused` takes that failure.
 fn published_refused(
     lock: &OwnerLock,

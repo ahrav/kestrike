@@ -1,5 +1,6 @@
 //! Each plant must trigger its Clippy expectation. The source check covers the reverse direction: each configured path must have a plant.
 
+#[unit_fixture]
 #[allow(dead_code, reason = "Clippy checks the plants at compile time")]
 #[warn(clippy::disallowed_types)]
 fn plants() {
@@ -48,6 +49,7 @@ const METHOD: &str =
 const TYPE: &str =
     r#"#[expect(clippy::disallowed_types, reason = "plant for a clippy.toml entry")]"#;
 
+#[unit_fixture]
 fn unplanted(config: &str, source: &str) -> Vec<String> {
     const HEADER: [&str; 3] = [
         r#"#[allow(dead_code, reason = "Clippy checks the plants at compile time")]"#,

@@ -38,12 +38,14 @@ const NO_MOUNT_NAMESPACE: i32 = 13;
 const NO_BIND: i32 = 14;
 const ONE_VIEW: i32 = 15;
 
+#[unit_fixture]
 fn leader_lookup() -> Result<(), IdentityError> {
     Host::system()
         .resolve(&DeviceRequest::ebs(ABSENT))
         .map(drop)
 }
 
+#[unit_fixture]
 fn thread_lookups(view: &Path) -> i32 {
     let Ok(leader) = fs::read("/proc/self/mountinfo") else {
         return NO_LEADER_TABLE;
@@ -117,6 +119,7 @@ fn thread_lookups(view: &Path) -> i32 {
     }
 }
 
+#[unit_fixture]
 fn in_user_namespace(view: &Path) -> i32 {
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -188,6 +191,7 @@ fn a_lookup_on_a_thread_with_its_own_root_judges_a_miss_by_that_thread_s_table()
     );
 }
 
+#[unit_fixture]
 fn found_in_its_own_mount_namespace(planted: &Path) -> i32 {
     // SAFETY: `unshare` takes its flags by value.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {

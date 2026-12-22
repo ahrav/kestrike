@@ -6,6 +6,7 @@ use super::geometry::{
     FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, GeometryRefusal,
 };
 
+#[unit_fixture]
 /// The payload ranges a read of `payload` bytes under a `header`-byte header leaves in each backing buffer: the first holds `span - header` bytes and each later one `span`, the last ending at the payload's end.
 fn boundaries(span: u64, header: u64, payload: u64) -> Vec<Range<u64>> {
     let mut buffers = Vec::new();
@@ -74,6 +75,7 @@ fn the_geometry_grid_admits_exactly_the_two_buffer_configurations() {
     assert!(admitted > 0 && below > 0 && header_first > 0);
 }
 
+#[unit_fixture]
 /// Checks every fragment of sampled payloads under headers from zero up to the geometry's largest, so a large header's short first buffer is covered.
 fn check_fragments(geometry: &FragmentGeometry, header_max: u32) {
     let span = u64::from(geometry.span());
@@ -236,11 +238,13 @@ const LEN: u64 = 8192;
 /// The largest fragment count the frame's u32 count field holds.
 const COUNT_MAX: u64 = u32::MAX as u64;
 
+#[unit_fixture]
 /// `ceil(total / 8192)`, computed in `u128`.
 fn ceiling(total: u64) -> u64 {
     u128::from(total).div_ceil(8192) as u64
 }
 
+#[unit_fixture]
 /// What is wrong with the fragments `indexes` of a `total`-byte transfer of `count` fragments, one line
 /// per fault: a start other than `index * 8192`, an empty range, a length other than 8192 before the
 /// last fragment, or a last fragment that is longer than 8192 bytes or ends elsewhere than at `total`.
@@ -458,6 +462,7 @@ fn every_span_reciprocal_meets_the_exactness_bound() {
     }
 }
 
+#[unit_fixture]
 /// The backing buffers payload range `a..b` lies in under span `span` and
 /// header `h`, in `u128`: the first buffer holds `span - h` payload bytes
 /// and every later one `span`; an empty or reversed range lies in none.

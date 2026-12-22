@@ -47,6 +47,7 @@ const KEY: Key = [7; 32];
 /// The cache version the fill reserves under.
 const VERSION: u64 = 0x5EED_0007;
 
+#[unit_fixture]
 /// The position the property gives extent `index`: its index and the payload offset of its first byte.
 fn position(index: u32) -> ExtentPosition {
     ExtentPosition {
@@ -68,6 +69,7 @@ struct Header {
     under_longer_metadata: Option<HeaderMismatch>,
 }
 
+#[unit_fixture]
 /// What extent `index`'s header must show for an object of `body` body bytes.
 fn names_its_position(index: u32, body: u32) -> Header {
     let own = position(index);

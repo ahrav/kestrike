@@ -297,6 +297,7 @@ impl Step {
         Self::with_readable(ends, readable)
     }
 
+    #[unit_fixture]
     #[cfg(test)]
     pub(crate) fn answered(reply: Option<usize>) -> (Self, impl Sized) {
         let (asks, asked) = mpsc::sync_channel(2);

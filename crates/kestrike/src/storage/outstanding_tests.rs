@@ -28,10 +28,12 @@ struct Model {
 }
 
 impl Model {
+    #[unit_fixture]
     fn hold(&mut self, slot: usize, count: usize) {
         *self.held.entry(slot).or_default() += count;
     }
 
+    #[unit_fixture]
     fn unhold(&mut self, slot: usize) {
         let held = self.held.get_mut(&slot).expect("a slot the model holds");
         *held -= 1;

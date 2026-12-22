@@ -57,6 +57,7 @@ fn fill(key: u64) -> Request {
     }
 }
 
+#[unit_fixture]
 fn slot(key: u64) -> Option<Slot> {
     let bytes = CLASSES[(key % 2) as usize].staged() as u64;
     (key % 5 != 4).then_some(Slot {
@@ -139,6 +140,7 @@ fn read(slot: u32) -> ReadOp {
     }
 }
 
+#[unit_fixture]
 fn get(key: u64) -> Request {
     Request {
         op: Op::Get,
@@ -157,6 +159,7 @@ fn hit(key: u64, bytes: &[u8]) -> Option<Slot> {
     })
 }
 
+#[unit_fixture]
 /// The slots of gets of `keys`, started in that order over `sums` and settled together with the outcome `ends` gives each key.
 fn settled(sums: &RefCell<Sums>, keys: &[u64], ends: &[(u64, Outcome)]) -> Vec<Option<Slot>> {
     let ops = Ended {
@@ -266,6 +269,7 @@ fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
     assert_eq!(sums.borrow_mut().taken(3, 2), None);
 }
 
+#[unit_fixture]
 /// A get of `key` at `version`.
 fn get_at(key: u64, version: u64) -> Request {
     Request {
@@ -399,6 +403,7 @@ fn a_hit_whose_read_returned_another_version_cuts_the_loop_ahead_of_the_next_sta
     assert_eq!((digest, left), (work(&slots), false));
 }
 
+#[unit_fixture]
 /// Runs `rows` over `ops` in the timed loop's closed mode with `slots` requests in flight, under a clock that ticks at each reading, and hands each ended request's key to `ended`.
 fn looped(
     ops: &mut impl Ops,
@@ -409,6 +414,7 @@ fn looped(
     looped_in(ops, (rows, CLASSES.as_slice()), slots, ended)
 }
 
+#[unit_fixture]
 /// [`looped`] over rows whose requests name their classes in `classes`.
 fn looped_in(
     ops: &mut impl Ops,
@@ -436,6 +442,7 @@ fn looped_in(
     timed::run(ops, &mut clock, rows, Mode::Closed, bounds, &mut take)
 }
 
+#[unit_fixture]
 fn rows_of(keys: &[u64]) -> Vec<timed::Row> {
     let row = |&key| timed::Row {
         offset_us: None,

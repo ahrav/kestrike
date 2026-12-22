@@ -1163,6 +1163,7 @@ fn same_tick_arrivals_are_all_runnable_and_the_next_due_tick_is_strictly_later()
     assert!(kinds(|kind| matches!(kind, Kind::Get(_))) > kinds(|kind| *kind == Kind::Fill));
 }
 
+#[unit_fixture]
 /// A sample at a quiescent boundary whose every quantity is accounted.
 fn quiet(cycle: u32) -> Sample {
     Sample {
@@ -1577,6 +1578,7 @@ fn slot_reuse_cycles_replace_a_host_every_cycle_and_pass_the_four_verdicts() {
     );
 }
 
+#[unit_fixture]
 fn slot_planted(plant: Plant, cycles: u32) -> Report {
     let report = slot_planted_at(plant, (SLOT_SEEDS[0], 1), cycles);
     assert!(
@@ -1587,6 +1589,7 @@ fn slot_planted(plant: Plant, cycles: u32) -> Report {
     report
 }
 
+#[unit_fixture]
 fn slot_planted_at(plant: Plant, (seed, at): (u64, u32), cycles: u32) -> Report {
     let config = Config {
         plant: Some((plant, at)),

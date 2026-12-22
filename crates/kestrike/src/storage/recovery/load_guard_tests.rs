@@ -11,6 +11,7 @@ use super::load_guard::{fingerprint, key_high, shared_key};
 use super::{LoadLimits, LoadRefusal, load_guard};
 
 // The admission rules checked pairwise, in `load_guard`'s refusal order.
+#[unit_fixture]
 fn reference(entries: &[CaptureEntry], limits: LoadLimits) -> Result<(), LoadRefusal> {
     let record = RecordConfig {
         chunk_len: limits.record_chunk_len,
@@ -78,6 +79,7 @@ fn reference(entries: &[CaptureEntry], limits: LoadLimits) -> Result<(), LoadRef
     Ok(())
 }
 
+#[unit_fixture]
 fn limits(slot_count: usize, payload_end: u64, reserve_units: u64) -> LoadLimits {
     LoadLimits {
         payload_start: 2,

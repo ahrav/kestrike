@@ -157,6 +157,7 @@ fn run(hits: u8, gate: Gate, more: usize) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises every run shares: the four objects hold four slots and are
 /// linked newest at the head, and the first step's selection took the path
 /// the layout aims at, visiting `hits + 1` members and clearing `hits` bits.
@@ -178,6 +179,7 @@ fn premises(seen: &Seen, hits: u8) {
     );
 }
 
+#[unit_fixture]
 /// The slot the hand names: the member one step toward the head from the
 /// one at `candidate`, counted oldest first.
 fn past(seen: &Seen, candidate: usize) -> u32 {
@@ -186,6 +188,7 @@ fn past(seen: &Seen, candidate: usize) -> u32 {
         .map_or(POLICY_NONE, |&slot| slot as u32)
 }
 
+#[unit_fixture]
 /// With the gate held: the step whose candidate is the member at
 /// `hits`, oldest first, ends `Contended` with every member linked and the
 /// hand on the candidate's head-side neighbour; the steps after it evict
@@ -226,6 +229,7 @@ fn a_contended_commit_leaves_the_hand_past(hits: u8) {
     assert_eq!(seen.visible, [false; OBJECTS as usize], "{seen:?}");
 }
 
+#[unit_fixture]
 /// The control with the gate free: the same layout's first step evicts the
 /// candidate, and the later steps the members past it, wrapping at the head.
 fn a_free_gate_evicts_the_candidate(hits: u8) {

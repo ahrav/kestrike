@@ -13,6 +13,7 @@ fn row(rows: &[Row], name: &str) -> (Status, usize) {
     (row.status, row.count)
 }
 
+#[unit_fixture]
 fn only_submission_cut(table: &[Cut], boundary: Boundary) -> u32 {
     let mut matching = table.iter().enumerate().filter(|(_, c)| {
         (c.operation, c.site, c.occurrence, c.boundary, c.class)

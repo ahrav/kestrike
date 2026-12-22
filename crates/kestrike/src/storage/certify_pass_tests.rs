@@ -100,6 +100,7 @@ fn run(first_visits: usize) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The scenario's premises, which hold whatever the first call's allowance: the idle reader holds record 0 and the
 /// pinning reader record 1, nothing is certified yet, and the object retired at the first era, the era of the pin.
 fn premises(run: &Run) {
@@ -123,6 +124,7 @@ fn premises(run: &Run) {
     );
 }
 
+#[unit_fixture]
 /// The certified value never decreases from one call to the next.
 fn certificate_never_decreases(run: &Run) {
     let mut last = run.before;

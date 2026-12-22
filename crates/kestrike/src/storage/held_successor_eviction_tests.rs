@@ -176,6 +176,7 @@ fn history(hold: bool) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises both tests share: the stale commit is `Absent` and spares the successor, and the next step
 /// evicts the successor by its own identity.
 fn premises(seen: &Seen) {

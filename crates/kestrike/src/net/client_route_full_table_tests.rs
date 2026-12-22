@@ -18,6 +18,7 @@ use super::client::route::{Receiver, ShardRoutes};
 use super::ownership::{OwnershipBody, Shard, Tenure, Validity, Volume, VolumeState};
 use crate::failover::route::{FrameKind, HighWater, HolderFrame};
 
+#[unit_fixture]
 fn shard(n: u32) -> Shard {
     Shard::new(n).expect("a shard")
 }
@@ -38,6 +39,7 @@ pub(super) fn serving_reply(shard: Shard, tenure: Tenure) -> OwnershipBody<'stat
     }
 }
 
+#[unit_fixture]
 /// A table of `capacity` routes that holds the routes of shards 3 and 4, each bound by a READY.
 fn table_holding_two(capacity: u32) -> ShardRoutes {
     let routes = table(capacity);
@@ -184,6 +186,7 @@ struct Arrived {
     table: (usize, u64),
 }
 
+#[unit_fixture]
 /// Sends `routes` the frames of three shards: an unbound HOLDER of shard 11; six frames of shard 12, one by each
 /// call a shard's first frame can arrive through; then an unbound HOLDER of shard 7 and its READY.
 fn arrive(routes: &ShardRoutes) -> Arrived {

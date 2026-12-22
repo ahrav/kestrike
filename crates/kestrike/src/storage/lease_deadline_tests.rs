@@ -95,6 +95,7 @@ fn run(deadline: u64, at: &[u64]) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The answers of `seen`, each sample with what its lookup returned.
 fn answers(seen: &Seen) -> Vec<(u64, Answer)> {
     (seen.answers.iter())
@@ -102,6 +103,7 @@ fn answers(seen: &Seen) -> Vec<(u64, Answer)> {
         .collect()
 }
 
+#[unit_fixture]
 /// Every lookup of `seen` read the clock once: the comparison is against
 /// one live sample, the one the run scripted.
 fn one_sample_each(seen: &Seen) {
@@ -114,6 +116,7 @@ fn one_sample_each(seen: &Seen) {
 const ADMITTED: Answer = Answer::Lease { published: true };
 const EXPIRED: Answer = Answer::Refused(LookupError::Expired);
 
+#[unit_fixture]
 /// The rule for a deadline whose whole seconds are `seconds` and whose
 /// fraction is `fraction` nanoseconds: the sample one nanosecond below the
 /// whole seconds admits, and the whole seconds, the deadline, a later sample
@@ -151,6 +154,7 @@ fn expires_at_the_whole_seconds(seconds: u64, fraction: u64) {
     );
 }
 
+#[unit_fixture]
 /// The rule for a deadline below one second: every sample is expired, sample
 /// 0 included.
 fn below_one_second_is_expired_for_every_sample(deadline: u64) {

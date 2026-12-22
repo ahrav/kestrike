@@ -61,6 +61,7 @@ fn a_child_of_status_quiet_starts_only_after_the_last_membership_ends() {
 /// it is.
 const LET_IN: Duration = Duration::from_secs(10);
 
+#[unit_fixture]
 /// Calls `spawn` on a thread of its own with a command whose child stops at a
 /// `pre_exec` hook, after its fork and before its exec, and once let go
 /// executes `cat` on a pipe the test holds, so it runs until the test closes
@@ -99,6 +100,7 @@ fn membership_around_a_child_held_before_its_exec(case: &str, spawn: HeldSpawn) 
     (early, late)
 }
 
+#[unit_fixture]
 /// `one_case_child` requires the process marker to name `case`.
 fn one_case_child(case: &str) {
     assert!(
@@ -107,6 +109,7 @@ fn one_case_child(case: &str) {
     );
 }
 
+#[unit_fixture]
 /// `Err` returns `thread` unjoined when it still runs at `bound`.
 fn joined_within<T>(
     case: &str,
@@ -124,6 +127,7 @@ fn joined_within<T>(
     Ok(thread.join())
 }
 
+#[unit_fixture]
 /// `spawn_ended` joins the spawning thread of a held child within `wait` and returns its spawn's result. If the
 /// first join times out, `spawn_ended` attempts to send `SIGKILL` to `pid` and waits another [`GATE_WATCH`] for the
 /// spawning thread; `Err` reports the signal and join outcomes. If the join times out with `pid == None`, `Err`
@@ -159,6 +163,7 @@ enum HeldSpawn {
     Output,
 }
 
+#[unit_fixture]
 /// Runs `spawn` on a thread of its own with a `cat` command whose `pre_exec` hook closes the child's copy of the
 /// gate's write end, writes the child's 4-byte process ID to the readiness pipe, then waits up to [`GATE_WATCH`] for
 /// one byte on the gate. Once that byte arrives the child executes `cat` with the gate as its standard input.
@@ -176,6 +181,7 @@ type Held = (
     io::PipeWriter,
 );
 
+#[unit_fixture]
 /// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
 /// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
 /// `readable_within` to use allocation-free, async-signal-safe operations.
@@ -205,6 +211,7 @@ fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> 
     }
 }
 
+#[unit_fixture]
 /// `watch` bounds the pre-exec hook's wait for the gate.
 fn held_within(case: &str, spawn: HeldSpawn, watch: Duration, report: Duration) -> Held {
     one_case_child(case);
@@ -277,6 +284,7 @@ fn held_within(case: &str, spawn: HeldSpawn, watch: Duration, report: Duration) 
     (spawner, pid, release)
 }
 
+#[unit_fixture]
 /// After `waitid` reports a child of this process with no exit event, `kill_unreaped_child` attempts `SIGKILL`
 /// through the same process descriptor and returns whether the signal was sent. The descriptor is opened from the
 /// number `pid` through [`kept_threads::descriptor::of_child`], so a reused number that names another running
@@ -379,6 +387,7 @@ fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_repo
     });
 }
 
+#[unit_fixture]
 /// `state_of` returns the state letter that follows the command's closing parenthesis in `/proc/<pid>/stat`. `Z`
 /// names a process that has ended and waits for its parent's reaping.
 fn state_of(pid: u32) -> Option<char> {
@@ -512,6 +521,7 @@ fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
 /// `MEMBERSHIP_CASE` bounds the child run by `exact_child::run`.
 const MEMBERSHIP_CASE: Duration = Duration::from_secs(120);
 
+#[unit_fixture]
 /// The case runs in a one-case child, so the only spawn guard its membership meets is the helper's own.
 fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
     crate::exact_child::run(id, MEMBERSHIP_CASE, || {
@@ -534,6 +544,7 @@ struct Verdict {
     took: Duration,
 }
 
+#[unit_fixture]
 fn verdict_of(call: impl FnOnce() + Send + 'static) -> Result<Verdict, mpsc::RecvTimeoutError> {
     let (judged, verdict) = mpsc::channel();
     let helper = thread::spawn(move || {
@@ -565,6 +576,7 @@ fn judged(
     })
 }
 
+#[unit_fixture]
 fn assert_expiry(text: &str, bound: Duration) {
     let words =
         format!(" memberships live after {bound:?}: a fixture or a lock-holding test stays live");
@@ -575,6 +587,7 @@ fn assert_expiry(text: &str, bound: Duration) {
     );
 }
 
+#[unit_fixture]
 /// A membership keeps the count above zero across wakes throughout a [`BRIEF`] wait. The wait fails with
 /// the bound's text, [`BRIEF`] or later from its start. Returns how many times the wait noted a count above zero.
 fn a_wait_woken_inside_its_bound_fails_at_the_bound() -> u32 {
@@ -856,6 +869,7 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
     });
 }
 
+#[unit_fixture]
 /// The guard of [`spawn_quiet`] drops in the unwind of its holder's panic, which poisons the lock of [`LIVE`].
 fn fail_a_case_under_the_spawn_guard() {
     let failed = thread::spawn(|| {
@@ -980,6 +994,7 @@ fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
 
 const OWN: &str = "the case's own panic; ";
 
+#[unit_fixture]
 fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Box<dyn Any + Send>) {
     let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
     let root = fixture.root.clone();

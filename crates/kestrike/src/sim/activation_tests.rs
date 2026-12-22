@@ -10,6 +10,7 @@ const ORDER: [&str; 9] = [
     "listing", "record", "bump", "host", "register", "acquire", "report", "write", "read",
 ];
 
+#[unit_fixture]
 fn attempts(world: &World) -> Vec<Vec<&'static str>> {
     let trace = world.trace.borrow();
     trace
@@ -19,6 +20,7 @@ fn attempts(world: &World) -> Vec<Vec<&'static str>> {
         .collect()
 }
 
+#[unit_fixture]
 fn fenced_at(world: &mut World, session: u64) -> bool {
     let record = world.shard_record();
     (0..record.pages.get()).all(|page| {

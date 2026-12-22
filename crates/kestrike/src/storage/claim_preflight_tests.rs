@@ -163,6 +163,7 @@ fn run(fragment: bool, short: usize) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Asserts the premises both volumes share.
 fn premises(seen: &Seen) {
     assert_eq!(
@@ -176,6 +177,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// Asserts that a reservation one step short refused before its search ran and gave its slot back.
 fn refused_unsearched(seen: &Seen, volume: &str) {
     premises(seen);

@@ -683,6 +683,7 @@ impl World for Recovering<'_, '_, '_> {
     }
 }
 
+#[unit_fixture]
 /// Whether a run's recorded `turns` hold at least one Relaunch and the turn
 /// after each Relaunch is a Lookup. Only the Lookup is runnable once the
 /// owner is rebuilt, and the clock stays put while a turn is runnable, so

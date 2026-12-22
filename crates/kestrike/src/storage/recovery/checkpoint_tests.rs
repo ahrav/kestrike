@@ -294,6 +294,7 @@ impl Fed {
         settle(&mut self.decode, Some(job));
     }
 
+    #[unit_fixture]
     /// Lands `units` as one window from unit `first`.
     pub(crate) fn land_window(&mut self, first: usize, units: &[Box<[u8; UNIT_LEN]>]) {
         self.fed[first..first + units.len()].fill(true);
@@ -314,6 +315,7 @@ impl Fed {
     }
 }
 
+#[unit_fixture]
 fn decode(units: &[Box<[u8; UNIT_LEN]>], order: impl Iterator<Item = usize>) -> Fed {
     let mut fed = Fed::new(units.len(), 4);
     for at in order {
@@ -688,6 +690,7 @@ fn a_unit_carries_its_identity_and_layout_at_known_offsets() {
     );
 }
 
+#[unit_fixture]
 /// The streamed decode of `entries` in order over `destinations` destinations and the batch guard's load of the same
 /// entries.
 fn both_over(
@@ -697,6 +700,7 @@ fn both_over(
     both_under(entries, limits(), destinations)
 }
 
+#[unit_fixture]
 fn both_under(
     entries: &[CaptureEntry],
     limits: super::LoadLimits,
@@ -714,6 +718,7 @@ fn both_under(
     )
 }
 
+#[unit_fixture]
 fn both(entries: &[CaptureEntry]) -> (super::GuardedLoad, super::GuardedLoad) {
     both_over(entries, 4)
 }
@@ -962,6 +967,7 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
     assert_eq!(load, super::GuardedLoad::Cold { entries, refusal });
 }
 
+#[unit_fixture]
 /// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
 /// destinations within: per destination its slot and unit bitmaps and the four key words of a vector's least
 /// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch.
@@ -2422,11 +2428,13 @@ fn a_decode_of_an_ancestry_past_u64_lsns_is_refused() {
     );
 }
 
+#[unit_fixture]
 /// The entry whose rows cross from data unit 1 into data unit 2 of [`entries`]`(60)`.
 fn crossing() -> CaptureEntry {
     crossing_at(1)
 }
 
+#[unit_fixture]
 /// The entry whose rows cross from data unit `unit` into data unit `unit + 1` of [`entries`]`(60)`.
 fn crossing_at(unit: usize) -> CaptureEntry {
     let rows = crate::failover::records::UNIT_ENTRIES as usize;
@@ -2675,6 +2683,7 @@ const ROWS: usize = crate::failover::records::UNIT_ENTRIES as usize;
 /// The data unit [`resealed`] rewrites and reseals; unit 1 stays intact beside it.
 const DAMAGED: usize = 2;
 
+#[unit_fixture]
 /// One-row entries that fill data units 1 and 2. Each entry of unit 2 names the slot of an entry of unit 1, so the
 /// guard refuses the load whenever a row of unit 2 is routed.
 fn two_full_units() -> Vec<CaptureEntry> {
@@ -2687,6 +2696,7 @@ fn two_full_units() -> Vec<CaptureEntry> {
     entries
 }
 
+#[unit_fixture]
 /// The units of [`two_full_units`] after `change` rewrote the payload of unit [`DAMAGED`] and [`reseal`] encoded the
 /// unit's header again over the changed payload.
 fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
@@ -2740,12 +2750,14 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
     .unwrap();
 }
 
+#[unit_fixture]
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the
 /// intact unit: a routed row of the damaged unit would add its entry or refuse the load for the slot it shares.
 fn assert_adds_no_row(units: &[Box<[u8; UNIT_LEN]>], case: &str) {
     adds_no_row(decode(units, 0..units.len()).finish(), case);
 }
 
+#[unit_fixture]
 fn adds_no_row(slot: SlotLoad, case: &str) {
     let load = slot.load();
     let unit = DAMAGED as u32;
@@ -2955,6 +2967,7 @@ fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_r
     adds_no_row(window(&sealed_with(1)), "both sealed units in one window");
 }
 
+#[unit_fixture]
 /// Members with every field varied and one to five extents, then one member of `large` extents.
 fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
     let mut random = crate::storage::seeded::SplitMix64::new(seed);
@@ -2985,6 +2998,7 @@ fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
     entries
 }
 
+#[unit_fixture]
 /// The walk's copy of `entries`: the first `walked` pushed in order under an unlimited budget, the rest saved as
 /// the side list.
 fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
@@ -3174,12 +3188,14 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     );
 }
 
+#[unit_fixture]
 /// The crc32c of each unit's bytes, unit 0 first.
 fn unit_crcs(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u32> {
     let crc = Crc32c::detect();
     units.iter().map(|unit| crc.checksum(&unit[..])).collect()
 }
 
+#[unit_fixture]
 /// The first unit and byte at which `reused` differs from `fresh`, or the unit counts when they differ.
 fn first_difference(reused: &Units, fresh: &Units) -> Option<String> {
     if reused.len() != fresh.len() {
@@ -3192,6 +3208,7 @@ fn first_difference(reused: &Units, fresh: &Units) -> Option<String> {
     Some(format!("unit {unit}, byte {byte:?}"))
 }
 
+#[unit_fixture]
 /// Runs passes over kept unit buffers, each encoding a cut into the buffers the passes before it left, and checks
 /// each pass's units and their checksums against an encode of the same cut into fresh zeroed buffers. The passes
 /// follow a pass over 3,000 members of one to five extents: one over a prefix of those members, one over 3,000 other

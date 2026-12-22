@@ -408,6 +408,7 @@ mod tests {
         assert!((MEMBERS / 3..2 * MEMBERS / 3).contains(&sustained));
     }
 
+    #[unit_fixture]
     /// Every field of `shape` but the two drawn rates that follow the
     /// generator's earlier draws, `write_torn` and `read_partial`.
     fn earlier_fields(shape: &Shape) -> String {

@@ -58,10 +58,12 @@ fn storage(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
 
+#[unit_fixture]
 /// A direct reservation of a `body`-byte object.
 fn reserve(
     storage: &Storage<TestPlatform>,
@@ -115,6 +117,7 @@ struct Outcome {
     after: Volume,
 }
 
+#[unit_fixture]
 /// Fills a volume of `slots` slots with `held` one-unit reservations and then reserves a `body`-byte object.
 fn claim_after(slots: usize, held: u64, body: usize) -> Outcome {
     let storage = storage(slots);
@@ -138,6 +141,7 @@ fn claim_after(slots: usize, held: u64, body: usize) -> Outcome {
     }
 }
 
+#[unit_fixture]
 /// For a layout of `charge` units whose body is `body` bytes, on a volume of `slots` slots: with `charge + RESERVE - 1` units free the reservation refuses `CleanReserve` and changes nothing.
 fn one_unit_short_refuses(slots: usize, charge: u64, body: usize) -> Outcome {
     let outcome = claim_after(slots, UNITS - (charge + RESERVE - 1), body);

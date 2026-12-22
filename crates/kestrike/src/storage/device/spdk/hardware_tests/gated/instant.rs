@@ -144,6 +144,7 @@ impl Instant {
         }
     }
 
+    #[unit_fixture]
     /// Whether the state's write is one the open issues, so that the hold stands in the cycle's first
     /// `start` and that start is a held one: the activation record's and the root slot's. The six others
     /// are writes of a fill, behind the open.

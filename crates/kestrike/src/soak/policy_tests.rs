@@ -13,6 +13,7 @@ thread_local! {
     pub(super) static SIMULATED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[unit_fixture]
 /// [`admitted`] accepts every reach on the calling thread while `run` executes.
 pub(crate) fn simulated<T>(setup: &mut Setup, run: impl FnOnce(&mut Setup) -> T) -> T {
     struct Restore;
@@ -26,6 +27,7 @@ pub(crate) fn simulated<T>(setup: &mut Setup, run: impl FnOnce(&mut Setup) -> T)
     run(setup)
 }
 
+#[unit_fixture]
 pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) -> NvmeBinding {
     let mut mappings = setup.lock.mappings().unwrap();
     let recorded = mappings.nvme.take().unwrap();

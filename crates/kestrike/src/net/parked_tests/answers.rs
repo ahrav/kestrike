@@ -38,6 +38,7 @@ const TURN_US: u64 = 100;
 /// The wait each reading GET names, far behind every ladder the cases run.
 const WAIT_US: u64 = 30_000_000;
 
+#[unit_fixture]
 /// The length of a fetch ladder under `fetch`, in microseconds: the waits
 /// ahead of each of its `attempts` resends and the wait behind the last,
 /// `retry_us × Σ(i = 0..attempts) 2^min(i, 3)`.
@@ -47,6 +48,7 @@ fn ladder_us(fetch: &FetchConfig) -> u64 {
         .sum()
 }
 
+#[unit_fixture]
 /// A healthy owner whose fill publishes behind the end of the reader's
 /// ladder and ahead of its deadline: the GET parks, the fill stays open for
 /// a ladder and a tenth of one from the GET's admission, and the GET then
@@ -118,6 +120,7 @@ struct Wire {
     twice: bool,
 }
 
+#[unit_fixture]
 /// One turn that polls both clients before the owner. It adds to `wire` the
 /// CANCEL frames client 1 sent in the turn, the datagrams its poll queued
 /// toward the owner behind those already in flight, and the PARKED frames
@@ -190,6 +193,7 @@ fn settle(scene: &mut Scene<'_, '_>) {
     super::drive(scene, 40);
 }
 
+#[unit_fixture]
 /// Turns until client 1's GET `id` decides, 2,000 at most, and returns the
 /// bytes it handed out.
 fn read_out(
@@ -210,6 +214,7 @@ fn read_out(
     bytes
 }
 
+#[unit_fixture]
 /// The control, a prompt fill: the fill publishes about a millisecond
 /// behind the GET's admission, ahead of the reader's first resend. The link
 /// then loses the transfer's START and DATA toward the reader until the
@@ -293,6 +298,7 @@ fn negative_control_an_owner_that_answers_every_duplicate_fails_the_prompt_fill(
     a_prompt_fill();
 }
 
+#[unit_fixture]
 /// An owner that stops answering one of two GETs parked side by side: both
 /// resend past their fourth resend with every frame answered, and from the
 /// cut on the link loses each PARKED frame that names the first GET, while
@@ -395,6 +401,7 @@ fn negative_control_a_reader_that_restarts_on_another_requests_frame_fails_the_s
     a_silent_owner();
 }
 
+#[unit_fixture]
 /// Whether `header` is the PARKED frame that names `request` for key
 /// [`NAME`]. The scene parsed the frame, which holds every other field of a
 /// PARKED frame to zero.
@@ -402,6 +409,7 @@ fn answers(header: &Header, request: u64) -> bool {
     header.kind == Kind::Parked && header.request == request && header.key == key(NAME)
 }
 
+#[unit_fixture]
 /// `turns` turns, with every frame the owner sent toward client 1 in them
 /// taken off the link after each.
 fn sent_in(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<Header> {
@@ -413,6 +421,7 @@ fn sent_in(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<Header> {
     sent
 }
 
+#[unit_fixture]
 /// The GET frames here are the test's own, injected on client 1's link
 /// under its session, so each frame the owner takes is counted, under a
 /// reply ring of two entries.
@@ -662,6 +671,7 @@ fn a_parked_frame_the_link_carries_twice_counts_once() {
     });
 }
 
+#[unit_fixture]
 /// What the poll that receives a parked GET's first answer shows: the
 /// frames the shard's route refused in it, the answers the reader counted
 /// and the GET's outcome behind it. The reader sends the GET's first frame
@@ -775,6 +785,7 @@ fn counts(scene: &Scene<'_, '_>, before: &OwnerReport) -> (u64, u64, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// A reply ring that drains slower than a resend round, as wide as the two
 /// GETs one peer may park: the peer's pacer frees one reply in each 25 ms
 /// once its burst is spent, against a capped wait of 24 ms in which both
@@ -943,6 +954,7 @@ const PACED: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
+#[unit_fixture]
 /// Settles the scene and returns the wire ID under which a case injects
 /// GET frames of its own on client 1's link, so each frame the owner takes
 /// is counted: client 1's own GET ended behind one resend, the last frame
@@ -1097,6 +1109,7 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
     });
 }
 
+#[unit_fixture]
 /// A parked GET's answers and its wake under the one-token pacer. Three
 /// duplicates and a GET of another key arrive in one receive step: the
 /// duplicates share one answer, which takes the pacer's token, and the
@@ -1185,6 +1198,7 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
     a_paced_wake();
 }
 
+#[unit_fixture]
 /// A parked GET keeps its place in its peer's request share until it has
 /// ended and drained. Two GETs of client 1 park behind the open upload and
 /// fill its share of two requests, and they wait on past their ladder's

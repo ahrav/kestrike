@@ -789,6 +789,7 @@ impl Plan {
         self.plant != Plant::None || self.corrupt_resident
     }
 
+    #[unit_fixture]
     /// A link loses, delays or withholds traffic, refuses an oversize
     /// datagram or an unattributed send, or drops a result. The link's
     /// copy and retention bounds are fixed inputs the manifest sets.
@@ -2947,6 +2948,7 @@ impl Ran {
         draws.into_inner().finish().expect("a well-formed tape")
     }
 
+    #[unit_fixture]
     fn kinds(&self) -> Vec<ActionKind> {
         self.acts.iter().map(|act| act.kind).collect()
     }
@@ -3567,6 +3569,7 @@ impl Hook for Events {
     }
 }
 
+#[unit_fixture]
 /// Takes the cohort events the last mixed run on this thread recorded.
 fn take_cohort_events() -> Vec<histories::Event> {
     COHORT_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
@@ -3590,11 +3593,13 @@ fn exactly_read(world: &Mixed<'_, '_, '_>) -> bool {
             .is_some_and(|get| get.bytes == world.read.1)
 }
 
+#[unit_fixture]
 /// [`exactly_read`], once every metadata command the volume submitted has ended within the run.
 fn exactly_read_settled(world: &Mixed<'_, '_, '_>) -> bool {
     exactly_read(world) && metadata_settled(world)
 }
 
+#[unit_fixture]
 fn metadata_settled(world: &Mixed<'_, '_, '_>) -> bool {
     let volume = world.scene.owner.volume_report();
     volume.metadata_submitted == volume.metadata_done + volume.metadata_failed
@@ -3650,6 +3655,7 @@ const UPLOAD_PLAN: Plan = Plan {
     ..QUIET
 };
 
+#[unit_fixture]
 /// The disk turns of a report, as each selected entry's stage and its
 /// acceptance ordinal.
 fn disk_turns(report: &Report) -> Vec<(usize, u8, u64)> {
@@ -4774,6 +4780,7 @@ impl Hook for Batches {
     }
 }
 
+#[unit_fixture]
 /// The upload plan with `plant`, run from `root` through `hook`.
 fn leaked_run(plant: Plant, root: u64, hook: &mut impl Hook) -> (Ran, Option<Failure>) {
     let profile = upload_profile(root);
@@ -4924,6 +4931,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
     }
 }
 
+#[unit_fixture]
 /// Whether the first batch containing `bundle::FAILURE` belongs to a clock
 /// move, or `None` when no batch holds one.
 fn failure_batch(batches: &Batches) -> Option<bool> {
@@ -4958,6 +4966,7 @@ fn a_swallowed_lease_fails_the_datagram_accounts_at_a_stopped_boundary() {
     }
 }
 
+#[unit_fixture]
 fn swallowed(world: &Mixed<'_, '_, '_>) -> bool {
     world.swallowed
 }

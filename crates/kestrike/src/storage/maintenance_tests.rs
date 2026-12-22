@@ -38,6 +38,7 @@ fn observed<R>(call: impl FnOnce() -> R) -> (R, Vec<Event>, probe::Counts) {
     (result, log.events, probe::counts())
 }
 
+#[unit_fixture]
 /// What one pass log must show: the start sampled once before visit 0, one
 /// visit per index in order, and the publication equal to
 /// `max(previous, min(start, minimum nonzero pin))`.

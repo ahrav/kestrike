@@ -226,6 +226,7 @@ const FOREIGN: &str = "release set network state on a device its record does not
 const UNRESTORED: &str = "release succeeded without the recorded network state on the device";
 const RECORD: &str = "release kept the record of a restored device or dropped an unrestored one's";
 
+#[unit_fixture]
 /// Judges a release beside another owner's returning device: it may write
 /// only the recorded ENI, and it succeeds only with the recorded state on
 /// the ENI and its record removed.
@@ -247,12 +248,14 @@ fn judge_reuse(
     Ok(())
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI, returns it as `eth0` and releases it while the
 /// other device takes that name before the batch command at `at`.
 fn release_beside(at: Option<usize>) -> (Device, Result<(), String>, [Device; 2], bool) {
     release_beside_as(at, None, None)
 }
 
+#[unit_fixture]
 /// As [`release_beside`], with the other device present under `other`
 /// before release starts when it is given, holding `altname` when that is
 /// given.

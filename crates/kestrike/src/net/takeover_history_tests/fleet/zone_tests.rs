@@ -13,11 +13,13 @@ const H3: u64 = 1004;
 /// The shards of zone 1, the zone the zone scenarios stop.
 const DOWN: [u32; 6] = [1, 2, 3, 4, 5, 6];
 
+#[unit_fixture]
 /// The zone-loss case on root 1, which `run_shared` runs once for the tests that read it.
 fn loss_on_root_1() -> Report {
     passing(&Config::zone_loss(1))
 }
 
+#[unit_fixture]
 /// Zone 2 kept its boot tenures, owners and records through the outage, and served every GET drawn for it. `drawn`
 /// is the least count of those GETs: the outage's episode and the return's episode each draw the configured
 /// requests among zone 2's shards alone, since no shard of zone 1 serves then.
@@ -51,6 +53,7 @@ fn other_zone_untouched(report: &Report, drawn: std::ops::RangeInclusive<u32>) {
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
+#[unit_fixture]
 /// Each of the six returning owners restarted at its shard's next attempt, swept its seven retained objects outside
 /// the acknowledged INVALIDATE, acknowledged a FILL and an INVALIDATE, and was judged by the fence check.
 fn six_owners_returned_warm(report: &Report) {
@@ -116,6 +119,7 @@ fn az_places_small_and_tiny_in_two_zones_and_settles_with_no_fault() {
     assert_eq!(misplaced.check(), Err(refused));
 }
 
+#[unit_fixture]
 /// The no-fault run on `az` on `root`: the fixed placement, one census per zone with eight entries in all, no restart
 /// after boot, no takeover and no crash, a first admission judged for each of the eight boot tenures, and nothing
 /// provisioned.
@@ -156,6 +160,7 @@ fn az_settles_with_no_fault_on(root: u64) {
     provisions_nothing(&report);
 }
 
+#[unit_fixture]
 /// The coverage pages of the returning tenures, each counted from its first admitted operation's page counts.
 fn returning_pages(report: &Report) -> usize {
     let admissions = report.evidence.admissions.iter();
@@ -182,6 +187,7 @@ fn a_lost_zone_keeps_its_volumes_under_a_blocker_and_each_owner_returns_fenced_a
     keeps_its_volumes_and_returns_fenced_and_warm(&loss_on_root_1());
 }
 
+#[unit_fixture]
 /// The checks of the zone-loss case on one run; the scheduled case runs root 2.
 fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
     let zones = &report.zones;
@@ -316,6 +322,7 @@ fn a_zone_log_naming_the_returning_host_deposed_fails_deposed_served() {
     assert_eq!(hosts::expected(&deposed).rule(), Some(rule));
 }
 
+#[unit_fixture]
 /// The live control on `root`: under plant `ForeignPreRead` the returning restart of s2 reads its pre-read record with
 /// another host named owner while its incarnation acquires a tenure. `Fleet::restart_by` drops that tenure unserved,
 /// the zone log names the host deposed with the `Restarted` check, and the zone outcome fails DEPOSED_SERVED by name;
@@ -537,6 +544,7 @@ fn control_an_admission_logged_ahead_of_its_fence_fails_fence_before_admission()
     assert_eq!(early.credit(), failed);
 }
 
+#[unit_fixture]
 /// The live `EarlyAdmission` control on root 1: the log of one returning tenure's first admitted operation is
 /// moved ahead of its fence commits, and the run fails by the check's rule naming the shard, with the six returning
 /// tenures judged.
@@ -769,6 +777,7 @@ fn a_zone_run_has_its_own_identity() {
     assert_eq!(identities.len(), 5);
 }
 
+#[unit_fixture]
 /// The zone-loss run on root 1 replays its tape to an equal report, and a tape one byte short is refused; the
 /// scheduled case runs it.
 fn a_zone_run_replays_its_recording() {
@@ -1141,6 +1150,7 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
     println!("fleet: scheduled zone-rule paused root 1: pass");
 }
 
+#[unit_fixture]
 /// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
 /// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
 /// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
@@ -1357,6 +1367,7 @@ fn control_a_detach_request_into_a_down_zone_fails_the_zone_rule() {
 /// unplanted run ends inside them.
 const RECLAIM_HORIZON: u64 = 2_400;
 
+#[unit_fixture]
 /// The report of a zone-paused run on root 1 under `plant`, a plant that leaves a reclaim of H0's leftover entries
 /// due: the run stalls at the host scenario's settle under [`RECLAIM_HORIZON`] with a reclaim due, and the report is
 /// the stalled fleet's.
@@ -1714,6 +1725,7 @@ enum DutyWrite {
     DropOfASecondPair,
 }
 
+#[unit_fixture]
 /// The report of a zone-paused run on root 1 under `plant`, whose fleet, once its host loop ends or stalls under
 /// [`RETURN_HORIZON`], rewrites each leftover entry's active volume record by `rewrite` of the record and the entry's
 /// host, after the duty store's write `duty` names. Each rewrite is one exact-version write straight to the shared

@@ -44,6 +44,7 @@ pub(super) fn arena() -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 fn outstanding<'a>(
     arena: &'a BufferArena<TestPlatform>,
     address: &str,
@@ -51,6 +52,7 @@ fn outstanding<'a>(
     outstanding_at(arena, address, 2)
 }
 
+#[unit_fixture]
 /// A table of `depth` slots on the scripted driver that holds one accepted read and one accepted write.
 fn outstanding_at<'a>(
     arena: &'a BufferArena<TestPlatform>,
@@ -80,6 +82,7 @@ fn outstanding_at<'a>(
     (table, [read, write])
 }
 
+#[unit_fixture]
 fn storage_held(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
     (arena.report(READ).storage, arena.report(WRITE).storage)
 }
@@ -87,16 +90,19 @@ fn storage_held(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
 /// Polls a report-only run makes while the script completes nothing.
 const QUIET_POLLS: usize = 2;
 
+#[unit_fixture]
 /// The scripted device's own account: the callbacks it ran so far and the accepted commands it still owes one.
 fn device_account() -> (usize, usize) {
     SCRIPT.with_borrow(|script| (script.origins.len(), script.queued.len()))
 }
 
+#[unit_fixture]
 /// Completion polls the driver made of the scripted device so far.
 fn native_polls() -> usize {
     calls().iter().filter(|&&call| call == Call::Poll).count()
 }
 
+#[unit_fixture]
 /// The driver's staging counts: accepted records, staged terminals, certified terminals and stray callbacks.
 fn staging_counts(
     table: &mut CommandTable<'_, SpdkDisk<'_, Scripted>>,
@@ -110,6 +116,7 @@ fn staging_counts(
     )
 }
 
+#[unit_fixture]
 /// Holds one accepted read and one accepted write on a table of `depth` slots, two or three, reports a timeout for
 /// command ID `report` when it names one, and polls [`QUIET_POLLS`] times while the script completes nothing. Each
 /// quiet poll reaches the device once and delivers nothing; after it both commands keep their evidence and their
@@ -467,6 +474,7 @@ fn a_canary_timeout_turns_the_driver_gone_and_holds_its_buffer() {
     );
 }
 
+#[unit_fixture]
 /// Runs a depth-2 table over a leased scripted driver, with an accepted read and an accepted write and no terminal
 /// delivered, through a stop: one quiesce that starts the disable, one for each of `registers`, which prove no
 /// stop, and one that reads a disabled controller. With `reset` the controller has failed, so the disconnect
@@ -673,6 +681,7 @@ fn unproven() -> [(u32, u32); 6] {
     ]
 }
 
+#[unit_fixture]
 /// The tests' own reading of a proving register read, written from the property and not from the driver.
 fn proves((cc, csts): (u32, u32)) -> bool {
     let (en, rdy) = masks();
@@ -753,6 +762,7 @@ struct End {
     detached: bool,
 }
 
+#[unit_fixture]
 /// Runs a leased scripted driver with one read and one write accepted through `registers` and then one
 /// read of a disabled controller, asking for the proof after every quiesce when `ask_while_stopping`, else
 /// only after the quiesce that reported `Stopped`.

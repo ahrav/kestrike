@@ -123,6 +123,7 @@ fn dead_votes(agent: &Agent, own: Host, reading: Reading) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[unit_fixture]
 fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
     (out.heartbeats.iter())
         .filter(|(peer, _)| *peer == to)
@@ -201,10 +202,12 @@ struct Owner {
     link: &'static Link,
 }
 
+#[unit_fixture]
 fn instance(h: Host) -> Option<InstanceId> {
     Some(instance_of(h))
 }
 
+#[unit_fixture]
 fn linked_duties<'w>(
     stage: &Stage<'w>,
     records: Records<'w>,
@@ -231,6 +234,7 @@ fn linked_duties<'w>(
     })
 }
 
+#[unit_fixture]
 fn retained(n: u8) -> Vec<u8> {
     let fill = if n == 2 { 0xee } else { n };
     [&object_key(n)[..4], &[fill; 40][..]].concat()
@@ -265,10 +269,12 @@ struct Succeeded {
     nominations: usize,
 }
 
+#[unit_fixture]
 fn succeed(store: &Shared, media: &Media, registry: &Control, standby: &mut Standby) -> Succeeded {
     succeed_beside(store, media, registry, standby, &mut |_, _| {})
 }
 
+#[unit_fixture]
 /// C's takeover and tenure as in [`succeed`], with `beside` called at each of C's standby periods before C's agent
 /// turns, with the period's time and C, for the hosts that go on running beside it.
 fn succeed_beside(
@@ -351,6 +357,7 @@ fn succeed_beside(
     )
 }
 
+#[unit_fixture]
 fn agents(store: &Shared) -> (Owner, Standby) {
     let owner = Owner {
         agent: agent_of(a_host(), store),
@@ -359,6 +366,7 @@ fn agents(store: &Shared) -> (Owner, Standby) {
     (owner, Standby::new(store))
 }
 
+#[unit_fixture]
 fn exchange(owner: &mut Owner, standby: &mut Standby, now: u64, isolated: bool) {
     let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
     let out = owner.agent.turn(
@@ -382,6 +390,7 @@ fn exchange(owner: &mut Owner, standby: &mut Standby, now: u64, isolated: bool) 
     standby.turn(now);
 }
 
+#[unit_fixture]
 /// A serves the warm volume for 30 turns while its agent's heartbeats reach C's, then A's process stops. Returns the
 /// stage's registry and media, A's exit, and both agents.
 fn serve_beside(volume: (Shared, Media), store: &Shared) -> (Control, Media, Exit, Owner, Standby) {
@@ -432,12 +441,14 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     assert_eq!(next, Ok(Role::Unnamed), "A's next incarnation");
 }
 
+#[unit_fixture]
 /// The status A's agent turns over once A's process has stopped: a process of A's shard and volume that reports
 /// `Held`.
 fn held_status() -> Status {
     Status::idle(shard(), volume_id(), run(2), Phase::Held)
 }
 
+#[unit_fixture]
 /// One turn of A's agent over the held status at `now`, its heartbeats to C delivered; returns A's health bit.
 fn held_turn(owner: &mut Owner, standby: &Standby, now: u64) -> bool {
     let statuses = [held_status()];
@@ -490,6 +501,7 @@ fn a_held_owners_standby_takes_it_over_on_one_class_and_serves_the_retained_set(
     assert_eq!(succeeded.served, expected, "C serves the retained set");
 }
 
+#[unit_fixture]
 /// The nominations C's agent sends in 20 standby periods while A's agent turns over a held status, with the probers
 /// answering `reading` in the one prober class; the run stops at the first nomination.
 fn held_nominations(reading: Reading) -> usize {
@@ -607,6 +619,7 @@ struct Isolated {
     in_flight: usize,
 }
 
+#[unit_fixture]
 /// An isolated live owner through the drain: A keeps serving while its heartbeats stop reaching C, C takes the
 /// shard over through a fencer on the reservation table `c_registry` returns for A's, and A's client asks A for every
 /// object C serves after the preempt.
@@ -656,6 +669,7 @@ fn isolated(c_registry: fn(&Control) -> Control) -> Isolated {
     })
 }
 
+#[unit_fixture]
 /// The objects A's client received complete in a GET issued after the preempt that C also served.
 fn served_by_both(isolated: &Isolated) -> Vec<u8> {
     (isolated.ledger.asked.iter())
@@ -759,6 +773,7 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
     assert!(out.refused.is_empty(), "{:?}", out.refused);
 }
 
+#[unit_fixture]
 /// A's restart after its process stopped, through `recover` on A's pair, whose bump reply is lost and whose bump
 /// commits when `commit` holds; the final status `held_status` builds for it, handed over to A's link.
 fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner) -> Status {
@@ -771,6 +786,7 @@ fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner)
     status
 }
 
+#[unit_fixture]
 fn held_at_bump(
     store: &Shared,
     registry: &Control,
@@ -965,6 +981,7 @@ struct Denied {
     started: u64,
 }
 
+#[unit_fixture]
 /// A's second incarnation under a deny of its writes, as the caller of `recover` drives it. Both agents sync the
 /// shard record one period after C's last turn. The incarnation publishes `Starting`, which A's agent takes in the
 /// next period's turn, whose heartbeats reach C; its restart runs through `recover` on A's pair, which marks the
@@ -1027,6 +1044,7 @@ fn denied_restart(
     }
 }
 
+#[unit_fixture]
 /// One turn of A's agent at `now` over the status its link holds.
 fn owner_turn(owner: &mut Owner, now: u64) -> Outputs {
     let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
@@ -1050,6 +1068,7 @@ struct DeniedHold {
     health: Vec<(u64, bool)>,
 }
 
+#[unit_fixture]
 /// A serves and stops, its next incarnation's restart is denied ([`denied_restart`]), and A's agent goes on turning
 /// over what the ended incarnation left it: every period for 39 periods, then past the status staleness bound, at the
 /// restart grace and one microsecond past it.
@@ -1151,6 +1170,7 @@ struct DeniedTakeover {
     record: ShardRecord,
 }
 
+#[unit_fixture]
 /// A serves and stops, its next incarnation's restart is denied ([`denied_restart`]) and has no successor, and A's
 /// agent, its restart grace shortened to [`SHORT_GRACE_US`], goes on turning beside C's standby wait, whose store
 /// client the deny does not reach.

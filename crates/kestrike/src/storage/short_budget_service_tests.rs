@@ -59,6 +59,7 @@ const RETURNED: Slot = Slot {
     pending: 0,
 };
 
+#[unit_fixture]
 fn slot_at(storage: &Storage<TestPlatform>, slot: usize) -> Slot {
     Slot {
         state: state(storage, slot),
@@ -99,6 +100,7 @@ struct Premises {
     before: Slot,
 }
 
+#[unit_fixture]
 fn premises(storage: &Storage<TestPlatform>, slot: usize, outcome: RetireOutcome) -> Premises {
     Premises {
         outcome,
@@ -108,6 +110,7 @@ fn premises(storage: &Storage<TestPlatform>, slot: usize, outcome: RetireOutcome
     }
 }
 
+#[unit_fixture]
 fn assert_premises(premises: Premises) {
     assert_eq!(
         premises.outcome,
@@ -143,6 +146,7 @@ struct Refused {
     clear: bool,
 }
 
+#[unit_fixture]
 fn run_refused() -> Refused {
     let (storage, slot, outcome) = retired();
     let premises = premises(&storage, slot, outcome);

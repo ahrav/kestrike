@@ -107,6 +107,7 @@ fn refused(field: Field) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// All three entry points accepting `header`: the encoder wrote the bytes `wire` wrote, and both parsers decoded
 /// the header back.
 fn accepted(header: Header) -> Seen {
@@ -132,6 +133,7 @@ fn judged(
         .collect()
 }
 
+#[unit_fixture]
 /// The cases of `judged` that did not show what they must.
 fn disagreeing(judged: Vec<((u32, u32, u64), bool)>) -> Vec<(u32, u32, u64)> {
     judged

@@ -227,6 +227,7 @@ fn holding() -> Dir {
     state
 }
 
+#[unit_fixture]
 /// The variables of the case for the run of `measure_tests` in `state`, with `cycle` as the cycle.
 fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
     let state = state.to_owned();
@@ -239,11 +240,13 @@ fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
     }
 }
 
+#[unit_fixture]
 /// The case over the state directory `state`: its exit, and the object of its one `RESULT` line, or `None` where it printed nothing. Whatever it printed is that one line, a line feed ahead of the tag and one behind the object.
 fn checked(state: &Path) -> (i32, Option<Value>) {
     checked_under(&variables(state, "1"))
 }
 
+#[unit_fixture]
 fn checked_under(var: &dyn Fn(&str) -> Option<OsString>) -> (i32, Option<Value>) {
     let mut out = Vec::new();
     let exit = judged_as(var, "made", &mut out);
@@ -762,6 +765,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     assert_eq!(more, (json!(true), json!("Unloadable")));
 }
 
+#[unit_fixture]
 /// States as `record`'s `measures` the count of the target ids its two arms state as relayed, as a run's end counts the lines it relays, where `measures` still reads `stood`, the count the record stated ahead of a case's change: a case that changes an arm's relayed ids changes the count of lines with them, and a case that states a count of its own keeps it.
 fn recounted(record: &mut Value, stood: &Value) {
     if record.get("measures") != Some(stood) {
@@ -775,6 +779,7 @@ fn recounted(record: &mut Value, stood: &Value) {
     record["measures"] = (ids("none") + ids("capture")).into();
 }
 
+#[unit_fixture]
 /// `changed` uses the published record's newline-terminated JSON format, with the count of lines brought to the changed arms' relayed ids ([`recounted`]). It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, or `None` for the pair if the checker emits no line.
 fn changed(state: &Path, change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
     let mut record = whole();
@@ -1706,11 +1711,13 @@ fn a_withheld_capture_arm_and_a_record_of_another_exit_keep_their_reasons() {
     assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
 }
 
+#[unit_fixture]
 fn unlisted(record: &mut Value, id: &str) {
     let ids = record["arms"]["none"]["targets"].as_array_mut().unwrap();
     ids.retain(|listed| listed != id);
 }
 
+#[unit_fixture]
 /// The return value pairs the checker's exit code with the `RESULT` fields `(first_hit_ms, refill_s)`. `None` denotes a missing `RESULT` line. The count of lines follows the changed arms' relayed ids ([`recounted`]).
 fn figured(state: &Path, change: Change) -> (i32, Option<(Value, Value)>) {
     let mut record = whole();
@@ -1883,6 +1890,7 @@ fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
     assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
 }
 
+#[unit_fixture]
 /// `restarted` sets the `hits` of the `restart` entry of the record's `spans` to `hits`. The record's `spans` are the fixture's: the five phases' entries as the run's end counted them from the arm "none"'s samples ([`sampled`]), which stay as they stand.
 fn restarted(record: &mut Value, hits: u64) {
     let phases: Vec<&Value> = (record["spans"].as_array()).map_or(Vec::new(), |spans| {
@@ -2095,6 +2103,7 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     assert_eq!(source.matches(old).count(), 0, "the rule's earlier words");
 }
 
+#[unit_fixture]
 /// The checker over `base` as a case changed it: at an exit other than 0 the record states that exit beside an `undelivered`, then `change` is applied, and the count of lines follows the arms' relayed ids ([`recounted`]). Returns the checker's exit and the `(ok, reason_code)` of its `RESULT` line, or `None` where it printed none.
 fn read_of(state: &Path, base: &Value, exit: u64, change: Change) -> (i32, Option<(Value, Value)>) {
     let mut record = base.clone();
@@ -2111,6 +2120,7 @@ fn read_of(state: &Path, base: &Value, exit: u64, change: Change) -> (i32, Optio
     (exit, result.map(read))
 }
 
+#[unit_fixture]
 /// Holds each change of `refused` to a refusal of `base`, exit 1 and no `RESULT` line, at the record's exit 0 and at its exit 1 ([`read_of`]), and returns a line for every change whose record the checker read instead. A case asserts the list empty behind its last record, so that one run names each record a missing rule lets through.
 fn unrefused(state: &Path, base: &Value, refused: &[(&str, Change)]) -> Vec<String> {
     let mut read = Vec::new();
@@ -2591,6 +2601,7 @@ static SHARED: LazyLock<String> = LazyLock::new(|| {
     std::fs::read_to_string(run.state.path().join(RECORD)).unwrap()
 });
 
+#[unit_fixture]
 /// `shared` checks each mutation of [`SHARED`] in isolation. It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, with `None` for a missing line.
 fn shared(change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
     let dir = Dir::new();
@@ -2602,6 +2613,7 @@ fn shared(change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
     (exit, result.map(read))
 }
 
+#[unit_fixture]
 /// `share_withheld` returns the expected checker exit code and `RESULT` fields `(ok, reason_code)` for a capture arm withheld as `share`.
 fn share_withheld() -> (i32, Option<(Value, Value)>) {
     (0, Some((json!(false), json!("judged:capture-withheld"))))
@@ -2794,6 +2806,7 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refus
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+#[unit_fixture]
 /// When a capture span ends in a cut, `capture.cut_span` records its phase, its sampled row counts and the count of its hits that reported from the draining state.
 fn cut_span() -> Value {
     json!({"completed": 2, "failed": 0, "hits": 1, "hits_from_draining": 0, "phase": "steady", "refused": 1})
@@ -3309,6 +3322,7 @@ fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() 
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "{result}");
 }
 
+#[unit_fixture]
 /// The record of a fixture run whose arm "none"'s stand-in judge printed `lines`, as the run's end published it.
 fn run_of(lines: &[&str]) -> Value {
     let run = run();

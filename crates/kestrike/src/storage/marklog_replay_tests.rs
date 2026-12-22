@@ -99,6 +99,7 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn var<'a>(state: &'a Value, name: &str) -> &'a Value {
     &state[format!("marklogCase::marklog::{name}")]
 }
@@ -126,6 +127,7 @@ fn parse(name: &str, text: &str) -> Value {
     trace
 }
 
+#[unit_fixture]
 /// The file's slots as the model states them: `(0, 0)` for a free slot, and a page's model key with its version.
 /// Panics on a page slot of another shard than the replay's and on a slot that is neither free nor a page.
 fn slots(bytes: &[u8]) -> Vec<(u64, u64)> {
@@ -146,6 +148,7 @@ fn slots(bytes: &[u8]) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The model's slots of a state.
 fn modelled(state: &Value) -> Vec<(u64, u64)> {
     let file = var(state, "file").as_array().unwrap().iter();
@@ -153,12 +156,14 @@ fn modelled(state: &Value) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[unit_fixture]
 /// The key of a page a call names, one of the model's pages 1 to 3, or `None` for any other value.
 fn page(named: &Value) -> Option<Key> {
     let page = named.as_u64().filter(|page| (1..=3).contains(page))?;
     Some(Key::Page(shard(), page as u16 - 1))
 }
 
+#[unit_fixture]
 /// The pages of a call's argument as keys, in the argument's order, or `None` where a member is no page of the
 /// model's. Panics on an argument that is no list.
 fn pages(argument: &Value) -> Option<Vec<Key>> {
@@ -202,6 +207,7 @@ fn open(store: &Shared, path: &Path) -> Client<Shared, FileLog> {
     Client::open(store.clone(), FileLog::new(path.to_owned()).unwrap()).unwrap()
 }
 
+#[unit_fixture]
 /// Replays `trace` through a driver that carries `plant` and returns each event taken with the way the log
 /// recorded it.
 fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
@@ -340,6 +346,7 @@ fn committed_marklog_traces_replay() {
     );
 }
 
+#[unit_fixture]
 /// The message of the panic `run` ends in.
 #[track_caller]
 pub(super) fn failure(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
@@ -351,6 +358,7 @@ pub(super) fn failure(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
         .expect("a panic message")
 }
 
+#[unit_fixture]
 fn trace(name: &str) -> (&'static str, Value) {
     let (name, text) = TRACES.iter().find(|(trace, _)| *trace == name).unwrap();
     (name, parse(name, text))

@@ -47,6 +47,7 @@ fn traced_client(store: &Shared) -> (Client<Recorder, MemLog>, Recorder) {
     (client, recorder)
 }
 
+#[unit_fixture]
 /// The role `holder` reads from `store`, with every store request in issue order as `(write, key)`.
 fn traced_role(store: &Shared, holder: &Holder) -> (Result<Role, StoreError>, Vec<(bool, Key)>) {
     let (mut client, recorder) = traced_client(store);
@@ -273,6 +274,7 @@ impl Identity {
         }
     }
 
+    #[unit_fixture]
     /// `B`, a third host that tests attach and enroll on the warm volume beside `A` and `C`.
     pub(crate) fn third() -> Self {
         Self {
@@ -417,6 +419,7 @@ pub(super) fn tenure(
     }
 }
 
+#[unit_fixture]
 /// What a recovery that acquired no tenure ended with, and its sequence's refusal class as a status reads it: the
 /// check and the next step.
 pub(super) fn ended_with_class(
@@ -455,10 +458,12 @@ pub(super) fn ended(
     }
 }
 
+#[unit_fixture]
 pub(super) fn driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, own(), 1)
 }
 
+#[unit_fixture]
 /// A driver over `registry` for the fresh path's pair.
 fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
@@ -1180,6 +1185,7 @@ fn a_sequence_whose_unwind_payload_panics_on_drop_returns_the_table() {
     assert_eq!(*dropped.lock().unwrap(), ["bomb"]);
 }
 
+#[unit_fixture]
 /// After the restart submits its first Report, the clock unwinds, with a [`Bomb`] payload when `bomb` is `Some`.
 /// `recover` returns `Rerun(Unwound)` before the bump. The fencer's table still owns the first Report.
 fn unwound_restart(bomb: Option<Dropped>) {
@@ -2159,6 +2165,7 @@ fn marked(
     (ending, status.recovery(STARTED_US + AGE_US))
 }
 
+#[unit_fixture]
 /// The recovery part of a completed attempt of `kind`, the `attempts`-th of its status, read [`AGE_US`] after its
 /// start.
 fn completed(kind: RecoveryKind, attempts: u32) -> crate::failover::report::Recovery {
@@ -2638,6 +2645,7 @@ impl Drop for BitterClock {
     }
 }
 
+#[unit_fixture]
 /// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
 fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
     match sours {
@@ -2646,6 +2654,7 @@ fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
     }
 }
 
+#[unit_fixture]
 /// What a case of an unused serving clock reads of a recovery that ended with the table its fencer released: the
 /// exit, the cause and the refusal's class. The table, which still owns a command, ends through the proven stop.
 fn ended_with_its_table(
@@ -2957,6 +2966,7 @@ impl Drop for WatchedCapture {
 /// cause and the refusal's class of an end whose fencer released nothing connected.
 type Uncalled = Option<(Exit, Option<super::cause::Cause>, Option<Class>)>;
 
+#[unit_fixture]
 /// One `recover` of `role` over `store` through a fencer whose connector is never called, under a watched
 /// serving clock and with a watched capture in the connector, each of which unwinds as it drops where its flag
 /// of `unwinds` is set. Returns what `recover` returned and the watched drops. An unwind that leaves `recover`,

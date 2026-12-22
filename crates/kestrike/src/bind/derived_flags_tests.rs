@@ -46,6 +46,7 @@ const ON_ENA: (Option<&str>, Option<&str>) = (Some("ena"), None);
 // The listing of the ENI's two addresses, 10.0.1.5 and 10.0.1.6, each with
 // the flags and the lifetime given, as `ip -4 -o addr show dev ens6` prints
 // them.
+#[unit_fixture]
 fn address_lines(first: (&str, &str), second: (&str, &str)) -> String {
     let line = |address: &str, attributes: &str, (flags, lifetime): (&str, &str)| {
         format!(
@@ -70,12 +71,14 @@ struct Outcome {
 }
 
 impl Outcome {
+    #[unit_fixture]
     fn driver(&self) -> (Option<&str>, Option<&str>) {
         (self.driver.0.as_deref(), self.driver.1.as_deref())
     }
 }
 
 // Binds the ENI alone over a fresh fixture that `prepare` set up.
+#[unit_fixture]
 fn bind_after(prepare: impl FnOnce(&Fixture, &super::binder::Binder<FakeKernel>)) -> Outcome {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
@@ -99,6 +102,7 @@ fn bind_after(prepare: impl FnOnce(&Fixture, &super::binder::Binder<FakeKernel>)
 
 // Binds the ENI alone while the fake kernel answers the first check with the
 // first address and route listings and the second check with the second.
+#[unit_fixture]
 fn bind_seeing(addresses: [String; 2], routes: [&str; 2]) -> Outcome {
     bind_after(|_, binder| {
         let mut queued = binder.kernel.queued.borrow_mut();
@@ -112,6 +116,7 @@ fn bind_seeing(addresses: [String; 2], routes: [&str; 2]) -> Outcome {
 
 // Binds the ENI alone while the device's sysfs `flags` hold `before` at the
 // first check and `after` at the second.
+#[unit_fixture]
 fn bind_with_flags(before: &'static str, after: &'static str) -> Outcome {
     bind_after(|fixture, binder| {
         fixture.file("sys/class/net/ens6/flags", before);
@@ -120,6 +125,7 @@ fn bind_with_flags(before: &'static str, after: &'static str) -> Outcome {
     })
 }
 
+#[unit_fixture]
 fn assert_bound(case: &str, outcome: &Outcome, addresses: &[&str], routes: &[&str]) {
     let net = match &outcome.bound {
         Ok(net) => net,
@@ -138,6 +144,7 @@ fn assert_bound(case: &str, outcome: &Outcome, addresses: &[&str], routes: &[&st
     assert!(!outcome.no_driver_write, "{case}: the bind moved the ENI");
 }
 
+#[unit_fixture]
 fn assert_refused_changed(case: &str, outcome: &Outcome) {
     assert!(outcome.refused_changed, "{case}: {:?}", outcome.bound);
     assert!(outcome.no_driver_write, "{case}: a driver write");

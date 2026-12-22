@@ -620,6 +620,7 @@ pub(super) fn two_shards_at(start: u64) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// What a shard reports: its sequence, whether it is terminal, `V`,
 /// `P_index` and the lost capacity.
 fn reported(storage: &Storage<TestPlatform>, shard: usize) -> (u64, bool, usize, usize, usize) {
@@ -1754,6 +1755,7 @@ fn the_start_hint_routes_the_same_and_changes_no_bucket() {
 /// comparison.
 const WHOLE: usize = 7;
 
+#[unit_fixture]
 /// Three restored bindings for the keys 1 to 3: each routes by its key's
 /// word under the [`spread`] seam and names its own identity.
 fn bindings() -> [Pair; 3] {
@@ -1763,6 +1765,7 @@ fn bindings() -> [Pair; 3] {
     })
 }
 
+#[unit_fixture]
 /// A storage with one shard that admits `limit` keys, under the [`spread`]
 /// seam.
 fn one_shard(limit: usize) -> Storage<TestPlatform> {
@@ -1773,6 +1776,7 @@ fn one_shard(limit: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// What one try at the shard's gate answers; a try that takes the gate
 /// releases it.
 fn gate_try(storage: &Storage<TestPlatform>) -> Result<(), GateError> {
@@ -1799,6 +1803,7 @@ fn published(storage: &Storage<TestPlatform>) -> [Option<(u32, u16)>; 3] {
     std::array::from_fn(|n| binding_of(storage, n))
 }
 
+#[unit_fixture]
 /// What [`published`] reads when the first `count` bindings are published:
 /// for each of them the slot and the low incarnation bits its tag names.
 fn leading(count: usize) -> [Option<(u32, u16)>; 3] {

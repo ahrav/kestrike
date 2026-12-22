@@ -53,6 +53,7 @@ struct Seen {
     driver: Option<String>,
 }
 
+#[unit_fixture]
 fn bind_and_look(
     fixture_host_driver: impl Fn() -> Option<String>,
     binder: &Binder<FakeKernel>,
@@ -66,6 +67,7 @@ fn bind_and_look(
     }
 }
 
+#[unit_fixture]
 fn refused_with_would_block() -> Seen {
     Seen {
         ended: Ended::Lock(ErrorKind::WouldBlock),
@@ -75,6 +77,7 @@ fn refused_with_would_block() -> Seen {
     }
 }
 
+#[unit_fixture]
 fn moved_to_vfio() -> Seen {
     Seen {
         ended: Ended::Bound,

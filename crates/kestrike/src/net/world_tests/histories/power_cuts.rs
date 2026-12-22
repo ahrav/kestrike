@@ -1657,6 +1657,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn ended_under(script: &'static [Step], name: &str, root: u64) -> Option<Failure> {
         let (profile, mut plan, goal) = named(name, root).expect("the registered history");
         plan.script = script;
@@ -1664,6 +1665,7 @@ mod tests {
         mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ()).1
     }
 
+    #[unit_fixture]
     fn ends(scripts: &[&'static [Step]], name: &str, end: &Failure) {
         for root in CONTROL_ROOTS {
             for &script in scripts {
@@ -2078,6 +2080,7 @@ mod tests {
     const UNREAD_UNRETURNED: [Step; 13] = relaunched_by(relaunch_unread_unreturned);
     const INVALID_UNRETURNED: [Step; 13] = relaunched_by(relaunch_invalid_unreturned);
 
+    #[unit_fixture]
     /// Each run of `script` in `pc1-root`'s place ends in `end` with `judged` as the torn-root judgment of the
     /// successor's volume, and its preload copy, which no control plants, took `root-invalid` for the torn slot.
     fn torn_root_ends(script: &'static [Step], judged: TornRoot, end: &Failure) {
@@ -2090,6 +2093,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn broken(rule: &'static str) -> Failure {
         Failure::Violation(Obligation::Restart, rule)
     }

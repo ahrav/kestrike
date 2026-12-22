@@ -59,6 +59,7 @@ pub(super) fn reference(bytes: &[u8]) -> u32 {
     register ^ FINAL_XOR
 }
 
+#[unit_fixture]
 /// `len` bytes that repeat with no short period: a 64-bit linear congruential sequence from `seed`, its top
 /// byte taken each step.
 fn stream(len: usize, seed: u64) -> Vec<u8> {
@@ -73,6 +74,7 @@ fn stream(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
+#[unit_fixture]
 /// `len + 1` bytes of [`stream`], seeded by `len`; a test reads `len` of them from offset 0 or 1.
 fn input(len: usize) -> Vec<u8> {
     stream(len + 1, 0x9E37_79B9_7F4A_7C15u64 ^ len as u64)
@@ -214,6 +216,7 @@ const COPY_CASES: &[CopyCase] = &[
     },
 ];
 
+#[unit_fixture]
 /// The premises every test here rests on.
 fn premises(all: &[(&'static str, Crc32c)]) {
     assert_eq!(
@@ -234,6 +237,7 @@ fn premises(all: &[(&'static str, Crc32c)]) {
     }
 }
 
+#[unit_fixture]
 /// The premise that the detected mechanism's copying update is the one the CPU calls for: `folded`, the
 /// growth of the carry-less multiply fold's count across the `update_and_copy` calls of the `detected` entry
 /// alone, is positive exactly on a CPU with the CRC and AES extensions. The plain update and `checksum` reach

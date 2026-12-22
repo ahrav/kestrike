@@ -36,6 +36,7 @@ fn storage(join: u32) -> Storage<TestPlatform> {
     })
 }
 
+#[unit_fixture]
 /// Entries that encode into a count unit and three data units, filling one slot of [`test_layout`].
 fn entries() -> Vec<CaptureEntry> {
     let rows = UNIT_ENTRIES as usize;
@@ -64,11 +65,13 @@ fn staged(
     .expect("premise: the stage reserves a slot")
 }
 
+#[unit_fixture]
 fn slot_start(slot: u32) -> u64 {
     let layout = test_layout();
     (FIRST_SLOT_UNIT + u64::from(slot) * u64::from(layout.slot_units)) * IO_UNIT as u64
 }
 
+#[unit_fixture]
 /// The device range of every write the device accepted inside slot `slot` since the capture was cleared.
 fn slot_writes(dev: &Device<'_, '_>, slot: u32) -> Vec<(u64, u32)> {
     let slot_bytes = u64::from(test_layout().slot_units) * IO_UNIT as u64;
@@ -378,6 +381,7 @@ fn an_unwound_run_fails_whole_once() {
     assert_eq!(possible.quarantined(), [slot]);
 }
 
+#[unit_fixture]
 /// `outside_units` keeps an entry only if all its rows lie outside `damaged`. Row `r` lies in unit
 /// `1 + r / UNIT_ENTRIES`.
 fn outside_units(entries: &[CaptureEntry], damaged: &[u32]) -> Vec<CaptureEntry> {
@@ -395,6 +399,7 @@ fn outside_units(entries: &[CaptureEntry], damaged: &[u32]) -> Vec<CaptureEntry>
     kept
 }
 
+#[unit_fixture]
 fn read_slot(
     write: BlockWrite,
     prefix: &[u8],
@@ -420,6 +425,7 @@ fn read_slot(
     reader.load()
 }
 
+#[unit_fixture]
 /// Returns the units of capture 2 whose device bytes differ from its retained bytes.
 fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(BlockWrite::Sealed));
@@ -595,6 +601,7 @@ fn a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refuse
     }
 }
 
+#[unit_fixture]
 fn attached_run(
     storage: &Storage<TestPlatform>,
     maintenance: u32,

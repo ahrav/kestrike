@@ -17,10 +17,12 @@ pub(in crate::net) fn table(capacity: u32) -> ShardRoutes {
     .unwrap()
 }
 
+#[unit_fixture]
 fn moved(merged: Option<bool>) -> bool {
     merged.unwrap()
 }
 
+#[unit_fixture]
 /// Merges a serving WrongOwner from the host `tenure` names, returning whether the route changed.
 fn redirect(routes: &ShardRoutes, tenure: Tenure) -> bool {
     let body = OwnershipBody {
@@ -30,6 +32,7 @@ fn redirect(routes: &ShardRoutes, tenure: Tenure) -> bool {
     moved(routes.reply(&body, Receiver::Unbound))
 }
 
+#[unit_fixture]
 fn shard() -> Shard {
     Shard::new(3).unwrap()
 }
@@ -43,6 +46,7 @@ pub(in crate::net) fn tenure(g: u64, a: u32, x: u8) -> Tenure {
     }
 }
 
+#[unit_fixture]
 fn frame(kind: FrameKind, g: u64, a: u32, x: u8) -> HolderFrame {
     HolderFrame {
         tenure: tenure(g, a, x),
@@ -50,6 +54,7 @@ fn frame(kind: FrameKind, g: u64, a: u32, x: u8) -> HolderFrame {
     }
 }
 
+#[unit_fixture]
 fn conflict(g: u64, a: u32) -> HighWater {
     HighWater::Conflict {
         generation: ShardGeneration::new(g).unwrap(),
@@ -57,6 +62,7 @@ fn conflict(g: u64, a: u32) -> HighWater {
     }
 }
 
+#[unit_fixture]
 fn dark(g: u64, a: u32) -> HighWater {
     HighWater::Dark {
         generation: ShardGeneration::new(g).unwrap(),
@@ -64,6 +70,7 @@ fn dark(g: u64, a: u32) -> HighWater {
     }
 }
 
+#[unit_fixture]
 fn reply(x: u8, named: Option<Tenure>, state: VolumeState, validity: u8) -> OwnershipBody<'static> {
     OwnershipBody {
         shard: shard(),
@@ -849,6 +856,7 @@ fn shared_high_water_raised_before_surface() {
     }
 }
 
+#[unit_fixture]
 /// Seeded schedules of response frames from four sessions, each a session index and that session's tenure.
 fn schedules() -> Vec<Vec<(usize, Tenure)>> {
     let mut rng = SplitMix64::new(0x1178);
@@ -874,6 +882,7 @@ fn schedules() -> Vec<Vec<(usize, Tenure)>> {
         .collect()
 }
 
+#[unit_fixture]
 /// Admission by one maximum `(g, a)` and the hosts seen at it: a response is admitted when its tenure is that maximum
 /// and one host holds it.
 fn reference(schedule: &[(usize, Tenure)]) -> Vec<bool> {
@@ -897,6 +906,7 @@ fn reference(schedule: &[(usize, Tenure)]) -> Vec<bool> {
         .collect()
 }
 
+#[unit_fixture]
 fn shared(schedule: &[(usize, Tenure)]) -> Vec<bool> {
     let routes = table(2);
     schedule
@@ -905,6 +915,7 @@ fn shared(schedule: &[(usize, Tenure)]) -> Vec<bool> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether `control` admits, on some schedule, a response the reference refuses whose `(g, a)` is below the highest
 /// `(g, a)` the schedule has reached by then.
 fn diverges(control: fn(&[(usize, Tenure)]) -> Vec<bool>) -> bool {
@@ -923,6 +934,7 @@ fn diverges(control: fn(&[(usize, Tenure)]) -> Vec<bool>) -> bool {
     })
 }
 
+#[unit_fixture]
 /// Admits each frame of a chunk of `chunk` frames by merging it alone into the route the chunk started from, then
 /// raises the route with all of them.
 fn raised_after_surface(schedule: &[(usize, Tenure)], chunk: usize) -> Vec<bool> {
@@ -1027,6 +1039,7 @@ fn mixed_frames_never_admit_below_the_high_water() {
     assert!(withdrawals > 0, "a session-ordered withdrawal ran");
 }
 
+#[unit_fixture]
 /// One seeded operation on the shard's route. Returns the operation, its tenure, whether a response was admitted, and
 /// whether an ownership reply withdrew a binding, leaving a Candidate of the tenure that was Bound.
 fn mixed_frame(routes: &ShardRoutes, draw: u64) -> (usize, Tenure, bool, bool) {
@@ -1086,6 +1099,7 @@ fn mixed_frame(routes: &ShardRoutes, draw: u64) -> (usize, Tenure, bool, bool) {
     (op, t, admitted, withdrew)
 }
 
+#[unit_fixture]
 fn record_slot(routes: &ShardRoutes, recorded: &mut Vec<Option<(u64, [u64; 2])>>) {
     let held = routes
         .find(shard())

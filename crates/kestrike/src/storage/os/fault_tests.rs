@@ -64,6 +64,7 @@ impl Drop for Installed {
         SCRIPT.with(|script| *script.borrow_mut() = None);
     }
 }
+#[unit_fixture]
 fn install(pending: Vec<(Call, Answer)>) -> Installed {
     SCRIPT.with(|slot| {
         assert!(slot.borrow().is_none());
@@ -156,6 +157,7 @@ pub(super) fn access(path: &CStr, mode: i32) -> Option<i32> {
     )
     .map(|n| n as i32)
 }
+#[unit_fixture]
 fn census(expected: &[Call], prefix: &[u8], remaining: usize) {
     SCRIPT.with(|slot| {
         let slot = slot.borrow();
@@ -180,6 +182,7 @@ fn census(expected: &[Call], prefix: &[u8], remaining: usize) {
         assert_eq!(script.closed_bytes, prefix, "returned-prefix byte oracle");
     });
 }
+#[unit_fixture]
 fn node(name: &str) {
     let begun = Instant::now();
     let (answers, expected): (Vec<Answer>, Result<Vec<usize>, OsCode>) = match name {
@@ -323,6 +326,7 @@ fn node(name: &str) {
         "{name}: missing deadline evidence"
     );
 }
+#[unit_fixture]
 fn thp(case: &str) {
     let base = LinuxPlatform.map_inaccessible(8192).unwrap();
     for huge in [true, false] {

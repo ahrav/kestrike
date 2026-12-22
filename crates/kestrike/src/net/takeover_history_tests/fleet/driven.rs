@@ -20,22 +20,26 @@ pub(super) struct Driven<'c, 'w> {
 }
 
 impl Driven<'_, '_> {
+    #[unit_fixture]
     fn crash(&mut self, at: usize) {
         let ground = self.spare.remove(0);
         let recovered = (self.fleet).recover(&mut self.live, ground, (at, true), &mut self.draws);
         recovered.expect("a crash episode that stops on no wait");
     }
 
+    #[unit_fixture]
     fn turns(&mut self, rounds: u64) {
         for _ in 0..rounds {
             self.fleet.turn(&mut self.live);
         }
     }
 
+    #[unit_fixture]
     fn shard(&self, at: usize) -> String {
         format!("shard {}", self.fleet.cells[at].placement.shard.get())
     }
 
+    #[unit_fixture]
     fn held_by_another_volume(&self, at: usize) -> Vec<crate::failover::evidence::Registrant> {
         let foreign = self.fleet.cells[(at + 1) % self.fleet.cells.len()].pair;
         vec![
@@ -44,6 +48,7 @@ impl Driven<'_, '_> {
         ]
     }
 
+    #[unit_fixture]
     fn raise_route(&self, at: usize, kind: FrameKind) {
         let cell = &self.fleet.cells[at];
         let shard = cell.placement.shard;
@@ -66,6 +71,7 @@ impl Driven<'_, '_> {
         assert_eq!(raised, Some(expected));
     }
 
+    #[unit_fixture]
     fn record_later_attempt(&self, at: usize) {
         let cell = &self.fleet.cells[at];
         let key = Key::Shard(cell.placement.shard);
@@ -83,6 +89,7 @@ impl Driven<'_, '_> {
         assert!(matches!(committed, Outcome::Committed(_)));
     }
 
+    #[unit_fixture]
     fn conditions(&self, at: usize) -> [bool; 5] {
         let serving = self.live[at].as_ref().expect("a live tenure");
         let authority = serving.owner.authority_report();
@@ -97,12 +104,14 @@ impl Driven<'_, '_> {
         ]
     }
 
+    #[unit_fixture]
     fn lose_device(&mut self, at: usize) {
         let serving = self.live[at].as_ref().expect("a live tenure");
         serving.registry.borrow_mut().refuse = Some(RefusalReason::DeviceGone);
         self.turns(1);
     }
 
+    #[unit_fixture]
     fn replace_client(&mut self, at: usize) {
         let (grounds, pools) = self.spare.remove(0);
         let routes = Arc::clone(&self.fleet.cells[at].world.routes);
@@ -125,6 +134,7 @@ impl Driven<'_, '_> {
         self.turns(1);
     }
 
+    #[unit_fixture]
     fn assert_serves(&self, at: usize) {
         let serving = self.live[at].as_ref().expect("a live tenure");
         assert_eq!(serving.owner.authority_report().state, State::Serving);
@@ -144,6 +154,7 @@ impl Driven<'_, '_> {
     }
 }
 
+#[unit_fixture]
 pub(super) fn driven<R>(
     config: &Config,
     (boot, again): (&[usize], &[usize]),
@@ -178,6 +189,7 @@ pub(super) fn driven<R>(
 
 const ALL: [usize; 6] = [0, 1, 2, 3, 4, 5];
 
+#[unit_fixture]
 fn six() -> Config {
     Config::six(1)
 }
@@ -1230,6 +1242,7 @@ fn a_sample_lands_the_slots_whose_bytes_changed_and_no_other() {
     assert_eq!(landed.at, [9, 5, 9], "bytes beside the slots");
 }
 
+#[unit_fixture]
 /// The checkpoint the shard record names when `world` holds no capture of it: a Publish the World has yet to
 /// observe. A checkpoint has its cut from its first naming, so the cut does not tell an observed capture from an
 /// unobserved one.
@@ -1238,6 +1251,7 @@ fn unobserved(world: &super::super::World) -> Option<crate::failover::records::N
     named.filter(|named| world.cuts.iter().all(|(of, _)| of != named))
 }
 
+#[unit_fixture]
 /// Turns `serving`'s duties, with no observation after a turn, until the shard record names a checkpoint `world`
 /// holds no capture of: a Publish the World has yet to observe.
 fn publish_unobserved(world: &super::super::World, serving: &mut super::super::Serving<'_>) {
@@ -1290,6 +1304,7 @@ fn a_workload_step_whose_hold_removes_no_entry_still_records_a_published_capture
     );
 }
 
+#[unit_fixture]
 /// s0's boot tenure under a capture policy, deposed after a Publish the World has not observed. Its duties run with
 /// no observation after their turns until the shard record names a checkpoint the history holds no capture of. The
 /// record then gains a later attempt, which the duties' next view of it reads as a later tenure, and the duties
@@ -1479,6 +1494,7 @@ impl Loaded {
     }
 }
 
+#[unit_fixture]
 /// The host-loss layout with s0's duties under a capture policy and `prepare`'s further INVALIDATEs in s0's boot
 /// workload ([`Fleet::also_invalidated`]). H0 is lost at the first round that finds every INVALIDATE of that
 /// workload acknowledged and the shard record naming a checkpoint, other than the seeded one, whose recorded
@@ -1532,6 +1548,7 @@ fn lost_after_a_capture_of_the_invalidated_set<R>(
     (report, read.expect("the host loop ended"))
 }
 
+#[unit_fixture]
 /// The objects of the group the history oracle judges s0's first checkpoint object in, read from the seeded World:
 /// the objects stand in the seeded checkpoint's entry order, and each group holds `MAX_KEYS` of them.
 fn boot_group(fleet: &Fleet<'_>) -> Vec<u8> {
@@ -1730,6 +1747,7 @@ fn a_capture_counts_for_the_tenure_whose_activation_named_its_cut() {
     );
 }
 
+#[unit_fixture]
 /// Turns the fleet until s0's shard record names a checkpoint whose capture s0's World recorded as one of its
 /// cuts from index `from` on and whose `Captured` rows name exactly `rows`. Returns that cut.
 fn turned_until_a_cut_of(

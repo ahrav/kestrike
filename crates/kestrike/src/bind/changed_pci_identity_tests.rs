@@ -45,6 +45,7 @@ struct Seen {
     driver: Option<String>,
 }
 
+#[unit_fixture]
 /// The refusal the property requires: `NotRecorded`, nothing written, nothing run, the record kept and
 /// the device still on `vfio-pci`.
 fn refused_and_kept() -> Seen {
@@ -57,6 +58,7 @@ fn refused_and_kept() -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Releases through `binder`, whose kernel logs the caller emptied, and looks at device `bdf`.
 fn release_and_look(fixture: &Fixture, binder: &Binder<FakeKernel>, bdf: &str) -> Seen {
     let ended = match binder.release(&[]) {
@@ -84,6 +86,7 @@ struct Premises {
     pci: Option<(u16, u16)>,
 }
 
+#[unit_fixture]
 /// Records the fixture's controller on `vfio-pci`, applies `fault` to the fixture, and releases through
 /// a binder whose host expects the EBS identity.
 fn controller_release(fault: impl FnOnce(&Fixture)) -> (Premises, Seen) {
@@ -106,6 +109,7 @@ fn controller_release(fault: impl FnOnce(&Fixture)) -> (Premises, Seen) {
     )
 }
 
+#[unit_fixture]
 /// Binds the fixture's ENI alone, applies `fault` to the fixture, and releases through the same binder
 /// with its kernel's logs emptied.
 fn eni_release(fault: impl FnOnce(&Fixture)) -> (Premises, Option<(u16, u16)>, Seen) {
@@ -134,6 +138,7 @@ fn eni_release(fault: impl FnOnce(&Fixture)) -> (Premises, Option<(u16, u16)>, S
     )
 }
 
+#[unit_fixture]
 fn change_device_id(fixture: &Fixture, bdf: &str) {
     fixture.file(
         &format!("sys/bus/pci/devices/{bdf}/device"),
@@ -141,6 +146,7 @@ fn change_device_id(fixture: &Fixture, bdf: &str) {
     );
 }
 
+#[unit_fixture]
 fn on_vfio_with(pci: (u16, u16)) -> Premises {
     Premises {
         recorded: Ok(()),

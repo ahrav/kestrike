@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 use super::round::{Act, Actor, Schedule, afresh, generated, legacy, round, rounds, with_schedule};
 
+#[unit_fixture]
 /// The order four actions of `rounds` rounds ran in, one vector per round.
 fn orders(rounds: usize) -> Vec<Vec<u8>> {
     let log = RefCell::new(Vec::new());

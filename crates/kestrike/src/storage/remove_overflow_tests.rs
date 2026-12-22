@@ -151,6 +151,7 @@ fn observe(keys: u8, removed: Range<u8>, later: u8) -> (Observed, Vec<Allocation
     (observed, published)
 }
 
+#[unit_fixture]
 /// The identities of `later` that were published, in order.
 fn accepted(later: &[Result<AllocationId, PublishError>]) -> Vec<AllocationId> {
     later.iter().filter_map(|result| result.ok()).collect()

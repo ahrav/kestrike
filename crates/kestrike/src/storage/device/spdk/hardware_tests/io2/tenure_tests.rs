@@ -401,6 +401,7 @@ struct Phase {
     rows: Vec<(u64, u64, u64, String, u64, String, u64)>,
 }
 
+#[unit_fixture]
 fn phases(text: &str) -> Vec<Phase> {
     let mut phases: Vec<Phase> = Vec::new();
     for line in text.lines().skip(1) {
@@ -599,6 +600,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     );
 }
 
+#[unit_fixture]
 /// The calling thread's processor time in microseconds, read from `CLOCK_THREAD_CPUTIME_ID` by a call of its own and not through [`thread_cpu_us`]: `None` where `clock_gettime` fails or states a negative field.
 fn thread_clock_us() -> Option<u64> {
     let mut spent = libc::timespec {
@@ -2174,6 +2176,7 @@ fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() 
     assert_eq!(kept, "the case's\n", "the directory that was moved away");
 }
 
+#[unit_fixture]
 /// A directory of mode `mode` named `name` in the state directory `own`, for a case that hands it to [`Dir::rooted`] as a base.
 fn moded(own: &Dir, name: &str, mode: u32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -2210,6 +2213,7 @@ fn a_base_that_another_user_can_write_is_refused_with_no_root_made_under_it() {
     assert_eq!(listed(&private), 1);
 }
 
+#[unit_fixture]
 /// The user that owns the state directory of `own`: the cases' own, which the fixture trusted when it made that directory.
 fn owner_of(own: &Dir) -> u32 {
     use std::os::unix::fs::MetadataExt;

@@ -53,10 +53,12 @@ fn charge(position: usize) -> Charge {
     }
 }
 
+#[unit_fixture]
 fn charges(jobs: usize) -> Vec<Charge> {
     (0..jobs).map(charge).collect()
 }
 
+#[unit_fixture]
 /// The sum of `charges`.
 fn sum(charges: &[Charge]) -> Charge {
     charges
@@ -127,6 +129,7 @@ fn history(adopt: u32, jobs: usize, cancel: bool) -> Result<History, String> {
     Ok(History { queued, ticks })
 }
 
+#[unit_fixture]
 /// What the adoption bound agrees for `jobs` jobs under the bound `adopt`: every dispatch leaves the pool busy with one
 /// more live job, and each tick receives the bound's count of the terminals still to come, in dispatch
 /// order, or all that are left. A poll returns each one, or none when `stale`; each releases its charge.

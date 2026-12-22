@@ -813,6 +813,7 @@ struct Site {
     holder: Option<Holder>,
 }
 
+#[unit_fixture]
 /// The index of the token that opens the group `tokens[close]` closes.
 fn open_of(tokens: &[&str], close: usize) -> Option<usize> {
     let opener = match tokens[close] {
@@ -834,6 +835,7 @@ fn open_of(tokens: &[&str], close: usize) -> Option<usize> {
     None
 }
 
+#[unit_fixture]
 /// The attributes on the item whose keyword stands at `item`, nearest first: the tokens inside each attribute's
 /// brackets. The walk passes the item's visibility and qualifiers, which stand between its attributes and its
 /// keyword.
@@ -862,6 +864,7 @@ fn attributes<'t, 's>(tokens: &'t [&'s str], item: usize) -> Vec<&'t [&'s str]> 
     found
 }
 
+#[unit_fixture]
 /// The predicate of each `cfg` attribute among `attributes`, in source order and without blanks. A `cfg_attr`
 /// stands as `cfg_attr(...)`, since it can apply a `cfg`.
 fn predicates(attributes: &[&[&str]]) -> Vec<String> {
@@ -893,6 +896,7 @@ fn listed(tokens: &[&str], start: usize) -> usize {
     open.min(tokens.len())
 }
 
+#[unit_fixture]
 /// The tokens of the generic parameter list of the function whose `fn` stands at `start`, from its `<` to its
 /// `>` and joined by single spaces, or no text for a function that declares none. A generic parameter can carry
 /// the name of a type the parameter list spells.
@@ -901,6 +905,7 @@ fn generics(tokens: &[&str], start: usize) -> String {
     tokens.get(start + 2..open).unwrap_or_default().join(" ")
 }
 
+#[unit_fixture]
 /// The tokens of the parameter list of the function whose `fn` stands at `start`, joined by single spaces: the
 /// group behind the function's name and its generic parameter list, where it has one.
 fn parameters(tokens: &[&str], start: usize) -> String {
@@ -909,6 +914,7 @@ fn parameters(tokens: &[&str], start: usize) -> String {
     tokens.get(open + 1..close).unwrap_or_default().join(" ")
 }
 
+#[unit_fixture]
 /// Whether the name at `at` stands in an item header or a return type, where a `(` or `{` behind it opens a field
 /// list or a body: walking back over the tokens of a path, a reference, a pointer, a lifetime, a generic list and
 /// a bound reaches `impl`, `struct` or `->` before any other token, or the name stands directly behind `enum`
@@ -931,6 +937,7 @@ fn signature(tokens: &[&str], at: usize) -> bool {
     false
 }
 
+#[unit_fixture]
 /// The place of the `{` that opens the body behind an item header whose tokens start at `from`: the first `{`
 /// outside parentheses, brackets and generic argument lists. A parenthesized or bracketed group is passed
 /// whole, so a comparison inside one opens no list, and a braced group inside a generic list is passed with
@@ -942,6 +949,7 @@ fn body_of(tokens: &[&str], from: usize) -> Option<usize> {
     (tokens.get(end) == Some(&"{")).then_some(end)
 }
 
+#[unit_fixture]
 /// The place where the item header whose tokens start at `from` ends: of the `{` that opens its body or of
 /// the `;` that ends a header with none, the first of either outside every group, as [`body_of`] passes
 /// one; the count of the tokens where neither stands.
@@ -962,6 +970,7 @@ fn header_end(tokens: &[&str], from: usize) -> usize {
     tokens.len()
 }
 
+#[unit_fixture]
 /// Whether the token at `at` stands in the signature of a named function: behind the nearest named `fn` ahead
 /// of it and ahead of that header's end ([`header_end`]), the `{` that opens the function's body or the `;`
 /// of a declaration with none. A name behind `&` there is a type or a bound, which takes a reference to the
@@ -972,6 +981,7 @@ fn in_signature(tokens: &[&str], at: usize) -> bool {
     from.is_some_and(|from| at < header_end(tokens, from))
 }
 
+#[unit_fixture]
 /// Whether the token at `at` stands in the length expression of an array type: a bracketed group holds it,
 /// directly or inside further groups, and a `;` of that group's own stands ahead of it. The text behind that
 /// `;` is a value, in a signature as elsewhere.
@@ -987,6 +997,7 @@ fn in_length(tokens: &[&str], at: usize) -> bool {
     false
 }
 
+#[unit_fixture]
 /// Whether the token at `at` stands in the parameter list of a closure, where a `:` opens a parameter's type
 /// and no field's value: among the tokens of the innermost group around it, a `|` directly behind `(`, `[`,
 /// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return` opens such a list, where no operand
@@ -1031,6 +1042,7 @@ fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
     listed
 }
 
+#[unit_fixture]
 /// The place from which the header of the item that the keyword at `at` opens is read: behind an item-level
 /// `impl`, behind the `fn` of a named function, and where the header of an `unsafe` with a body of its own
 /// starts ([`unsafe_header`]).
@@ -1044,12 +1056,14 @@ fn header_from(tokens: &[&str], at: usize) -> Option<usize> {
     }
 }
 
+#[unit_fixture]
 /// Whether the `impl` at `at` opens an item: it stands at the file's start or behind a closed item, an
 /// attribute, an opening brace or `unsafe`. An `impl Trait` of a signature is none.
 fn item_level(tokens: &[&str], at: usize) -> bool {
     at == 0 || matches!(tokens[at - 1], "}" | ";" | "]" | "{" | "unsafe")
 }
 
+#[unit_fixture]
 /// The place of the first token that row R1 of the module's table refuses in the header read from `from`: a
 /// `{` inside parentheses, brackets or a generic list, or a `!` other than directly behind `->`. The header
 /// ends at its first `{` outside every group, which is its body, or at a `;` there. Behind such a header
@@ -1074,6 +1088,7 @@ fn header_refusal(tokens: &[&str], from: usize) -> Option<usize> {
     None
 }
 
+#[unit_fixture]
 /// Each item-level `impl` block of `tokens`: the place of its `impl`, its body from the opening brace to the
 /// closing one, and the subject the block implements or implements a trait for. The body opens at the first `{`
 /// behind `impl` that stands outside parentheses, brackets and generic argument lists ([`body_of`]), and the
@@ -1109,6 +1124,7 @@ fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static
         .collect()
 }
 
+#[unit_fixture]
 /// Whether the name at `at`, the end of a path that opens at `first`, stands where the text can give the type
 /// another name (row R4 of the module's table): between a `type` and the `;` that ends that item, an alias
 /// or an associated type, in every position but one. A name directly behind `&` in the parameter list of an
@@ -1157,6 +1173,7 @@ fn holder(tokens: &[&str], first: usize) -> Option<usize> {
     })
 }
 
+#[unit_fixture]
 /// The body of each named function of `tokens`, from its opening brace to its closing one, each header read
 /// as row R1 of the module's table reads one.
 fn bodies(tokens: &[&str]) -> Vec<Range<usize>> {
@@ -1168,6 +1185,7 @@ fn bodies(tokens: &[&str]) -> Vec<Range<usize>> {
         .collect()
 }
 
+#[unit_fixture]
 /// Whether the subject's name, or `Self`, at `at` stands where the text makes a value of the type: directly ahead
 /// of `(` or `{`, with an empty generic argument list between or not, outside an item header and a return type
 /// ([`signature`]); or, in the file that declares the
@@ -1241,12 +1259,14 @@ fn constructs(tokens: &[&str], at: usize, home: bool, inside: bool) -> bool {
     }
 }
 
+#[unit_fixture]
 /// The file that declares `subject`: the file of its first row of [`ADMITTED`].
 fn home(subject: &str) -> &'static str {
     let row = ADMITTED.iter().find(|row| row.1 == subject);
     row.expect("each subject has a row").0
 }
 
+#[unit_fixture]
 /// Each construction of a subject in `source`, the text of the file `path`, in file order ([`constructs`]). `Self`
 /// stands for the subject of the innermost `impl` block that holds it, and a name in the header of an `impl`
 /// block, between its `impl` and its body, is no construction.
@@ -1294,6 +1314,7 @@ fn constructions(path: &str, source: &str) -> Vec<Site> {
     sites
 }
 
+#[unit_fixture]
 /// The subject of the innermost `impl` block of `impls` whose body holds the token at `at`, which is the type
 /// `Self` names there.
 fn implementer(
@@ -1307,6 +1328,7 @@ fn implementer(
         .and_then(|(_, _, subject)| *subject)
 }
 
+#[unit_fixture]
 /// The place from which the header behind the `unsafe` keyword at `at` is read up to its body: of its block,
 /// or of the function, `impl`, trait or `extern` block it qualifies. An `unsafe` of an attribute
 /// (`#[unsafe(no_mangle)]`) and of a function pointer type (`unsafe fn()`) has no body of its own and none.
@@ -1324,6 +1346,7 @@ fn unsafe_header(tokens: &[&str], at: usize) -> Option<usize> {
     Some(open)
 }
 
+#[unit_fixture]
 /// The `{` that opens the body of the `unsafe` keyword at `at`, found behind its header ([`unsafe_header`]) as
 /// [`body_of`] finds an item's. An `unsafe` with no header has none, nor has a declaration that a `;` ends
 /// ahead of any body.
@@ -1331,6 +1354,7 @@ fn unsafe_body(tokens: &[&str], at: usize) -> Option<usize> {
     body_of(tokens, unsafe_header(tokens, at)?)
 }
 
+#[unit_fixture]
 /// Each subject that `source` names between an `unsafe` keyword and the close of that keyword's body
 /// ([`unsafe_body`]), once for each such keyword, by its name or, inside an `impl` of it, as `Self`.
 fn unsafe_subjects(source: &str) -> Vec<&'static str> {
@@ -1365,6 +1389,7 @@ const DECLARING_FILES: [&str; 3] = [GATE, RECONCILE, ASSIGNMENT];
 const MACROS: [&str; 3] = ["assert_eq", "matches", "debug_assert"];
 const ROOTED_MACROS: [&str; 2] = ["assert", "env"];
 
+#[unit_fixture]
 /// Whether the word at `at` opens an item (row R2 of the module's table): one of the item keywords, `fn`
 /// ahead of a name, `union` ahead of a name and its body, its generic list or its `where` clause, or `const`
 /// ahead of a name and its `:`. The name of a lifetime is none.
@@ -1387,6 +1412,7 @@ fn raw(source: &str, token: &str) -> bool {
         && source[..token.as_ptr() as usize - source.as_ptr() as usize].ends_with("r#")
 }
 
+#[unit_fixture]
 /// Whether the word at `at` names a macro that the text invokes outside row R6 of the module's table: it
 /// stands directly ahead of `!` and a group, and is neither a name of [`MACROS`] nor one of [`ROOTED_MACROS`]
 /// directly behind a `::core::` that opens its path. A keyword ahead of a negated group, as in `if !(..)`,
@@ -1404,6 +1430,7 @@ fn invoked_outside(tokens: &[&str], at: usize) -> bool {
     !(MACROS.contains(&word) || (rooted && ROOTED_MACROS.contains(&word)))
 }
 
+#[unit_fixture]
 /// The finding of `row` for a start of the Rust file `path` that the compiler drops and the readers' tokens
 /// keep (rows R9 and S5 of the module's table), or `None`: a byte order mark, behind which the file's first
 /// `impl` reads as no item, and a first line that opens with `#!` and no inner attribute's `#![`, behind which
@@ -1419,6 +1446,7 @@ fn dropped_head(path: &str, row: &str, text: &str) -> Option<String> {
     Some(format!("form {row}: {path}:1: {construct}"))
 }
 
+#[unit_fixture]
 /// The first text of the Rust source `path` that stands outside the closed form of a source that names a
 /// subject (rows R1, R2 and R5 to R9 of the module's table), as a finding with its line, or `None`. The
 /// file's start is read first (R9, [`dropped_head`]); the other
@@ -1497,6 +1525,7 @@ fn source_form(path: &str, source: &str) -> Option<String> {
     None
 }
 
+#[unit_fixture]
 /// How a finding names a function's `cfg` attributes.
 fn stated<S: AsRef<str>>(cfgs: &[S]) -> String {
     match cfgs {
@@ -1509,6 +1538,7 @@ fn stated<S: AsRef<str>>(cfgs: &[S]) -> String {
     }
 }
 
+#[unit_fixture]
 /// The clause that holds `subject`: 1 for a gate type, 2 for the qualification and the verified assignment.
 fn clause(subject: &str) -> u8 {
     if GATES.contains(&subject) { 1 } else { 2 }
@@ -1521,6 +1551,7 @@ fn holding<'f>(files: &'f Files, name: &'f str) -> impl Iterator<Item = (&'f Str
         .filter(move |(path, text)| path.ends_with(".rs") && text.contains(name))
 }
 
+#[unit_fixture]
 /// The findings of clauses 1 and 2 over the constructions in `files`: a site outside the functions [`ADMITTED`]
 /// lists, a listed function under other `cfg` attributes, with a generic parameter list or with other
 /// parameters, and a listed function that holds another count of sites than one.
@@ -1582,6 +1613,7 @@ fn site_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// The findings of clauses 1 and 2 over the declarations in `files`: a subject declared elsewhere than in its
 /// file, or more or less than once; a declaration whose attributes name `Default`; a gate type whose field list
 /// is not the one [`FIELDS`] gives it; a qualification or a verified assignment with a public field, with no
@@ -1695,6 +1727,7 @@ fn declaration_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// Whether `path` names a file that can set a cfg for a build: a file that is no Rust source (a manifest, a Cargo
 /// configuration file, a workflow, a hook, a script or a unit file), a build script of [`PACKAGES`], or a source
 /// or a test of `crates/sim-host`.
@@ -1703,6 +1736,7 @@ fn sets_cfgs(path: &str) -> bool {
     !path.ends_with(".rs") || PACKAGES.iter().any(script) || path.starts_with("crates/sim-host/")
 }
 
+#[unit_fixture]
 /// Whether `manifest` names the lab cfg in the `check-cfg` list of the `unexpected_cfgs` row of its
 /// `[lints.rust]` table.
 fn declares(manifest: &str) -> bool {
@@ -1726,6 +1760,7 @@ const TARGETS: [&str; 5] = ["[lib]", "[[bin]]", "[[test]]", "[[example]]", "[[be
 /// target its source: the dotted `lib.path` and an inline `test = [...]` among them.
 const TARGET_TABLES: [&str; 5] = ["lib", "bin", "test", "example", "bench"];
 
+#[unit_fixture]
 /// The first line of the manifest `path` that stands outside a manifest's closed form (rows M1 to M4 of the
 /// module's table), as a finding with its line, or `None`. No byte order mark stands at the file's start,
 /// behind which Cargo reads the first line's key and the scan a longer word (M3). Each line is read by one
@@ -1834,6 +1869,7 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
     None
 }
 
+#[unit_fixture]
 /// The findings of clause 3 over `files`: a Rust source outside [`LAB_SOURCES`] that holds the lab cfg's name, and
 /// a listed source that does not hold it or that is neither a library file of `crates/kestrike` nor a source of
 /// the owner binary; and a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the
@@ -1882,6 +1918,7 @@ fn naming_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// The first text of the build script `path` that stands outside a build script's closed form (rows S1 to S3
 /// and S5 of the module's table), as a finding with its line, or `None`: a start of the file that the
 /// compiler drops (S5, [`dropped_head`]); `macro_rules`, whose expansion can declare a
@@ -1906,6 +1943,7 @@ fn script_form(path: &str, script: &str) -> Option<String> {
     dropped_head(path, "S5", script).or_else(|| (0..tokens.len()).find_map(outside))
 }
 
+#[unit_fixture]
 /// The first text of the Cargo configuration file `path` that stands outside a configuration's closed form
 /// (rows K1 to K3 of the module's table), as a finding with its line, or `None`: a byte order mark at the
 /// file's start, behind which a key reads as another word (K2); and, on a line that is no whole-line comment,
@@ -1939,6 +1977,7 @@ fn line_of(text: &str, token: &str) -> usize {
     1 + text[..at].matches('\n').count()
 }
 
+#[unit_fixture]
 /// The findings of the closed forms over `files`: for each file whose kind the module's table gives a form,
 /// the first text that stands outside it ([`source_form`], [`manifest_form`], [`script_form`],
 /// [`config_form`]). The kinds are the Rust sources that name a subject, the workspace's manifest and each
@@ -1978,6 +2017,7 @@ fn form_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// The findings of clause 4 over `files`: a file [`sets_cfgs`] names that holds the lab cfg's name, other than
 /// the one `check-cfg` declaration of each manifest [`DECLARING`] lists and the one assignment of the lab
 /// step's flags in the lane script ([`LANE`]); a build script of [`PACKAGES`], at
@@ -2032,6 +2072,7 @@ fn setting_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// The build scripts the manifest of `package` names, as the paths that key the rule's files, in the manifest's
 /// order.
 fn named_scripts(files: &Files, package: &str) -> Vec<String> {
@@ -2043,6 +2084,7 @@ fn named_scripts(files: &Files, package: &str) -> Vec<String> {
         .collect()
 }
 
+#[unit_fixture]
 /// The build scripts of `package`, as the paths that key the rule's files, each once: `build.rs` at the
 /// package's root and each script its manifest names.
 fn build_scripts(files: &Files, package: &str) -> Vec<String> {
@@ -2055,6 +2097,7 @@ fn build_scripts(files: &Files, package: &str) -> Vec<String> {
     scripts
 }
 
+#[unit_fixture]
 /// The count of directives in the text `script` that open with `directive` and name what they set in a form the
 /// text does not spell: behind the directive's `=` stands no identifier up to the first character of `ends`.
 fn unspelled(script: &str, directive: &str, ends: &[char]) -> usize {
@@ -2068,6 +2111,7 @@ fn unspelled(script: &str, directive: &str, ends: &[char]) -> usize {
         .count()
 }
 
+#[unit_fixture]
 /// Whether the one text `item` of `file`, an item with its attributes, is code that stands at the file's top
 /// level with no further attribute above it. The tokens of the text ahead of `item`, of `item` and of the text
 /// behind it, joined, are the file's tokens only where those bytes are code: a comment or a string that holds
@@ -2091,6 +2135,7 @@ fn stands_alone(file: &str, item: &str) -> bool {
         && count(["(", "[", "{"]) == count([")", "]", "}"])
 }
 
+#[unit_fixture]
 /// The findings of clause 6 over `files`: a file that holds the marker's name ([`MARKER`]) and is neither the
 /// lane script nor a source [`MARKER_SOURCES`] lists, named as a file that can set a build's environment where
 /// [`sets_cfgs`] names it and as a Rust source otherwise; a build script of [`PACKAGES`] that sets a variable of
@@ -2141,6 +2186,7 @@ fn marker_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// The findings of clause 5 over `files`: a Rust source that names a subject inside an `unsafe` block, function
 /// or implementation. Where no `unsafe` scope of a source names a subject, an `unsafe` can still make a value
 /// whose type its block does not spell, so the clause also finds an `unsafe` keyword in a file that declares a
@@ -2180,6 +2226,7 @@ fn unsafe_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// A finding for each function of `source`, the text of the file `path`, whose signature names a subject, by
 /// its name or as `Self` inside an `impl` of it, and whose body holds an `unsafe` keyword: such a function can
 /// return or take a value that its `unsafe` block made without spelling the type.
@@ -2211,6 +2258,7 @@ fn unsafe_signatures(path: &str, source: &str, tokens: &[&str]) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// Whether the predicate of a `cfg` attribute, as tokens, holds only under the lab cfg: the cfg's name alone, or
 /// an `all(...)` with the name among its operands.
 fn lab_only(predicate: &[&str]) -> bool {
@@ -2232,12 +2280,14 @@ fn lab_only(predicate: &[&str]) -> bool {
     }
 }
 
+#[unit_fixture]
 /// The tokens of `source` that a build without the lab cfg compiles: each item or statement under a `cfg`
 /// attribute that holds only under the lab cfg ([`lab_only`]) is left out, as [`without`] leaves it out.
 fn default_build(source: &str) -> Vec<&str> {
     without(source, |_, predicate| lab_only(predicate))
 }
 
+#[unit_fixture]
 /// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
 /// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end
 /// ([`stripped_end`]), with a `;` directly behind a braced group. A range that reader gives no end is kept
@@ -2272,6 +2322,7 @@ fn without(source: &str, strips: fn(&str, &[&str]) -> bool) -> Vec<&str> {
     kept
 }
 
+#[unit_fixture]
 /// The end, exclusive, of the range that a stripped attribute ahead of `tokens[from]` leaves out, as the chaos
 /// guard reads one ([`item_end`]): the range ends inside the list or block that holds the attribute, so a
 /// stripped field or arm takes no item behind its list with it. That reader ends an item at the first comma of
@@ -2378,6 +2429,7 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
     Some(end)
 }
 
+#[unit_fixture]
 /// Whether `tokens[at]` stands inside a macro's input: inside a group that opens directly behind a `!`. An
 /// identifier there can reach the macro as a name, which the macro can call or declare, and an attribute
 /// there is a token the macro applies or drops. The parenthesis of a negated expression reads the same, so
@@ -2390,6 +2442,7 @@ fn in_macro(tokens: &[&str], at: usize) -> bool {
     })
 }
 
+#[unit_fixture]
 /// The findings of clause 7 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
 /// build without the lab cfg compiles there, and a `macro_rules!`, whose expansion the rule does not read; in
 /// a file with no such item, a declaration of [`LAB_DECLARED`]
@@ -2598,6 +2651,7 @@ fn item_findings(files: &Files) -> Vec<String> {
     found
 }
 
+#[unit_fixture]
 /// Each finding of the rule over `files`. Where a text stands outside its kind's closed form, the findings are
 /// those of the forms alone, each opening with the row of the module's table that refuses the text
 /// ([`form_findings`]): the readers behind the forms read no such text as the compiler or Cargo does.
@@ -2695,6 +2749,7 @@ fn placed(path: &Path, text: &str) {
     file.write_all(text.as_bytes()).unwrap();
 }
 
+#[unit_fixture]
 /// Removes the fixture a case made under `root`, a directory of the case's own: each file of `files`, named by
 /// its path under `root`, then each directory that held one, the deepest first, and `root` last. The removal
 /// names what the case made and descends into nothing, so an entry the case did not make stays in place and the
@@ -4545,6 +4600,7 @@ const HOST_VALUE: &str = concat!(
     "impl HostGate {\n",
 );
 
+#[unit_fixture]
 /// The findings on the values a host gate holds in `files`: the value type stands another count of times than
 /// once as [`HOST_VALUE`] has it; the lab constructor with its doc comment and attribute stands another count of
 /// times than once as [`HOST_LAB`] has it; the gate's file constructs the fixture's value in another count of

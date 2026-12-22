@@ -49,18 +49,21 @@ struct Reached {
     inner_chunk: bool,
 }
 
+#[unit_fixture]
 fn config(chunk_len: u32) -> ValidRecordConfig {
     RecordConfig { chunk_len }
         .validate()
         .expect("premise: a positive multiple of the unit is a valid chunk length")
 }
 
+#[unit_fixture]
 /// The header of a payload of `payload` bytes under `c`-byte windows, as the
 /// record format gives it: `108 + 4 * (ceil(P / c) + 1)`.
 fn stated_header(payload: u64, c: u64) -> u64 {
     FIXED + ENTRY * (payload.div_ceil(c) + 1)
 }
 
+#[unit_fixture]
 /// The two splits of `payload` into metadata and body lengths the tests lay
 /// out: the halves, and all metadata when a `u32` holds it, else full
 /// metadata.
@@ -77,6 +80,7 @@ fn splits(payload: u64) -> [(u32, u32); 2] {
     ]
 }
 
+#[unit_fixture]
 /// The first sentence and the third: the header, the first window, the chunk
 /// count's bound and the record length of the layout of `metadata_len` and
 /// `body_len` under `config`, and the record length naming the payload back.
@@ -168,6 +172,7 @@ fn total(
     Ok(())
 }
 
+#[unit_fixture]
 /// The second sentence: every chunk of the layout of `metadata_len` and
 /// `body_len` under `config`, in order, against the window it must lie in,
 /// then the chunk past the last and the spans of chunk ranges.
@@ -288,6 +293,7 @@ fn tiling(
     Ok(())
 }
 
+#[unit_fixture]
 /// Ends the test with the first refusal.
 fn accept(verdict: Result<(), String>) {
     if let Err(refusal) = verdict {

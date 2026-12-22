@@ -24,10 +24,12 @@ const CD02: (u16, u16) = (0x1d0f, 0xcd02);
 
 type Key = (DeviceKind, (u16, u16));
 
+#[unit_fixture]
 fn identities() -> [Key; crate::bind::IDENTITIES.len()] {
     crate::bind::IDENTITIES.map(|row| (row.kind, row.identity.pci))
 }
 
+#[unit_fixture]
 /// Sorting lets callers compare identity rows independently of table order.
 fn by_key<T>(mut rows: Vec<T>, key: impl Fn(&T) -> Key) -> Vec<T> {
     rows.sort_by_key(|row| {
@@ -37,6 +39,7 @@ fn by_key<T>(mut rows: Vec<T>, key: impl Fn(&T) -> Key) -> Vec<T> {
     rows
 }
 
+#[unit_fixture]
 fn attached_sealed(facts: &AttachFacts, assumed: bool) -> Vec<(Key, DeviceAcceptance)> {
     let mut rows = Vec::new();
     for (kind, pci) in identities() {
@@ -50,6 +53,7 @@ fn attached_sealed(facts: &AttachFacts, assumed: bool) -> Vec<(Key, DeviceAccept
     by_key(rows, |(key, _)| *key)
 }
 
+#[unit_fixture]
 fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
     match (kind, pci) {
         (DeviceKind::Ebs, EBS_PCI) => EBS,
@@ -121,6 +125,7 @@ fn under(row: [Option<Mechanism>; 4], facts: &AttachFacts) -> DeviceAcceptance {
     )
 }
 
+#[unit_fixture]
 fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
     record(kind, &facts(fields), true)
 }
@@ -400,6 +405,7 @@ fn identify_atomic_unit_accepts_s2_with_the_derived_unit_and_its_source() {
     );
 }
 
+#[unit_fixture]
 fn with_bits(fields: Fields, ctratt: u8, oncs: u16) -> AttachFacts {
     let mut facts = facts(fields);
     let raw = facts.identify.raw();
@@ -416,6 +422,7 @@ fn with_bits(fields: Fields, ctratt: u8, oncs: u16) -> AttachFacts {
     facts
 }
 
+#[unit_fixture]
 fn reserving(fields: Fields) -> AttachFacts {
     with_bits(fields, 1, 1 << 5)
 }
@@ -761,6 +768,7 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
     );
 }
 
+#[unit_fixture]
 fn local_under(
     kind: DeviceKind,
     row: [Option<Mechanism>; 4],
@@ -1013,6 +1021,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
     }
 }
 
+#[unit_fixture]
 fn unit_sources(lbads: u8, blocks: u16) -> [(&'static str, Fields); 2] {
     let standard = Fields {
         lbads,
@@ -1126,6 +1135,7 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
     }
 }
 
+#[unit_fixture]
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
     let opens = |at: &usize| tokens[at - 1] == "!" && matches!(tokens[*at], "(" | "[" | "{");
@@ -1167,6 +1177,7 @@ fn patterns(tokens: &[&str]) -> Vec<bool> {
     marked
 }
 
+#[unit_fixture]
 /// `constructions` names each `NoMechanism` token of `text` as `Type::function`, from the nearest `impl` and
 /// `fn` above it. It skips pattern context and the variant's declaration at the head of `enum SupplyRefusal`.
 fn constructions(text: &str) -> Vec<String> {
@@ -1588,6 +1599,7 @@ fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
     );
 }
 
+#[unit_fixture]
 /// `sharing` derives `AttachFacts` from `fields` with NMIC bit 0 of the Identify Namespace structure set to `shared`.
 fn sharing(fields: Fields, shared: bool) -> AttachFacts {
     let mut facts = facts(fields);
@@ -1646,6 +1658,7 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
     }
 }
 
+#[unit_fixture]
 fn single_reach_rows() -> impl Iterator<Item = (DeviceKind, (u16, u16))> {
     (identities().into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
 }
@@ -1761,6 +1774,7 @@ fn attached(kind: DeviceKind, facts: &AttachFacts) -> DeviceAcceptance {
     )
 }
 
+#[unit_fixture]
 fn mapped(record: &DeviceAcceptance) -> NvmeBinding {
     let identity = record.identity();
     NvmeBinding {

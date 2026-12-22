@@ -185,6 +185,7 @@ enum Case {
     StateDir,
 }
 
+#[unit_fixture]
 fn mount_fuse(over: &Path, device: &File) -> bool {
     let data = format!(
         "fd={},rootmode=40000,user_id=0,group_id=0\0",
@@ -206,6 +207,7 @@ fn mount_fuse(over: &Path, device: &File) -> bool {
     result == 0
 }
 
+#[unit_fixture]
 fn under_fuse(root: &Path, case: Case) -> i32 {
     if own_user_namespace(libc::CLONE_NEWNS).is_err() {
         return NO_NAMESPACE;
@@ -259,6 +261,7 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     outcome
 }
 
+#[unit_fixture]
 fn judged_in_root(case: Case) -> i32 {
     let served_private = fs::symlink_metadata("/fuse/base")
         .is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o700);
@@ -320,6 +323,7 @@ fn kept(outcome: i32) -> i32 {
     outcome
 }
 
+#[unit_fixture]
 fn outcome_of(case: Case) -> i32 {
     let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
     let root = dir.join("root");
@@ -329,6 +333,7 @@ fn outcome_of(case: Case) -> i32 {
     outcome
 }
 
+#[unit_fixture]
 fn expect_refused(case: Case) {
     match outcome_of(case) {
         REFUSED_AS_EXPECTED => {}
@@ -396,11 +401,13 @@ fn identity(held: BorrowedFd<'_>) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 fn link_identity(path: &Path) -> (u64, u64) {
     let meta = fs::symlink_metadata(path).unwrap();
     (meta.dev(), meta.ino())
 }
 
+#[unit_fixture]
 fn stand_in_type(held: BorrowedFd<'_>) -> io::Result<Magic> {
     let seen = Some(identity(held));
     if seen == SERVED_AT.get() {
@@ -412,6 +419,7 @@ fn stand_in_type(held: BorrowedFd<'_>) -> io::Result<Magic> {
     }
 }
 
+#[unit_fixture]
 fn held_link(path: &Path) -> File {
     OpenOptions::new()
         .read(true)

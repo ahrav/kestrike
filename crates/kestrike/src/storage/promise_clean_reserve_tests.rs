@@ -61,10 +61,12 @@ fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
 
+#[unit_fixture]
 fn promise(storage: &Storage<TestPlatform>) -> Result<Builder<'_, TestPlatform>, PromiseError> {
     storage.promise(Some(METADATA), Some(TWO), &mut budget())
 }
 
+#[unit_fixture]
 /// The fill path's promise of the same lengths: the refusal it returns, or
 /// `None` when it reserved the object, which it then aborts.
 fn fill_refusal(storage: &Storage<TestPlatform>, n: u8) -> Option<FillReserveError> {
@@ -83,6 +85,7 @@ fn fill_refusal(storage: &Storage<TestPlatform>, n: u8) -> Option<FillReserveErr
     }
 }
 
+#[unit_fixture]
 /// The charge `C` of the object, from a promise on a roomy storage.
 fn charge() -> u64 {
     let storage = storage(1024);

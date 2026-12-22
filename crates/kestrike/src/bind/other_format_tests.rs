@@ -48,6 +48,7 @@ struct Answers {
 }
 
 impl Answers {
+    #[unit_fixture]
     fn both(answer: impl Fn() -> Answer) -> Self {
         Self {
             read: answer(),
@@ -56,6 +57,7 @@ impl Answers {
     }
 }
 
+#[unit_fixture]
 /// The three shapes a record takes: an owner's controller alone, an owner's
 /// controller with the ENI, and a client's ENI alone.
 fn records() -> [(&'static str, Mappings); 3] {
@@ -72,6 +74,7 @@ fn records() -> [(&'static str, Mappings); 3] {
     ]
 }
 
+#[unit_fixture]
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
         &super::fixture::temp_base(),
@@ -80,6 +83,7 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+#[unit_fixture]
 /// Whether `format`, the writer's `format` line, is neither of the two lines the edits put in its place, so
 /// each edit names another format than the writer's.
 fn names_neither_edit(format: &str) -> bool {
@@ -90,6 +94,7 @@ fn names_neither_edit(format: &str) -> bool {
 /// writer's text, and what the two readers answered.
 type Seen = (&'static str, String, Answers);
 
+#[unit_fixture]
 /// Writes each record with the current writer and returns, for every edit
 /// `edits` makes of the written text, what both readers answer to the edited
 /// file. `edits` receives the written text and the one `format` line in it.
@@ -128,11 +133,13 @@ fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -
     seen
 }
 
+#[unit_fixture]
 /// `text` with its `format` line replaced by `line`, every other line as written.
 fn with_format_line(text: &str, format: &str, line: &str) -> String {
     text.replacen(&format!("{format}\n"), &format!("{line}\n"), 1)
 }
 
+#[unit_fixture]
 /// Every file of `seen` paired with the answers `Version` from both readers.
 fn all_version(seen: &[Seen]) -> Vec<(&'static str, String, Answers)> {
     seen.iter()

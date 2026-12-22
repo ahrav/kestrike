@@ -67,6 +67,7 @@ struct Seen {
     replaced: bool,
 }
 
+#[unit_fixture]
 /// Publishes a candidate over an incumbent under [`TEN`] with `sample` as the clock's next sample. When
 /// `close` is set the cutoff closes after the precheck and before the bracket.
 fn publication(close: bool, sample: Option<u64>) -> Seen {
@@ -145,6 +146,7 @@ fn publication(close: bool, sample: Option<u64>) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises of a run whose cutoff closed inside the bracket with `sample` as the in-bracket sample.
 fn closed_inside_the_bracket(seen: &Seen, sample: Option<u64>) {
     assert!(
@@ -158,6 +160,7 @@ fn closed_inside_the_bracket(seen: &Seen, sample: Option<u64>) {
     );
 }
 
+#[unit_fixture]
 /// What every refused publication leaves: a fresh even sequence, the incumbent stored and resident, and
 /// every index binding on a live resident.
 fn refused_in_the_bracket(seen: &Seen) {

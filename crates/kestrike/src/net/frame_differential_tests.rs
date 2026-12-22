@@ -10,6 +10,7 @@ use super::frame_seed_tests::{Row as SeedRow, table};
 use super::frame_tests::{Raw, crc, goldens, reseal};
 use crate::oracle::guard_tests::{FORBIDDEN_TOKENS, attribute_names_path, tokens};
 
+#[unit_fixture]
 fn assembled(raw: &Raw) -> Fields {
     Fields {
         kind: raw.kind,
@@ -299,6 +300,7 @@ fn the_reference_names_each_fixed_field_fault() {
     }
 }
 
+#[unit_fixture]
 fn names_the_crate(source: &str) -> bool {
     let tokens = tokens(source);
     source
@@ -360,6 +362,7 @@ fn the_reference_decoder_imports_nothing_from_the_crate() {
     );
 }
 
+#[unit_fixture]
 fn inputs() -> Vec<(String, Vec<u8>)> {
     let vectors = vectors();
     let goldens = goldens();
@@ -443,6 +446,7 @@ fn no_single_byte_edit_is_over_lenient_over_strict_or_read_differently() {
     );
 }
 
+#[unit_fixture]
 fn sweep() {
     let crc = crc();
     const SWEPT: usize = BODY_START + 8;
@@ -487,6 +491,7 @@ fn sweep() {
     );
 }
 
+#[unit_fixture]
 fn refusing_kind_28(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     match decode(bytes, truncated) {
         Ok(fields) if fields.kind == 28 => Err(Refusal::Kind),
@@ -494,6 +499,7 @@ fn refusing_kind_28(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     }
 }
 
+#[unit_fixture]
 /// `decode` without its flags check: after a `Flags` refusal it decodes a resealed copy with the flags cleared, then refuses with `HeaderCrc` when the original's stored header crc fails.
 fn skipping_the_flags_check(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     match decode(bytes, truncated) {
@@ -514,6 +520,7 @@ fn skipping_the_flags_check(bytes: &[u8], truncated: bool) -> Result<Fields, Ref
     }
 }
 
+#[unit_fixture]
 fn reading_the_sequence_at_56(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     decode(bytes, truncated).map(|fields| Fields {
         sequence: u64::from_be_bytes(bytes[56..64].try_into().unwrap()),
@@ -576,6 +583,7 @@ fn control_a_reference_reading_the_sequence_at_56_makes_the_fields_differ() {
     );
 }
 
+#[unit_fixture]
 fn flipped<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
     bytes[0] ^= 1;
     bytes
@@ -784,6 +792,7 @@ fn classify_maps_every_refusal_of_either_decoder_to_its_verdict() {
     }
 }
 
+#[unit_fixture]
 /// The verdict `judge` owes a refusal seed row with `label`, or `None` for a label outside the declared sets. The ten fixed-field labels owe agreement on refusal, whichever check the reference refuses on. `body-crc` owes agreement on acceptance, because only `Frame::check_body` checks the body crc. Every other `field-` and `body-` label owes `Unjudged`: its row carries a valid header crc and datagram length, so the reference accepts it and `parse` refuses it on a per-kind rule.
 fn verdict_for_label(label: &str) -> Option<Verdict> {
     match label {
@@ -795,6 +804,7 @@ fn verdict_for_label(label: &str) -> Option<Verdict> {
     }
 }
 
+#[unit_fixture]
 fn check_seed(crc: Crc32c, row: &SeedRow) -> Result<(), String> {
     let expected = verdict_for_label(row.declared)
         .ok_or_else(|| format!("{}: label {} declares no verdict", row.name, row.declared))?;

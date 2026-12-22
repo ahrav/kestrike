@@ -87,6 +87,7 @@ struct Run {
 }
 
 impl Run {
+    #[unit_fixture]
     /// The largest rise of each count over one turn.
     fn peak(&self) -> (u64, u64) {
         self.turns
@@ -113,6 +114,7 @@ fn turn(scene: &mut Scene<'_, '_>, run: &mut Run) {
     run.turns.push((at, after.0 - before.0, after.1 - before.1));
 }
 
+#[unit_fixture]
 /// Injects `header` from `peer` and turns the owner until it answers with a frame of `kind`.
 fn answered(
     scene: &mut Scene<'_, '_>,
@@ -135,6 +137,7 @@ fn answered(
     None
 }
 
+#[unit_fixture]
 /// The burst of `uploads` under `put.commands` of `commands`: every upload begins and prepares, then each
 /// turn receives every fragment the owner has granted so far, until every upload has its RESULT; then a read
 /// of each object.
@@ -236,6 +239,7 @@ fn burst(commands: usize, uploads: &[Upload]) -> Run {
     run
 }
 
+#[unit_fixture]
 /// The premise of a judged burst: the same steps under two write commands form, and some turn submits at
 /// least two by both counts. It sets no upper limit, which is the sibling's judgment.
 fn two_segments_wait(uploads: &[Upload]) {
@@ -251,6 +255,7 @@ fn two_segments_wait(uploads: &[Upload]) {
     );
 }
 
+#[unit_fixture]
 /// The judgment of the write command allowance over the burst under one write command.
 fn within_one_command(uploads: &[Upload]) {
     let run = burst(1, uploads);

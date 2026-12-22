@@ -68,6 +68,7 @@ struct Seen {
     lowered: u64,
 }
 
+#[unit_fixture]
 /// An unshaped core that holds one GET per peer, each granted and retaining `FRAGMENTS` full fragments.
 fn loaded_core() -> Core<Chunk> {
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
@@ -96,6 +97,7 @@ fn loaded_core() -> Core<Chunk> {
     core
 }
 
+#[unit_fixture]
 /// Polls the core every 250 microseconds of the control interval that starts at `from_us`, sending every frame
 /// it stages, and returns the frames' bytes on the wire.
 fn interval_egress(core: &mut Core<Chunk>, from_us: u64) -> u64 {
@@ -113,12 +115,14 @@ fn interval_egress(core: &mut Core<Chunk>, from_us: u64) -> u64 {
     bytes
 }
 
+#[unit_fixture]
 /// Seven eighths of `bytes` per control interval in bytes per second, within the floor and the ceiling.
 fn first_cut(bytes: u64) -> u64 {
     let egress = bytes * 1_000_000 / Shaper::CONTROL_US;
     (egress - egress / 8).clamp(Shaper::FLOOR, Shaper::CEILING)
 }
 
+#[unit_fixture]
 /// Steps a loaded core: a first count, an interval of egress, a rise of the count when `rise` is set and the
 /// same count otherwise, `HELD` steps reporting `between`, and a last rise. The core is polled through every
 /// interval.
@@ -154,6 +158,7 @@ fn stepped(rise: bool, between: Between) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The rate R that one interval of the loaded core's egress is cut to. Every test of the core shares it.
 fn cut_rate() -> u64 {
     let wire = |carried: u64| (FRAME_OVERHEAD + HEADER_LEN) as u64 + carried;

@@ -44,6 +44,7 @@ fn faulted() -> Vec<u8> {
     bundle("faulted")
 }
 
+#[unit_fixture]
 /// The first stopped boundary, counting from 1, after whose events the
 /// upload is granted, undecided and holds a device-held source, read from
 /// the bundle's records alone; also the state at the boundary before it.
@@ -279,6 +280,7 @@ fn branches_are_refused_without_their_milestone_or_off_the_worker() {
     assert!(forked_suffixes_keep_the_pending_put_prefix().is_err());
 }
 
+#[unit_fixture]
 /// The upload states `bytes` records past its first `semantic` semantic
 /// records.
 fn later_states(bytes: &[u8], semantic: u64) -> Vec<UploadState> {
@@ -740,6 +742,7 @@ fn a_report_is_checked_against_its_bundle() {
 const BEGIN: u8 = 1;
 const TERMINAL: u8 = 8;
 
+#[unit_fixture]
 /// A copy of bundle `bytes` whose terminal outcome is `outcome`, with the
 /// violation record a violation terminal requires. The copy keeps the
 /// semantic records and the checkpoint interval, so its prefix digest
@@ -899,6 +902,7 @@ pub(crate) fn diverging_before(original: &[u8], name: &str) -> Vec<u8> {
     })
 }
 
+#[unit_fixture]
 /// A copy of `original` with the outcome of the last turn before milestone
 /// `name` changed: the choice tape still drives a replay to the milestone,
 /// and the replay's records differ from the bundle's before it.
@@ -1049,6 +1053,7 @@ pub(crate) fn planted(original: &[u8], name: &str, dir: &Path) -> Result<(), Str
     Ok(())
 }
 
+#[unit_fixture]
 /// Whether semantic record `record` is a scripted history's SCRIPT turn,
 /// and if so its step and whether the step returned `STAY`.
 fn script_turn(record: &[u8]) -> Option<(u32, bool)> {
@@ -1060,6 +1065,7 @@ fn script_turn(record: &[u8]) -> Option<(u32, bool)> {
     })
 }
 
+#[unit_fixture]
 /// Per stopped boundary of `bytes`, in order and read from its records
 /// alone: the turns and the completed SCRIPT steps recorded before its
 /// clock record. Also the run's turns and completed steps in all.
@@ -1078,6 +1084,7 @@ fn boundaries(bytes: &[u8]) -> (Vec<(u64, u64)>, (u64, u64)) {
     (at, (turns, steps))
 }
 
+#[unit_fixture]
 /// The clock and turn records among the first `semantic` semantic records
 /// of `bytes`, and whether the record after them is an event, which would
 /// cut a boundary's events.
@@ -1093,6 +1100,7 @@ fn prefix_counts(bytes: &[u8], semantic: u64) -> (u64, u64, bool) {
     (count(5), count(4), next)
 }
 
+#[unit_fixture]
 /// The first selection, value and bound, among the records of `bytes` past
 /// its first `semantic` semantic records.
 fn first_selection(bytes: &[u8], semantic: u64) -> Option<(u64, u64)> {
@@ -1108,6 +1116,7 @@ fn first_selection(bytes: &[u8], semantic: u64) -> Option<(u64, u64)> {
         .map(|record| (word(record, 5), word(record, 13)))
 }
 
+#[unit_fixture]
 /// Replays `original` to milestone `name` and checks the boundary from the
 /// bundle's own records: the prefix holds `boundary` clock records and the
 /// turns the facts count, ends after that boundary's events, hashes to the
@@ -1428,6 +1437,7 @@ fn turn_and_script_children_keep_the_prefix_and_change_only_after_it() {
     assert_ne!(stepped[0].1, stepped[1].1, "script suffixes differ");
 }
 
+#[unit_fixture]
 /// The bundle of `bytes` written as suffix 0's into `dir`, and a report
 /// that matches it at `reached` from a child that ran `teardowns` audits.
 fn child_report(bytes: &[u8], reached: Reached, dir: &Path, teardowns: u64) -> ChildReport {
@@ -1447,6 +1457,7 @@ fn child_report(bytes: &[u8], reached: Reached, dir: &Path, teardowns: u64) -> C
     }
 }
 
+#[unit_fixture]
 /// A copy of `bytes` with the attempt of its first upload state past its
 /// first `semantic` semantic records raised by five.
 pub(crate) fn with_changed_attempt(bytes: &[u8], semantic: u64) -> Vec<u8> {
@@ -1460,6 +1471,7 @@ pub(crate) fn with_changed_attempt(bytes: &[u8], semantic: u64) -> Vec<u8> {
     })
 }
 
+#[unit_fixture]
 /// The problems the parent finds, in the scratch directory `label`, in the
 /// child of `original` forked at `name` with suffix 0, as `edit` leaves its
 /// bundle, at the boundary the fork reached.
@@ -1477,6 +1489,7 @@ fn judged_child(
     (reached, problems)
 }
 
+#[unit_fixture]
 /// Whether `problems` names attempt `from` becoming `to` with no action
 /// its prior state allows.
 pub(crate) fn attempt_unexplained(problems: &[String], (from, to): (u16, u16)) -> bool {

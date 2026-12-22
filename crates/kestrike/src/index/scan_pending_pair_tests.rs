@@ -24,11 +24,13 @@ use super::bucket::{Bucket, Identity, OverflowLink, PAIRS};
 use super::scan::{Corrupt, ScanWork, scan_chain};
 use crate::storage::{AllocationId, SlotIndex};
 
+#[unit_fixture]
 /// The occupied pair's allocation, in the base bucket.
 fn visible() -> AllocationId {
     AllocationId::new(SlotIndex(4), 2)
 }
 
+#[unit_fixture]
 /// The pending pair's allocation, in the overflow bucket.
 fn pending() -> AllocationId {
     AllocationId::new(SlotIndex(8), 5)
@@ -37,6 +39,7 @@ fn pending() -> AllocationId {
 /// One scan of the chain for `tag`: the result, the identities copied and the work counted.
 type Scan = (Result<usize, Corrupt>, Vec<Identity>, ScanWork);
 
+#[unit_fixture]
 /// Scans the chain of `buckets`, one base bucket and the overflow bucket behind it, for `tag`.
 fn scan(buckets: &[Bucket; 2], tag: u16) -> Scan {
     let mut scratch = [Identity::unpack(0); 2 * PAIRS];
@@ -65,6 +68,7 @@ enum Ending {
     Cancelled(bool),
 }
 
+#[unit_fixture]
 /// Builds the chain with an occupied pair of `tag` in the base bucket and a pending pair of `tag` at
 /// `pair` of the overflow bucket, scans it, ends the reservation by activating or cancelling it, and
 /// scans again.
@@ -88,6 +92,7 @@ fn chain(tag: u16, pair: usize, activate: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// What the property requires of `chain(tag, _, activate)`: while the pair is pending the scan visits
 /// both buckets, compares the one occupied pair and copies its identity alone; once the pair is
 /// activated it compares two occupied pairs and copies both, in chain order; once it is cancelled it
@@ -122,6 +127,7 @@ fn required(tag: u16, activate: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The chains that differ from what the property requires, over `tags`, the three pair positions and
 /// both endings, one line each.
 fn differing(tags: &[u16]) -> Vec<String> {

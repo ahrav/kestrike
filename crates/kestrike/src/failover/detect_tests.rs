@@ -215,6 +215,7 @@ fn observer_gaps_preserve_failure_counts_and_break_exit_progress() {
     assert_eq!(p.window(&b, 62, true, false), Ok(Liveness::Alive));
 }
 
+#[unit_fixture]
 fn gray(b: &DetectBounds) -> Peer {
     let mut p = Peer::new(ObservationGeneration(1), 0);
     for t in 1..=4 {

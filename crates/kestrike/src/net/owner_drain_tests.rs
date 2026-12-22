@@ -57,6 +57,7 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     out
 }
 
+#[unit_fixture]
 /// The status a refused PUT BEGIN answers, or `None` when the owner grants it authority.
 fn begin_status(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Option<Status> {
     let begin = scene.frame(1, Kind::PutBegin, request(slot, 1), name, |_| {});
@@ -89,6 +90,7 @@ fn commits(store: &Shared, name: u8) -> usize {
     store.0.borrow().commit_count(&page)
 }
 
+#[unit_fixture]
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
 fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
     let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
@@ -100,6 +102,7 @@ fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
     frame
 }
 
+#[unit_fixture]
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
 fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
     let sent = scene.sent(1);
@@ -107,6 +110,7 @@ fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
     acknowledged.map(|frame| frame.request).collect()
 }
 
+#[unit_fixture]
 fn stage_one_failures() -> Vec<String> {
     let mut broken = Vec::new();
     scene(&PRINCIPALS, |mut scene| {
@@ -293,6 +297,7 @@ fn a_queued_put_result_reads_queued_until_it_is_sent() {
     });
 }
 
+#[unit_fixture]
 /// A replay of a retained terminal stays out of the predicate: a fill publishes and its PUT RESULT is sent, then
 /// sends toward its client block, the owner drains fills and the client resends its PREPARE. The replayed PUT
 /// RESULT waits in the ring and `Owner::put_results_queued` reads false; once sends resume the replay goes out.
@@ -478,6 +483,7 @@ fn stage_one_ends_an_unwound_publication_unknown() {
     });
 }
 
+#[unit_fixture]
 fn stage_two_failures() -> Vec<String> {
     let mut broken = Vec::new();
     scene(&PRINCIPALS, |mut scene| {
@@ -571,6 +577,7 @@ fn control_a_stage_two_acknowledging_an_invalidate_fails_the_stage_test() {
     );
 }
 
+#[unit_fixture]
 /// The first key above 1 whose coverage page differs from key `name`'s.
 fn on_another_page(name: u8) -> u8 {
     let page = |name| page_of(&key(name), record().pages);
@@ -945,6 +952,7 @@ fn a_lost_volume_ends_the_drain_and_refuses_the_resume() {
     }
 }
 
+#[unit_fixture]
 fn operation() -> ExitOperation {
     ExitOperation::new([7; 16]).unwrap()
 }
@@ -955,6 +963,7 @@ fn exit(scene: &Scene<'_, '_>) -> Option<(ExitOperation, ExitStatus)> {
     entry.exit.map(|exit| (exit.operation, exit.status))
 }
 
+#[unit_fixture]
 /// A scene whose owner serves generation 3 with a shard view naming its volume, both clients holding sessions.
 fn viewed_scene(body: impl FnOnce(Scene<'_, '_>)) {
     scene(&PRINCIPALS, |mut scene| {
@@ -1225,6 +1234,7 @@ fn transfer_submitted_records_one_transfer_and_keeps_its_target() {
     });
 }
 
+#[unit_fixture]
 /// A store holding the scene tenure's shard record at `attempts` with `standby` named and a checkpoint, and the
 /// read of it.
 fn handoff_store(
@@ -1255,6 +1265,7 @@ fn handoff_store(
     store
 }
 
+#[unit_fixture]
 /// The acknowledged transfer of `store`'s record to `target` under `session`.
 fn receipt(
     store: &crate::storage::store::sim::Shared,

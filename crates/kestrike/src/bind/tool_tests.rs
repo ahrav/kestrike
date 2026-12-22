@@ -67,6 +67,7 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
     );
 }
 
+#[unit_fixture]
 /// [`spawn_sh`] for a case that runs in the test process itself: behind the
 /// fixture's spawn guard, since a child shares this process's open files
 /// until it executes and a lock another test holds would stay locked by it.
@@ -263,6 +264,7 @@ fn a_run_within_a_bound_of_its_own_captures_up_to_that_bound_and_no_further() {
     );
 }
 
+#[unit_fixture]
 /// Ignoring `SIGCHLD` makes the kernel release every child of this process
 /// at the child's exit.
 pub(crate) fn spawn_released_at_exit(script: &str) -> Child {
@@ -288,6 +290,7 @@ pub(crate) fn spawn_sh(script: &str) -> Child {
         .expect("spawn sh")
 }
 
+#[unit_fixture]
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
 /// `await_release` panics on a lookup error, or where it finds the entry
 /// once [`RELEASE`] has passed.
@@ -1088,6 +1091,7 @@ fn the_waits_that_do_not_block_sleep_between_two_of_them_where_the_pause_s_poll_
     );
 }
 
+#[unit_fixture]
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
     let cause = std::io::Error::from_raw_os_error(errno);
     assert_eq!(error.kind(), cause.kind(), "{error}");
@@ -1098,6 +1102,7 @@ fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc:
     );
 }
 
+#[unit_fixture]
 fn stop_record(error: &std::io::Error) -> Option<Stopped> {
     error
         .get_ref()
@@ -1130,6 +1135,7 @@ pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
     filter(call, None, errno_action(errno));
 }
 
+#[unit_fixture]
 /// `refuse_first` makes each later invocation of `call` on this thread
 /// fail with `errno` when the low 32 bits of its first argument equal
 /// `first`.
@@ -1137,6 +1143,7 @@ fn refuse_first(call: libc::c_long, first: u32, errno: libc::c_int) {
     filter(call, Some(first), errno_action(errno));
 }
 
+#[unit_fixture]
 /// `forbid` makes the next invocation of `call` on this thread end the
 /// process with `SIGSYS`, before the kernel runs the call.
 pub(crate) fn forbid(call: libc::c_long) {
@@ -1376,6 +1383,7 @@ impl Drop for Reaped {
     }
 }
 
+#[unit_fixture]
 /// `raw` passes each of its six words to the kernel in that word's slot.
 /// The filter matches six words whose twelve halves all differ, and it
 /// returns [`UNMATCHED`] when bit 0 or bit 32 of any single word changes,
@@ -1410,6 +1418,7 @@ fn six_words_row() {
     }
 }
 
+#[unit_fixture]
 /// A `None` slot of an [`answer_compared_words`] filter matches a word with
 /// either half nonzero and returns [`UNMATCHED`] for 0, in the first slot
 /// and in the last. A changed `Some` word behind a matching `None` slot
@@ -1456,6 +1465,7 @@ fn nonzero_word_row() {
     }
 }
 
+#[unit_fixture]
 fn pidfd_open_row() {
     let child = Reaped(spawn_sh("read line"));
     let pid = libc::pid_t::try_from(child.0.id()).expect("a PID");
@@ -1469,6 +1479,7 @@ fn pidfd_open_row() {
     unsafe { assert_unmatched(libc::SYS_pidfd_open, words) };
 }
 
+#[unit_fixture]
 fn pidfd_send_signal_row() {
     let descriptor = OwnedFd::from(UnixDatagram::unbound().expect("an unbound datagram socket"));
     let words = [
@@ -1489,6 +1500,7 @@ fn pidfd_send_signal_row() {
     unsafe { assert_unmatched(libc::SYS_pidfd_send_signal, words) };
 }
 
+#[unit_fixture]
 fn getdents64_row() {
     let directory = Directory::open(libc::AT_FDCWD, c"/").expect("open /");
     let mut records = vec![0_u8; 4096];
@@ -1518,6 +1530,7 @@ fn getdents64_row() {
     unsafe { assert_unmatched(libc::SYS_getdents64, control) };
 }
 
+#[unit_fixture]
 fn kcmp_row() {
     // `linux/kcmp.h` defines `KCMP_FILES` as 2.
     const KCMP_FILES: tool::Word = 2;
@@ -1551,6 +1564,7 @@ fn kcmp_row() {
     unsafe { assert_unmatched(libc::SYS_kcmp, words) };
 }
 
+#[unit_fixture]
 fn wrapper_tokens(sources: &[(String, String)]) -> Vec<(&str, usize)> {
     sources
         .iter()
@@ -1560,6 +1574,7 @@ fn wrapper_tokens(sources: &[(String, String)]) -> Vec<(&str, usize)> {
         .collect()
 }
 
+#[unit_fixture]
 fn wrapper_count(tokens: &[&str]) -> usize {
     tokens.iter().filter(|token| **token == "syscall").count()
 }
@@ -1600,6 +1615,7 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
     );
 }
 
+#[unit_fixture]
 /// `inline_test_modules` returns token ranges for test-only inline
 /// modules, each from its first attribute to its closing brace.
 fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
@@ -1620,6 +1636,7 @@ fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
     gated.into_iter().filter(module).collect()
 }
 
+#[unit_fixture]
 /// `wrapper_sites` reports the file and qualified enclosing function for
 /// each `syscall` token outside test modules, with `""` for a token
 /// outside every function. A test module is a source [`test_source`]
@@ -1713,6 +1730,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
     );
 }
 
+#[unit_fixture]
 /// `is_child` returns true for a running child of this process and for an
 /// exited one that still awaits its reap.
 fn is_child(pid: u32) -> bool {
@@ -1741,6 +1759,7 @@ fn is_child(pid: u32) -> bool {
     false
 }
 
+#[unit_fixture]
 fn await_state(pid: u32, name: Option<&str>, state: char) {
     let path = format!("/proc/{pid}/stat");
     let started = Instant::now();
@@ -1756,6 +1775,7 @@ fn await_state(pid: u32, name: Option<&str>, state: char) {
     }
 }
 
+#[unit_fixture]
 fn spawn_traced(script: &str) -> Child {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new("sh");
@@ -1784,6 +1804,7 @@ fn spawn_traced(script: &str) -> Child {
     command.spawn().expect("spawn a traced sh")
 }
 
+#[unit_fixture]
 fn resume(pid: u32) {
     let pid = libc::pid_t::try_from(pid).expect("a PID");
     // SAFETY: `PTRACE_CONT` ignores `addr` and reads a null `data` as
@@ -1799,6 +1820,7 @@ fn resume(pid: u32) {
     assert_eq!(resumed, 0, "{}", std::io::Error::last_os_error());
 }
 
+#[unit_fixture]
 fn reaped_through_descriptor(waits: &[Act]) -> bool {
     let [running @ .., last] = waits else {
         return false;
@@ -2476,6 +2498,7 @@ fn a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped() {
     );
 }
 
+#[unit_fixture]
 fn late_run(script: &str) -> Vec<Act> {
     let child = spawn_sh(script);
     let pid = child.id();

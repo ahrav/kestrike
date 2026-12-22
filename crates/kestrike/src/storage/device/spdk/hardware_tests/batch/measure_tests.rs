@@ -32,6 +32,7 @@ use crate::native::Environment;
 use crate::oracle::guard_tests::tokens;
 use crate::storage::owner_fixture::TestPlatform;
 
+#[unit_fixture]
 /// The standing admission behind a count of its calls: the gate asks it once for each run that reaches the binder.
 fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String> + '_ {
     move |binder| {
@@ -319,6 +320,7 @@ const STANDING: &str = include_str!("../cell/measure.rs");
 const STANDING_BENCH: &str = include_str!("../cell/device.rs");
 const OWN: &str = include_str!("measure.rs");
 
+#[unit_fixture]
 /// The text of one item of `source` from `from` to the line `end`, which closes its body, with space and comments dropped.
 fn body(source: &str, from: &str, end: &str) -> String {
     let at = source.find(from).unwrap_or_else(|| panic!("{from}"));
@@ -326,6 +328,7 @@ fn body(source: &str, from: &str, end: &str) -> String {
     tokens(&text[..text.find(end).expect("the body's end")]).concat()
 }
 
+#[unit_fixture]
 /// The places of `calls` in `text`, each of which stands there, in rising order.
 fn ordered(text: &str, calls: &[&str]) {
     let places: Vec<usize> = (calls.iter())
@@ -734,6 +737,7 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
     }
 }
 
+#[unit_fixture]
 /// The frame's refusal of a tenure whose lock holds another directory than the admission's, in the cell's words.
 fn frame_refusal() -> String {
     "state-directory: the tenure's owner lock holds another directory than the admitted one"

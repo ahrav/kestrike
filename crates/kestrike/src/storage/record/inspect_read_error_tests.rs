@@ -62,6 +62,7 @@ impl Image for Refusing<'_> {
     }
 }
 
+#[unit_fixture]
 /// The image and the offset of its second record: `first`, zero padding to the unit boundary, `second`,
 /// zero padding to the unit boundary.
 fn image(first: &Vector, second: &Vector) -> (Vec<u8>, u64) {
@@ -111,6 +112,7 @@ fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The offset and length of each chunk read of `record`, whose header starts at `offset`, as a scan with
 /// no refused read made them: the reads that start past the header's first byte. They are one read per
 /// chunk of the header's table and tile the record's payload in order.

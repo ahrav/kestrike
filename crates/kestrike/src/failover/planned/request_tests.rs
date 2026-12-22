@@ -40,10 +40,12 @@ fn key() -> RequestKey {
     RequestKey::derive(&[0x42; 32])
 }
 
+#[unit_fixture]
 fn operation(first: u8) -> ExitOperation {
     ExitOperation::new(std::array::from_fn(|at| first + at as u8)).unwrap()
 }
 
+#[unit_fixture]
 fn transfer() -> PlannedRequest {
     PlannedRequest {
         kind: Kind::Transfer { target: host(12) },
@@ -57,6 +59,7 @@ fn transfer() -> PlannedRequest {
     }
 }
 
+#[unit_fixture]
 fn restart() -> PlannedRequest {
     PlannedRequest {
         kind: Kind::Restart,
@@ -81,6 +84,7 @@ fn edited(request: &PlannedRequest, edits: &[(usize, &[u8])]) -> Vec<u8> {
     body
 }
 
+#[unit_fixture]
 fn flipped(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes[REQUEST_LEN - 1] ^= 1;
     bytes
@@ -104,6 +108,7 @@ fn bound(request: PlannedRequest, session: &Session) -> PlannedRequest {
     }
 }
 
+#[unit_fixture]
 fn authenticated(request: PlannedRequest) -> AuthenticatedRequest {
     decode(&encode(&request, &key()), request.owner, &key()).unwrap()
 }
@@ -115,6 +120,7 @@ fn at(request: PlannedRequest, counter: u32) -> PlannedRequest {
     }
 }
 
+#[unit_fixture]
 /// Admits a request bound to the ledger's tenure and requires the ledger to change only as the request's class
 /// allows: the mark rises to a higher sequence, and an accepted request becomes the running operation.
 #[track_caller]
@@ -141,6 +147,7 @@ const STATES: [State; 5] = [
     State::Closed,
 ];
 
+#[unit_fixture]
 fn decoded(bytes: &[u8], addressed: Host) -> Result<PlannedRequest, RequestError> {
     decode(bytes, addressed, &key()).map(|request| *request.request())
 }
@@ -260,6 +267,7 @@ fn every_field_byte_lands_at_its_offset() {
 
 type Forged = (String, Vec<u8>, Host, RequestError);
 
+#[unit_fixture]
 fn forged() -> Vec<Forged> {
     let request = transfer();
     let owner = request.owner;
@@ -343,6 +351,7 @@ fn forged() -> Vec<Forged> {
     cases
 }
 
+#[unit_fixture]
 fn forged_failures() -> Vec<String> {
     forged()
         .into_iter()
@@ -508,6 +517,7 @@ fn a_request_for_the_serving_tenure_is_accepted() {
     }
 }
 
+#[unit_fixture]
 fn later_tenures() -> [(&'static str, Session); 3] {
     [
         ("a later E", session_at(G, E)),
@@ -516,6 +526,7 @@ fn later_tenures() -> [(&'static str, Session); 3] {
     ]
 }
 
+#[unit_fixture]
 fn stale_failures() -> Vec<String> {
     let request = bound(transfer(), &tenure());
     later_tenures()
@@ -540,6 +551,7 @@ fn control_a_binding_check_ignoring_e_fails_the_stale_cases() {
     assert_eq!(failures, ["a later E: Accept"], "ONE-TENURE");
 }
 
+#[unit_fixture]
 fn not_owner_requests() -> Vec<PlannedRequest> {
     let request = bound(transfer(), &tenure());
     let earlier = ShardGeneration::new(G - 1).unwrap();

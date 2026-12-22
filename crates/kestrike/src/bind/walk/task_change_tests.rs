@@ -528,6 +528,7 @@ struct Walked {
     ticked: u32,
 }
 
+#[unit_fixture]
 /// One walker's walk over `state` in the rounds of [`settled`], each after
 /// its round's listing, begun in the clock tick `begun`, or with the boot
 /// clock unreadable when `begun` is `None`.
@@ -541,6 +542,7 @@ fn walk(
     walked(state, kcmp, reports_count, kcmp_lies, begun, false)
 }
 
+#[unit_fixture]
 /// The rounds of [`walk`] and then the closing passes of [`ended`], as
 /// `Host::opened` ends a walk. The count of entered tasks is the count of
 /// threads and processes the table has started, and the wait passes no
@@ -549,6 +551,7 @@ fn walk_to_end(state: State, kcmp: bool, reports_count: bool, kcmp_lies: bool) -
     walked(state, kcmp, reports_count, kcmp_lies, Some(BEGUN), true)
 }
 
+#[unit_fixture]
 /// One walker's walk over `state`: its rounds, and with `closing` the
 /// closing passes behind them.
 fn walked(
@@ -622,6 +625,7 @@ fn walked(
     }
 }
 
+#[unit_fixture]
 /// Judges one walk: it answers, in ascending order and each node once,
 /// with every node of a table some task uses at its end and no node that no
 /// table held.
@@ -826,6 +830,7 @@ fn a_descriptor_inherited_twice_under_departed_processes_ids_is_reported() {
     );
 }
 
+#[unit_fixture]
 /// One process of one thread whose table holds one descriptor. Before read
 /// `start` a thread starts on a table of its own with that descriptor and
 /// the leader closes its own; before read `exec` that thread execs, so the
@@ -853,6 +858,7 @@ fn parting(start: u64, exec: Option<u64>) -> State {
     }
 }
 
+#[unit_fixture]
 /// A descriptor stays open in some table of a process through the whole
 /// walk while the process's one thread starts a second on a table of its
 /// own, closes its own copy, and the second thread execs. The walk reports
@@ -904,6 +910,7 @@ fn a_thread_that_starts_apart_and_execs_leaves_its_table_reported() {
     );
 }
 
+#[unit_fixture]
 /// A process whose leader holds no descriptor and whose one other thread,
 /// started before the walk, holds `nodes` on a table of its own. Before read
 /// `exec` that thread execs, so the process's ID names its table; before
@@ -942,6 +949,7 @@ fn execed_then_started(nodes: u64, exec: u64, start: u64, apart: bool) -> State 
     }
 }
 
+#[unit_fixture]
 /// Every walk of [`execed_then_started`] in which both changes applied,
 /// over each pair of reads and each setting of `kcmp` and counted table
 /// sizes: how many there were, and the `(kcmp, counts, exec, start)` of each
@@ -1029,6 +1037,7 @@ fn a_thread_started_on_a_shared_table_of_two_shares_after_an_exec_leaves_it_repo
     assert_eq!(missed, Vec::new());
 }
 
+#[unit_fixture]
 /// [`execed_then_started`] with the started thread on the table the
 /// process's ID names. Before read `leave` the leader takes a copy of that
 /// table and closes every descriptor of the copy, so the started thread
@@ -1128,6 +1137,7 @@ fn installed(at: u64) -> State {
     }
 }
 
+#[unit_fixture]
 /// [`installed`], and with the install the leader starts a thread on the
 /// copy, in the tick the walk began in.
 fn installed_then_started(at: u64) -> State {
@@ -1137,6 +1147,7 @@ fn installed_then_started(at: u64) -> State {
     state
 }
 
+#[unit_fixture]
 /// Walks `history` to its end with its changes before each read of the
 /// walk's rounds in turn, so a closing pass follows every install. Returns
 /// how many walks there were and the read of each that did not report the
@@ -1312,6 +1323,7 @@ fn a_process_whose_table_the_first_listed_thread_does_not_show_is_read_again_by_
     }
 }
 
+#[unit_fixture]
 /// [`installed`] with one more thread from before the walk, which the
 /// `task` directory lists first and which holds a table of its own. The
 /// thread on the leader's table is the second listed.
@@ -1389,6 +1401,7 @@ fn a_copy_the_leader_installs_beside_a_later_thread_that_shared_its_table_is_rep
     }
 }
 
+#[unit_fixture]
 /// One process whose leader's table holds one node and whose one other
 /// thread, started before the walk, holds a table of its own of one node.
 /// Before each read in `ats`, in order, the thread on that table starts a
@@ -1428,6 +1441,7 @@ fn handed_off(ats: &[u64]) -> State {
     }
 }
 
+#[unit_fixture]
 /// Whether the walk of [`handed_off`] with handoffs before reads `ats`
 /// reported the handed-off table, or `None` when the walk ended before
 /// every handoff ran.
@@ -1522,6 +1536,7 @@ fn a_private_table_handed_on_before_every_read_fails_the_walk() {
 /// one call of a `task` listing returns.
 const CROWD: u32 = 1_100;
 
+#[unit_fixture]
 /// One process of [`CROWD`] threads on its leader's empty table, but for
 /// the thread at `apart`, in creation order, which holds one descriptor on
 /// a table of its own. The threads at `leaving` exit before read `at`.
@@ -1554,6 +1569,7 @@ fn crowded(apart: u32, leaving: &[u32], at: u64) -> State {
     }
 }
 
+#[unit_fixture]
 /// Walks [`crowded`] with the threads at `leaving` exiting before each
 /// read in turn, judges every walk, and returns how many walks listed the
 /// `task` directory in more than one call with every exit applied.
@@ -1640,6 +1656,7 @@ fn threads_that_exit_through_every_task_listing_fail_the_walk() {
 /// One full share and one descriptor more.
 const QUEUED: usize = SHARE + 1;
 
+#[unit_fixture]
 /// One process whose leader and first other thread use one table of two
 /// queued shares beyond the first, and whose second other thread uses that
 /// table too, or with `apart` a table of its own that holds another file
@@ -1742,6 +1759,7 @@ fn a_share_read_through_a_thread_whose_id_another_thread_takes_is_read_again() {
     }
 }
 
+#[unit_fixture]
 /// The thread on a table of its own hands it to a thread it starts and
 /// exits before read `ats[0]`. Before each later read in `ats`, the thread
 /// holding the table hands it on the same way, to a thread under the first
@@ -1766,6 +1784,7 @@ fn handed_back(ats: &[u64]) -> State {
     state
 }
 
+#[unit_fixture]
 /// Walks [`handed_back`] with the first handoff before read `first` and
 /// `hops` handoffs in all, one before each of every rising choice of later
 /// reads, up to twice the reads of the walk without a handoff. Returns how
@@ -1864,6 +1883,7 @@ fn a_private_table_handed_back_to_a_departed_thread_s_id_twice_is_reported() {
     }
 }
 
+#[unit_fixture]
 fn starting_steadily(held: u64, every: u64) -> State {
     let (pid, tid) = (FIRST_PID, FIRST_PID + 101);
     let nodes = (0..held)
@@ -1919,6 +1939,7 @@ fn threads_started_steadily_on_the_leader_s_table_are_compared_and_not_read() {
     }
 }
 
+#[unit_fixture]
 /// The first thread the walk lists is the witness, which shares the
 /// leader's table and predates the walk. The private table passes to an
 /// heir before read `first` and to the heir's own heir before read
@@ -1984,6 +2005,7 @@ fn a_private_table_handed_on_while_a_sharing_thread_takes_the_heir_s_id_is_repor
     }
 }
 
+#[unit_fixture]
 /// [`handed_off`] with a thread listed first that started before the walk,
 /// uses the leader's table and stays. Before read `handoff` the thread on
 /// the private table starts a thread on it and exits. Before read `start` a
@@ -2010,6 +2032,7 @@ fn handed_on_and_started(handoff: u64, start: u64, retaken: bool) -> State {
     state
 }
 
+#[unit_fixture]
 /// Judges every walk of [`handed_on_and_started`] in which the handoff and
 /// the start both ran, with the handoff before each read of the walk, the
 /// start before that read and each later one, and each setting of `kcmp`
@@ -2061,6 +2084,7 @@ fn a_private_table_handed_on_is_reported_when_a_sharing_thread_takes_the_departe
     judge_handed_on_and_started(true);
 }
 
+#[unit_fixture]
 /// [`handed_off`] with its one handoff before read `at` and the private
 /// table holding `devices` character devices. The thread the handoff
 /// starts execs before read `exec`.
@@ -2079,6 +2103,7 @@ fn handed_then_execed(at: u64, exec: u64, devices: u32) -> State {
     state
 }
 
+#[unit_fixture]
 /// Walks [`handed_then_execed`] with the handoff and the exec before every
 /// rising pair of reads up to twice the reads of the walk without them,
 /// with and without `kcmp` and counted table sizes. A walk counts when

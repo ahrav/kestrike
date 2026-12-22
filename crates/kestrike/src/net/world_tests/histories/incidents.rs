@@ -11322,6 +11322,7 @@ mod tests {
         (outcome, loaded.violation, bytes)
     }
 
+    #[unit_fixture]
     /// History `name` recorded under `root`: its terminal, its violation
     /// record and the bundle.
     fn ran_at(name: &str, root: u64) -> (Terminal, Option<[u8; PAYLOAD]>, Vec<u8>) {
@@ -11329,6 +11330,7 @@ mod tests {
         (loaded.terminal, loaded.violation, bytes)
     }
 
+    #[unit_fixture]
     fn loaded_at(name: &str, root: u64) -> (Loaded, Vec<u8>) {
         let mut manifest = manifest(name);
         manifest.root = root;
@@ -11366,6 +11368,7 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    #[unit_fixture]
     fn hole_at(root: u64) -> (Outcome, Option<[u8; PAYLOAD]>) {
         let (terminal, violation, _) = ran_at("i3-put-hole", root);
         let Terminal::Complete { outcome, .. } = terminal else {
@@ -11374,6 +11377,7 @@ mod tests {
         (outcome, violation)
     }
 
+    #[unit_fixture]
     /// History `name` under `root` replays to an equal digest and passes
     /// with no violation; the replay runs first, so a failing run is
     /// replayed too.
@@ -11444,6 +11448,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn violates_at(name: &str, root: u64, rule: &Failure) {
         let (terminal, violation, bytes) = ran_at(name, root);
         assert_eq!(
@@ -12089,6 +12094,7 @@ mod tests {
         assert_eq!(hole_at(8_865_281_517_519_135_030), (Outcome::Pass, None));
     }
 
+    #[unit_fixture]
     /// The listed `i3-put-hole`, declared with the ending of a run in which no
     /// turn saw the lost fragment's source held: unsuccessful under the
     /// premise of the custody judgment.
@@ -12271,6 +12277,7 @@ mod tests {
         ),
     );
 
+    #[unit_fixture]
     /// History `i17-put-cancelled-data-prompt` run with `script` under each
     /// sampled root ends in the regressed-outcome violation.
     fn ends_regressed_at_each_root(script: &'static [super::Step]) {
@@ -12371,6 +12378,7 @@ mod tests {
         );
     }
 
+    #[unit_fixture]
     /// The incident histories of `INCIDENTS` and of the arrays that stand
     /// beside it.
     fn incidents() -> impl Iterator<Item = &'static super::History> {
@@ -12388,6 +12396,7 @@ mod tests {
             .chain(RETENTION_UNDER_A_STALLED_RECEIPT.iter())
     }
 
+    #[unit_fixture]
     /// The passing histories of those arrays.
     fn passing() -> impl Iterator<Item = &'static super::History> {
         incidents().filter(|i| i.expect == Expect::Pass)
@@ -12524,6 +12533,7 @@ mod tests {
         }
     }
 
+    #[unit_fixture]
     fn cancel_unsupplied(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let id = world.history.put.expect("a PUT");
         world.scene.clients[0].cancel(id);
@@ -13091,10 +13101,12 @@ mod tests {
         ),
     );
 
+    #[unit_fixture]
     fn ended_under(name: &str, script: &'static [super::Step]) -> (End, Option<Failure>) {
         ended_under_at(name, script, 3)
     }
 
+    #[unit_fixture]
     /// The end and the first failure of history `name` run under `root` with
     /// `script` in place of its own.
     fn ended_under_at(
@@ -13116,6 +13128,7 @@ mod tests {
         (ran.report.end, first)
     }
 
+    #[unit_fixture]
     /// The first failure history `name` records under root 3 with `script`
     /// in place of its own.
     fn first_failure_under(name: &str, script: &'static [super::Step]) -> Option<Failure> {
@@ -13138,6 +13151,7 @@ mod tests {
     type Ready = fn(&super::Mixed<'_, '_, '_>, u64) -> bool;
     type Run = fn(&mut super::Mixed<'_, '_, '_>, u64) -> u64;
 
+    #[unit_fixture]
     /// `script` with its step `at` running `run` once `ready` holds. A plan
     /// holds its script for the life of the process, so the copy is leaked.
     fn restepped<const N: usize>(
@@ -13153,6 +13167,7 @@ mod tests {
         )))
     }
 
+    #[unit_fixture]
     /// The failure history `name` declares.
     fn declared(name: &str) -> Option<Failure> {
         let history = INCIDENTS.iter().find(|i| i.name == name).expect(name);
@@ -13180,34 +13195,40 @@ mod tests {
         super::UploadOutcome::NotStarted,
     ];
 
+    #[unit_fixture]
     fn share_judged<const AT: usize>(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let _ = super::collect_pressured_get(world);
         let since = world.history.since;
         super::judge_pressured_outcome(world, Some(UNTYPED_GETS[AT]), since)
     }
 
+    #[unit_fixture]
     fn pool_judged<const AT: usize>(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let _ = super::collect_pool_get(world);
         let since = world.history.since;
         super::judge_pool_outcome(world, Some(UNTYPED_GETS[AT]), since)
     }
 
+    #[unit_fixture]
     fn second_judged<const AT: usize>(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let _ = super::collect_second_put(world);
         let since = world.history.since;
         super::judge_second_outcome(world, Some(UNTYPED_PUTS[AT]), since)
     }
 
+    #[unit_fixture]
     fn space_judged<const AT: usize>(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         let _ = super::collect_refused_put(world);
         let since = world.history.since;
         super::judge_refused_outcome(world, Some(UNTYPED_PUTS[AT]), since)
     }
 
+    #[unit_fixture]
     fn later_judged<const AT: usize>(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
         super::judge_later(world, Some(WITHDRAWN[AT]))
     }
 
+    #[unit_fixture]
     /// Hands the exact judge a complete read that lacks the admitted
     /// version's last byte.
     fn short_read(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -13217,6 +13238,7 @@ mod tests {
         super::judge_exact(world, Some(super::Outcome::Complete), short)
     }
 
+    #[unit_fixture]
     /// Hands the exact judge the admitted version's bytes from a read that
     /// ended `Incomplete`.
     fn unfinished_read(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {

@@ -147,6 +147,7 @@ impl Seen {
             .collect()
     }
 
+    #[unit_fixture]
     /// What a load that refused object `n`'s intact unit as a stale write would have left of this run: one
     /// failed unit in the report, no slot for the object and no hit of its key.
     fn refusing(mut self, n: u8) -> Self {
@@ -337,6 +338,7 @@ fn taken_over(count: u8) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// Asserts the premises of a run of `count` objects: the takeover fenced the coverage and reached the
 /// successor's tenure, tenure A captured each object once, and the slot's data units hold `rows` entries.
 fn assert_premises(seen: &Seen, rows: &[usize]) {
@@ -360,6 +362,7 @@ fn assert_premises(seen: &Seen, rows: &[usize]) {
     );
 }
 
+#[unit_fixture]
 /// Asserts what a run with no fault injected must show: the load opened and reached `Live`, its loss
 /// report is empty, the storage holds every captured entry, each serves its exact bytes, and the oracle
 /// counts every member of the retained set served.

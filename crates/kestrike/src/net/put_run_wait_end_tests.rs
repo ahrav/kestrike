@@ -54,6 +54,7 @@ struct Seen {
     later: (PutReport, u32),
 }
 
+#[unit_fixture]
 /// The owner's configuration with the run-waiter cap at one.
 fn one_waiter() -> OwnerConfig {
     OwnerConfig {
@@ -65,6 +66,7 @@ fn one_waiter() -> OwnerConfig {
     }
 }
 
+#[unit_fixture]
 /// The count and the waits of `scene`'s owner: `(run_waiters, run_waits, place_waits, run_wait_refused)`.
 fn waits(scene: &Scene<'_, '_>) -> (u32, u64, u64, u64) {
     let report = scene.owner.put_report();
@@ -76,6 +78,7 @@ fn waits(scene: &Scene<'_, '_>) -> (u32, u64, u64, u64) {
     )
 }
 
+#[unit_fixture]
 /// Runs the scene: a first PUT waits for a run and ends by `exit` while it waits, then a second PUT begins to wait. `audited` keeps the audit of `run_wait_scene`; without it the scene's own reads are the only checks.
 fn scene(exit: Exit, audited: bool) -> Seen {
     let mut seen = None;
@@ -179,6 +182,7 @@ fn scene(exit: Exit, audited: bool) -> Seen {
     seen.expect("the scene ran to its end")
 }
 
+#[unit_fixture]
 /// The waiter's end lowered the count once: the count is zero, no placement waits and the escrow is returned.
 fn judge_the_end(exit: Exit, seen: &Seen, status: Status) {
     assert_eq!(
@@ -202,6 +206,7 @@ fn judge_the_end(exit: Exit, seen: &Seen, status: Status) {
     );
 }
 
+#[unit_fixture]
 /// The second PUT is admitted as the one waiter at the cap of one, and keeps waiting.
 fn judge_the_next_waiter(exit: Exit, seen: &Seen) {
     let (before, (report, waiting)) = (&seen.before_second, &seen.second);

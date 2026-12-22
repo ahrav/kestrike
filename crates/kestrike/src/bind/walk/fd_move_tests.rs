@@ -86,6 +86,7 @@ struct Moving {
 }
 
 impl Moving {
+    #[unit_fixture]
     /// The walk's answer for a table holding [`HELD`] at `held`, with one
     /// walker, and the number that holds [`HELD`] once the walk ends.
     fn walk(others: Vec<u32>, held: u32, moves: Move) -> (Option<Vec<Node>>, u32) {
@@ -93,6 +94,7 @@ impl Moving {
         (answer.ok(), held)
     }
 
+    #[unit_fixture]
     /// As [`walk`](Self::walk), with the cause of a walk that has no
     /// answer.
     fn walked(others: Vec<u32>, held: u32, moves: Move) -> (Result<Vec<Node>, Unanswered>, u32) {

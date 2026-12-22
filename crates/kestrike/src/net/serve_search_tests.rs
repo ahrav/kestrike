@@ -350,6 +350,7 @@ impl Report {
     }
 }
 
+#[unit_fixture]
 /// Whether a search's report earns credit: only an exhaustive one that
 /// observed every witness its bound names does; a missing report, a
 /// watchdog stop, a violation and a missing witness earn none.
@@ -660,6 +661,7 @@ fn witness<C>(
     }
 }
 
+#[unit_fixture]
 /// A chunk whose bytes differ from the content in one place.
 fn corrupt(start: u64) -> Owned {
     let mut chunk = owned(start);
@@ -713,6 +715,7 @@ impl Hold for Unheld {
     }
 }
 
+#[unit_fixture]
 fn unheld(start: u64) -> Unheld {
     Unheld(owned(start))
 }
@@ -1273,6 +1276,7 @@ const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (66_055, 154_134, 88);
 /// water.
 const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (27_736, 64_325, 73);
 
+#[unit_fixture]
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
 fn seeded(bounds: Bounds, pinned: (usize, u64, usize)) {
@@ -1582,6 +1586,7 @@ const PRESSED_TOTALS: (usize, u64, usize) = (92_379, 235_169, 54);
 const PRESSED_ACTIVATIONS: u64 = 880;
 const _: () = assert!(PRESSED_ACTIVATIONS > 0, "a vacuous monitor earns nothing");
 
+#[unit_fixture]
 /// Runs [`PRESSED`] under `plant` and returns its report; a lookahead that
 /// starves a due GET panics naming its lane, the length of the path to the
 /// state and the path.

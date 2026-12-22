@@ -19,6 +19,7 @@ fn ended() -> Exit {
     Exit::Refused(Refusal::Restart(Check::Local(Local::Ended)))
 }
 
+#[unit_fixture]
 /// Takes every free tenure slot of `member` but `keep` of them.
 fn leave_free(slots: &mut Slots<'_>, member: usize, keep: usize) {
     let mut spare = Vec::new();
@@ -30,6 +31,7 @@ fn leave_free(slots: &mut Slots<'_>, member: usize, keep: usize) {
     }
 }
 
+#[unit_fixture]
 /// The ended-target handoff's fleet under `script`, with its hosts unstarted.
 fn seeded(config: &Config, script: Vec<Episode>) -> (Fleet<'_>, Draws) {
     let mut draws = Draws::record(config.root);
@@ -41,6 +43,7 @@ fn seeded(config: &Config, script: Vec<Episode>) -> (Fleet<'_>, Draws) {
     (fleet, draws)
 }
 
+#[unit_fixture]
 /// Runs `then` on the ended-target handoff's fleet once H1's restart parked on the one free slot H1 had: s6 is handed
 /// off to the ended target, and H1's incarnation runs under the record that names it owner.
 fn with_the_target_parked(

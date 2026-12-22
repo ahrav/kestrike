@@ -165,6 +165,7 @@ fn run(pin: bool) -> Run {
     }
 }
 
+#[unit_fixture]
 /// The oracle passes Custody and Resources over the rows of `run`.
 fn judge(run: &Run) {
     assert_eq!(

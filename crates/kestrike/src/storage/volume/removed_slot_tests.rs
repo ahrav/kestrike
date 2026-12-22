@@ -49,6 +49,7 @@ fn open(storage: &Storage<TestPlatform>) -> bool {
     matches!(opened, Ok(true))
 }
 
+#[unit_fixture]
 /// The allocator's free units.
 fn free(storage: &Storage<TestPlatform>) -> u64 {
     let pool = storage.live_pool().unwrap();
@@ -139,6 +140,7 @@ struct Removal {
     free_after: u64,
 }
 
+#[unit_fixture]
 /// Makes `change`, services slots before every tick until the durable prefix passed the change's block, then
 /// lets the suffix drain and services slots once more.
 fn removal<'s, 'a>(

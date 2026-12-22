@@ -103,10 +103,12 @@ pub(super) fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     }
 }
 
+#[unit_fixture]
 fn free_units(storage: &Storage<TestPlatform>) -> u64 {
     storage.domain_report().unwrap().free_units
 }
 
+#[unit_fixture]
 /// Holds one-unit allocations until `free` units remain.
 fn hold_until(
     storage: &Storage<TestPlatform>,
@@ -321,6 +323,7 @@ const TWO_EXTENTS: usize = EXTENT_PAYLOAD as usize + 1000;
 /// PUTs whose promises the floor of [`floored`] covers.
 const PUTS: u32 = 2;
 
+#[unit_fixture]
 /// Builds the floor fixture on [`UNITS_OF_FLOORED`] units: one sequence
 /// arena root, [`TWO_EXTENTS`] as the largest object, `T = Cmax`, and
 /// `low_units` `below` units under the structural floor of [`PUTS`] PUTs,
@@ -343,6 +346,7 @@ fn floored(below: u64) -> Storage<TestPlatform> {
     indexed(&config)
 }
 
+#[unit_fixture]
 /// Publishes one full-extent object, `Cmax - 1` units, and evicts it into
 /// flight, where a reader the caller pinned beforehand holds it, then
 /// holds one-unit claims until the free units less the escrow, plus the

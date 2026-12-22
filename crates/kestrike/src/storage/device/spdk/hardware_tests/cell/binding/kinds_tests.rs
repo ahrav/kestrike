@@ -58,6 +58,7 @@ impl Record {
         record
     }
 
+    #[unit_fixture]
     fn st1() -> Self {
         Self::sample().of_kind(DeviceKind::Hdd)
     }
@@ -92,6 +93,7 @@ fn nvme() -> Stated {
     read_stated(&var(&[(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)])).unwrap()
 }
 
+#[unit_fixture]
 fn hdd() -> Stated {
     read_stated(&var(&[(VOLUME, VOLUME_ID)])).unwrap()
 }
@@ -1389,6 +1391,7 @@ fn a_mappings_entry_that_cannot_be_read_fails_the_record_snapshot() {
     assert_eq!(standing_record(&state), Some(b"format=3\n".to_vec()));
 }
 
+#[unit_fixture]
 fn mismatched(answer: String) -> Unlocated {
     Unlocated {
         answer,
@@ -1397,6 +1400,7 @@ fn mismatched(answer: String) -> Unlocated {
     }
 }
 
+#[unit_fixture]
 fn standing_file(path: &Path) -> Option<Vec<u8>> {
     match super::super::read_bytes(path, 1 << 20, |_| true) {
         Ok(bytes) => Some(bytes),
@@ -1533,6 +1537,7 @@ impl Cycle {
     }
 }
 
+#[unit_fixture]
 fn of_instance(record: &Record, instance: &str) -> Record {
     Record(crate::bind::Mappings {
         instance: instance.to_owned(),
@@ -1540,6 +1545,7 @@ fn of_instance(record: &Record, instance: &str) -> Record {
     })
 }
 
+#[unit_fixture]
 fn reinstanced(state: &Path, instance: &str) {
     let path = mappings_path(state);
     let text = std::fs::read_to_string(&path).unwrap();
@@ -1561,6 +1567,7 @@ fn the_owner_of_each_kind_reaches_its_serve_over_the_record_its_start_wrote() {
     }
 }
 
+#[unit_fixture]
 fn the_owner_s_rows(served: bool) {
     let serves = |cycle: &Cycle| cycle.guarded && served;
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
@@ -1675,6 +1682,7 @@ impl super::super::super::units::Units for Running {
 }
 
 impl Cycle {
+    #[unit_fixture]
     /// `unstopped` returns any refusal from `stopping` with the names in `without` unset. `stopping` must preserve the state observed by `preflight_stood()` on both success and refusal.
     fn unstopped(&self, without: &[&str]) -> Option<String> {
         let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
@@ -1692,6 +1700,7 @@ impl Cycle {
         refused
     }
 
+    #[unit_fixture]
     fn preflight_stood(&self) -> Preflighted {
         use super::super::super::exercise::record_name;
         let file = |name: &str| standing_file(&self.state.join(name));
@@ -1701,12 +1710,14 @@ impl Cycle {
         (names, mappings, [identity, start])
     }
 
+    #[unit_fixture]
     /// `stop_by` over the cycle's one live unit, with no workload and a limit of one second on a clock that steps 100 ms a reading: its exit, the units it stopped and the cycle's unit. `None` on a cycle outside the commands' guard.
     fn stop_run(&self) -> Option<(i32, Vec<String>, String)> {
         let (exit, stopped, unit, _) = self.stop_without(&[])?;
         Some((exit, stopped, unit))
     }
 
+    #[unit_fixture]
     /// Only the `kind` lookup treats the variables in `without` as unset. The fourth tuple element counts clock reads.
     fn stop_without(&self, without: &[&str]) -> Option<(i32, Vec<String>, String, u64)> {
         if !self.guarded {
@@ -2336,10 +2347,12 @@ impl Handed {
         }
     }
 
+    #[unit_fixture]
     fn kernel(&self, binds: bool) -> Moved<'static> {
         self.settling(binds, &|_| ())
     }
 
+    #[unit_fixture]
     fn settling<'m>(&self, binds: bool, settled: &'m dyn Fn(u32)) -> Moved<'m> {
         Moved {
             devices: self.cell.host.sys().join("bus/pci/devices"),
@@ -2364,6 +2377,7 @@ impl Handed {
         self.cell.host.sys().join("bus/pci/drivers").join(file)
     }
 
+    #[unit_fixture]
     /// `unshown` restates the controller's serial, so that the stated serial resolves nowhere.
     fn unshown(&self) {
         stated(&self.cell.host, "nvme1", SPARE_SERIAL);
@@ -2376,6 +2390,7 @@ impl Handed {
     }
 }
 
+#[unit_fixture]
 /// The writes a guard forwarded to its `Moved` kernel, in order.
 fn forwarded(guard: &super::Restoring<'_, Moved<'_>>) -> Vec<(String, String)> {
     guard.kernel.log.borrow().clone()
@@ -2824,6 +2839,7 @@ pub(super) fn stated_location_called() -> Option<super::LocationMismatch> {
 struct Answering;
 
 impl Answering {
+    #[unit_fixture]
     fn with(reason: fn() -> super::LocationMismatch) -> Self {
         let earlier = MISMATCH.replace(Some(reason));
         assert!(earlier.is_none(), "one script a thread");
@@ -2849,6 +2865,7 @@ pub(super) fn control_write(path: &Path, value: &str) -> Option<std::io::Result<
     CONTROL_PROBE.with_borrow_mut(|probe| probe.as_mut()?.as_mut()(path, value))
 }
 
+#[unit_fixture]
 fn names_the_test_module(line: &str) -> bool {
     line.match_indices("tests::").any(|(at, _)| {
         let ahead = line[..at].chars().next_back();
@@ -2899,6 +2916,7 @@ fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line()
     }
 }
 
+#[unit_fixture]
 fn bind_once<T>(
     writes: &std::cell::Cell<u32>,
     write: impl FnOnce() -> std::io::Result<T>,
@@ -2921,11 +2939,13 @@ fn the_control_fixture_ends_on_a_setup_failure_and_refuses_any_second_bind_write
     assert_eq!(writes.get(), 2);
 }
 
+#[unit_fixture]
 fn resolution_probe(probe: impl FnMut() + 'static) -> Probes {
     assert!(RESOLUTION_PROBE.replace(Some(Box::new(probe))).is_none());
     Probes
 }
 
+#[unit_fixture]
 fn control_probe(
     probe: impl FnMut(&Path, &str) -> Option<std::io::Result<()>> + 'static,
 ) -> Probes {
@@ -3177,6 +3197,7 @@ fn an_attribute_listed_between_the_identity_s_read_and_the_listing_s_look_is_rea
     );
 }
 
+#[unit_fixture]
 /// A read of a block node that answers `label` at once.
 fn answering(label: &'static str) -> NodeRead {
     Box::new(move |_| Some(label.to_owned()))
@@ -4280,6 +4301,7 @@ struct Late {
 }
 
 impl Late {
+    #[unit_fixture]
     /// `hidden` removes the controller's class entry, the state of a function that no driver holds.
     fn hidden(handed: &Handed) -> Self {
         let sys = handed.cell.host.sys();
@@ -5285,6 +5307,7 @@ fn standing(kind: &dyn Owner) -> Recorded {
     kind.held(&lock, (&instance, &boot)).unwrap().unwrap().0
 }
 
+#[unit_fixture]
 fn unrecorded_start(
     kind: &dyn Owner,
     base: &super::super::super::inputs::Base,
@@ -5505,6 +5528,7 @@ const PUNCTUATED_SERIAL: &str = "SN_0.1/a";
 /// serial of a volume ID.
 const WIDE_SERIAL: &str = "vol0123456789abcdef01";
 
+#[unit_fixture]
 /// One row per device kind: the kind's word, a record `start` of that kind writes, and the serial that record names.
 fn kind_rows() -> [(&'static str, Record, &'static str); 3] {
     [
@@ -5556,10 +5580,12 @@ impl Exercised {
     }
 }
 
+#[unit_fixture]
 fn read_as(serial: &str) -> Read {
     (Ok(Some(serial.to_owned())), Ok(serial.to_owned()))
 }
 
+#[unit_fixture]
 fn refused_as(why: &str) -> Read {
     (Err(why.to_owned()), Err(why.to_owned()))
 }
@@ -6203,6 +6229,7 @@ fn a_stop_of_a_directly_attached_disk_takes_its_kind_from_the_stated_variable() 
     }
 }
 
+#[unit_fixture]
 fn loss_mechanism(kind: DeviceKind, pci: (u16, u16)) -> Option<crate::storage::device::Mechanism> {
     crate::storage::device::mechanism(kind, pci, crate::storage::device::Supply::Loss)
 }
@@ -6352,6 +6379,7 @@ fn the_modelled_unit_environment_takes_each_source_s_last_assignment_and_the_uni
     assert_eq!(masked, None, "an unset masks both sources");
 }
 
+#[unit_fixture]
 /// In the owner process's environment, `unset` masks both sources, unit values override manager values, and the last assignment for each name wins within each source.
 fn unit_environment<'e, S: AsRef<str>>(
     set: &'e [(S, S)],
@@ -6947,6 +6975,7 @@ fn a_resolved_controller_off_the_stated_pci_pair_is_the_controller_mismatch() {
     assert_eq!(located, Err(mismatched(text.to_owned())));
 }
 
+#[unit_fixture]
 fn captured_direct_disk(capacity: u64) -> Option<crate::storage::AttachFacts> {
     use super::super::super::owner::BUFFER_BYTES;
     use crate::storage::device::identify_fixture::{Fields, HDD_CD02, facts_sized};

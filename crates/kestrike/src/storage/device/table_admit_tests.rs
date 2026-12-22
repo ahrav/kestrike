@@ -78,6 +78,7 @@ fn run(stop_first: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises both runs share: the open table forwarded its admission, the reset proved the stop with the command undelivered, and the next quiesce delivered it.
 fn premises(seen: &Seen) {
     assert_eq!(

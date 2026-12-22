@@ -198,10 +198,12 @@ const LISTS: [&[(&str, &str)]; 8] = [
     LOAD_REFUSAL.all,
 ];
 
+#[unit_fixture]
 fn arms() -> impl Iterator<Item = (&'static str, &'static str)> {
     LISTS.into_iter().flatten().copied()
 }
 
+#[unit_fixture]
 /// Every class label the label functions return, each once, [`OUTSIDE`] left out.
 fn class_labels() -> Vec<&'static str> {
     let mut labels: Vec<&str> = arms().map(|(_, label)| label).collect();
@@ -818,6 +820,7 @@ fn each_labeled_variant_is_named_by_a_row_of_its_class() {
     }
 }
 
+#[unit_fixture]
 /// Runs `tamper` on a copy of a unit and returns the panic message and whether the copy kept every byte.
 fn tamper_refusal(at: usize, old: &[u8], new: &[u8]) -> (String, bool) {
     let (_, units) = slot_image();
@@ -1184,6 +1187,7 @@ fn check(
     }
 }
 
+#[unit_fixture]
 /// The row label and declared action of each case of [`CASES`].
 fn declared() -> Vec<(&'static str, Action)> {
     CASES.iter().map(|case| (case.row, case.action)).collect()

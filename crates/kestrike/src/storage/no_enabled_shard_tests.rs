@@ -67,6 +67,7 @@ const OPERATIONS: [Operation; 5] = [
 ];
 
 impl Operation {
+    #[unit_fixture]
     /// Whether the property lets the call debit steps other than hash steps.
     fn may_visit(self) -> bool {
         matches!(self, Self::Remove | Self::Lookup)
@@ -110,6 +111,7 @@ struct Outcome {
     registration: (bool, Option<u64>),
 }
 
+#[unit_fixture]
 /// Makes one call for `KEY` with the fixtures' budget.
 fn call(
     operation: Operation,
@@ -171,6 +173,7 @@ fn call(
     }
 }
 
+#[unit_fixture]
 /// The first clause of that `outcome` and the storage's reading `after` the call break.
 fn judge(operation: Operation, outcome: Outcome, before: Seen, after: Seen) -> Option<Fault> {
     let debited = if operation.may_visit() {
@@ -191,6 +194,7 @@ fn judge(operation: Operation, outcome: Outcome, before: Seen, after: Seen) -> O
     }
 }
 
+#[unit_fixture]
 /// An open indexed storage of two shards with the key limits `limits` and the fill records `fills`.
 fn two_shards(limits: &[usize; 2], fills: &[usize; 2]) -> Storage<TestPlatform> {
     let index = IndexConfig {

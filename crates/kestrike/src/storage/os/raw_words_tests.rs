@@ -55,6 +55,7 @@ const OFFSET: u64 = (1 << 32) + 3;
 /// `QUERIED` lies outside the set of assigned Linux error numbers.
 const QUERIED: libc::c_int = 3000;
 
+#[unit_fixture]
 /// Returns the first missing node list in `topology`'s pre-query read
 /// order, or `None` if both paths exist.
 ///
@@ -104,6 +105,7 @@ fn each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_one
     );
 }
 
+#[unit_fixture]
 fn read_at_row() {
     // A `pread64` whose handler runs on `/dev/zero` writes zeros over the
     // buffer's nonzero bytes.
@@ -149,6 +151,7 @@ fn read_at_row() {
     unsafe { assert_unmatched(libc::SYS_pread64, words) };
 }
 
+#[unit_fixture]
 fn mbind_row() {
     let page = LinuxPlatform.page_size().expect("premise: the page size");
     let base = LinuxPlatform
@@ -231,6 +234,7 @@ fn mbind_receives_a_zero_word_behind_the_node_words_of_a_mask_a_nonzero_word_fol
     );
 }
 
+#[unit_fixture]
 fn mask_row() {
     let page = LinuxPlatform.page_size().expect("premise: the page size");
     let base = LinuxPlatform
@@ -295,6 +299,7 @@ fn mask_row() {
     unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");
 }
 
+#[unit_fixture]
 fn topology_row() {
     if absent_node_list().is_some() {
         return;
@@ -330,6 +335,7 @@ fn topology_row() {
     unsafe { assert_null_unmatched(words) };
 }
 
+#[unit_fixture]
 /// Calls `get_mempolicy` with 0 in each `None` slot of `words` and asserts
 /// that the thread's filter answers [`UNMATCHED`].
 ///
@@ -346,6 +352,7 @@ unsafe fn assert_null_unmatched(words: [Option<Word>; 6]) {
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
+#[unit_fixture]
 fn page_node_row() {
     let page = LinuxPlatform.page_size().expect("premise: the page size");
     let base = LinuxPlatform

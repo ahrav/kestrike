@@ -158,6 +158,7 @@ impl Epoch {
     }
 }
 
+#[unit_fixture]
 /// Asserts this custody over the pools and the arena: the chains of `built` at the indices in `live` are held
 /// by the device, and every other chain ended. It counts returns across chains that reuse a segment, which
 /// [`Epoch::check`] does not accept: an ended chain's header buffer and descriptor are free for a later
@@ -731,6 +732,7 @@ fn restart(acquisitions: usize, second_proven: bool, fails: bool) {
     );
 }
 
+#[unit_fixture]
 /// Runs the burst of the uncertain cases on a port that reports no uncertain post, then a second send and a
 /// reclaim. Four datagrams share one retained source; the port prepares three and accepts `accepted`. Only
 /// the accepted chains stay in custody, the transport is not poisoned, the second send reaches the port,
@@ -843,6 +845,7 @@ fn certain(accepted: usize) {
     );
 }
 
+#[unit_fixture]
 fn run_case(name: &str) {
     let &(name, run) = CASES
         .iter()

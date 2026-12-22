@@ -28,6 +28,7 @@ fn put(page: &mut Page, at: usize, bytes: &[u8]) {
     page[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
+#[unit_fixture]
 /// `text` padded with spaces to `width` bytes.
 fn padded(text: &str, width: usize) -> Vec<u8> {
     let mut field = text.as_bytes().to_vec();
@@ -35,6 +36,7 @@ fn padded(text: &str, width: usize) -> Vec<u8> {
     field
 }
 
+#[unit_fixture]
 /// A controller page whose serial reads `serial`, whose model and firmware
 /// are padded constants, and whose VER, MDTS, CTRATT, ONCS, AWUN, AWUPF and
 /// ACWU hold distinct values. The VWC byte stays noise.
@@ -168,6 +170,7 @@ fn expected(nsid: u32, c: &Page, n: &Page) -> Result<IdentifyFacts, IdentifyMalf
     })
 }
 
+#[unit_fixture]
 /// Decodes the two pages, asserts the result equals [`expected`], and
 /// returns it.
 fn agree(nsid: u32, c: &Page, n: &Page) -> Result<IdentifyFacts, IdentifyMalformed> {

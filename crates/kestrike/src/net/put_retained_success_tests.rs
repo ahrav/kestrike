@@ -112,6 +112,7 @@ fn run(invalidate: bool) -> Outcome {
     outcome
 }
 
+#[unit_fixture]
 /// The premises both histories share: every step formed, the upload published once under its serial, and the
 /// published key was visible to a fresh registration.
 fn premises(outcome: &Outcome) {
@@ -135,6 +136,7 @@ fn premises(outcome: &Outcome) {
     );
 }
 
+#[unit_fixture]
 /// Judges the resent PREPARE's answer: the one reply is the retained PUT RESULT carrying the published serial, no
 /// write was submitted for it, and it started no PUT.
 fn judge_the_replay(outcome: &Outcome) {

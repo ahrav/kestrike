@@ -12,6 +12,7 @@ const HELD: usize = 32;
 /// grew past its bytes would show them.
 const WRITTEN: usize = 64;
 
+#[unit_fixture]
 fn pattern() -> Vec<u8> {
     (0..WRITTEN).map(|at| 0xA0 ^ at as u8).collect()
 }
@@ -34,6 +35,7 @@ fn refused(lease: &mut PacketLease<'_>, range: Range<usize>) {
     assert_eq!(lease.capacity(), capacity, "{range:?} leaves the capacity");
 }
 
+#[unit_fixture]
 /// Keeps `range` of the bytes held and checks that the lease then holds exactly those bytes, `range.start` further
 /// into the data room.
 fn narrowed(lease: &mut PacketLease<'_>, range: Range<usize>) {

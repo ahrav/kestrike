@@ -16,6 +16,7 @@ use super::*;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Sent;
 
+#[unit_fixture]
 /// Each serving scenario scripts one store window, over the serving duties of every cell.
 fn window(report: &Report) -> &Window {
     match report.degraded.windows.as_slice() {
@@ -24,11 +25,13 @@ fn window(report: &Report) -> &Window {
     }
 }
 
+#[unit_fixture]
 fn sent_by(sent: &[((u32, Key), Sent)], actor: u32) -> Vec<(Key, Sent)> {
     let of_actor = sent.iter().filter(|((of, _), _)| *of == actor);
     of_actor.map(|((_, key), sent)| (*key, *sent)).collect()
 }
 
+#[unit_fixture]
 /// The checks every serving cell shares: the window healed after [`FAULT_ROUNDS`]; every cell's tenure kept
 /// serving with no duty exit; inside the window each shard served at least one GET of an object it holds every four
 /// GET rounds and missed each GET of a held object; every other GET of the phase was served its exact bytes within
@@ -110,6 +113,7 @@ fn a_store_outage_of_the_serving_duties_keeps_every_hit_store_free_and_releases_
     serving_outage_on(1);
 }
 
+#[unit_fixture]
 /// Through a store outage of every tenure's serving duties on `root`, each shard serves every GET of an object it
 /// holds and publishes its FILL, and the store double counts no request on its records from the firing to the heal.
 /// Each owner actor's requests during the outage are its record views alone, one volume-record and one shard-record
@@ -194,6 +198,7 @@ fn a_store_latency_of_the_serving_duties_defers_its_turns_and_acknowledges_insid
     serving_latency_on(1);
 }
 
+#[unit_fixture]
 /// Under store latency on `root`, each request of every tenure's serving duties is charged [`LATENCY_ROUNDS`]
 /// rounds, which the duties' next turn waits while the owner keeps serving. Every GET of an object a shard holds is
 /// served, and each INVALIDATE is acknowledged inside the window, after an acknowledged commit of its page and at
@@ -229,6 +234,7 @@ fn an_unknown_page_write_is_not_adopted_and_its_invalidates_wait_for_an_acknowle
     serving_unknown_on(1);
 }
 
+#[unit_fixture]
 /// With unknown replies on `root`, every write of every tenure's serving duties times out with its commit. The first
 /// coverage write of each held page commits during the window while its reply stays unknown, so the page's last
 /// version carries both INVALIDATEs, yet the duties acknowledge neither through the window. After the heal the owner
@@ -312,6 +318,7 @@ fn a_store_read_on_a_hit_a_heal_burst_an_acknowledged_reply_or_an_unhealed_outag
     }
 }
 
+#[unit_fixture]
 /// The owner-burst and acknowledged-reply plants at an index past the last cell plant nothing, as `Profile` states for
 /// an indexed plant: each run completes with `planted` false on `root`.
 pub(super) fn plants_past_the_last_cell_plant_nothing_on(root: u64) {
@@ -328,6 +335,7 @@ pub(super) fn plants_past_the_last_cell_plant_nothing_on(root: u64) {
     }
 }
 
+#[unit_fixture]
 /// A serving hit that reads its shard record through the duties' store on `root` fails the fault bound under latency
 /// and under unknown replies too, where the duties' reach passes the read to the store.
 pub(super) fn hit_read_controls_on(root: u64) {
@@ -353,6 +361,7 @@ type Changes<'c> = &'c [(Key, i64, i64)];
 /// the writes.
 type Added = (u64, Key, u64, u64);
 
+#[unit_fixture]
 /// The rounds of the store fault in which owner 0 sent a request on `key`, in order.
 fn rounds_of(report: &Report, key: Key) -> Vec<u64> {
     let sent = report.degraded.serving.sent.iter();
@@ -360,6 +369,7 @@ fn rounds_of(report: &Report, key: Key) -> Vec<u64> {
     of_key.map(|requested| requested.round).collect()
 }
 
+#[unit_fixture]
 /// `report` with `more` added to owner 0's requests of the store fault, in the window's counts at the heal and
 /// after it, which are cumulative, and in the requests by round; an outage stops each added request.
 fn added(report: &Report, more: &[Added]) -> Report {
@@ -397,6 +407,7 @@ fn edited(report: &Report, change: &dyn Fn(&mut Report)) -> Report {
     report
 }
 
+#[unit_fixture]
 fn acknowledged(report: &mut Report, at: usize) -> &mut Mark {
     let held = &mut report.degraded.serving.holds[at];
     held.acknowledged.as_mut().expect("an acknowledgment")

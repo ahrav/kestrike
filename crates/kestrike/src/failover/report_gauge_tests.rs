@@ -50,6 +50,7 @@ const CHAIN: u64 = 4;
 /// The resources the full gauge counts: the ancestry, the delta history and the recovery I/O share.
 const RESOURCES: u64 = 3;
 
+#[unit_fixture]
 fn known(used: u64, limit: u64) -> Gauge {
     Gauge::Known {
         used,
@@ -156,6 +157,7 @@ fn run(later: Later) -> Run {
     out.expect("the scene ran its body")
 }
 
+#[unit_fixture]
 /// The pressure the property gives the own-active record: the required blocks of the region, two suffixes of
 /// the chain, and of the three history resources only the share at its bound, when its window refused.
 fn own_active(share_refused: bool) -> Pressure {
@@ -167,6 +169,7 @@ fn own_active(share_refused: bool) -> Pressure {
     }
 }
 
+#[unit_fixture]
 /// Premises of every test: the owner accepted the first record as its own, and its entry then carries the
 /// gauges of that record in a clear and in a refused window.
 fn first_record_is_reported(run: &Run) {

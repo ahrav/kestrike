@@ -42,6 +42,7 @@ fn held(scene: &Scene<'_, '_>, object: &[u8]) -> Vec<usize> {
     held
 }
 
+#[unit_fixture]
 /// Starts the upload of a three-fragment object under key 6 and supplies every fragment.
 fn supplied(scene: &mut Scene<'_, '_>, seed: u64) -> (super::requests::RequestId, Vec<u8>) {
     let object = payload(FRAGMENTS * FRAGMENT, seed);

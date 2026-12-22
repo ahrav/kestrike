@@ -28,15 +28,18 @@ const UNSUCCESSFUL: Terminal = Terminal::Complete {
     required: 3,
 };
 
+#[unit_fixture]
 /// The violation record of `violated`.
 fn violation(violated: &Violated) -> [u8; RECORD] {
     violation_record(&violated.code())
 }
 
+#[unit_fixture]
 fn rule(obligation: Obligation, rule: &'static str) -> Violated {
     Violated::Observed(Failure::Violation(obligation, rule))
 }
 
+#[unit_fixture]
 /// `name` made distinct from every other scratch name this process
 /// takes, so tests narrating at once write apart.
 fn unique(name: &str) -> String {
@@ -45,6 +48,7 @@ fn unique(name: &str) -> String {
     format!("{name}-{next}")
 }
 
+#[unit_fixture]
 /// The failure view of `records` in an upload bundle ending as `terminal`.
 fn view(records: &[[u8; RECORD]], terminal: Terminal) -> String {
     let bytes = handmade(records, terminal);
@@ -53,6 +57,7 @@ fn view(records: &[[u8; RECORD]], terminal: Terminal) -> String {
     failure.text.unwrap()
 }
 
+#[unit_fixture]
 /// The lines of `text` after its header, from the `failure:` line on.
 fn section(text: &str) -> Vec<&str> {
     text.lines()
@@ -481,6 +486,7 @@ fn the_failure_view_keeps_the_first_failure() {
     );
 }
 
+#[unit_fixture]
 /// A cluster bundle's records under `cluster-broad` at root 3: its Config
 /// field as a run at `root` over `topology` records it, then `records`.
 fn cluster_bundle(root: u64, topology: Topology, records: &[[u8; RECORD]]) -> Vec<u8> {
@@ -504,6 +510,7 @@ fn cluster_bundle(root: u64, topology: Topology, records: &[[u8; RECORD]]) -> Ve
     recorder.finish(UNSUCCESSFUL, Work::default()).sink
 }
 
+#[unit_fixture]
 /// The cause line of `bytes`' failure view.
 fn cause(bytes: &[u8]) -> String {
     let narrated = narrate(&unique("cause"), bytes, &["--failure"], &here());
@@ -513,6 +520,7 @@ fn cause(bytes: &[u8]) -> String {
     line.unwrap_or_else(|| panic!("{text}")).to_owned()
 }
 
+#[unit_fixture]
 /// A cluster turn of workload `code` at partition `cell` naming `key`.
 fn cluster_turn(code: u8, cell: u8, key: u8) -> [u8; RECORD] {
     let mut record = turn(600, 0);

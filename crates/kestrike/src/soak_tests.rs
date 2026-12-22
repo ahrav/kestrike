@@ -24,6 +24,7 @@ const CONFIG: SoakConfig = SoakConfig {
 
 type SimSoak<'s, 'a> = Soak<'s, 'a, TestPlatform, SimDisk, Vec<u8>>;
 
+#[unit_fixture]
 fn soak<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
@@ -46,6 +47,7 @@ fn fixture() -> (Storage<TestPlatform>, BufferArena<TestPlatform>) {
 /// The payload's first byte, past the fixture's metadata prefix.
 const PAYLOAD_START: u64 = crate::storage::TEST_METADATA_UNITS * crate::storage::IO_UNIT as u64;
 
+#[unit_fixture]
 fn lines(receipt: &[u8]) -> Vec<String> {
     let text = String::from_utf8(receipt.to_vec()).unwrap();
     for line in text.lines() {
@@ -71,6 +73,7 @@ fn run(soak: &mut SimSoak<'_, '_>, steps: usize) -> usize {
     most
 }
 
+#[unit_fixture]
 fn hold_a_read(soak: &mut SimSoak<'_, '_>, control: &SimControl) -> crate::storage::CommandToken {
     for _ in 0..10_000 {
         let before = last_read(control);
@@ -84,6 +87,7 @@ fn hold_a_read(soak: &mut SimSoak<'_, '_>, control: &SimControl) -> crate::stora
     panic!("the soak issued no read to hold");
 }
 
+#[unit_fixture]
 fn lifecycle(ended: &Ended<'_, '_, TestPlatform, SimDisk, Vec<u8>>) -> String {
     lines(&ended.receipt).last().unwrap().clone()
 }
@@ -688,6 +692,7 @@ fn a_fill_whose_publication_fails_for_a_lasting_cause_fails_the_soak() {
     assert_eq!(soak.failure(), Some(SoakFailure::Fill { key: 0 }));
 }
 
+#[unit_fixture]
 fn filled_alone(soak: &mut SimSoak<'_, '_>, n: u8) {
     soak.fill(n).unwrap();
     for _ in 0..2_000 {
@@ -801,6 +806,7 @@ fn a_fill_whose_receive_the_lost_volume_refuses_fails_the_soak_at_once() {
     );
 }
 
+#[unit_fixture]
 /// Publishes objects, then settles every fill and read.
 fn settled_publications(soak: &mut SimSoak<'_, '_>) {
     run(soak, 300);
@@ -989,6 +995,7 @@ struct Refused {
     feed: (u64, u64),
 }
 
+#[unit_fixture]
 /// Settles a run, then invalidates published keys: the first under a held shard gate, which refuses it `Contended`, and the rest freely.
 fn advanced_past_a_refusal() -> Refused {
     let (storage, arena) = fixture();

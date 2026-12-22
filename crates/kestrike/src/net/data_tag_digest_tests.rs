@@ -23,6 +23,7 @@ use super::datagram::{HEADER_LEN, PeerId};
 use super::frame::{AUTHENTICATED_LEN, Direction, Header, Kind, encode, parse, seal};
 use super::frame_tests::put_frame;
 
+#[unit_fixture]
 /// The owner's ring and the client's ring, each holding the one key of principal [`CLIENT`] as peer 0.
 fn rings() -> (KeyRing, KeyRing) {
     let mut budget = EngineBudget::new(1 << 20);
@@ -36,6 +37,7 @@ fn rings() -> (KeyRing, KeyRing) {
     (ring(), ring())
 }
 
+#[unit_fixture]
 /// A header of [`CLIENT`]'s session under key epoch 1; `kind` and the transfer fields are the caller's.
 fn session_header(kind: Kind) -> Header {
     Header {
@@ -80,6 +82,7 @@ struct Seen {
     admitted: Vec<(usize, u8, Result<(), AuthError>)>,
 }
 
+#[unit_fixture]
 /// Seals `header` with `body` under `sender`'s key as `direction` sends it and receives it at `receiver`.
 fn sealed_and_received(
     sender: &KeyRing,
@@ -141,6 +144,7 @@ fn sealed_and_received(
     }
 }
 
+#[unit_fixture]
 /// The domain block of a frame travelling `direction`: the endpoint big-endian, the direction byte and
 /// eleven zero bytes.
 fn domain(direction: u8) -> [u8; 16] {

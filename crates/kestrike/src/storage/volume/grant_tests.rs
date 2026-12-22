@@ -36,6 +36,7 @@ fn tick<'a>(volume: &mut TestVolume<'_, 'a>, control: &SimControl, now: u64) -> 
     out
 }
 
+#[unit_fixture]
 /// [`tick`] once, and under a generated schedule, where a round may poll
 /// before its device step, again until `decided` holds for the volume and
 /// the events gathered so far, at most eight ticks; returns those events in
@@ -54,6 +55,7 @@ fn tick_until<'a>(
     events
 }
 
+#[unit_fixture]
 /// [`tick_until`] some event arrives.
 fn first_tick<'a>(
     volume: &mut TestVolume<'_, 'a>,
@@ -63,6 +65,7 @@ fn first_tick<'a>(
     tick_until(volume, control, now, |_, events| !events.is_empty())
 }
 
+#[unit_fixture]
 /// Whether `events` hold a `Done`.
 fn any_done(events: &[ReadEvent<'_>]) -> bool {
     events
@@ -70,16 +73,19 @@ fn any_done(events: &[ReadEvent<'_>]) -> bool {
         .any(|event| matches!(event, ReadEvent::Done { .. }))
 }
 
+#[unit_fixture]
 /// A record whose payload spans five windows, so its read takes three commands: two of two windows, then one of one window.
 fn three_commands() -> Record {
     record(0, 0, 4 * CHUNK, SESSION, 21)
 }
 
+#[unit_fixture]
 /// A record whose payload spans seven windows, so its read takes four commands: three of two windows, then one of one window.
 fn four_commands() -> Record {
     record(0, 0, 6 * CHUNK, SESSION, 41)
 }
 
+#[unit_fixture]
 /// The response pool's buffers by custody: free, application, storage and quarantined.
 fn census(
     arena: &super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
@@ -273,6 +279,7 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
     }
 }
 
+#[unit_fixture]
 fn each_later_command_waits_for_one_grant(slots: u32) {
     let storage = storage(slots);
     let arena = arena();
@@ -540,6 +547,7 @@ fn a_grant_while_reading_is_kept_and_spent_by_the_next_submit() {
     assert_eq!(submits(&control), 2, "the grant was spent");
 }
 
+#[unit_fixture]
 /// The statuses of `events`, each of which is a `Done`; a `Chunk` among them fails the test.
 fn statuses(events: &[ReadEvent<'_>]) -> Vec<ReadStatus> {
     events
@@ -567,6 +575,7 @@ fn cancel_deadline_and_close_end_a_read_waiting_for_its_grant() {
     }
 }
 
+#[unit_fixture]
 fn cancel_deadline_and_close_end_a_waiting_read(slots: u32, record: Record) {
     let storage = storage(slots);
     let arena = arena();
@@ -776,6 +785,7 @@ fn a_kept_grant_submits_nothing_after_close() {
     }
 }
 
+#[unit_fixture]
 fn kept_grant_submits_nothing_after_close(slots: u32, record: Record) {
     let storage = storage(slots);
     let arena = arena();
@@ -1194,6 +1204,7 @@ fn every_admitted_geometry_plans_a_header_first_command_then_whole_windows() {
     );
 }
 
+#[unit_fixture]
 /// Plans `layout`'s commands as the volume does and checks their shape.
 fn commands_tile(
     volume: &TestVolume<'_, '_>,
@@ -1231,6 +1242,7 @@ fn commands_tile(
     );
 }
 
+#[unit_fixture]
 fn fragment_geometry(
     storage: &Storage<TestPlatform>,
     read_len: u32,
@@ -1248,6 +1260,7 @@ fn fragment_geometry(
     })
 }
 
+#[unit_fixture]
 /// The volume's command plan is the oracle for `geometry.buffers`: each fragment meets one or two planned commands, and `buffers` names exactly those.
 fn fragments_meet_planned_commands(
     volume: &TestVolume<'_, '_>,
@@ -1318,6 +1331,7 @@ fn every_chunk_length_hands_off_chunks_inside_their_command_buffers() {
     }
 }
 
+#[unit_fixture]
 /// The payload bytes chunks `first..upto` cover and where they lie in a command buffer read from record byte `offset`, from the record format alone: the payload is record bytes `header..header + payload`, window `k` is record bytes `k * c..(k + 1) * c`, and chunk `i` covers the payload bytes in window `header / c + i`.
 fn contract_span(
     c: u64,
@@ -1334,6 +1348,7 @@ fn contract_span(
     )
 }
 
+#[unit_fixture]
 /// Header bytes of a `payload`-byte record under `c`-byte windows, from the format: 108 bytes of fixed fields and `ceil(payload / c) + 1` four-byte table entries.
 fn format_header(payload: u64, c: u64) -> u64 {
     108 + 4 * (payload.div_ceil(c) + 1)
@@ -1355,6 +1370,7 @@ fn the_handoff_oracle_matches_a_hand_worked_record() {
     assert_eq!(contract_span(4096, record, 0, (0, 1)), (0..3972, 124..4096));
 }
 
+#[unit_fixture]
 /// The checks `every_chunk_length_hands_off_chunks_inside_their_command_buffers` applies to one read of `layout` ending at `end`, in commands of `windows` windows: the layout's header length equals [`format_header`]'s, and each handoff's payload range and buffer range equal [`contract_span`]'s. Comparing both ranges to the format-derived span catches a handoff whose payload and buffer ranges shrink together.
 fn hand_off_checks(
     chunk_len: u32,

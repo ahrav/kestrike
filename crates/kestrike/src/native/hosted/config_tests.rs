@@ -390,6 +390,7 @@ fn not_utf8() -> PathBuf {
     PathBuf::from(OsString::from_vec(b"/dev/huge\xffpages".to_vec()))
 }
 
+#[unit_fixture]
 /// A station of the wire at `ip` whose source ports start at `port`, as many as the dataplane sends from.
 fn station(ip: [u8; 4], port: u16) -> Station {
     Station {
@@ -413,6 +414,7 @@ pub(super) fn fixed_bytes(config: &Config) -> usize {
     config.entries as usize * (RECORD_BYTES + WAITER_BYTES)
 }
 
+#[unit_fixture]
 /// The bytes `valid`'s table and the lock over it ask the allocator for on this thread, built as a start builds the two, with what the build of the table hands the start.
 fn built_bytes(valid: Valid) -> (usize, Charged) {
     let before = crate::instrument::allocated_bytes();
@@ -423,6 +425,7 @@ fn built_bytes(valid: Valid) -> (usize, Charged) {
     (requested, charged)
 }
 
+#[unit_fixture]
 /// The refusal of `config` with the bytes the refused call asked the allocator for on this thread.
 fn refusal_and_its_heap(config: Config) -> (ConfigError, usize) {
     let before = crate::instrument::allocated_bytes();
@@ -1146,6 +1149,7 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
     );
 }
 
+#[unit_fixture]
 /// What the wire's own construction says of `config`'s base ports: the stage's refusal, asked directly, over stations at the configuration's local port and at each peer's.
 fn wired(config: &Config) -> Result<(), WireError> {
     let dataplane = &config.dataplane;

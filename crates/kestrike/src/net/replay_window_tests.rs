@@ -44,6 +44,7 @@ impl Model {
         }
     }
 
+    #[unit_fixture]
     /// Decides `sequence` and records it when it is accepted.
     fn arrive(&mut self, sequence: u64) -> Arrival {
         if sequence == 0 {
@@ -70,6 +71,7 @@ impl Model {
     }
 }
 
+#[unit_fixture]
 /// The verdict the window's rule gives an arrival.
 fn verdict_of(arrival: Arrival) -> Result<(), SessionReject> {
     match arrival {
@@ -112,6 +114,7 @@ impl Window {
         }
     }
 
+    #[unit_fixture]
     /// Offers `sequence` to the window and the model and returns how they differ, if they do.
     fn offer(&mut self, step: usize, sequence: u64) -> Option<Difference> {
         let before = (self.bits.clone(), self.newest);
@@ -132,6 +135,7 @@ impl Window {
         )
     }
 
+    #[unit_fixture]
     /// Offers each sequence in turn and returns every difference.
     fn offer_all(&mut self, sequences: impl IntoIterator<Item = u64>) -> Vec<Difference> {
         let mut differences = Vec::new();

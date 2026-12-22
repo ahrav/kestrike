@@ -53,6 +53,7 @@ struct Observed {
     after_return: Custody,
 }
 
+#[unit_fixture]
 /// Publishes a one-fragment upload from client 0 over a link whose device returns follow `release`, closes
 /// the client, then has the link return every reference it still holds.
 fn close_after_an_upload(release: TxRelease) -> Observed {

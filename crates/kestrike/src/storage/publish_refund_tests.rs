@@ -44,6 +44,7 @@ const LIMIT: usize = 4;
 /// Slots for `N` published objects, one refused owner held across the fill, and the owner refused at `N`.
 const SLOTS: usize = LIMIT + 4;
 
+#[unit_fixture]
 /// A one-shard storage with limit `LIMIT` whose keys of one high nibble share a chain.
 fn one_shard() -> Storage<TestPlatform> {
     let limits = [LIMIT];
@@ -53,6 +54,7 @@ fn one_shard() -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// Key `n` of the one chain: the first byte's high nibble is 2 for every `n < 16`, and each `n` has its
 /// own fingerprint under `one_chain`.
 fn chained(n: u8) -> Key {

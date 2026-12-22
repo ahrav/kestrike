@@ -14,11 +14,13 @@ impl Function {
         Self(crate::scratch::own_dir(&base, "pair-found", 0o700))
     }
 
+    #[unit_fixture]
     fn attribute(&self, name: &str, text: &str) -> &Self {
         std::fs::write(self.0.join(name), text).unwrap();
         self
     }
 
+    #[unit_fixture]
     /// Writes a configuration space whose command register is `command`.
     fn config(&self, command: u16) -> &Self {
         let mut config = [0; 64];
@@ -27,6 +29,7 @@ impl Function {
         self
     }
 
+    #[unit_fixture]
     /// Writes a first memory region that holds the words `cc` and `csts`.
     fn region(&self, cc: u32, csts: u32) -> &Self {
         let mut region = [0; 0x40];

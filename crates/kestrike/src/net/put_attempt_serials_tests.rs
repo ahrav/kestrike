@@ -45,6 +45,7 @@ struct Recorded {
 }
 
 impl Recorded {
+    #[unit_fixture]
     /// The verdicts are judged from these premises: the first attempt published, the second ended
     /// cancelled, and the client held a serial for each.
     fn premises(&self) {

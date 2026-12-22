@@ -196,6 +196,7 @@ impl Step {
         })
     }
 
+    #[unit_fixture]
     /// The choice of the model's `step` this step takes.
     fn choice(self) -> &'static str {
         match self {
@@ -235,6 +236,7 @@ fn entries(st: &Value, name: &str) -> Vec<Entry> {
     members.iter().map(entry).collect()
 }
 
+#[unit_fixture]
 fn var<'v>(state: &'v Value, name: &str) -> &'v Value {
     &state[format!("captureCase::capture::{name}")]
 }
@@ -260,6 +262,7 @@ fn parsed(json: &str) -> Result<Value, String> {
     Ok(trace)
 }
 
+#[unit_fixture]
 /// The step recipe entry `i - 1` names, which is the action Quint recorded for state `i`.
 fn declared(trace: &Value, i: usize) -> Result<Step, String> {
     let entry = trace["#meta"]["capture"]["recipe"][i - 1].as_str();
@@ -354,6 +357,7 @@ impl<'s> Replay<'s> {
         self.storage.pool().insert_step.load(Ordering::Relaxed)
     }
 
+    #[unit_fixture]
     /// The limits a load of this storage's checkpoint is held to.
     fn limits(&self) -> LoadLimits {
         let pool = self.storage.pool();
@@ -479,6 +483,7 @@ impl<'s> Replay<'s> {
         Err("release returned no slot".into())
     }
 
+    #[unit_fixture]
     /// Compares the storage with the model state `st`, which `step` produced, and names the first component
     /// that differs.
     fn agree(&self, st: &Value, step: Option<Step>) -> Result<(), String> {
@@ -604,6 +609,7 @@ impl<'s> Replay<'s> {
         Ok(())
     }
 
+    #[unit_fixture]
     /// What a crash keeps of this storage: the checkpoint's entries through an encode and a decode, and the
     /// limits a load of them is held to.
     fn crash(self) -> Result<Kept, String> {
@@ -625,6 +631,7 @@ struct Kept {
 }
 
 impl Kept {
+    #[unit_fixture]
     /// Takes `step`, a `crash` or a `load`, and compares what is kept with the model state `st`: the
     /// checkpoint, and at a `load` the guard's verdict and the entries it admits. It names the first component
     /// that differs.
@@ -653,6 +660,7 @@ impl Kept {
     }
 }
 
+#[unit_fixture]
 /// Replays `json` under `driver` and returns the choice of the model's `step` each of its steps took, or the
 /// first disagreement with the index of its state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
@@ -755,15 +763,18 @@ fn fixture(name: &str) -> &'static str {
         .unwrap()
 }
 
+#[unit_fixture]
 /// The model state of state `i` in a trace as Quint wrote it.
 fn st(trace: &mut Value, i: usize) -> &mut Value {
     &mut trace["states"][i]["captureCase::capture::st"]
 }
 
+#[unit_fixture]
 fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
+#[unit_fixture]
 fn empty() -> Value {
     serde_json::json!({ "#set": [] })
 }

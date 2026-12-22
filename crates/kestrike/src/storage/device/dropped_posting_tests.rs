@@ -83,6 +83,7 @@ struct Seen {
     held_at_release: Option<u32>,
 }
 
+#[unit_fixture]
 fn custody(arena: &BufferArena<TestPlatform>) -> Custody {
     let report = arena.report(RECEIVE);
     (
@@ -92,6 +93,7 @@ fn custody(arena: &BufferArena<TestPlatform>) -> Custody {
     )
 }
 
+#[unit_fixture]
 /// Runs the steps with the posting ended as `end` names.
 fn posting_ended(end: End) -> Seen {
     let arena = arena();
@@ -142,6 +144,7 @@ fn posting_ended(end: End) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises both tests share: the two warm-up acquires returned one buffer, a return apart, and the
 /// post took that buffer off the free stack and the pool counted it posted. Returns the buffer's index, its
 /// incarnation at the second warm-up acquire and what one return added to it.

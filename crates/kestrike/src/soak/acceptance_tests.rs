@@ -238,6 +238,7 @@ fn reserving(
     }
 }
 
+#[unit_fixture]
 /// The returned call log captures calls through the final flush; `Ran::calls` captures calls through step completion.
 fn printing(row: usize, live: Live, bdf: &str) -> (String, Ran, Vec<Call>) {
     let mut out = Watched::default();
@@ -257,18 +258,22 @@ fn text(unjudged: &Unjudged) -> &str {
     text
 }
 
+#[unit_fixture]
 fn unprinted<T>(text: &str) -> Result<T, Unjudged> {
     Err(Unjudged::Error(text.to_owned()))
 }
 
+#[unit_fixture]
 fn undelivered<T>(text: &str) -> Result<T, Unjudged> {
     Err(Unjudged::Undelivered(text.to_owned()))
 }
 
+#[unit_fixture]
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
 }
 
+#[unit_fixture]
 fn attaching<'l>(
     setup: &'l crate::bind::authority_tests::Setup,
     registration: &mut crate::native::ArenaRegistration<'_>,
@@ -294,6 +299,7 @@ fn attaching<'l>(
     )
 }
 
+#[unit_fixture]
 /// The final flush follows `AllocQpair` and precedes `Disconnect`.
 fn stopped_after_the_flush(at_flush: &[Call], ran: &Ran) {
     assert!(at_flush.contains(&Call::AllocQpair), "{at_flush:?}");
@@ -318,12 +324,14 @@ const EBS_MODEL: &str =
 const NVME_MODEL: &str =
     "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736";
 
+#[unit_fixture]
 /// The device line of a report on the scripted volume. `named` holds the line's `kind` and `serial` words, and
 /// `reasons` every word behind the verdict.
 fn device_line(named: &str, verdict: &str, reasons: &str) -> String {
     format!("device {named} volume=vol-0123456789abcdef0 verdict={verdict} {reasons}")
 }
 
+#[unit_fixture]
 /// One reason of a device line for each listed slot: `slots` holds the text of S1 to S4 behind the slot's name,
 /// and `listed` the positions the line names, from zero.
 fn slot_reasons(slots: [&str; 4], listed: &[usize]) -> String {
@@ -333,6 +341,7 @@ fn slot_reasons(slots: [&str; 4], listed: &[usize]) -> String {
     reasons.join(" ")
 }
 
+#[unit_fixture]
 /// The slot lines of a record, from the text of S1 to S4 behind the slot's name.
 fn slot_lines(slots: [&str; 4]) -> String {
     let lines: Vec<String> = (slots.iter().enumerate())
@@ -352,6 +361,7 @@ const EBS_DEVICE: &str = "kind=ebs serial=vol0123456789abcdef0";
 
 const NVME_DEVICE: &str = "kind=nvme serial=AWS1F2E3D4C5B6A79801";
 
+#[unit_fixture]
 fn accepted_ebs(bdf: &str) -> String {
     [
         &format!("{INSTANCE} address={bdf} {EBS_DEVICE} nsid=1"),
@@ -369,6 +379,7 @@ fn accepted_ebs(bdf: &str) -> String {
     .join("\n")
 }
 
+#[unit_fixture]
 fn refused_nvme(provenance: &str, bdf: &str) -> String {
     let reach = format!(
         "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
@@ -686,6 +697,7 @@ fn terminate() {
     );
 }
 
+#[unit_fixture]
 /// A step that met a SIGTERM: nothing printed, the teardown in its order, status 2 with the mode's line.
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
     assert!(out.is_empty(), "the step printed {out:?}");
@@ -727,10 +739,12 @@ fn holds(signal: libc::c_int, status: &str, field: &str) -> bool {
     u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (signal - 1)) != 0
 }
 
+#[unit_fixture]
 fn holds_sigterm(status: &str, field: &str) -> bool {
     holds(libc::SIGTERM, status, field)
 }
 
+#[unit_fixture]
 fn tasks() -> std::collections::BTreeSet<std::ffi::OsString> {
     std::fs::read_dir("/proc/self/task")
         .unwrap()
@@ -738,6 +752,7 @@ fn tasks() -> std::collections::BTreeSet<std::ffi::OsString> {
         .collect()
 }
 
+#[unit_fixture]
 /// `None` for a thread that ended between its listing and the read of its status.
 fn blocks(task: &std::ffi::OsStr, signal: libc::c_int) -> Option<bool> {
     let status = Path::new("/proc/self/task").join(task).join("status");
@@ -753,6 +768,7 @@ fn blocks(task: &std::ffi::OsStr, signal: libc::c_int) -> Option<bool> {
     }
 }
 
+#[unit_fixture]
 fn every_thread_blocks_sigterm() -> bool {
     let me = std::fs::read_link("/proc/thread-self").unwrap();
     let me = me.file_name().expect("the thread-self link names its task");
@@ -1379,6 +1395,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
     );
 }
 
+#[unit_fixture]
 fn on_standard_output<R>(target: &std::fs::File, body: impl FnOnce() -> R) -> R {
     use std::os::fd::{AsFd, AsRawFd};
     let saved = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
@@ -1391,6 +1408,7 @@ fn on_standard_output<R>(target: &std::fs::File, body: impl FnOnce() -> R) -> R 
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+#[unit_fixture]
 /// The limit is process-wide, so a caller runs inside a one-case child.
 fn under_soft_limit<R>(
     resource: libc::__rlimit_resource_t,
@@ -1414,6 +1432,7 @@ fn under_soft_limit<R>(
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+#[unit_fixture]
 fn stepped(
     host: &Host,
     lock: &OwnerLock,
@@ -1436,6 +1455,7 @@ fn stepped(
     Ok(ended(env, arena, stepped))
 }
 
+#[unit_fixture]
 fn mode(
     setup: &crate::bind::authority_tests::Setup,
     log: &RefCell<Vec<String>>,
@@ -1456,6 +1476,7 @@ fn mode(
     )
 }
 
+#[unit_fixture]
 fn stopped_and_torn(log: &RefCell<Vec<String>>, case: &str) {
     assert_eq!(calls().last(), Some(&Call::Detach), "{case}: {:?}", calls());
     assert_eq!(log.take(), TORN, "{case}");
@@ -1876,6 +1897,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
     );
 }
 
+#[unit_fixture]
 fn concluding(
     judged: Judged,
     printed: Result<(), Unjudged>,
@@ -2030,6 +2052,7 @@ impl Sink for Vec<u8> {
     }
 }
 
+#[unit_fixture]
 fn stepping(
     setup: &crate::bind::authority_tests::Setup,
     provenance: Provenance<'_>,
@@ -2043,6 +2066,7 @@ fn stepping(
 
 type Differ = fn(&mut NvmeBinding);
 
+#[unit_fixture]
 fn differing() -> [(&'static str, Differ); 8] {
     [
         ("address", |nvme| nvme.bdf = "0000:5c:1f.9".to_owned()),
@@ -2348,6 +2372,7 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
     );
 }
 
+#[unit_fixture]
 fn refuses_each_sibling_of_mappings(state: &Path) {
     for path in [
         state.join("sibling"),
@@ -2572,6 +2597,7 @@ fn arming(
     }
 }
 
+#[unit_fixture]
 fn began(deadlines: &Deadlines) -> Vec<Deadline> {
     let reserved = deadlines.lock().unwrap();
     [Deadline::Attach, Deadline::Stop, Deadline::Teardown]
@@ -2584,6 +2610,7 @@ fn began(deadlines: &Deadlines) -> Vec<Deadline> {
         .collect()
 }
 
+#[unit_fixture]
 /// A reserve seam whose `nth` use, counted from one, answers the error a thread that cannot start gives.
 fn refusing(
     nth: usize,
@@ -2687,6 +2714,7 @@ fn apart_live(
     }
 }
 
+#[unit_fixture]
 /// Starts the step with a hook that `install` puts on the stepping thread's script. The hook sends the call log and
 /// then parks for good, so the native call it runs in never returns.
 fn stalled(bdf: &'static str, install: Install) -> Stalled {
@@ -2731,6 +2759,7 @@ impl Stalled {
         assert_eq!(self.contained(), 1, "the supervisor contained once");
     }
 
+    #[unit_fixture]
     /// Holds the deadline `which` of the step to its bound on that deadline's clock: nothing is contained one
     /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
     /// inside its call.
@@ -3321,6 +3350,7 @@ fn a_finish_refused_for_a_live_registration_at_the_deadline_is_contained_and_one
     }
 }
 
+#[unit_fixture]
 /// After a refused registration, `unstepped_on` logs environment cleanup before arena release.
 fn unstepped_on(
     env: Environment,
@@ -3404,6 +3434,7 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write()
     }
 }
 
+#[unit_fixture]
 fn owner_lock_scratch(name: &str) -> std::path::PathBuf {
     let home = std::env::var_os("HOME").map_or_else(
         || std::env::current_dir().unwrap(),
@@ -3412,6 +3443,7 @@ fn owner_lock_scratch(name: &str) -> std::path::PathBuf {
     owner_lock_scratch_in(&home, name)
 }
 
+#[unit_fixture]
 /// A fresh 0700 directory under `home`'s scratch root, in its canonical form, so a mount table and an expected text
 /// built from it name resolved paths, as the kernel's table does.
 fn owner_lock_scratch_in(home: &Path, name: &str) -> std::path::PathBuf {
@@ -3424,6 +3456,7 @@ fn owner_lock_scratch_in(home: &Path, name: &str) -> std::path::PathBuf {
         .unwrap()
 }
 
+#[unit_fixture]
 fn state_dir(base: &Path, mode: u32) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let state = base.join("state");
@@ -3491,6 +3524,7 @@ fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link
     std::fs::remove_dir_all(&outer).unwrap();
 }
 
+#[unit_fixture]
 /// Removes `base` at its end.
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
@@ -3689,6 +3723,7 @@ impl std::io::Write for Blocked {
 
 type Blocking = (Threaded, std::sync::mpsc::Sender<()>, Arc<Mutex<Vec<u8>>>);
 
+#[unit_fixture]
 fn blocking(bound: Duration, limit: Duration) -> Blocking {
     let (release, held) = std::sync::mpsc::channel();
     let taken = Arc::new(Mutex::new(Vec::new()));
@@ -3928,6 +3963,7 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
     );
 }
 
+#[unit_fixture]
 /// Sets `SIGXFSZ` to its default action, unblocks it on the calling thread, and lowers the soft file size limit to
 /// zero bytes, so a write of one byte to a regular file raises the signal.
 fn cap_file_size() {

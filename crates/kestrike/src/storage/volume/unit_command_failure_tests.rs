@@ -49,6 +49,7 @@ fn reserved(
     (possible, stage)
 }
 
+#[unit_fixture]
 /// Every result `take_unit` gives over [`ROUNDS`] controller rounds, in order.
 fn results(dev: &mut Device<'_, '_>) -> Vec<UnitDone> {
     let mut ended = Vec::new();
@@ -74,6 +75,7 @@ struct Seen {
     next: Vec<UnitDone>,
 }
 
+#[unit_fixture]
 /// Stages a write of unit [`UNIT`], or its read-back with `read`, lets the device accept it, ends it with a failed
 /// status when `fail`, and then stages a write of [`NEXT_UNIT`]. An `Err` names a premise that did not form.
 fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
@@ -124,6 +126,7 @@ fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
     })
 }
 
+#[unit_fixture]
 /// Judges a command the device failed: one `Failed` result naming the staged slot and unit, one submission, the
 /// metadata open, and the next unit written.
 fn judge_failed(seen: &Seen, kind: &str) {
@@ -234,6 +237,7 @@ struct Closed {
     quiesced: bool,
 }
 
+#[unit_fixture]
 /// Stages a write of unit [`UNIT`], lets the device accept it, drops its completion when `outstanding`, waits, and
 /// then closes the volume over a device that proves its stop by a reset. An `Err` names a premise that did not
 /// form.

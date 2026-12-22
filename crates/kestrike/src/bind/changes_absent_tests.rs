@@ -38,6 +38,7 @@ impl Scratch {
         self.0.join("config")
     }
 
+    #[unit_fixture]
     fn search(&self, allowed: bool) {
         let mode = if allowed { 0o700 } else { 0o000 };
         fs::set_permissions(self.parent(), fs::Permissions::from_mode(mode))
@@ -52,6 +53,7 @@ impl Drop for Scratch {
     }
 }
 
+#[unit_fixture]
 /// A pass that asked to watch `listing` while it did not exist, as `Host::passed_through` asks for
 /// `<configfs>/nvmet/subsystems` before the module registers it.
 fn watched_absent<'a>(changes: &'a Changes, listing: &Path) -> Pass<'a> {

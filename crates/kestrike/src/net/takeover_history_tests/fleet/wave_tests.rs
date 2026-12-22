@@ -30,6 +30,7 @@ fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_shard_at_a_t
     a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_shard_at_a_time_on(1);
 }
 
+#[unit_fixture]
 /// The checks of the test above on one root; the scheduled case runs root 2.
 pub(super) fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_shard_at_a_time_on(
     root: u64,
@@ -279,6 +280,7 @@ fn a_wave_whose_gate_reads_a_restart_healthy_at_its_bump_fails_the_one_load_rule
     assert_eq!(WAVE_ONE_LOAD, one_load);
 }
 
+#[unit_fixture]
 /// Controls of the wave's order check on root 1 (`WAVE_EARLY`): the checkpoint of a new tenure that an admission
 /// waits for. A gate that reads a color done once each shard of its hosts holds basic evidence
 /// (`Plant::ColorOnBasic`) lets zone 1's controller start the second color, and admits a host of it, while a shard
@@ -316,6 +318,7 @@ pub(super) fn a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_che
     }
 }
 
+#[unit_fixture]
 /// The wide wave under caps of two hosts: before zone 1's first color starts, H3's owner process runs a planned
 /// restart of s3 that no gate admitted, and the gate holds H0, owner of s0 and s1 with H3 their standby, while H3's
 /// report shows that exit (`StandbyInFlight`), then refuses it by H3's held recovery slot while H3 loads; the wave
@@ -356,6 +359,7 @@ pub(super) fn a_wide_wave_holds_an_owner_while_its_standby_restarts_and_the_excl
     );
 }
 
+#[unit_fixture]
 /// Control: the wave with its requests removed (`Plant::RequestDropped`): the sink answers `Delivered` and hands no
 /// request, so no owner restarts, each zone's gate halts once its first admitted action stays unverified past the
 /// progress bound, and the run reads `Unrun` by the missing wave-restart witness although no rule failed.
@@ -377,6 +381,7 @@ pub(super) fn a_wave_whose_requests_are_removed_halts_and_reads_unrun_by_its_res
     );
 }
 
+#[unit_fixture]
 /// The first round at which zone `zone`'s gate read `state` with one of `reasons`.
 fn state_at(log: &super::waves::WaveLog, zone: u16, state: State, reasons: &[&str]) -> Option<u64> {
     (log.states.iter())
@@ -386,6 +391,7 @@ fn state_at(log: &super::waves::WaveLog, zone: u16, state: State, reasons: &[&st
         .map(|(round, ..)| *round)
 }
 
+#[unit_fixture]
 /// Zone `zone`'s admissions as `(round, host, shard)`.
 fn admitted_in(log: &super::waves::WaveLog, zone: u16) -> Vec<(u64, u64, u32)> {
     (log.admitted.iter())
@@ -400,6 +406,7 @@ fn placed(admitted: &[(u64, u64, u32)]) -> Vec<(u64, u32)> {
         .collect()
 }
 
+#[unit_fixture]
 /// A wave held by a shard with no enrolled standby: s2 starts with no named standby, and H0 owns s0, s1 and s2.
 /// Zone 1's gate holds H0 `Enrolling` while the loop reserves, attaches and designates a standby for s2, and admits
 /// H0's first shard only once s2's record names a standby with an enrolled pair, with no operator action; the wave
@@ -445,6 +452,7 @@ pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_and_t
     assert_eq!(hosts::expected(&stale), Verdict::Unrun(hold));
 }
 
+#[unit_fixture]
 /// The passing sibling's checks on `root`; returns the round of zone 1's first hold for the unenrolled shard.
 pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(root: u64) -> u64 {
     let report = passing_and_replayed(&Config::wave_case(root, WaveCase::Unenrolled));
@@ -470,6 +478,7 @@ pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(ro
     held
 }
 
+#[unit_fixture]
 /// A wave halted by a failed restart: s0's volume stalls once s0's boot tenure has ended its planned exit, so
 /// H0's restart of s0, the wave's first admitted action in zone 1, holds at its first Report and H0 reports the
 /// shard held. The deploy phase that reads that report halts zone 1's gate `RestartRefused`; the halt stays latched
@@ -501,6 +510,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_and_the_gate_that_reads_no_re
     assert!(later > log.unhalted[0].0, "{log:?}");
 }
 
+#[unit_fixture]
 /// The passing sibling's checks on `root`.
 pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     let report = passing_and_replayed(&Config::wave_case(root, WaveCase::Refused));
@@ -565,6 +575,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     assert!(matches!(done, Some((_, _, State::Done, _))), "{log:?}");
 }
 
+#[unit_fixture]
 /// The both-in-flight admission (`WAVE_APART`): under caps of three hosts, once zone 1's gate reads the first
 /// color done H0 runs a planned restart of s2 that no gate admitted, and the second color starts while H0's report
 /// shows that exit. The gate admits H2, which shares no shard with H0, and holds H3, the owner of s3 with H0 its
@@ -600,6 +611,7 @@ pub(super) fn a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_and_t
     assert!(third == round && third < unplanted, "{:?}", planted.waves);
 }
 
+#[unit_fixture]
 /// The passing sibling's checks on `root`; returns the round of H3's admission.
 pub(super) fn a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(root: u64) -> u64 {
     let report = passing_and_replayed(&Config::wave_case(root, WaveCase::Apart));
@@ -625,6 +637,7 @@ pub(super) fn a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(ro
     round_of(H3)
 }
 
+#[unit_fixture]
 /// A wave whose canary restart resumes in place and is retried (`WaveCase::Retried`): the first request for s0, the
 /// first restart zone 1's gate admits, carries a deadline of one microsecond, so the planned exit of s0's boot tenure
 /// resumes in place. Zone 1's gate holds `Resumed`, admits H0 and s0 again as that restart's one retry, and the
@@ -696,6 +709,7 @@ pub(super) fn a_wave_retries_a_canary_restart_that_resumed_in_place_and_the_basi
     assert_eq!(hosts::expected(&once), Verdict::Unrun(retried));
 }
 
+#[unit_fixture]
 /// The passing sibling's checks on `root`; returns the run's report.
 pub(super) fn a_wave_retries_a_canary_restart_that_resumed_in_place_on(root: u64) -> Report {
     let report = passing_and_replayed(&Config::wave_case(root, WaveCase::Retried));
@@ -809,6 +823,7 @@ impl Gated {
         self.tick(rows, Vec::new(), Some(gate_tests::Plant::CanaryOnBasic))
     }
 
+    #[unit_fixture]
     /// Starts release `id` and returns its canary, H1's restart of shard 1, with what the rows met at it.
     fn canary(&mut self, rows: &mut Waves, id: u64) -> (Action, Met) {
         let mut first = self.tick(rows, vec![start(A, release(id, NEW))], None);
@@ -819,6 +834,7 @@ impl Gated {
         (canary, met)
     }
 
+    #[unit_fixture]
     /// Has `parent`'s exit resume in place and returns the retry the gate admits once its backoff has passed, with
     /// what the rows met at the retry.
     fn retry_of(&mut self, rows: &mut Waves, parent: &Action) -> (Action, Met) {
@@ -836,6 +852,7 @@ impl Gated {
         (retry, met)
     }
 
+    #[unit_fixture]
     /// Restarts `action`'s shard on its host and returns the checkpoint of the new tenure, which the record names
     /// only when `named` holds; without it the action reads basic evidence and no more.
     fn restart(&mut self, action: &Action, named: bool) -> Option<NamedCheckpoint> {
@@ -972,6 +989,7 @@ fn the_wave_rows_read_each_release_s_own_canary() {
     assert_eq!(*met, early);
 }
 
+#[unit_fixture]
 /// The wave, its cases and the planned handoff on root 1, each with the unplanted run's report.
 fn deploy_runs() -> [(&'static str, Report); 7] {
     [
@@ -989,6 +1007,7 @@ fn deploy_runs() -> [(&'static str, Report); 7] {
     .map(|(name, config)| (name, passing(&config)))
 }
 
+#[unit_fixture]
 /// Whether `planted`, a run of `unplanted`'s configuration under a plant, differs from it in more than its profile,
 /// its identity and its planted flag.
 fn differs(planted: &Report, unplanted: &Report) -> bool {
@@ -1118,6 +1137,7 @@ fn a_run_whose_sink_withheld_a_request_reads_planted() {
     }
 }
 
+#[unit_fixture]
 /// Every wave and planned-handoff configuration of the fleet, by name: its loops run under `Controller::Serves`.
 fn served_configs() -> Vec<(String, Config)> {
     let cases = [

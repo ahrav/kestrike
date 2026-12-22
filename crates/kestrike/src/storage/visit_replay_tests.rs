@@ -111,6 +111,7 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
@@ -124,15 +125,18 @@ fn of<'v>(state: &'v Value, name: &str, key: u64) -> Result<&'v Value, String> {
         .ok_or(format!("model {name} of key {key}"))
 }
 
+#[unit_fixture]
 fn fill_key(model_key: u64) -> Key {
     [u8::try_from(model_key).unwrap() + 1; 32]
 }
 
+#[unit_fixture]
 /// The payload of version `version`, an object of `extents` extents.
 fn bytes_of(extents: u64, version: u64) -> Vec<u8> {
     payload(usize::try_from(extents).unwrap(), version)
 }
 
+#[unit_fixture]
 /// Units and write commands each extent's record takes, for a payload of
 /// `len` bytes, from the record layout.
 fn extent_records(storage: &Storage<TestPlatform>, len: usize) -> Vec<(usize, usize)> {
@@ -147,6 +151,7 @@ fn extent_records(storage: &Storage<TestPlatform>, len: usize) -> Vec<(usize, us
         .collect()
 }
 
+#[unit_fixture]
 /// Whether a read of the whole object under `lease` completes with `expected`.
 fn reads<'s>(
     dev: &mut Device<'s, '_>,
@@ -157,6 +162,7 @@ fn reads<'s>(
     delivered.status == ReadStatus::Complete && delivered.bytes == expected
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state,
 /// `init` first.
 ///

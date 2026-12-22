@@ -34,6 +34,7 @@ const STALL: Duration = Duration::from_millis(100);
 /// anyway, so a case that fails ahead of that line ends by its guard's abort and not at its child's deadline.
 const ANSWER: Duration = Duration::from_secs(5);
 
+#[unit_fixture]
 /// The stand-in's bind: a detached environment and a heap arena.
 fn heap() -> (Environment, BufferArena<TestPlatform>) {
     (

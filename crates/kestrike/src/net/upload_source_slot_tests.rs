@@ -22,6 +22,7 @@ use super::upload::UploadOutcome;
 /// The most turns the scenario waits for the upload's outcome.
 const TURNS: usize = 400;
 
+#[unit_fixture]
 /// Each source slot of client 0 that holds a piece: whether a device still reads it, and its bytes.
 fn pieces(scene: &Scene<'_, '_>) -> Vec<(bool, Vec<u8>)> {
     scene.clients[0]
@@ -59,6 +60,7 @@ struct Seen {
     retired_after_return: bool,
 }
 
+#[unit_fixture]
 /// Uploads the one-fragment `object` under `release` until its outcome is decided, then has the link return every
 /// reference it holds and gives the client one turn.
 fn published_upload(release: TxRelease, object: &[u8]) -> Seen {

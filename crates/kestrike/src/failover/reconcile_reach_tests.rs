@@ -812,6 +812,7 @@ fn an_admitted_create_refuses_a_single_reach_shard_before_the_issue_write_and_th
     }
 }
 
+#[unit_fixture]
 /// A store whose active volume holds host `SPARE`'s entry ended with its pair dropped, or gone, with the detach
 /// witness of the ended entry, and the shard record rewritten to `reach`.
 fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
@@ -837,6 +838,7 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
     (store, witness)
 }
 
+#[unit_fixture]
 fn settled_listings(store: &Shared, witness: &Detachable) -> Vec<String> {
     let detached = witness.instance().as_str().to_owned();
     (attached_now(store).into_iter())

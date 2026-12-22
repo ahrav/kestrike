@@ -108,6 +108,7 @@ const WINDOW: usize = 6;
 /// raises nothing. The pin holds the defaults alone: a zone's configuration can state other counts.
 const _: () = assert!(WINDOW as u32 == SILENT_PERIODS && WINDOW as u32 > FRESH_PERIODS);
 
+#[unit_fixture]
 /// The row the evaluator's cases read, the shipped `owner-stalled`: `flat` on the count of a tenure's completed
 /// reads, over [`WINDOW`] reports of an owner entry in phase `serving`. Its window is an assumed number, so the row
 /// ships at ticket severity, and it reads an unavailable count as quiet.

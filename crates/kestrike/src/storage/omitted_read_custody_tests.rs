@@ -215,6 +215,7 @@ fn run(class: Option<Omission>) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The failed premises of `seen` as lines, each starting with `premise:`.
 fn premises(seen: &Seen) -> Vec<String> {
     let mut faults = Vec::new();
@@ -246,6 +247,7 @@ fn premises(seen: &Seen) -> Vec<String> {
     faults
 }
 
+#[unit_fixture]
 /// The history for one class of omission.
 fn judge_omission(class: Omission) {
     let seen = run(Some(class));

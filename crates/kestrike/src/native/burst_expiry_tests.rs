@@ -15,6 +15,7 @@ use super::super::wire::Wire;
 use super::{Burst, Link};
 use crate::storage::{EngineBudget, PoolKind};
 
+#[unit_fixture]
 /// A burst over a mock port whose watch is armed and already expired, on a
 /// clock this fixture moved past the deadline, and the supervisor that
 /// counts the expiry's containment request.
@@ -29,6 +30,7 @@ fn expired_burst() -> (Burst<'static, MockPort>, Arc<Containment>) {
     (burst, containment)
 }
 
+#[unit_fixture]
 /// The watch is armed, and the clock still reads the instant the watch armed.
 fn armed_burst() -> (Burst<'static, MockPort>, StallClock, Arc<Containment>) {
     let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));

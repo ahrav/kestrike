@@ -384,6 +384,7 @@ fn run(answers: Answers) -> Outcome {
     outcome
 }
 
+#[unit_fixture]
 /// The poll at `now_us` of an opening under way: it received nothing, sent the one frame `kind`, raised the send count to `count`, and the next send is due one retry interval later.
 fn resend(now_us: u64, kind: Kind, count: u64) -> Poll {
     Poll {
@@ -397,6 +398,7 @@ fn resend(now_us: u64, kind: Kind, count: u64) -> Poll {
     }
 }
 
+#[unit_fixture]
 /// The poll one microsecond before the deadline that `before` named, where `before` is a poll of an opening under way: it received and sent nothing and left the send count, the state and the deadline as `before` left them.
 fn early(before: &Poll) -> Poll {
     Poll {
@@ -410,6 +412,7 @@ fn early(before: &Poll) -> Poll {
     }
 }
 
+#[unit_fixture]
 /// The frames the polls of `polls` put on the link, in order.
 fn frames(polls: &[Poll]) -> Vec<Option<Kind>> {
     polls
@@ -423,6 +426,7 @@ fn sent(polls: &[Poll]) -> u32 {
     polls.iter().map(|poll| poll.sent).sum()
 }
 
+#[unit_fixture]
 /// Judges the end of an opening whose owner stopped answering at `from_us`: the poll one retry interval after the last resend sends nothing and leaves the opening `Failed` with no deadline, and no later poll sends a frame.
 fn judge_the_end(outcome: &Outcome, from_us: u64) {
     let end_us = from_us + (u64::from(attempts()) + 1) * retry_us();
@@ -626,6 +630,7 @@ fn an_answered_opening_sends_each_bootstrap_frame_once_and_stays_active() {
 }
 
 impl Poll {
+    #[unit_fixture]
     /// This poll with `received` datagrams.
     fn with_received(mut self, received: u32) -> Self {
         self.received = received;

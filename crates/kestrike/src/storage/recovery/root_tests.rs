@@ -24,11 +24,13 @@ const PREVIOUS: [&[u8]; 2] = [
     include_bytes!("../../sim/fixtures/root-one-block-range.block"),
 ];
 
+#[unit_fixture]
 /// The tenure session every decision below writes under: `g = 1`, `a = 2`.
 fn session() -> super::Session {
     super::session_at(1, 0)
 }
 
+#[unit_fixture]
 fn golden(journal: std::ops::Range<u64>) -> Root {
     Root {
         generation: 7,
@@ -41,6 +43,7 @@ fn golden(journal: std::ops::Range<u64>) -> Root {
     }
 }
 
+#[unit_fixture]
 fn block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     let mut bytes = vec![0xA5; 4096];
     encode(Crc32c::detect(), LAYOUT, format, root, slot, &mut bytes);
@@ -276,6 +279,7 @@ fn decode_checks_each_header_field_in_the_whole_or_absent_order() {
     );
 }
 
+#[unit_fixture]
 /// Reseals `bytes` with its crc32c, so a test changes one field and isolates its check from the crc's.
 fn reseal(bytes: &mut [u8]) {
     let crc = Crc32c::detect();
@@ -344,6 +348,7 @@ fn bytes_past_the_feed_contract_leave_the_decoded_root_and_the_tie_rule_unchange
     );
 }
 
+#[unit_fixture]
 fn valid(generation: u64, sequence: u64, incarnation: u64) -> Probed {
     Some(Ok((
         FORMAT,
@@ -362,10 +367,12 @@ fn valid(generation: u64, sequence: u64, incarnation: u64) -> Probed {
 const INVALID: Probed = Some(Err(Undecodable::Invalid));
 const FOREIGN: Probed = Some(Err(Undecodable::ForeignLayout));
 
+#[unit_fixture]
 fn unsupported(version: u16) -> Probed {
     Some(Err(Undecodable::Unsupported { version }))
 }
 
+#[unit_fixture]
 fn reset(session: u64, first: Slot) -> Decision {
     Decision::Reset {
         format: FORMAT,

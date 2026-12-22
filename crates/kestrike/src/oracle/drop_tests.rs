@@ -236,15 +236,18 @@ fn history(refused: Refused, second: Option<CutId>, after: After) -> History {
     s.finish()
 }
 
+#[unit_fixture]
 fn violated(history: &History) -> &'static str {
     assert_violates(history, Obligation::Restart)
 }
 
+#[unit_fixture]
 fn restart(history: &History, nth: usize) -> OpId {
     let mut restarts = (history.rows().iter()).filter(|row| row.kind == ActionKind::Restart);
     restarts.nth(nth).expect("a restart row").op
 }
 
+#[unit_fixture]
 fn passes_with_no_member(history: &History) -> bool {
     let empty = |accounts: Vec<_>| {
         accounts
@@ -291,6 +294,7 @@ enum Then {
     ServedThenDropped,
 }
 
+#[unit_fixture]
 /// A history in which `CUT` captures the first `captured` of the entries `(K, A)` and `(J, C)` behind its cut
 /// record, and `T1` activates the cut, with what `then` says around the activation.
 ///
@@ -374,6 +378,7 @@ fn captured_by_the_cut(captured: usize, then: Then) -> History {
     s.finish()
 }
 
+#[unit_fixture]
 /// The one account the preservation judgment gives `history`.
 ///
 /// # Panics
@@ -721,6 +726,7 @@ fn control_a_drop_behind_a_load_refused_for_the_clock_keeps_the_retained_set() {
     assert!(cold_at(&unadmitted, 1), "{:?}", check(&unadmitted));
 }
 
+#[unit_fixture]
 /// `CUT` is recorded and captures nothing, so `T1` owes no restore and drops `CUT` for `cause`. `OTHER_CUT`'s earlier
 /// capture of `(K, A)` is the capture behind which the cold start of `T1_SECOND` is judged.
 fn cold_behind_an_empty_cut(cause: LoadCause) -> History {
@@ -865,6 +871,7 @@ fn a_later_activation_of_the_dropped_cut_fails_though_it_restores_and_serves_eve
     assert!(matches!(renewed, Verdict::Pass(_)), "{renewed:?}");
 }
 
+#[unit_fixture]
 fn cold_at(history: &History, nth: usize) -> bool {
     let Verdict::Violation(failed) = check(history) else {
         return false;
@@ -925,6 +932,7 @@ enum Behind {
     DropThenDamage,
 }
 
+#[unit_fixture]
 /// Dropping `CUT` makes a cold hit on `(K, A)` a restart violation unless `A` is published again.
 fn cold_tenure(behind: Behind, cold: Cold) -> (History, OpId) {
     let mut s = Script::new();
@@ -1055,6 +1063,7 @@ enum Retry {
     BehindAnInvalidationOfTheFirstTenure,
 }
 
+#[unit_fixture]
 fn retried(retry: Retry) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -1265,6 +1274,7 @@ enum Earlier {
     OverlappingHit,
 }
 
+#[unit_fixture]
 fn retried_behind(earlier: Earlier) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let dated = matches!(earlier, Earlier::Expired | Earlier::Expiry);
@@ -1392,6 +1402,7 @@ fn a_publication_recorded_as_recovery_evidence_explains_no_live_hit_behind_a_dro
     );
 }
 
+#[unit_fixture]
 /// `T1_SECOND` and `T1_THIRD` both start cold after `T1` drops `CUT`. The `T1_THIRD` hit serves `(K, A)`, the pair
 /// `CUT` captured. When `late` is true, `T1_SECOND` invokes the publication of `A` after the hit responds.
 fn later_cold_tenure(late: bool) -> (History, OpId) {
@@ -1499,6 +1510,7 @@ enum Removal {
     Overlapping,
 }
 
+#[unit_fixture]
 fn served_behind_the_drop(shape: Shape) -> (History, OpId) {
     let earlier = matches!(
         shape,
@@ -1739,6 +1751,7 @@ fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_
     assert!(matches!(cold, Verdict::Pass(_)), "{cold:?}");
 }
 
+#[unit_fixture]
 fn retention_alone(
     rows: &[&super::row::Row],
     log: &super::tenure::ActivationLog,
@@ -1757,6 +1770,7 @@ fn retention_alone(
     super::retention::judge_retention(rows, log, &mut Activations::default(), &mut search)
 }
 
+#[unit_fixture]
 fn revived_at(served: &History, hit: OpId) -> bool {
     let Verdict::Violation(failed) = check(served) else {
         return false;
@@ -1854,6 +1868,7 @@ enum Miss {
     InTheFirstTenure,
 }
 
+#[unit_fixture]
 fn published_around_the_capture(miss: Miss) -> (History, OpId) {
     let mut s = Script::new();
     let first = s.begin_publish(K, A, BODY, None);
@@ -1922,6 +1937,7 @@ fn a_publication_that_every_legal_order_places_behind_the_capture_does_not_vouch
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn restored_through(tenures: u64) -> (History, OpId) {
     let mut s = Script::new();
     s.publish(K, A, BODY);
@@ -1965,6 +1981,7 @@ fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
     );
 }
 
+#[unit_fixture]
 fn warm_again(tenures: u64, dropped: Option<LoadCause>) -> History {
     let mut s = Script::new();
     s.publish(K, A, BODY);
@@ -2026,6 +2043,7 @@ fn a_judgment_qualifies_the_drop_of_each_activation_once() {
     );
 }
 
+#[unit_fixture]
 fn captured_around_a_restore(later: bool) -> (History, OpId) {
     let mut s = Script::new();
     let pending = s.begin_publish(K, A, BODY, None);
@@ -2072,6 +2090,7 @@ fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_memb
     assert!(!revived_at(&served, hit));
 }
 
+#[unit_fixture]
 /// The first lookup and the retry overlap in real time, so their clock samples alone can order them.
 fn retried_across_a_lookup(outcome: Outcome, lookup: u64, retry: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
@@ -2118,6 +2137,7 @@ fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_u
     assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
 }
 
+#[unit_fixture]
 fn restored_inside_a_retry(ended: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -2185,6 +2205,7 @@ fn a_restore_that_only_the_tenures_clock_orders_ahead_of_the_retry_rules_the_ret
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[unit_fixture]
 fn retried_ahead_of_two_lookups(later: Outcome, sample: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -2228,6 +2249,7 @@ enum Invalidation {
     AheadOfTheFirstFill,
 }
 
+#[unit_fixture]
 fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let miss = |s: &mut Script, second: u64| {
@@ -2339,6 +2361,7 @@ fn a_sample_at_the_deadline_that_may_land_in_the_ends_tenure_excuses_the_expiry_
     assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
 }
 
+#[unit_fixture]
 fn ended_across_an_unbound_sample(target: Place, later: Option<u64>) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -2533,6 +2556,7 @@ fn an_invalidation_that_cannot_cover_the_retry_ahead_of_the_expiry_end_excuses_n
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn retried_beside_a_pending_cover(covered: bool, evicted: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -2634,6 +2658,7 @@ enum Covered {
     PendingAcrossARestoreAheadOfTheEnd,
 }
 
+#[unit_fixture]
 fn retried_beside_a_cover_across_a_restore(covered: Covered) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let close = |s: &mut Script, cover: Option<Open>| match cover {
@@ -2830,6 +2855,7 @@ enum Restored {
     AheadOfASecondEviction,
 }
 
+#[unit_fixture]
 fn evicted_ahead_of_an_expiry_end(restored: Restored) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -2953,6 +2979,7 @@ enum Later {
     CoveredBehindTheUse,
 }
 
+#[unit_fixture]
 fn retried_ahead_of_a_later_use(later: Later, evicted: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script, version: u64| {
@@ -3068,6 +3095,7 @@ enum Covering {
     TimedOut,
 }
 
+#[unit_fixture]
 fn retried_under_a_cover(covering: Covering) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script| {
@@ -3162,6 +3190,7 @@ fn a_retry_whose_version_an_acknowledged_invalidation_covers_before_the_hit_leav
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn retried_inside_the_hit(cover: Cover, across: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -3249,6 +3278,7 @@ enum Spanning {
     TheRetry,
 }
 
+#[unit_fixture]
 fn captured_behind_an_unversioned_invalidation(spanning: Spanning) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -3361,6 +3391,7 @@ enum Unversioned {
     AheadOfTheServedCapture,
 }
 
+#[unit_fixture]
 fn restored_above_an_unversioned_invalidation(unversioned: Unversioned) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -3490,6 +3521,7 @@ enum Carried {
     InsideTheHitBehindTheRestore,
 }
 
+#[unit_fixture]
 fn carried_under_a_cover(carried: Carried) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script, at: Carried| {
@@ -3646,6 +3678,7 @@ enum Twice {
     RemovedInsideTheHit,
 }
 
+#[unit_fixture]
 fn restored_twice_under_a_cover(evicted: bool, twice: Twice) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script, version: u64| {
@@ -3776,6 +3809,7 @@ enum Above {
     EvictedBehindAnotherVersion,
 }
 
+#[unit_fixture]
 fn used_above_the_landing(above: Above) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let cover = |s: &mut Script, version: u64| {
@@ -3901,6 +3935,7 @@ fn a_cover_ahead_of_a_use_above_the_landing_tenure_leaves_the_hit_unexplained() 
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 /// The expiry overlaps the capture behind the drop in real time. With `sampled`, a miss that samples a later
 /// second than the expiry responds before the capture, so the tenure's clock orders the expiry before the capture.
 fn captured_across_an_expiry(sampled: bool) -> (History, OpId) {
@@ -3957,6 +3992,7 @@ enum Again {
     BehindTheMiss,
 }
 
+#[unit_fixture]
 /// The expiry overlaps the capture, and a miss that samples a later second responds before the capture, so the
 /// tenure's clock orders the expiry before the capture. A second restore behind the miss follows the expiry in
 /// every legal order. A second restore ahead of the miss overlaps the expiry; either can precede the other in a
@@ -3965,6 +4001,7 @@ fn captured_across_an_expiry_of_a_restored_member(again: Again) -> (History, OpI
     restored_across_an_expiry(true, again)
 }
 
+#[unit_fixture]
 fn restored_across_an_expiry(first: bool, again: Again) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4040,10 +4077,12 @@ fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[unit_fixture]
 fn restored_inside_an_expiry_behind_a_retry(deadline: Option<u64>, used: bool) -> (History, OpId) {
     restored_inside_an_expiry_behind_a_covered_retry(deadline, used, None)
 }
 
+#[unit_fixture]
 fn restored_inside_an_expiry_behind_a_covered_retry(
     deadline: Option<u64>,
     used: bool,
@@ -4206,6 +4245,7 @@ fn a_cover_at_the_hit_rules_out_the_retry_that_would_supply_the_removal() {
     assert!(matches!(supplied, Verdict::Pass(_)), "{supplied:?}");
 }
 
+#[unit_fixture]
 fn restored_twice_across_two_expiries(third: bool) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4285,6 +4325,7 @@ enum Beside {
     AtTheTenuresStart,
 }
 
+#[unit_fixture]
 fn restored_beside_removals(beside: Beside) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let across = |s: &mut Script| {
@@ -4497,6 +4538,7 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[unit_fixture]
 fn restored_across_an_expiry_ahead_of_a_cold_start(cold: bool) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4523,6 +4565,7 @@ fn restored_across_an_expiry_ahead_of_a_cold_start(cold: bool) -> (History, OpId
     (s.finish(), last)
 }
 
+#[unit_fixture]
 fn restored_behind_overlapping_restores(overlapping: u32, again: bool) -> (History, OpId) {
     let first = 900;
     let mut s = Script::new();
@@ -4619,6 +4662,7 @@ enum Leading {
     InsideARemoval,
 }
 
+#[unit_fixture]
 fn restored_behind_a_leading_removal(leading: Leading) -> (History, OpId) {
     let across = |s: &mut Script| {
         let expiry = s.begin_expire(K, A, 1);
@@ -4740,6 +4784,7 @@ fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn restored_behind_the_capture(supplied: u32, later: u32) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4816,6 +4861,7 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn restored_around_lookups(outcome: Outcome, lookups: u32) -> (History, OpId) {
     let around = OpId(900);
     let mut s = Script::new();
@@ -4889,6 +4935,7 @@ fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[unit_fixture]
 fn restored_behind_hits(restores: u32, hits: u32) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4915,6 +4962,7 @@ fn restored_behind_hits(restores: u32, hits: u32) -> (History, OpId) {
     (s.finish(), hit)
 }
 
+#[unit_fixture]
 fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
     let around = OpId(900);
     let mut s = Script::new();
@@ -5049,6 +5097,7 @@ enum Filled {
     Never,
 }
 
+#[unit_fixture]
 fn restored_inside_a_removal_beside_a_fill(filled: Filled) -> (History, OpId) {
     let publish = |s: &mut Script, fill: Option<OpId>| {
         if let Some(fill) = fill {
@@ -5180,6 +5229,7 @@ enum Cleared {
     AheadOfTheRestore,
 }
 
+#[unit_fixture]
 fn restored_inside_a_removal_beside_an_invalidation(cleared: Cleared) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script| {
@@ -5298,6 +5348,7 @@ enum Waiting {
     Expired,
 }
 
+#[unit_fixture]
 fn captured_inside_a_removal_beside_a_fill(waiting: Waiting) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let publish = |s: &mut Script, fill: Option<OpId>| {
@@ -5411,6 +5462,7 @@ enum Ending {
     InsideAnotherEnd,
 }
 
+#[unit_fixture]
 fn captured_inside_an_end_beside_a_fill(ending: Ending) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let publish = |s: &mut Script, fill: Option<OpId>| {
@@ -5600,6 +5652,7 @@ const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };
 
+#[unit_fixture]
 fn warm(tenure: Tenure, cut: CutId) -> [Step; 2] {
     let durable = Some(cut);
     [
@@ -5621,10 +5674,12 @@ fn cold(tenure: Tenure) -> [Step; 2] {
     ]
 }
 
+#[unit_fixture]
 fn dropped(tenure: Tenure, cut: CutId) -> [Step; 1] {
     dropped_for(tenure, cut, LoadCause::Saved)
 }
 
+#[unit_fixture]
 fn dropped_for(tenure: Tenure, cut: CutId, cause: LoadCause) -> [Step; 1] {
     [Step::Dropped { tenure, cut, cause }]
 }
@@ -5633,6 +5688,7 @@ fn steps(parts: &[&[Step]]) -> Vec<Step> {
     parts.concat()
 }
 
+#[unit_fixture]
 /// `o3_at` returns the zero-based step index for a `Restart` violation of
 /// `O3` and panics on any other verdict.
 fn o3_at(steps: &[Step]) -> u32 {
@@ -5902,6 +5958,7 @@ enum Across {
     Alone,
 }
 
+#[unit_fixture]
 fn restored_across_the_hits_response(across: Across, refused: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let invalidate = |s: &mut Script, at: Across| {
@@ -6080,6 +6137,7 @@ fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_c
     assert!(matches!(searched, Verdict::Pass(_)), "{searched:?}");
 }
 
+#[unit_fixture]
 fn captured_behind_a_sampled_retry(later: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6297,6 +6355,7 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
     }
 }
 
+#[unit_fixture]
 fn ended_across_a_sample_of_an_earlier_fill(served_other: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6375,6 +6434,7 @@ fn a_sample_of_a_publication_that_its_labels_hit_lands_in_an_earlier_tenure_excu
     assert!(matches!(unforced, Verdict::Pass(_)), "{unforced:?}");
 }
 
+#[unit_fixture]
 fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6432,6 +6492,7 @@ fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_
     assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
 }
 
+#[unit_fixture]
 fn restored_around_the_hit(around: bool) -> (History, OpId) {
     let later = OpId(900);
     let mut s = Script::new();
@@ -6490,6 +6551,7 @@ fn the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_
     assert!(revived_at(&behind, hit), "{:?}", check(&behind));
 }
 
+#[unit_fixture]
 fn captured_ahead_of_a_pending_publication(deadline: Option<u64>) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6541,6 +6603,7 @@ fn a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captur
     }
 }
 
+#[unit_fixture]
 fn covered_around_an_expiry_end_of_another_label(ended: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6621,6 +6684,7 @@ enum Lapsed {
     AheadOfTheRestore,
 }
 
+#[unit_fixture]
 fn restored_inside_an_expiry_end_ahead_of_its_sample(lapsed: Lapsed) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let acknowledged = lapsed == Lapsed::BehindTheRestoreOfAnAcknowledgedRetry;
@@ -6727,6 +6791,7 @@ fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_res
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[unit_fixture]
 fn restored_behind_two_retries(carrying: bool, supplying: bool) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let retry = |s: &mut Script, retried: bool| {
@@ -6813,6 +6878,7 @@ fn a_capture_carried_by_one_retry_and_a_removal_supplied_by_another_are_not_cred
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[unit_fixture]
 fn captured_behind_a_dated_retry(deadline: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
@@ -6859,6 +6925,7 @@ fn a_retry_whose_deadline_has_passed_at_second_0_holds_no_member_at_the_capture(
     assert!(matches!(dated, Verdict::Pass(_)), "{dated:?}");
 }
 
+#[unit_fixture]
 /// The same history with its first publication refused, so that the retry is the only publication of the
 /// member's label the key search can land.
 fn retry_alone(served: &History) -> History {
@@ -6872,6 +6939,7 @@ fn retry_alone(served: &History) -> History {
     })
 }
 
+#[unit_fixture]
 /// The key search's own verdict on `history`, apart from every other judgment.
 fn key_search(history: &History) -> Result<Result<(), super::verdict::Violation>, Inconclusive> {
     let all: Vec<_> = history.rows().iter().collect();

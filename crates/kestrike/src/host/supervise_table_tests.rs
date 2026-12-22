@@ -1296,6 +1296,7 @@ const LEVEL: Stated = (9 * S, 9 * S, 1, &[9 * S, 9 * S, 9 * S]);
 /// A first backoff of one microsecond under a cap of three, below the working first backoff, with two tries.
 const SHORT: Stated = (1, 3, 2, &[1, 2, 3, 3]);
 
+#[unit_fixture]
 /// Steps a core of `stated`'s terms, sound or under `plant`, under the judge of those terms. Each end in a row
 /// without `Serving` is answered with the wake its stated wait past the end, a tick one microsecond short of
 /// that wake with the wake again, and the tick at it with the restart. The child behind them publishes

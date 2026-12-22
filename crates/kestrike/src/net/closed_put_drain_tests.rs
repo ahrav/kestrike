@@ -70,6 +70,7 @@ fn step(
     }
 }
 
+#[unit_fixture]
 /// One upload of two fragments with a follower joined, its DATA sent when `data` is set, then the close, [`POLLS`]
 /// owner polls with no device tick and a step recorded after each, then device ticks until the census empties.
 fn closed_upload(data: bool, seed: u64) -> Run {
@@ -122,6 +123,7 @@ fn closed_upload(data: bool, seed: u64) -> Run {
     run.expect("premise: the upload was granted and a follower joined its fill")
 }
 
+#[unit_fixture]
 fn busy(census: RequestCensus) -> Result<(), OwnerRekeyError> {
     Err(OwnerRekeyError::Rekey(RekeyError::Busy { census }))
 }

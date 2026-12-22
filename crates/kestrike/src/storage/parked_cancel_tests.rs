@@ -116,6 +116,7 @@ fn storage() -> Storage<TestPlatform> {
     .unwrap()
 }
 
+#[unit_fixture]
 /// Service calls until one returns nothing. Each visit returns one extent, so a three-extent object
 /// takes at most three; `false` when a fourth call still returned something.
 fn serve_out(storage: &Storage<TestPlatform>) -> bool {
@@ -128,6 +129,7 @@ fn serve_out(storage: &Storage<TestPlatform>) -> bool {
     false
 }
 
+#[unit_fixture]
 /// Promises a three-extent builder, places one extent, plants `fault` on the slot, cancels with the gate
 /// free, and reads what the storage shows.
 fn scene(fault: Fault) -> Observed {
@@ -212,6 +214,7 @@ fn scene(fault: Fault) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The premise of every test: an empty storage, a three-extent builder with one extent placed and charge
 /// remaining in the escrow, an unmarked slot, and a cancel that took the free gate.
 fn premise(observed: &Observed) {
@@ -256,6 +259,7 @@ fn premise(observed: &Observed) {
     );
 }
 
+#[unit_fixture]
 /// The hold's part, for a slot that no longer describes the builder: the whole remaining charge
 /// is refunded and nothing is returned.
 fn the_hold_refunds_and_returns_nothing(observed: &Observed) {

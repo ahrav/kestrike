@@ -95,6 +95,7 @@ fn history(leak: bool) -> History {
     }
 }
 
+#[unit_fixture]
 /// Asserts the premises both runs share: the retirement was recorded and
 /// moved the era one past the first pin.
 fn assert_premises(history: &History) {

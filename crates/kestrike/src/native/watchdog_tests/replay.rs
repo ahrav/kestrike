@@ -88,6 +88,7 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap()
 }
@@ -101,6 +102,7 @@ enum Reaction {
     Contained,
 }
 
+#[unit_fixture]
 /// Waits, bounded, until the worker entered a wait past the first `waits`
 /// or a containment past the first `entries`.
 fn settled(script: &Script, observer: &Observer, waits: usize, entries: usize) -> Option<Reaction> {
@@ -124,12 +126,14 @@ fn settled(script: &Script, observer: &Observer, waits: usize, entries: usize) -
     }
 }
 
+#[unit_fixture]
 /// The timeout the model's `wait` field names: unbounded below zero, else
 /// that many ticks.
 fn timeout(wait: i64) -> Duration {
     u32::try_from(wait).map_or(Duration::MAX, |ticks| TICK * ticks)
 }
 
+#[unit_fixture]
 /// Returns the text the replay compares with a recipe entry.
 fn recorded_action(act: &str, ev: &Value) -> String {
     match act {
@@ -138,6 +142,7 @@ fn recorded_action(act: &str, ev: &Value) -> String {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state,
 /// `init` first.
 ///

@@ -30,6 +30,7 @@ struct Ran {
 }
 
 impl Ran {
+    #[unit_fixture]
     /// The lines that open with `prefix`.
     fn opening(&self, prefix: &str) -> Vec<&str> {
         (self.lines.iter())
@@ -77,6 +78,7 @@ fn ran_over(
     }
 }
 
+#[unit_fixture]
 /// The Report bytes that show `own` on controller 1 and the other host's pair on controller 2, of which
 /// `holder` holds the type-2 reservation, under `generation`.
 fn two_rows(own: Pair, holder: Pair, generation: u32) -> Vec<u8> {
@@ -90,6 +92,7 @@ fn two_rows(own: Pair, holder: Pair, generation: u32) -> Vec<u8> {
     bytes
 }
 
+#[unit_fixture]
 /// The status word of a generic status code.
 fn generic(code: u16) -> u16 {
     code << 1
@@ -771,6 +774,7 @@ fn a_second_whose_report_the_table_refuses_prints_the_refusal_and_fails_the_judg
     assert!(judged.contains(" errors 1 "), "{judged}");
 }
 
+#[unit_fixture]
 /// Runs the holder for `seconds` over a scripted controller bound at `bdf`, under a clock that steps as a
 /// scripted console's does and from reading `from` on shows `lost` more: the run did not run across that time.
 /// Returns the lines it said and its summary.
@@ -807,6 +811,7 @@ fn ran_across(bdf: &str, seconds: u64, (from, lost): (u32, Duration)) -> (Vec<St
     (lines, summary)
 }
 
+#[unit_fixture]
 /// The lines of `lines` that open with `prefix`.
 fn opening<'l>(lines: &'l [String], prefix: &str) -> Vec<&'l str> {
     (lines.iter())

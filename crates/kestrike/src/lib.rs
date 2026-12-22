@@ -79,8 +79,10 @@
 // that defines its own gives the tests below it to another target; each
 // names the root macro of the target that keeps its tests. A root keeps its
 // own target's tests as standard tests and drops the others' ahead of type
-// checking. A dropped test's fixtures still compile, so a root that drops
-// tests allows the dead code they leave.
+// checking. A function under `#[unit_fixture]`, which only its module's own
+// tests use, goes the same way: the root that keeps those tests keeps it and
+// every other root drops it. A dropped test's other fixtures still compile,
+// so a root that drops tests allows the dead code they leave.
 #![cfg_attr(
     test,
     allow(
@@ -104,6 +106,7 @@ extern crate unit_test_attribute;
 
 #[cfg(test)]
 macro_rules! library_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
@@ -139,6 +142,7 @@ pub(crate) use cell_unit_test;
 
 #[cfg(test)]
 macro_rules! command_unit_test {
+    (@fixture $($item:tt)*) => { $($item)* };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]

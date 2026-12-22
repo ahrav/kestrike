@@ -338,10 +338,12 @@ fn cross(owner: &mut Serving<'_, '_, '_>, control: &SimControl, gate: &HostGate,
     panic!("the gate never passed");
 }
 
+#[unit_fixture]
 fn window_start(owner: &Serving<'_, '_, '_>) -> Option<u64> {
     owner.serving_window().0
 }
 
+#[unit_fixture]
 fn expired() -> Option<AuthorityRefusal> {
     Some(AuthorityRefusal::Admission(Denial::WindowExpired))
 }
@@ -538,6 +540,7 @@ fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
     })
 }
 
+#[unit_fixture]
 fn withdrawn(cause: Cause) -> Judged {
     Judged {
         read: Ok(()),
@@ -621,6 +624,7 @@ fn a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraw
     deposed_owner(Host::new(99).unwrap());
 }
 
+#[unit_fixture]
 fn deposed_owner(other: crate::failover::records::Host) {
     assert_eq!(
         judged(|record| record.owner = other),
@@ -742,6 +746,7 @@ fn a_bare_refresh_on_a_record_basis_tenure_updates_the_withhold_alone_and_a_nami
         assert_eq!(owner.serving_window(), closed);
     });
 }
+#[unit_fixture]
 /// Returns the `Naming` of a read, sent at `at`, of a store of its own whose bump committed `record`. The `Naming`
 /// names the shard, `(g, owner, E)` and active volume of `record`.
 fn naming_of(record: ShardRecord, at: u64) -> crate::storage::store::Naming {
@@ -886,6 +891,7 @@ type ReadAfterCrossing = (
     Option<u64>,
 );
 
+#[unit_fixture]
 fn read_after_crossing(edit: impl FnOnce(&mut ShardRecord)) -> ReadAfterCrossing {
     let world = World::new();
     let mut client = world.client();
@@ -1169,6 +1175,7 @@ fn a_read_kept_from_an_earlier_turn_renews_at_its_own_send_sample_and_no_later()
     });
 }
 
+#[unit_fixture]
 fn slow_naming_answer() {
     let world = World::new();
     let mut client = world.client();
@@ -1221,6 +1228,7 @@ struct Turned {
     failed: Option<u64>,
 }
 
+#[unit_fixture]
 /// The naming read establishes an open serving window before the read under test.
 fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     mut client: Client<S, L>,
@@ -1258,6 +1266,7 @@ fn holding(record: &ShardRecord) -> Shared {
     crate::storage::store_tests::planted(record)
 }
 
+#[unit_fixture]
 fn fault(name: &str) -> Rising {
     Rising::Short(Exit::Fault(name.to_owned()))
 }
@@ -1531,6 +1540,7 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
     assert_eq!(renewal.sent_at(), None);
 }
 
+#[unit_fixture]
 /// Holding the second RESET lets the serving window expire before the load completes.
 fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World), closes: bool) {
     use crate::storage::Operation;
@@ -1622,6 +1632,7 @@ fn a_loaded_record_basis_bring_up_whose_authority_closed_ends_short_of_live() {
     );
 }
 
+#[unit_fixture]
 /// Crosses the boundary, steps `end` into the authority while the bootstrap is loading and runs one more turn with
 /// a working store handle. With `probing`, the turns before `end` run until the bootstrap's first probe is
 /// outstanding, and the device holds that probe across `end`. Returns the turn's result, the tenure's target and the
@@ -1877,6 +1888,7 @@ struct Stepped {
     outcome: crate::failover::serving::Outcome,
 }
 
+#[unit_fixture]
 fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
     let world = World::new();
     let mut client = world.client();
@@ -2073,6 +2085,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
+#[unit_fixture]
 fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
@@ -2087,6 +2100,7 @@ type DutyTurn = (
     VolumeId,
 );
 
+#[unit_fixture]
 /// With `latched`, an observation before the crossing binds the owner's view to that volume and the turn runs with
 /// no view adopted since. Without it, the owner's view observes the naming record of the bump's volume before the
 /// turn.
@@ -2344,6 +2358,7 @@ const VIEW: u64 = 200;
 
 type ViewDuties<'l> = crate::host::Duties<'l, Timed, MemLog, TestPlatform>;
 
+#[unit_fixture]
 fn serve_turn(
     owner: &mut Serving<'_, '_, '_>,
     duties: &mut ViewDuties<'_>,
@@ -2357,6 +2372,7 @@ fn serve_turn(
     super::ended(owner).or(duty)
 }
 
+#[unit_fixture]
 fn next_view(
     owner: &mut Serving<'_, '_, '_>,
     duties: &mut ViewDuties<'_>,
@@ -2376,6 +2392,7 @@ fn next_view(
     panic!("no view within two view periods");
 }
 
+#[unit_fixture]
 fn live_with_duties(
     run: impl FnOnce(&World, &mut Serving<'_, '_, '_>, &mut ViewDuties<'_>, &SimControl, u64),
 ) {
@@ -2512,6 +2529,7 @@ fn from_live_a_view_read_of_a_later_tenure_withdraws_the_record_basis_tenure_and
     });
 }
 
+#[unit_fixture]
 /// `amend` injects test state through a direct `Write::Exact` against the version of the own volume's record.
 fn amend(store: &Shared, edit: impl FnOnce(&mut crate::failover::records::VolumeRecord)) {
     use crate::failover::records::VolumeRecord;
@@ -2800,6 +2818,7 @@ fn from_live_a_record_basis_authority_report_carries_a_read_age_and_no_report_ag
     });
 }
 
+#[unit_fixture]
 fn warm_tenure<'a>(
     world: &World,
     arena: &'a BufferArena<TestPlatform>,
@@ -2816,6 +2835,7 @@ fn warm_tenure<'a>(
     )
 }
 
+#[unit_fixture]
 /// `warm_bring_up` drives a warm record-basis bring-up until a turn returns a result other than
 /// `Rising::Initializing` or consumes `jump`. `then` receives that turn's result and the values of `World::samples`
 /// before and after the turn.

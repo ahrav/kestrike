@@ -82,6 +82,7 @@ fn plain(v: &mut Value) {
     }
 }
 
+#[unit_fixture]
 fn n(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap()
 }
@@ -89,6 +90,7 @@ fn n(v: &Value, key: &str) -> i64 {
 /// What the storage holds, in the order the model's state is read: the cutoff, each record's report and the outstanding registrations.
 type Held = (bool, [RegistrationReport; RECORDS], usize);
 
+#[unit_fixture]
 /// What the model's state holds, as the replay reads the storage.
 fn modelled(model: &Value) -> Result<Held, String> {
     let mut reports = [RegistrationReport {
@@ -113,6 +115,7 @@ fn modelled(model: &Value) -> Result<Held, String> {
     Ok((model["closed"].as_bool().ok_or("cutoff")?, reports, claimed))
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, outcome)` of every state, `init` first.
 ///
 /// # Errors

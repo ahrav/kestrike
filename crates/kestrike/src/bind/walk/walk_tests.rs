@@ -46,6 +46,7 @@ impl Os for Records {
     }
 }
 
+#[unit_fixture]
 /// A `statx` record that reports the fields in `mask` for a file of type
 /// `kind` with device number `major:minor`.
 fn statx_record(mask: u32, kind: libc::mode_t, (major, minor): (u32, u32)) -> libc::statx {

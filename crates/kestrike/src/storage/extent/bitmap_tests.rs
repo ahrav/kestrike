@@ -18,6 +18,7 @@ use super::{
 struct Units(Vec<bool>);
 
 impl Units {
+    #[unit_fixture]
     /// The summary of units `n0..n1` read one unit at a time; a unit past the volume is taken.
     fn summary(&self, n0: u64, n1: u64) -> Summary {
         let free = |unit: u64| self.0.get(unit as usize).copied().unwrap_or(false);
@@ -33,12 +34,14 @@ impl Units {
         }
     }
 
+    #[unit_fixture]
     fn mark(&mut self, extent: ExtentLocator, free: bool) {
         let start = extent.start_unit() as usize;
         self.0[start..start + extent.len_units() as usize].fill(free);
     }
 }
 
+#[unit_fixture]
 /// Every summary node of `allocator` holds the unit reading of its span.
 fn summaries_equal_the_unit_reading(allocator: &ExtentAllocator<'_>, units: &Units, step: &str) {
     for level in 0..allocator.levels() {
@@ -54,6 +57,7 @@ fn summaries_equal_the_unit_reading(allocator: &ExtentAllocator<'_>, units: &Uni
     }
 }
 
+#[unit_fixture]
 fn reserve(allocator: &mut ExtentAllocator<'_>, units: &mut Units, len: u32) -> ExtentLocator {
     let limit = allocator.bound_for(u64::from(len));
     let extent = allocator
@@ -63,6 +67,7 @@ fn reserve(allocator: &mut ExtentAllocator<'_>, units: &mut Units, len: u32) -> 
     extent
 }
 
+#[unit_fixture]
 fn release(allocator: &mut ExtentAllocator<'_>, units: &mut Units, extent: ExtentLocator) {
     allocator
         .release(extent, HeldPhase::Reserved, 0)
@@ -70,6 +75,7 @@ fn release(allocator: &mut ExtentAllocator<'_>, units: &mut Units, extent: Exten
     units.mark(extent, true);
 }
 
+#[unit_fixture]
 /// Fills a volume of `volume` units, frees two interior runs of seven units in its first chunk one after the other, takes three units of the lower run, the whole of the upper run and the rest of the lower, then returns the upper run, reading every summary against the units after each step.
 ///
 /// Each take removes units from the chunk's longest run, which leaves the chunk's summary to its bitmap words; the last leaves every unit taken.
@@ -187,6 +193,7 @@ impl WideTables {
     }
 }
 
+#[unit_fixture]
 /// The free-unit model: the first unit of the lowest run of `n` free units among the maximal runs `free`, read from
 /// the list alone.
 fn lowest_fit(free: &[(u64, u64)], n: u64) -> Option<u64> {
@@ -195,11 +202,13 @@ fn lowest_fit(free: &[(u64, u64)], n: u64) -> Option<u64> {
         .map(|&(start, _)| start)
 }
 
+#[unit_fixture]
 /// Restores a fresh volume whose free runs are `free` and returns what `first_fit(N)` names on it.
 fn first_fit_over(free: &[(u64, u64)]) -> Option<u64> {
     first_fit_in(&mut WideTables::new(1024), free)
 }
 
+#[unit_fixture]
 /// Restores `tables`, whatever an earlier restore left in them, as a volume whose free runs are `free`, checks the
 /// bitmap and every summary against the list, validates the root's longest run against the model, and returns what
 /// `first_fit(N)` names.

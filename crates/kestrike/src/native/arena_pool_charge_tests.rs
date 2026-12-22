@@ -77,6 +77,7 @@ fn ask(asked: Asked, limit: usize) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises of a history: one buffer of the kind was out when the pool was asked for, and
 /// the request built no pool.
 fn premises(asked: Asked, seen: &Seen) {

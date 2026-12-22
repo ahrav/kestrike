@@ -63,21 +63,25 @@ struct Ended {
 
 type World = (Shared, Control, Media);
 
+#[unit_fixture]
 fn world(damaged: bool) -> World {
     let (store, media, _) = warm_volume_with(damaged);
     (store, own_holds(), media)
 }
 
+#[unit_fixture]
 fn untrusted(cause: Untrusted) -> Box<dyn PhysicalClock> {
     reads(Reading::untrusted(cause))
 }
 
+#[unit_fixture]
 fn reads(reading: Reading) -> Box<dyn PhysicalClock> {
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
     clock
 }
 
+#[unit_fixture]
 fn provider(cause: Untrusted) -> ClockReason {
     ClockReason::Other(ClockOther::Provider(
         ProviderCause::new(cause).expect("a provider cause"),
@@ -206,6 +210,7 @@ fn line(tenure: Target, (pid, incarnation): Run, reason: ClockReason) -> String 
     format!("{} {reason}\n", fields.collect::<Vec<_>>().join(" "))
 }
 
+#[unit_fixture]
 fn keys_in_order(written: &str) {
     let fields: Vec<(&str, &str)> = (written.trim_end_matches('\n').split(' '))
         .map(|field| field.split_once('=').expect("a key=value field"))
@@ -217,6 +222,7 @@ fn keys_in_order(written: &str) {
     }
 }
 
+#[unit_fixture]
 fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
     assert_eq!(
         ended.exit,

@@ -16,6 +16,7 @@ use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::{CacheVersion, Session, session_at};
 
+#[unit_fixture]
 fn session_of_shard(shard: Shard) -> Session {
     let store = Shared::new();
     let mut client = process(&store, &MemLog::default());
@@ -55,14 +56,17 @@ fn earlier() -> Session {
     session_at(3, 0)
 }
 
+#[unit_fixture]
 fn later() -> Session {
     session_at(3, 1)
 }
 
+#[unit_fixture]
 fn next() -> Session {
     session_at(3, 2)
 }
 
+#[unit_fixture]
 fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
     Client::open(store.clone(), log.clone()).unwrap()
 }
@@ -97,6 +101,7 @@ fn fenced(client: &mut Client<Shared, MemLog>, session: &Session) -> Fencing {
     fencing
 }
 
+#[unit_fixture]
 fn invalidated(store: &Shared, session: &Session, at: u16) -> Entry {
     let mut client = process(store, &MemLog::default());
     let mut fencing = fenced(&mut client, session);
@@ -108,6 +113,7 @@ fn invalidated(store: &Shared, session: &Session, at: u16) -> Entry {
     covered
 }
 
+#[unit_fixture]
 fn covers(fencing: &Fencing, (key, interval): Entry) -> bool {
     (interval.low().0..=interval.high().0).all(|v| fencing.partial().covers(&key, CacheVersion(v)))
 }
@@ -190,6 +196,7 @@ fn fence_write_that_returns_unsent_leaves_the_page_unfenced_and_the_next_pass_fe
     assert_eq!(page(&store, 1).fence, later().get());
 }
 
+#[unit_fixture]
 fn page_tally(client: &Client<Shared, MemLog>) -> (u64, u64) {
     let tally = client.outcomes();
     let count = |outcome| tally.get(RecordClass::Page, outcome);

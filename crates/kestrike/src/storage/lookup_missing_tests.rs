@@ -18,6 +18,7 @@ const PRESENT: u8 = 0x41;
 /// A key no publication used.
 const ABSENT: u8 = 0x42;
 
+#[unit_fixture]
 /// A storage that holds `PRESENT` with no deadline.
 fn stocked() -> Storage<TestPlatform> {
     let storage = ready(8);
@@ -25,6 +26,7 @@ fn stocked() -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// One lookup of `object` with one attempt while the clock gives no sample, paused at `at`, where admission
 /// closes when `close`: its refusal, and the samples it took.
 fn refused_at(at: Pause, object: u8, close: bool) -> (Option<LookupError>, usize) {

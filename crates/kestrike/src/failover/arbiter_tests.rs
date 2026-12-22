@@ -62,6 +62,7 @@ pub(super) fn nomination(votes: &[Vote]) -> Nomination<'_> {
     }
 }
 
+#[unit_fixture]
 /// The vote with its suspicion moved to an earlier observation generation, so it does not count.
 fn stale(vote: Vote) -> Vote {
     Vote {
@@ -560,6 +561,7 @@ fn gray_corroboration_reads_every_counted_vote_and_no_stale_one() {
     );
 }
 
+#[unit_fixture]
 /// A DEAD vote of `failure` from `partition` in observer class 1.
 fn one_class(partition: u32, failure: Failure) -> Vote {
     Vote {
@@ -626,6 +628,7 @@ fn a_counted_gray_vote_after_the_quorum_still_refuses_one_class() {
     );
 }
 
+#[unit_fixture]
 /// A gray vote of observer class 1 whose suspicion names an earlier observation generation, so it does not count.
 fn stale_gray(partition: u32) -> Vote {
     Vote {
@@ -637,6 +640,7 @@ fn stale_gray(partition: u32) -> Vote {
     }
 }
 
+#[unit_fixture]
 fn suspicion_of(failure: Failure) -> Suspicion {
     Suspicion {
         failure,

@@ -76,6 +76,7 @@ impl ServingClock for Scripted {
     }
 }
 
+#[unit_fixture]
 /// Replaces the fixture's unbounded window with a serving machine for the volume's own session and pair whose
 /// window ends at `WINDOW`, installs the scripted clock at `SAMPLE` and takes the one deadline sample.
 fn serve_window(volume: &mut TestVolume<'_, '_>) -> (Rc<Script>, Token) {
@@ -126,6 +127,7 @@ struct FillObserved {
     pending: u32,
 }
 
+#[unit_fixture]
 /// Runs the fill and the two admissions with the clock at `after_sample` once the sample is taken, and
 /// returns what they saw with the number of clock readings the two receives after the move took.
 fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
@@ -202,10 +204,12 @@ struct ReadObserved {
     pending: u32,
 }
 
+#[unit_fixture]
 fn read_after(after_sample: Option<u64>) -> ReadObserved {
     read_scripted(after_sample, after_sample).0
 }
 
+#[unit_fixture]
 /// What a raw read saw when the clock answers `request` to the next reading, which the read's
 /// admission takes, and `command` to every reading after it, with the number of readings the
 /// read took.

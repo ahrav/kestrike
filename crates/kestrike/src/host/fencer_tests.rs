@@ -122,6 +122,7 @@ impl ServingClock for Driving {
     }
 }
 
+#[unit_fixture]
 /// Limits whose Report and preempt deadlines differ, so a step's clock readings show which deadline bounded it.
 fn distinct_limits() -> ReservationLimits {
     ReservationLimits::new(8, 2, 100, 300).unwrap()
@@ -180,10 +181,12 @@ pub(crate) fn commands(registry: &Control) -> Vec<&'static str> {
         .collect()
 }
 
+#[unit_fixture]
 fn conflict() -> DeviceStatus {
     DeviceStatus::Nvme(RESERVATION_CONFLICT << 1)
 }
 
+#[unit_fixture]
 /// The step-1 target of `shard_record(4)` after the restart's bump.
 fn bumped() -> Target {
     Target {
@@ -192,6 +195,7 @@ fn bumped() -> Target {
     }
 }
 
+#[unit_fixture]
 /// The table's pending and abandoned counts and its admission.
 fn custody(table: &CommandTable<'_, Reserving>) -> (u32, u32, Admission) {
     let report = table.report();
@@ -213,6 +217,7 @@ pub(super) fn stop(mut table: CommandTable<'_, Reserving>, control: &SimControl)
     disk
 }
 
+#[unit_fixture]
 /// A restart's outcome, comparable across devices: the refusal, or the session target of a restart that reached FB,
 /// after checking that the stored shard record carries that target's attempts.
 fn restart_outcome(result: Result<Restarted, Refused>, store: &Shared) -> Result<Target, Refused> {
@@ -446,6 +451,7 @@ fn the_takeover_rows_agree_between_the_card_and_the_fencer() {
     }
 }
 
+#[unit_fixture]
 /// The reservation table of `takeover_tests::a_holds_beside_ended_registrants` at `N_reg` rows, shared by the host
 /// doubles, with its volume record in a store beside the takeover fixture's shard record.
 fn a_full_table() -> (Shared, Control, usize) {
@@ -461,6 +467,7 @@ fn a_full_table() -> (Shared, Control, usize) {
     )
 }
 
+#[unit_fixture]
 /// The same-host restart of `host`, whose stored local record is `local`, through a fencer of its own over
 /// `registry`: the restart, and the reservation commands it issued.
 fn restarts(
@@ -487,6 +494,7 @@ fn restarts(
     (restarted, commands(registry)[before..].to_vec())
 }
 
+#[unit_fixture]
 /// C's takeover through a fencer over `registry`, whose device fails the takeover's preempt after its Report #1 and
 /// its Register: the refusal, with the table left at one registrant more.
 fn c_registers_and_fails_its_preempt(store: &Shared, registry: &Control) -> takeover::Refused {
@@ -2513,6 +2521,7 @@ fn a_lineage_preempt_refused_or_failed_holds() {
     }
 }
 
+#[unit_fixture]
 fn submit_once(
     registry: &Control,
     own: Pair,
@@ -2534,6 +2543,7 @@ fn submit_once(
     submitted.map(|_| status)
 }
 
+#[unit_fixture]
 fn exclusive<'r>(entries: &'r [Registrant]) -> crate::failover::evidence::Report<'r> {
     crate::failover::evidence::Report {
         submitted_at: 0,

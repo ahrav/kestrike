@@ -5,6 +5,7 @@
 use super::fixture::Fixture;
 use super::walk::{boot_ticks, uptime_ticks};
 
+#[unit_fixture]
 /// The ticks `seconds` and `hundredths` make at `hz` in `u128`, or `None`
 /// when an intermediate value, `seconds * 100`, its sum with `hundredths`
 /// or that sum times `hz`, passes `u64::MAX`.

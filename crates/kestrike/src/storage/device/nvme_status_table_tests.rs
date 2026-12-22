@@ -42,11 +42,13 @@ const POOLS: [PoolSpec; 1] = [PoolSpec {
     buffer_len: LEN,
 }];
 
+#[unit_fixture]
 /// The status code of `word`, bits 8:1.
 fn code(word: u16) -> u16 {
     (word >> 1) & 0xFF
 }
 
+#[unit_fixture]
 /// The status code type of `word`, bits 11:9.
 fn code_type(word: u16) -> u16 {
     (word >> 9) & 0x7
@@ -65,6 +67,7 @@ enum Ending {
     },
 }
 
+#[unit_fixture]
 /// Sends one read of [`LEN`] bytes through a table over the simulated disk
 /// for each word of `words`, has the device complete it with that word as its
 /// raw status, and returns how each read ended, in order, with whether the

@@ -171,6 +171,7 @@ fn waited(join: bool) -> Waited {
     }
 }
 
+#[unit_fixture]
 /// The steps both runs share: the runs of 40 and 41 units, the builder that waits for an extent longer than
 /// 41 units and at most 82, the retry that refuses without the gate where a placement refuses `Gate`, and the
 /// return that leaves every run short, after which the bound is the longest free run and the retry still

@@ -44,6 +44,7 @@ struct Seen {
     queries: Vec<(usize, usize)>,
 }
 
+#[unit_fixture]
 /// Initializes a storage of `SLOTS` slots bound to node 0 on a heap platform after `script` armed it. The outcome
 /// is the pages the control mapping verified, or the initialization's error.
 fn initialize(script: impl FnOnce(&TestPlatform)) -> Seen {
@@ -94,6 +95,7 @@ fn initialize(script: impl FnOnce(&TestPlatform)) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises every test rests on: the control mapping holds more than one chunk and at most two, and the
 /// last range check made on it covers its second chunk, from page 1024 to its end.
 fn premises(seen: &Seen) {
@@ -111,6 +113,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// The queries of the second chunk's pages `0..=last`, one each, in page order.
 fn pages_through(seen: &Seen, last: usize) -> Vec<(usize, usize)> {
     (0..=last)
@@ -118,6 +121,7 @@ fn pages_through(seen: &Seen, last: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+#[unit_fixture]
 /// A page answer for every page of a two-chunk mapping, node 0 except `answer` at the second chunk's page `index`.
 fn answers(index: usize, answer: i32) -> Vec<i32> {
     let mut nodes = vec![0i32; 2 * CHUNK_PAGES];

@@ -54,6 +54,7 @@ pub(super) fn fresh() -> Checker {
     checker(2, 2)
 }
 
+#[unit_fixture]
 /// A cluster world of `shape` over `topology` and `cells`, judged by
 /// `checker`, at `phase` with nothing yet run.
 fn world<'c>(
@@ -87,6 +88,7 @@ fn world<'c>(
     }
 }
 
+#[unit_fixture]
 /// Generated GET `client`'s read of `key` at its contract owner, issued at
 /// `floor`.
 fn get(client: usize, key: u8, floor: u32) -> Judged {
@@ -116,6 +118,7 @@ pub(super) const RAISED: crate::sim::turn::Limits = crate::sim::turn::Limits {
     no_progress: 50_000,
 };
 
+#[unit_fixture]
 /// `manifest` with the [`RAISED`] turn limits.
 fn raised(manifest: Manifest) -> Manifest {
     manifest
@@ -410,6 +413,7 @@ fn a_cluster_bundle_replays_to_its_digest() {
     replays_to_its_digest(admit(&manifest).unwrap());
 }
 
+#[unit_fixture]
 /// Records the run `admitted` names, requires its recording to replay in
 /// this process to the recorded digest and a passing terminal, and
 /// returns the loaded replay.
@@ -434,6 +438,7 @@ fn replays_to_its_digest(
     loaded
 }
 
+#[unit_fixture]
 /// The failure a control run's check recorded; `None` for a run whose
 /// plant took no effect or met no check, which a search over roots passes
 /// by.
@@ -492,6 +497,7 @@ fn two_virtual_years_stay_bounded_on_one_world() {
     );
 }
 
+#[unit_fixture]
 /// Asserts that `cut`, a run whose window cuts compact, judges as `whole`,
 /// the same shape's run without compaction, from `root`: the same counts,
 /// failure, audit verdict, judgment, windows and turns, and both runs end
@@ -693,6 +699,7 @@ impl Cuts {
         );
     }
 
+    #[unit_fixture]
     /// Each window's verdict and the healed phases reached when it cut;
     /// a cut in fault phase `n` follows `n - 1` healed phases.
     fn healed(&self) -> Vec<(bool, u32)> {
@@ -702,6 +709,7 @@ impl Cuts {
             .collect()
     }
 
+    #[unit_fixture]
     /// The outstanding GETs the final window event counts.
     fn final_outstanding(&self) -> u32 {
         self.0.last().expect("a window cut").1[3]
@@ -717,6 +725,7 @@ impl crate::sim::turn::Hook for Cuts {
     }
 }
 
+#[unit_fixture]
 /// Runs the late control `shape` from `root` to its end and returns the
 /// failure its check recorded, after asserting that the `plant_after`
 /// cuts before the plant armed passed and so retired history.
@@ -1527,6 +1536,7 @@ fn a_control_whose_plant_takes_no_effect_is_unsuccessful() {
     }
 }
 
+#[unit_fixture]
 /// A cluster world of `shape` over `cells`, at root 1's topology, judged
 /// by a fresh checker, with every phase done.
 fn bare_world(
@@ -2644,6 +2654,7 @@ fn a_refused_upload_at_the_counters_end_counts_the_plant_as_acted() {
     assert!(world.checker.acted, "the counter refused an upload");
 }
 
+#[unit_fixture]
 /// A one-owner world at its probe read of version 0, which the checker
 /// recorded as read, over `cell`.
 fn held_world(cell: Held) -> super::Cluster<'static> {
@@ -3030,6 +3041,7 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     assert!(failed[7] > 0, "{failed:?}");
 }
 
+#[unit_fixture]
 /// The count of each observation variant the turns of `profile`'s run at
 /// `root` record, after checking each turn's observation against its
 /// candidate and outcome word and the coverage event against the counts.
@@ -3168,6 +3180,7 @@ const PINNED_MINIMA: [(&str, [u64; 6]); 20] = [
     ("cluster-order-3", [0; 6]),
 ];
 
+#[unit_fixture]
 /// The broad profile with sound links, no invalidations, no cancels and
 /// no minima, over `device`, its fault phases sustained or not.
 const fn on_device(device: super::DeviceFaults, sustained: bool) -> Shape {
@@ -3183,12 +3196,14 @@ const fn on_device(device: super::DeviceFaults, sustained: bool) -> Shape {
     }
 }
 
+#[unit_fixture]
 /// The run of `shape` from `root`, which must pass every check and audit
 /// and heal after each of its phases.
 fn healed(shape: &'static Shape, root: u64) -> Reached {
     healed_run(shape, root).reached
 }
 
+#[unit_fixture]
 /// [`healed`], returning the whole run.
 fn healed_run(shape: &'static Shape, root: u64) -> super::Ran {
     let ran = run_root(shape, root);
@@ -3912,6 +3927,7 @@ pub(super) fn driven(
     now
 }
 
+#[unit_fixture]
 /// Whether `event` moves the partition's upload: a prepare, a supply or
 /// an outcome collection.
 fn moves_upload(event: &super::Candidate) -> bool {
@@ -3993,6 +4009,7 @@ fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
     }
 }
 
+#[unit_fixture]
 /// Runs `after` on partition `owner` of a versioned cluster under the
 /// unremoved plant, once the acknowledgment of an INVALIDATE of the key
 /// that owner serves arrived while that key's first upload was held
@@ -4119,6 +4136,7 @@ fn a_stopped_boundary_records_a_late_binding_with_its_outcome_uncollected() {
     }
 }
 
+#[unit_fixture]
 /// The broad profile with sound links and devices, no cancels and no
 /// minima, over versioned sessions, with or without the unremoved plant.
 const fn versioned(plant: Plant) -> Shape {

@@ -3,6 +3,7 @@ use crate::failover::records::{Layout, LayoutRefusal};
 use crate::storage::checkpoint::tests::SESSION;
 use crate::storage::store_tests::shard;
 
+#[unit_fixture]
 /// The slots of `mask` in ascending order, in descending order, ascending with the first slot repeated at the
 /// end, and ascending followed by two slot numbers that are not slots of a layout of `slots` slots.
 fn orders(slots: u32, mask: u32) -> [Vec<u32>; 4] {
@@ -126,6 +127,7 @@ pub(super) fn finish(
         .expect("the unit command ends")
 }
 
+#[unit_fixture]
 /// The device byte ranges every write the device accepted inside the metadata prefix starts at.
 fn prefix_writes(dev: &super::super::volume_fixture::Device<'_, '_>) -> Vec<u64> {
     use super::super::device::Operation;
@@ -146,6 +148,7 @@ fn prefix_writes(dev: &super::super::volume_fixture::Device<'_, '_>) -> Vec<u64>
         .collect()
 }
 
+#[unit_fixture]
 /// The device bytes of slot `slot` under `layout`.
 fn slot_range(layout: &Layout, slot: u32) -> std::ops::Range<u64> {
     let unit = super::super::IO_UNIT as u64;
@@ -155,6 +158,7 @@ fn slot_range(layout: &Layout, slot: u32) -> std::ops::Range<u64> {
     first..first + u64::from(layout.slot_units) * unit
 }
 
+#[unit_fixture]
 fn checkpoint(
     (shard, session): (crate::net::ownership::Shard, u64),
     capture: u32,
@@ -166,6 +170,7 @@ fn checkpoint(
     }
 }
 
+#[unit_fixture]
 /// Stages `entries` as capture `capture` under `possible` with an unlimited engine budget.
 fn staged_capture(
     possible: &mut super::super::checkpoint::PossiblyNamed,
@@ -184,6 +189,7 @@ fn staged_capture(
     )
 }
 
+#[unit_fixture]
 /// Fifty one-extent entries of incarnation 2.
 fn fifty() -> Vec<crate::storage::recovery::CaptureEntry> {
     (0..50)
@@ -191,6 +197,7 @@ fn fifty() -> Vec<crate::storage::recovery::CaptureEntry> {
         .collect()
 }
 
+#[unit_fixture]
 /// The metadata commands the table accepted and the submits the table or its driver refused, then the most bytes the
 /// recovery I/O share charged in one window and the windows that refused a charge.
 fn share_counts(dev: &super::super::volume_fixture::Device<'_, '_>) -> (u64, u64, u64, u64) {

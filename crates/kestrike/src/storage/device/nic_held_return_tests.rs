@@ -75,6 +75,7 @@ struct View {
     stacked: bool,
 }
 
+#[unit_fixture]
 /// The view of buffer `index` of the read pool.
 fn view(arena: &BufferArena<TestPlatform>, index: u32) -> View {
     let report = arena.report(READ);
@@ -94,6 +95,7 @@ fn view(arena: &BufferArena<TestPlatform>, index: u32) -> View {
     }
 }
 
+#[unit_fixture]
 /// A view of a buffer that device references hold after its handle dropped.
 fn nic_held(incarnation: u64, references: u16, mismatched: u64) -> View {
     View {
@@ -108,6 +110,7 @@ fn nic_held(incarnation: u64, references: u16, mismatched: u64) -> View {
     }
 }
 
+#[unit_fixture]
 /// A view of a buffer on the free stack with every other buffer free.
 fn freed(incarnation: u64, mismatched: u64) -> View {
     View {
@@ -122,6 +125,7 @@ fn freed(incarnation: u64, mismatched: u64) -> View {
     }
 }
 
+#[unit_fixture]
 /// Acquires every free read buffer and drops them all: how many the pool handed out, and whether one
 /// of them lay at `offset`.
 fn handed_out(arena: &BufferArena<TestPlatform>, offset: usize) -> (usize, bool) {
@@ -158,6 +162,7 @@ struct Seen {
     reused: (bool, u64),
 }
 
+#[unit_fixture]
 /// Two device references to one buffer whose handle drops, returned one at a time by raw identity, with a
 /// return of another incarnation before each.
 fn two_references_under_a_dropped_handle() -> Seen {
@@ -285,6 +290,7 @@ struct SeenUnderHandle {
     second_return: (bool, View),
 }
 
+#[unit_fixture]
 /// Two device references to one buffer; the first returns while the handle lives, the handle drops, and
 /// the second returns.
 fn first_return_under_a_live_handle() -> SeenUnderHandle {

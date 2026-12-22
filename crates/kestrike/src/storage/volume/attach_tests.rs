@@ -22,6 +22,7 @@ use super::super::{Grant, ReadEvent, ReadStatus};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, Storage};
 
+#[unit_fixture]
 /// Attaches `disk` under a fixture authority holding `session`.
 fn attach_under<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -37,6 +38,7 @@ fn attach_under<'s, 'a>(
     )
 }
 
+#[unit_fixture]
 /// Media whose slots hold RESET roots of generations `a` in A and `b` in B.
 fn formatted(a: u64, b: u64) -> super::super::super::device::sim::Media {
     let store = media(MEDIA);
@@ -68,6 +70,7 @@ fn reset_writes_the_tenure_session() {
     assert_eq!(generations(&store), [Some(expected); 2]);
 }
 
+#[unit_fixture]
 /// The witness of a gate still waiting after `delivered` gate completions: the simulated device accepted or refused no medium
 /// command and the driver's admission log is empty.
 fn withheld(
@@ -86,6 +89,7 @@ fn withheld(
 type GatedVolume<'s, 'a> =
     super::super::Volume<'s, 'a, TestPlatform, super::super::gate_fixture::Reserving>;
 
+#[unit_fixture]
 /// Attaches over a reserving driver that delivers `delivered` gate completions and then none, ticks the volume 16 times, runs `plant` on it, ticks it 16 more times and asserts the witness of a waiting gate: no medium command, no medium admission, no refused medium submit, one gate command at a time, the outcome `Bootstrapping` and the readiness word `Detached`.
 fn gate_waits_after(delivered: usize, plant: fn(&mut GatedVolume<'_, '_>)) {
     use super::super::super::readiness::State;
@@ -160,6 +164,7 @@ fn no_medium_command_before_gate() {
     );
 }
 
+#[unit_fixture]
 /// Judges the gate passed once the Acquire completed, while the Report is outstanding.
 fn pass_on_the_acquire(volume: &mut GatedVolume<'_, '_>) {
     use super::super::fence::GateStep;
@@ -986,6 +991,7 @@ fn a_restart_value_over_a_driver_without_reservations_refuses_unsupported() {
     refuses_unsupported(authority);
 }
 
+#[unit_fixture]
 fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
     use super::super::super::readiness::State;
     use super::super::GateRefusal;
@@ -1248,6 +1254,7 @@ fn no_device_read_or_write_before_fb() {
 const PER_REGISTRANT: usize = size_of::<crate::failover::evidence::Registrant>()
     + size_of::<(crate::failover::evidence::Pair, u64)>();
 
+#[unit_fixture]
 /// The charge of an attach over a simulated driver that states no reservation limits, under the fixture's storage, pools, depth and tick.
 fn charge_without_limits() -> usize {
     use super::super::super::portable::scripted::ScriptedClock;
@@ -1268,6 +1275,7 @@ fn charge_without_limits() -> usize {
     .expect("the fixture's inputs pass attach's checks")
 }
 
+#[unit_fixture]
 /// Checks the attach of `disk`, named `what` in the messages, against `total`, the charge the caller computed: `Volume::attach_charge` states that total, a budget one byte below it refuses `Envelope` and charges nothing, and a budget of exactly the total attaches the driver the refusal returned and is charged in full.
 fn the_total_attaches_and_one_byte_less_refuses<D: Disk>(
     disk: D,
@@ -1339,6 +1347,7 @@ fn the_total_attaches_and_one_byte_less_refuses<D: Disk>(
     );
 }
 
+#[unit_fixture]
 /// Runs the two attaches over the fixture's reserving driver under limits that allow `registrants` registrants. The total is the charge of the same attach over a driver without limits, the command table's reservation slots, and one registrant entry and one pending pair's room per registrant.
 fn limited(registrants: u32) {
     use super::super::super::device::CommandTable;
@@ -1522,6 +1531,7 @@ fn stop(volume: &mut TestVolume<'_, '_>, time: &std::cell::Cell<u64>, stop: Stop
     }
 }
 
+#[unit_fixture]
 /// The count of `Chunk` events in `out` and the status of its `Done`, if one was delivered.
 fn delivered(out: &[ReadEvent<'_>]) -> (usize, Option<ReadStatus>) {
     let chunks = out
@@ -1585,6 +1595,7 @@ fn a_grant_after_the_first_handoff_submits_no_command_once_the_authority_refuses
     }
 }
 
+#[unit_fixture]
 /// Runs the read of `shape` under `case`; when `rewind` holds, the serving clock reads `SAMPLED` from after the stop on.
 fn grant_after_the_first_handoff(case: Stop, rewind: bool, shape: Shape) {
     use std::cell::Cell;

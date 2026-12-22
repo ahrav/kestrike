@@ -264,6 +264,7 @@ impl LocalSource for Counting {
     }
 }
 
+#[unit_fixture]
 /// `stored` behind a source that counts every read of the host-local record into the returned cell: the count
 /// stays at zero for a takeover that refuses in step 1, and reads one for a takeover whose step 2 read the record
 /// once and no other step read it.
@@ -551,6 +552,7 @@ pub(crate) fn card_after_cas(
     card
 }
 
+#[unit_fixture]
 fn own_target() -> Target {
     Target::of(&taken(&shard_record(), c_host()))
 }
@@ -1491,6 +1493,7 @@ fn device_refusals_after_the_cas_name_the_own_tenure() {
     }
 }
 
+#[unit_fixture]
 /// C's takeover as a revalidated nomination of `store`'s shard record starts it.
 fn nominated(store: &Shared) -> Takeover<'static> {
     let witness = Revalidated {
@@ -1545,6 +1548,7 @@ fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_
 /// reserved value is no observation of the reservation.
 const RESERVED_TYPE: u8 = 7;
 
+#[unit_fixture]
 /// Runs C's nominated takeover over the fixture's records through the product fencer in reserving mode, connected
 /// to the gate fixture's reserving driver on `registry` as C's pair. Returns the run's refusal, or `Ok` for a
 /// takeover that acquired its tenure, and the store. The helper asserts that the fencer's release returns the
@@ -2565,6 +2569,7 @@ const PROBERS: [u64; 2] = [21, 22];
 /// A second owner whose shard record also names C its standby.
 const OTHER_OWNER: u64 = 31;
 
+#[unit_fixture]
 fn other_record() -> ShardRecord {
     ShardRecord {
         shard: crate::net::ownership::Shard::new(9).unwrap(),
@@ -2645,6 +2650,7 @@ pub(crate) fn silent_owners(
     run_watch(watch, 0, until, 0)
 }
 
+#[unit_fixture]
 /// The takeover an in-process caller starts: `watch` revalidates `nominated` at `now`, and the witness it mints
 /// builds the takeover at that same time.
 pub(crate) fn nominated_by<'a>(
@@ -2659,6 +2665,7 @@ pub(crate) fn nominated_by<'a>(
     Takeover::nominated(restart, &witness, now)
 }
 
+#[unit_fixture]
 /// C's same-host inputs: its holder of the shard's active volume and the fixture's bounds and limits.
 fn standby_c() -> Restart<'static> {
     restart_tests::restart_of(shard(), holder_of(c_host()))
@@ -3374,6 +3381,7 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
 }
 
+#[unit_fixture]
 /// The passing sibling of the page cap's refusal: a cap at the encoded empty page, one byte above the refused one,
 /// passes step 1 and the fence, so the takeover reads its host-local record once, runs every device step and
 /// returns its capability at the own tenure.
@@ -3495,6 +3503,7 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
     }
 }
 
+#[unit_fixture]
 /// C's live entry in `volume` set to `kind`.
 fn c_entry_as(volume: &mut VolumeRecord, kind: EventKind) {
     let at = volume.live(c_host()).unwrap();
@@ -3659,6 +3668,7 @@ fn a_holder_recorded_for_the_own_hosts_earlier_entry_is_not_preempted() {
     }
 }
 
+#[unit_fixture]
 /// The reservation after a Preempt-and-Abort naming `key` lands: every registration under `key` leaves, and when
 /// that key held, `issuer`'s registration takes the reservation.
 fn stale_preempt_lands(
@@ -3683,6 +3693,7 @@ fn stale_preempt_lands(
         .collect()
 }
 
+#[unit_fixture]
 /// H's reattach after its earlier attach ended, its pair dropped and its entry went: the volume record with H's new
 /// live attach enrolled under `key`, and the reservation H holds under that key beside the paused successor X.
 fn reattached_holder(key: crate::failover::identity::Key) -> (VolumeRecord, Pair, Pair) {
@@ -3831,6 +3842,7 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
     }
 }
 
+#[unit_fixture]
 /// The volume record and the reservation of a Report #1 with `ended + 1` registrants that lists no record of C's
 /// pair: A holds, beside `ended` non-holding registrants under the keys of ended attaches, each an `Ended` entry of
 /// a host of its own that binds that host's instance, as the attach write leaves a record: one instance on at most
@@ -4334,6 +4346,7 @@ impl Store for Interleaved {
     }
 }
 
+#[unit_fixture]
 /// The race of the takeover's step-1 reads: the reconciler ends C's attach, the owner's reclaim drops C's ended pair
 /// (a raw exact-version write, as the owner's View whose shard read named no standby makes it), and a designation of
 /// C whose own volume read preceded the end writes the shard record.
@@ -4351,6 +4364,7 @@ fn end_drop_designate(store: &Shared) {
     designate(store, Some(c_host()));
 }
 
+#[unit_fixture]
 /// The store before the race: A owns at `E = 4` with page 0 fenced, the record names no standby, and A and C are
 /// attached and enrolled.
 fn unnamed_store() -> Shared {
@@ -4597,6 +4611,7 @@ fn negative_control_a_takeover_step_2_without_the_entry_instance_admits_another_
     assert_eq!(card.log, TO_REPORT);
 }
 
+#[unit_fixture]
 /// A, C and a third host B, each bound to its instance; B's pair carries its entry's key, so the reconciler can end
 /// its attach. Returns the record and B's pair.
 fn with_c_and_bound_b() -> (VolumeRecord, Pair) {
@@ -4752,6 +4767,7 @@ fn negative_control_a_recorded_only_takeover_census_refuses_a_late_register() {
     );
 }
 
+#[unit_fixture]
 fn takeover_over_a_tally(arms: &[Arm], preload: bool, plant: bool) -> restart_tests::Run<Refused> {
     let store = restart_tests::store(shard_record(), with_c());
     let mut recording = restart_tests::Recording::open(&store, preload, plant);

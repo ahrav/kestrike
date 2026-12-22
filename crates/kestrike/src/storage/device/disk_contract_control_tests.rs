@@ -342,6 +342,7 @@ pub(super) fn fresh_at_fault() -> (Broken, SimControl) {
     broken(Plant::FreshAtFault)
 }
 
+#[unit_fixture]
 fn pairing(plant: Plant) {
     reports::<Broken>(|| {
         let (disk, control) = broken(plant);
@@ -499,6 +500,7 @@ fn a_no_latch_row_over_a_driver_that_reports_a_loss_fails_unlatched() {
     unlatched::<Broken>(&disk);
 }
 
+#[unit_fixture]
 /// Runs the unchanged contract over the simulated device behind `plant`,
 /// under `QuiesceMode::Reset`, with the device moving between picks.
 fn broken_contract(plant: Plant) {

@@ -187,6 +187,7 @@ fn ended(act: Act) -> Result<Ended, String> {
     verdict
 }
 
+#[unit_fixture]
 /// What must hold of an upload that ended `status`: that failure, and the key `Missing`.
 fn failed_and_missing(status: Status) -> Result<Ended, String> {
     Ok(Ended {

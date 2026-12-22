@@ -1203,6 +1203,7 @@ impl Replay {
         Ok(())
     }
 
+    #[unit_fixture]
     /// Where the model's phase puts an attempt: the stands it admits.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let running = attempt.op.is_some();
@@ -1228,6 +1229,7 @@ impl Replay {
         })
     }
 
+    #[unit_fixture]
     /// Compares the Rust with the model state `st`: the stored record, and for every process where its attempt
     /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it. A restart
     /// that stands at `read` must also wait at a read of the volume the stored shard record holds as active, a key
@@ -1365,6 +1367,7 @@ struct Replayed {
     recipe: Vec<String>,
 }
 
+#[unit_fixture]
 /// Replays the trace `json` under `driver`. A step that is not one the recipe's entry for it records, by its event
 /// or by an argument ([`named`]), fails, and so does a recipe that names another number of actions than the trace
 /// has steps.
@@ -1491,15 +1494,18 @@ fn row(map: &mut Value, key: u64) -> &mut Value {
     &mut row[1]
 }
 
+#[unit_fixture]
 fn without(set: &mut Value, key: u64) {
     let members = set["#set"].as_array_mut().unwrap();
     members.retain(|member| *member != number(key));
 }
 
+#[unit_fixture]
 fn with(set: &mut Value, key: u64) {
     set["#set"].as_array_mut().unwrap().push(number(key));
 }
 
+#[unit_fixture]
 /// The committed trace `name` after `edit`, replayed faithfully.
 fn altered(name: &str, edit: impl FnOnce(&mut Value)) -> Result<Replayed, String> {
     let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
@@ -1507,6 +1513,7 @@ fn altered(name: &str, edit: impl FnOnce(&mut Value)) -> Result<Replayed, String
     replay(&trace.to_string(), Driver::Faithful)
 }
 
+#[unit_fixture]
 /// The trace `name` with state `index` removed and its step count lowered to match, replayed faithfully.
 fn dropped(name: &str, index: usize) -> Result<Replayed, String> {
     altered(name, |trace| {

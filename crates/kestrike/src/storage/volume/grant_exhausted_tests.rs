@@ -52,6 +52,7 @@ struct Granted {
     accepted: usize,
 }
 
+#[unit_fixture]
 /// The state the answer `Exhausted` leaves: no kept grant, nothing more to submit, `accepted` commands.
 fn exhausted(accepted: usize) -> Granted {
     Granted {

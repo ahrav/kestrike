@@ -58,6 +58,7 @@ impl Scratch {
         self.0.renewed(path, made)
     }
 
+    #[unit_fixture]
     pub(crate) fn with_state<T>(
         &self,
         write: impl FnOnce(&std::path::Path) -> T,
@@ -137,6 +138,7 @@ pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     state::publish(dir, state::OWNER, line).unwrap();
 }
 
+#[unit_fixture]
 /// `authorized_owned` publishes the device's authorization of `line` through `owner::authorize`, then writes the files [`owned`] writes.
 pub(super) fn authorized_owned<'a>(
     rig: &impl CellRig<'a>,
@@ -184,6 +186,7 @@ fn private_makes_its_directory_at_mode_0700_under_a_set_group_id_parent() {
     );
 }
 
+#[unit_fixture]
 fn retiring(dir: &std::path::Path, removed: &std::path::Path) {
     let root = std::fs::File::open(removed).unwrap();
     let (_, line) = owner::identity(&root).unwrap();
@@ -201,11 +204,13 @@ fn landed<T>(outcomes: Vec<(RecordStep, Scripted)>, act: impl FnOnce() -> T) -> 
     value
 }
 
+#[unit_fixture]
 fn failing_unlinks<T>(count: usize, act: impl FnOnce() -> T) -> T {
     let refused = (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
     landed(vec![refused; count], act)
 }
 
+#[unit_fixture]
 fn unlink_views<T>(media: &Media, act: impl FnOnce() -> T) -> (T, Vec<bool>, bool) {
     let before = media.borrow().clone();
     let views = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -270,6 +275,7 @@ pub(super) fn marked<'a, T>(
     (value, log.take())
 }
 
+#[unit_fixture]
 pub(super) fn turns(marks: &[Mark]) -> Vec<Mark> {
     let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
     marks.iter().filter(turn).copied().collect()
@@ -478,6 +484,7 @@ fn drive_with<'a>(
         .collect()
 }
 
+#[unit_fixture]
 fn overlapped<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
@@ -1351,6 +1358,7 @@ impl<O: Ops> Ops for Counted<'_, O> {
     }
 }
 
+#[unit_fixture]
 fn idle_room<D: crate::storage::Disk>(
     volume: &RigVolume<'_, '_, D>,
     values: super::shape::Values,
@@ -1373,6 +1381,7 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     closed_load(None);
 }
 
+#[unit_fixture]
 /// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
 /// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
 fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
@@ -2317,6 +2326,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
 
 const WARM_STEPS: usize = 11;
 
+#[unit_fixture]
 fn stopped_clean<'a>(arena: &'a BufferArena<TestPlatform>, dir: &std::path::Path) -> Sim<'a> {
     let mut sim = Sim::new(arena, shape().bytes);
     let storages = Storages::default();
@@ -2642,6 +2652,7 @@ fn a_get_of_other_bytes_reads_mismatched_and_one_of_a_damaged_record_reads_error
     stop(&mut rig, tenure).unwrap();
 }
 
+#[unit_fixture]
 /// The rows that the samples writer holds for gets of keys 0, 1 and 2, issued one at a time by the timed loop over a reader of `seed`.
 fn sampled_gets<'a>(
     rig: &mut Sim<'a>,
@@ -2817,6 +2828,7 @@ fn zeroing_refuses_a_rig_of_another_capacity_with_nothing_changed() {
     }
 }
 
+#[unit_fixture]
 fn together<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
@@ -3836,6 +3848,7 @@ fn zeroing_refuses_a_shape_the_storage_admission_refuses_with_nothing_changed() 
     assert_eq!(evenly_stepped(&mut rig, scratch.path(), file.session), 2);
 }
 
+#[unit_fixture]
 /// A count of 2 means the session increment after `first` matches the increment between the two warm opens that follow.
 fn evenly_stepped(rig: &mut Sim<'_>, dir: &std::path::Path, first: u64) -> usize {
     let mut sessions = vec![first];
@@ -4194,6 +4207,7 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
     assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
 }
 
+#[unit_fixture]
 /// The returned warm tenure holds every key of `all`, and the owner file stands.
 fn standing_warm<'s, 'a>(
     rig: &mut Sim<'a>,
@@ -4384,6 +4398,7 @@ fn a_granted_fill_whose_write_fails_returns_its_record_to_the_same_seam() {
     failed_in_flight(false);
 }
 
+#[unit_fixture]
 fn failed_in_flight(revoked: bool) {
     use super::ops::{TRIES, budget};
     use crate::index::ShardIndex;
@@ -4516,6 +4531,7 @@ fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
     stop(&mut rig, tenure).unwrap();
 }
 
+#[unit_fixture]
 /// A gate that admits its first `passes` calls and then returns the cut `limit`.
 fn admitting(passes: u32) -> impl FnMut() -> Result<(), Cut> {
     let mut calls = 0;
@@ -5268,6 +5284,7 @@ fn a_hook_that_refuses_an_attach_leaves_the_session_counter_as_it_stood() {
     assert_eq!(standing(), Some(file.line()), "the second hook refused");
 }
 
+#[unit_fixture]
 fn factless(_: u64) -> Option<crate::storage::AttachFacts> {
     None
 }
@@ -5292,6 +5309,7 @@ fn bounded(capacity: u64) -> Option<crate::storage::AttachFacts> {
     Some(facts_sized(fields, capacity / 512))
 }
 
+#[unit_fixture]
 fn volatile(capacity: u64) -> Option<crate::storage::AttachFacts> {
     use crate::storage::device::identify_fixture::{EBS, Fields, facts_sized};
     let limits = crate::storage::TransferLimits {
@@ -6038,6 +6056,7 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     }
 }
 
+#[unit_fixture]
 /// `refused_ahead` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries.
 fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, row: &str) {
     let dir = scratch.path();
@@ -6575,6 +6594,7 @@ fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_s
     }
 }
 
+#[unit_fixture]
 fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
@@ -6631,11 +6651,13 @@ fn a_settling_under_a_busy_capture_lock_leaves_its_operations_pending() {
     stop(&mut rig, tenure).unwrap();
 }
 
+#[unit_fixture]
 fn store_at(root: &std::path::Path, mark: &[u8]) {
     private(root);
     put(&root.join("watermark"), mark).unwrap();
 }
 
+#[unit_fixture]
 /// A store with the watermark `mark` at the kept name of `dir`, moved there from the live name by a keep, with the keep marker that keep published.
 fn kept_at(dir: &std::path::Path, mark: &[u8]) {
     store_at(&dir.join(crate::soak::STORE_DIR), mark);
@@ -6649,6 +6671,7 @@ fn identity_of(root: &std::path::Path) -> String {
         .1
 }
 
+#[unit_fixture]
 fn keep_marker(dir: &std::path::Path) -> Option<String> {
     state::read(dir, owner::KEEPING).unwrap()
 }
@@ -6685,6 +6708,7 @@ fn standing(dir: &std::path::Path) -> Vec<String> {
 /// One entry that is no store, by what it is: the function that plants it at a path, whether the mount check reads it as a mount point, and the reason the store admission gives for it.
 type Foreign = (&'static str, fn(&std::path::Path), bool, &'static str);
 
+#[unit_fixture]
 fn foreign() -> [Foreign; 8] {
     use std::os::unix::fs::PermissionsExt;
     fn mode(path: &std::path::Path, mode: u32) {
@@ -6754,6 +6778,7 @@ fn foreign() -> [Foreign; 8] {
     ]
 }
 
+#[unit_fixture]
 /// The mount check of a case: it reads the entry at `at` as a mount point where `mounted` is set and every other directory as none.
 fn mount_at(
     at: &std::path::Path,
@@ -6985,6 +7010,7 @@ struct Stores {
     marker: bool,
 }
 
+#[unit_fixture]
 fn stores(dir: &std::path::Path) -> Stores {
     let mark = |name: &str| std::fs::read(dir.join(name).join("watermark")).ok();
     Stores {
@@ -6998,6 +7024,7 @@ fn stores(dir: &std::path::Path) -> Stores {
 /// One record step that `act` reached, with the outcome scripted for it and what stood in the state directory as it was reached.
 type Reached = (RecordStep, Option<Scripted>, Stores);
 
+#[unit_fixture]
 /// Runs `act` with the first directory sync it reaches behind `passed` of them failing, where `passed` is given. It returns `act`'s result with every step it reached.
 fn store_cut_behind(
     dir: &std::path::Path,
@@ -7020,6 +7047,7 @@ fn store_cut_behind(
     )
 }
 
+#[unit_fixture]
 /// The step of `reached` that failed, where one did.
 fn cut_step(reached: &[Reached]) -> Option<&Reached> {
     let failed = |(_, outcome, _): &&Reached| matches!(outcome, Some(Scripted::Errno(_)));
@@ -7047,6 +7075,7 @@ impl Replaced {
         assert!(view.marker || self.durable, "{at} {view:?}");
     }
 
+    #[unit_fixture]
     /// Holds every step of one call, in order, and then the state the call left.
     fn call(&mut self, dir: &std::path::Path, reached: &[Reached], at: &str) {
         for (step, outcome, view) in reached {
@@ -7225,6 +7254,7 @@ fn named(dir: &std::path::Path) -> Vec<String> {
     names
 }
 
+#[unit_fixture]
 fn substituted(
     dir: &std::path::Path,
     name: &'static str,
@@ -8131,6 +8161,7 @@ fn a_directory_that_takes_the_live_name_at_the_first_sync_of_a_recovery_that_res
     assert_eq!(standing(dir), before);
 }
 
+#[unit_fixture]
 /// The mount reader substitutes `other-store` at `name` on call `swap` and restores both entries on call `swap + 1`. It returns `Ok(false)` on success and propagates rename errors.
 fn swapped_for_one_check<'a>(
     dir: &'a std::path::Path,
@@ -8569,6 +8600,7 @@ fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     stop(&mut rig, tenure).unwrap();
 }
 
+#[unit_fixture]
 /// `alone` returns the peak number of submitted but undelivered read commands of the get of key 2 after the gets of `others` end. All gets share `commands` read commands.
 fn alone(commands: u32, ahead: u8, others: &[u64]) -> usize {
     use crate::storage::device::sim::{Captured as Seen, Stage};
@@ -8674,6 +8706,7 @@ fn wide(ahead: u8) -> Shape {
     }
 }
 
+#[unit_fixture]
 fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     let report = ops.report();
     report.header_mismatch + report.chunk_mismatch
@@ -8754,6 +8787,7 @@ type Looped = (
     Option<u64>,
 );
 
+#[unit_fixture]
 /// `looped` runs one closed section with one get per key and one get in flight, then stops the tenure. Each clock reading advances time by 1. When the device first has all `1 + ahead` commands for the first get, the clock corrupts the first command and holds the command ahead, if present. `release` sets the optional release reading; `cut_us` sets the cut reading. The last two members are the first readings at which the device had delivered the corrupted command's completion and the held command's completion.
 fn looped(ahead: u8, keys: &[u64], release: Option<u64>, cut_us: u64) -> Looped {
     use super::timed::{Bounds, Ends, Mode, Row, run};
@@ -9209,6 +9243,7 @@ enum Exchanging<'a> {
 }
 
 impl<'a> Exchange<'a> {
+    #[unit_fixture]
     pub(crate) fn lending(held_turns: usize) -> Self {
         Self {
             stage: Exchanging::Armed,
@@ -9217,6 +9252,7 @@ impl<'a> Exchange<'a> {
         }
     }
 
+    #[unit_fixture]
     pub(crate) fn corrupting(held_turns: usize) -> Self {
         Self {
             lends: false,
@@ -9224,6 +9260,7 @@ impl<'a> Exchange<'a> {
         }
     }
 
+    #[unit_fixture]
     pub(crate) fn released(&self) -> bool {
         matches!(self.stage, Exchanging::Released)
     }
@@ -9429,6 +9466,7 @@ fn kept(rig: &Sim<'_>, dir: &std::path::Path) -> (Option<String>, Option<String>
     (owner, scope, rig.media.borrow().clone())
 }
 
+#[unit_fixture]
 fn refusal(rig: &mut Sim<'_>, dir: &std::path::Path, shape: &Shape) -> (String, Option<String>) {
     let (sessions, stops) = (rig.sessions(), rig.stops);
     let storages = Storages::default();
@@ -9784,6 +9822,7 @@ fn filled(rig: &mut Sim<'_>, dir: &std::path::Path, budget: usize) -> Result<Own
     clean_stop(rig, tenure)
 }
 
+#[unit_fixture]
 fn charge_of(rig: &mut Sim<'_>, file: &OwnerFile) -> Result<usize, Cut> {
     let disk = rig.driver().unwrap();
     let layout = broad().admitted().unwrap();
@@ -9793,6 +9832,7 @@ fn charge_of(rig: &mut Sim<'_>, file: &OwnerFile) -> Result<usize, Cut> {
     charge.map(Option::unwrap)
 }
 
+#[unit_fixture]
 fn reopened(rig: &mut Sim<'_>, dir: &std::path::Path) -> OpenRecord {
     let storages = Storages::default();
     let (record, tenure) = open(rig, dir, &broad(), &storages, &mut || Ok(()));
@@ -9879,6 +9919,7 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     );
 }
 
+#[unit_fixture]
 fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let reference = Scratch::new();
     let mut rig = Sim::new(arena, broad().bytes);
@@ -9907,6 +9948,7 @@ fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     (file, charge)
 }
 
+#[unit_fixture]
 fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     let (file, charge) = attach_held(arena);
     let window = u64::from(BUFFER_BYTES) / crate::storage::IO_UNIT as u64;
@@ -10343,6 +10385,7 @@ fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_buil
     drop(volume);
 }
 
+#[unit_fixture]
 fn stopped_clean_in<'a>(rig: &mut Sim<'a>, dir: &std::path::Path) -> OwnerFile {
     let storages = Storages::default();
     let (_, mut tenure) = opened(rig, dir, &storages);
@@ -10350,6 +10393,7 @@ fn stopped_clean_in<'a>(rig: &mut Sim<'a>, dir: &std::path::Path) -> OwnerFile {
     clean_stop(rig, tenure).unwrap()
 }
 
+#[unit_fixture]
 /// `superseded` returns A's clean-stop owner file from `first` after a later cold tenure on the same device acknowledges every request in `second` and stops through `stop`.
 fn superseded<'a>(
     rig: &mut Sim<'a>,
@@ -10867,6 +10911,7 @@ fn a_clean_stop_cut_at_an_authorization_publish_step_publishes_no_scope_or_owner
 
 type Trace = Vec<(RecordStep, Option<Scripted>)>;
 
+#[unit_fixture]
 /// `script` and `observe` apply only to `clean_stop`; `observe` runs at each record step.
 fn read_and_stopped<'a>(
     rig: &mut Sim<'a>,
@@ -11129,10 +11174,12 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_holds_or_lies_inside_the_
     assert_eq!(names, ["state"]);
 }
 
+#[unit_fixture]
 fn first_retired(marks: &[Mark]) -> usize {
     synced_behind(marks, (marks.iter()).position(at(RecordStep::Unlink)))
 }
 
+#[unit_fixture]
 fn unlinks(marks: &[Mark]) -> usize {
     let unlink = |mark: &&Mark| matches!(mark, Mark::Step(RecordStep::Unlink, _));
     marks.iter().filter(unlink).count()
@@ -11464,6 +11511,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
 }
 
+#[unit_fixture]
 /// For admission checks, the reader uses the calling thread's mount namespace and the caller's root as stand-ins for PID 1's mount namespace and root.
 fn mirrored_admission() -> super::sim::Admission {
     Box::new(|dir: &std::path::Path| {
@@ -11979,6 +12027,7 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
     }
 }
 
+#[unit_fixture]
 #[allow(
     dead_code,
     reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
@@ -12118,6 +12167,7 @@ fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_i
     }
 }
 
+#[unit_fixture]
 fn turned<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>) -> (Outcome, Vec<bool>) {
     let (mut ended, mut found) = (Vec::new(), Vec::new());
     while ended.is_empty() && found.len() < 65536 {

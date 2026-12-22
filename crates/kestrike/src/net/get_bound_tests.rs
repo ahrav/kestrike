@@ -37,6 +37,7 @@ struct Seen {
     read_ops_pressure: u64,
 }
 
+#[unit_fixture]
 fn errors(sent: &[Header], request: u64) -> Vec<Status> {
     (sent.iter())
         .filter(|header| header.kind == Kind::Error && header.request == request)
@@ -44,6 +45,7 @@ fn errors(sent: &[Header], request: u64) -> Vec<Status> {
         .collect()
 }
 
+#[unit_fixture]
 fn starts(sent: &[Header]) -> Vec<u64> {
     let mut starts: Vec<u64> = (sent.iter())
         .filter(|header| header.kind == Kind::Start)
@@ -54,6 +56,7 @@ fn starts(sent: &[Header]) -> Vec<u64> {
     starts
 }
 
+#[unit_fixture]
 /// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0 under a later generation of a wire slot its live GET binds. The device then runs and a PUT BEGIN follows. With `lifted` the owner's GET bound is lifted first.
 fn past_the_bound(lifted: bool) -> Seen {
     let mut seen = None;
@@ -109,6 +112,7 @@ fn past_the_bound(lifted: bool) -> Seen {
     seen.expect("the scene ran")
 }
 
+#[unit_fixture]
 /// The witness of the GET bound over what [`past_the_bound`] read.
 fn the_fifth_get_meets_request_pressure_beside_four_backed_gets(seen: &Seen) {
     assert_eq!(

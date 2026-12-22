@@ -4,6 +4,7 @@ use super::super::seeded::SplitMix64;
 use super::Crc32c;
 use super::window::{take_folded, window_crc};
 
+#[unit_fixture]
 fn seeded(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()

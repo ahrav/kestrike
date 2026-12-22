@@ -126,6 +126,7 @@ fn history(forged: Forged) -> Seen {
     seen
 }
 
+#[unit_fixture]
 /// The premises both runs share: the image came from a storage that held records, and the prior session is one the
 /// new reader's session predicate accepts in every clause but the comparison with the slot's record generation: the
 /// same generation, an even nonzero epoch below the reader's.

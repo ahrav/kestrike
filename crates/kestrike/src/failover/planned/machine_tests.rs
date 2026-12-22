@@ -388,6 +388,7 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     ]
 }
 
+#[unit_fixture]
 fn declared(code: char, before: State, input: Input) -> (Step, State) {
     let resumed = |reason| (Step::Resume(reason), State::Resumed(reason));
     let restarted = |reason| (Step::Restart(reason), State::Restarting(reason));
@@ -418,6 +419,7 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
     }
 }
 
+#[unit_fixture]
 /// The staleness rule of [`Input::Suffix`] in the tests' own terms, which [`latched`] and the walk oracle hold the
 /// machine to: `new` is stale against `seen` when it reads below it in durable or in head, or reads settled at the
 /// counters `seen` read pending at.
@@ -426,6 +428,7 @@ fn stale(new: Position, seen: Position) -> bool {
     new.durable < seen.durable || new.head < seen.head || (same && seen.pending && !new.pending)
 }
 
+#[unit_fixture]
 /// The machine a waiting step leaves after `input`: a clock reading holds the later of the two times; a draining
 /// machine keeps a suffix snapshot not behind the one it holds and the coverage reading, and a certify's
 /// acknowledgment in `Sealed` outside the confirm answers the certify requested last; a withdrawn transfer with no
@@ -557,6 +560,7 @@ fn no_input_resumes_a_withdrawn_exit() {
     }
 }
 
+#[unit_fixture]
 /// Whether `trace`, of a machine of `kind` built by [`machine`], keeps the cut rule and
 /// WITHDRAWN-EXITS-ONLY-TO-CLOSED. The oracle keeps the evidence the module documentation names: the checkpoint and
 /// cut of the receipt and of the Publish that stopped mutations, the newest suffix snapshot under the staleness rule
@@ -680,6 +684,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     true
 }
 
+#[unit_fixture]
 /// Whether the steps after a withdrawal end the exit as [`Planned::withdrawn`] states: a transfer exits on its
 /// acknowledged write, and after a refused or unknown one keeps that outcome and restarts once on a record read naming
 /// the own tenure or exits on one naming a later `(g, E)`; a restart or roll restarts once on the next clock reading;
@@ -724,6 +729,7 @@ fn closes(kind: ExitKind, tail: &[(Input, Step)]) -> bool {
     })
 }
 
+#[unit_fixture]
 fn kinds() -> [ExitKind; 4] {
     [
         transfer(),
@@ -733,6 +739,7 @@ fn kinds() -> [ExitKind; 4] {
     ]
 }
 
+#[unit_fixture]
 fn cut_record(kind: ExitKind, certified: u64) -> ShardRecord {
     match kind {
         ExitKind::Roll { publish: false } => receipt(certified),
@@ -742,6 +749,7 @@ fn cut_record(kind: ExitKind, certified: u64) -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn to_sealed(kind: ExitKind) -> Vec<Input> {
     match kind {
         ExitKind::Roll { publish: false } => inputs(&[RECORD, TICK, TICK, CLEAR]),
@@ -751,11 +759,13 @@ fn to_sealed(kind: ExitKind) -> Vec<Input> {
     }
 }
 
+#[unit_fixture]
 fn progress(kind: ExitKind) -> Vec<Input> {
     let certify = acknowledged(cut_record(kind, END));
     [&to_sealed(kind)[..], &[settled(END), certify]].concat()
 }
 
+#[unit_fixture]
 fn moved_progress(kind: ExitKind) -> Vec<Input> {
     let first = acknowledged(cut_record(kind, END));
     let second = acknowledged(cut_record(kind, END + 1));
@@ -763,6 +773,7 @@ fn moved_progress(kind: ExitKind) -> Vec<Input> {
     [&to_sealed(kind)[..], &moves].concat()
 }
 
+#[unit_fixture]
 /// The progress of a drain whose suffix reads pending at the certified end when the first certify is acknowledged,
 /// then settles one block later: the first acknowledgment answers the certify and waits, and the second certify's
 /// acknowledgment withdraws.
@@ -779,6 +790,7 @@ fn pending_progress(kind: ExitKind) -> Vec<Input> {
     [&to_sealed(kind)[..], &moves].concat()
 }
 
+#[unit_fixture]
 fn recertified(trace: &[(Input, Step)]) -> bool {
     let steps: Vec<Step> = trace
         .iter()
@@ -800,6 +812,7 @@ struct Walked {
     blessed: u32,
 }
 
+#[unit_fixture]
 fn walks(kind: ExitKind) -> Walked {
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let mut next = move || {
@@ -883,6 +896,7 @@ fn control_transfer_before_certify_fails_the_cut_rule() {
 /// return.
 type Trace = Vec<(Input, Step)>;
 
+#[unit_fixture]
 /// The trace the machine returns over `progress(kind)`, which ends in a withdrawal, and named forged traces. Each
 /// forged trace replaces the record fills stopped on, the Publish mutations stopped on, the acknowledgment or the
 /// withdrawal step, inserts an input paired with [`Step::Wait`] or with a resume before the withdrawal, moves the
@@ -1205,6 +1219,7 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
     (trace, cases)
 }
 
+#[unit_fixture]
 /// The trace the machine returns over a drain whose checkpoint covers the whole log, which withdraws on a record
 /// holding no suffix with the cut at the certified end, and that trace with the acknowledged record holding a
 /// predecessor's suffix beside the same checkpoint and cut, which breaks W3 alone.
@@ -1260,6 +1275,7 @@ fn forged_whole_log(kind: ExitKind) -> (Trace, Trace) {
     (trace, forged)
 }
 
+#[unit_fixture]
 /// A trace whose mutations stop on `stopped` with no Publish of this drain, and which then withdraws on a record
 /// naming the receipt's checkpoint and cut with the own suffix certified at the settled end.
 fn skipped(kind: ExitKind, stopped: Input) -> Trace {
@@ -2261,6 +2277,7 @@ fn the_fixtures_are_records_the_store_accepts() {
     assert_eq!(opened().succeeds(&predecessor_only()), Ok(()));
 }
 
+#[unit_fixture]
 fn successor() -> Session {
     session_at(3, 1)
 }
@@ -2297,10 +2314,12 @@ fn opened() -> ShardRecord {
     }
 }
 
+#[unit_fixture]
 fn unopened(kind: ExitKind) -> Planned {
     started(kind, &successor(), 0, deadline())
 }
 
+#[unit_fixture]
 fn to_unopened(kind: ExitKind) -> Vec<Input> {
     let record = Input::Record(predecessor_only());
     let stop = match kind {
@@ -2490,6 +2509,7 @@ fn a_refused_or_unknown_transfer_gives_the_transfer_labels_of_the_restarting_row
     }
 }
 
+#[unit_fixture]
 /// [`predecessor_only`] with the predecessor's suffix certified below its end: the record holds no suffix of the
 /// own session, its cut is 0, and the replay of the predecessor's suffix is certified only to 3 of the 5 LSNs the
 /// tenure loaded.

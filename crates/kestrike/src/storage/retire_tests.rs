@@ -87,11 +87,13 @@ fn handoff<'s>(
         .unwrap()
 }
 
+#[unit_fixture]
 fn refs(storage: &Storage<TestPlatform>, slot: usize) -> usize {
     let pool = storage.live_pool().unwrap();
     pool.refs(slot)
 }
 
+#[unit_fixture]
 fn partition(storage: &Storage<TestPlatform>) -> (super::RawPartition, SlotPartition) {
     let ledger = storage.pool_report().unwrap().ledger.unwrap();
     (ledger.raw, ledger.slots)
@@ -101,11 +103,13 @@ fn state(storage: &Storage<TestPlatform>, slot: usize) -> SlotState {
     storage.slot_state(SlotIndex(slot)).unwrap().0
 }
 
+#[unit_fixture]
 /// One full service pass with a generous budget.
 fn service(storage: &Storage<TestPlatform>) -> super::release::ServiceReport {
     storage.service(&mut WorkBudget::new(1 << 12)).unwrap()
 }
 
+#[unit_fixture]
 /// One complete certification pass with a generous budget; with no reader
 /// pinned it certifies the current era.
 fn certify(storage: &Storage<TestPlatform>) -> u64 {
@@ -116,6 +120,7 @@ fn certify(storage: &Storage<TestPlatform>) -> u64 {
         .unwrap()
 }
 
+#[unit_fixture]
 fn transient_reserve(error: ReserveError) -> Result<(), ReserveError> {
     matches!(
         error,
@@ -128,6 +133,7 @@ fn transient_reserve(error: ReserveError) -> Result<(), ReserveError> {
     .ok_or(error)
 }
 
+#[unit_fixture]
 /// `Err(Ok(()))` denotes a transient refusal another thread must clear.
 /// `Err(Err(error))` is a genuine failure. The bound turns a livelock into
 /// a failure instead of a hang.

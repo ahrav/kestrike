@@ -77,6 +77,7 @@ fn get(scene: &mut Scene<'_, '_>, reader: usize, wait_us: u64) -> RequestId {
         .unwrap()
 }
 
+#[unit_fixture]
 /// Drives until client `reader`'s GET `id` decides, collecting its bytes.
 fn collect(scene: &mut Scene<'_, '_>, reader: usize, id: RequestId) -> (Option<Outcome>, Vec<u8>) {
     let mut bytes = Vec::new();
@@ -191,6 +192,7 @@ fn the_largest_wake_allowance_parks_and_wakes_a_get() {
     });
 }
 
+#[unit_fixture]
 /// The first follower's own deadline ends it `TimedOut` while the producer
 /// uploads on, and the second follower then reads the published version.
 fn first_times_out_second_reads() {
@@ -235,6 +237,7 @@ fn negative_control_a_first_detach_that_aborts_the_producer_fails() {
     first_times_out_second_reads();
 }
 
+#[unit_fixture]
 /// A duplicate GET naming a longer wait leaves the parked request's deadline
 /// where it was: the request ends `TimedOut` at its first deadline.
 fn a_duplicate_tightens_only() {
@@ -739,6 +742,7 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
     });
 }
 
+#[unit_fixture]
 /// `count` turns of the scene, each with a bracket around the owner's poll
 /// alone, and the allocations counted inside those brackets. With `held`,
 /// the device and both links stand still: no command completes and no
@@ -793,6 +797,7 @@ fn counted_turns(scene: &mut Scene<'_, '_>, count: u64, held: bool, plant: bool)
     allocations
 }
 
+#[unit_fixture]
 /// The owner's allocation calls in each phase of one history at its caps.
 /// Every `Owner::poll` is bracketed by two readings of
 /// `crate::instrument::allocations()`, which counts the calling thread's
@@ -952,6 +957,7 @@ fn an_allocation_inside_a_publication_turns_bracket_is_counted_once() {
     assert_eq!(caps_history(true, true), [0, 1, 0, 0]);
 }
 
+#[unit_fixture]
 /// Client `reader`'s GET of key `name` waiting at most `wait_us`.
 fn get_of(scene: &mut Scene<'_, '_>, reader: usize, name: u8, wait_us: u64) -> RequestId {
     let now = scene.turn * 100;
@@ -1080,6 +1086,7 @@ fn a_departure_owes_visits_to_its_fills_followers_alone() {
     });
 }
 
+#[unit_fixture]
 /// Streams `object` into `fill` through the owner while the scene turns,
 /// then publishes it through the owner.
 fn publish_local<'s, 'm>(

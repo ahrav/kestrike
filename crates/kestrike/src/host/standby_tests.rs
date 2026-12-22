@@ -71,12 +71,14 @@ pub(super) fn d_record() -> LocalRecord {
     successor_record(d_host(), key.encode(), 0x5d)
 }
 
+#[unit_fixture]
 /// The persist of the unnamed arm, which receives D's attach key and returns D's record under it.
 fn persist_d(key: ReservationKey) -> Result<LocalRecord, AdmissionError> {
     assert_eq!(key, d_record().pair().key, "the key of D's live attach");
     Ok(d_record())
 }
 
+#[unit_fixture]
 /// The witness of a nomination of the stored record's `(g, owner, E)`, valid until 1,000.
 fn witness_of(store: &Shared) -> Revalidated {
     Revalidated {
@@ -113,6 +115,7 @@ struct Stood {
 const AGE_US: u64 = 5;
 
 impl Stood {
+    #[unit_fixture]
     /// The store requests of view period `period`, counted from 1.
     fn period(&self, period: usize) -> &[(bool, Key)] {
         let end = self.marks.get(period).copied().unwrap_or(self.calls.len());
@@ -169,6 +172,7 @@ enum Held {
     Report,
 }
 
+#[unit_fixture]
 fn standby<'t>(
     host: Host,
     local: LocalRecord,
@@ -195,10 +199,12 @@ fn standby<'t>(
     }
 }
 
+#[unit_fixture]
 fn c_record() -> LocalRecord {
     stored_c().0.unwrap()
 }
 
+#[unit_fixture]
 /// `stand_by` for `run`'s host over `store`. `script` runs at each view period and returns that period's
 /// nomination. `persist` answers the unnamed arm.
 fn stood(
@@ -346,6 +352,7 @@ fn stood(
     }
 }
 
+#[unit_fixture]
 /// A fault fixture: clears coverage page 0's fence by a raw exact-version write, which no record writer admits, so
 /// the enrollment precondition refuses `Tenure` in a period and holds in a later one.
 fn unfence_page_zero(store: &Shared) {
@@ -368,6 +375,7 @@ fn unfence_page_zero(store: &Shared) {
     ));
 }
 
+#[unit_fixture]
 /// Records D's attach as a writer before BIND-AT-ATTACH did: an attach entry at `next` that binds no instance, in a
 /// format-2 record, by an exact-version replace the successor check admits, so the judges admit D's live attach
 /// only through a peer binding.
@@ -382,6 +390,7 @@ fn record_d_unbound(store: &Shared) {
     client.replace(&read, next).unwrap();
 }
 
+#[unit_fixture]
 fn no_persist(_: ReservationKey) -> Result<LocalRecord, AdmissionError> {
     panic!("the standby arm persists nothing")
 }
@@ -392,6 +401,7 @@ fn writes(calls: &[(bool, Key)]) -> Vec<Key> {
         .collect()
 }
 
+#[unit_fixture]
 /// The two requests of a takeover's step 1: the shard read, which the compare-and-swap conditions on, then the
 /// volume read. The role read takes the same two records in the other order.
 fn step_one_reads() -> Vec<(bool, Key)> {
@@ -401,6 +411,7 @@ fn step_one_reads() -> Vec<(bool, Key)> {
     ]
 }
 
+#[unit_fixture]
 fn standby_role(store: &Shared) -> Role {
     Role::Standby {
         target: Target::of(&shard_now(store)),
@@ -1079,6 +1090,7 @@ fn an_unnamed_host_calls_no_enrollment_until_the_role_read_passes_its_preconditi
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+#[unit_fixture]
 /// The reads `enroll_standby` issues before its persist.
 fn precondition() -> [(bool, Key); 3] {
     [
@@ -1383,6 +1395,7 @@ fn a_named_standby_whose_records_refuse_its_enrollment_keeps_its_witness_until_i
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+#[unit_fixture]
 /// Ends D's live attach as the reconciler's end write does: the entry's kind becomes `Ended` by an exact-version
 /// replace.
 fn end_d(store: &Shared) {
@@ -1433,6 +1446,7 @@ fn a_named_standby_whose_attach_ended_starts_no_takeover() {
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+#[unit_fixture]
 /// The agent of host C over `store`'s shard, owned by A with C named standby, tracking A and the probers 21 and 22
 /// in partitions other than A's, with a detector window of 10.
 fn c_agent(store: &Shared) -> super::Agent {
@@ -1471,6 +1485,7 @@ fn c_agent(store: &Shared) -> super::Agent {
     agent
 }
 
+#[unit_fixture]
 /// One agent window at `now`: C's standby status, DEAD votes from 21 and 22 for every open probe round, and each
 /// message the agent addresses to C's process delivered to `link`. Returns the nominations delivered.
 fn c_window(agent: &mut super::Agent, link: &super::Link, now: u64) -> usize {
@@ -1484,6 +1499,7 @@ fn c_window(agent: &mut super::Agent, link: &super::Link, now: u64) -> usize {
     c_window_over(agent, link, now, &statuses)
 }
 
+#[unit_fixture]
 /// [`c_window`] over `statuses` in place of C's fixed standby status.
 fn c_window_over(
     agent: &mut super::Agent,
@@ -1518,6 +1534,7 @@ fn c_window_over(
     delivered
 }
 
+#[unit_fixture]
 /// The retried takeover of NAMED-STANDBY: C's agent nominates the silent owner A, and C's first takeover refuses at
 /// its step-1 record read because the store is unavailable, with no write and no device command. Later windows
 /// send the same kept nomination again, revalidated, and the takeover it starts commits. The detector published
@@ -1611,6 +1628,7 @@ fn the_control_that_sends_only_the_published_values_fails_the_retried_takeover()
     assert!(commands(&registry).is_empty(), "no device command");
 }
 
+#[unit_fixture]
 /// The reports C's agent seals over what C's own wait publishes: C, the enrolled named standby, waits three view
 /// periods with no nomination, and each period's script hands C's agent the status `link`'s cell holds, one report
 /// period apart, before the run stops in the fourth. Returns the last report, read under C's report key.
@@ -1889,6 +1907,7 @@ fn a_silent_owners_standby_is_nominated_through_the_status_its_wait_publishes() 
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 
+#[unit_fixture]
 /// The status C, the enrolled named standby of `store`'s shard, publishes for a role read of `store`'s records:
 /// phase `Standby` at the shard record's target with no tenure, and an entry in the standby role, named, with the
 /// volume's state and every other field absent or unavailable.
@@ -1909,6 +1928,7 @@ fn c_standing(store: &Shared) -> super::Status {
     }
 }
 
+#[unit_fixture]
 /// Whether each call of C's period signal found a status in C's link cell, over four view periods of three status
 /// periods each: the period signal returns three times, one `STATUS_US` apart, before each period passes, and
 /// period 2's role read fails. Every status found is C's, and every call is bounded by `STATUS_US`.
@@ -2347,6 +2367,7 @@ fn a_standby_entry_reads_standby_only_on_a_named_volume_neither_retired_nor_dele
     }
 }
 
+#[unit_fixture]
 /// The flip of the stored shard record, as the reconciler's client writes it: the spare becomes the active volume
 /// under its host at the next generation and `E = 0`.
 fn flip(store: &Shared) {
@@ -2530,6 +2551,7 @@ fn a_single_reach_role_read_ends_the_arm_in_its_first_period_and_the_recovery_re
     }
 }
 
+#[unit_fixture]
 /// The recovery part of a takeover attempt with `outcome`, the `attempts`-th of its status, read [`AGE_US`] after
 /// its start, with no refusal.
 fn takeover_part(

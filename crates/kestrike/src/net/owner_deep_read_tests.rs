@@ -32,6 +32,7 @@ const WATCHED_TURNS: u64 = 400;
 /// Bytes of the simulated device, which holds the object and the storage's maintenance floor.
 const MEDIA: u64 = 1 << 24;
 
+#[unit_fixture]
 fn deep_storage() -> (Storage<TestPlatform>, BufferArena<TestPlatform>) {
     (
         sequence_storage_reading(EXTENTS as usize, MAX_READ_AHEAD),
@@ -39,6 +40,7 @@ fn deep_storage() -> (Storage<TestPlatform>, BufferArena<TestPlatform>) {
     )
 }
 
+#[unit_fixture]
 fn deep_owner<'s, 'a, 'm>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a BufferArena<TestPlatform>,
@@ -51,6 +53,7 @@ fn deep_owner<'s, 'a, 'm>(
     (owner, control, object)
 }
 
+#[unit_fixture]
 fn commands_for_a_silent_client(answering: bool) -> Vec<u64> {
     let (storage, buffers) = deep_storage();
     let receive = pool();
@@ -79,6 +82,7 @@ fn commands_for_a_silent_client(answering: bool) -> Vec<u64> {
     counts
 }
 
+#[unit_fixture]
 fn silent_turn(
     owner: &mut TestOwner<'_, '_, '_>,
     control: &SimControl,
@@ -97,6 +101,7 @@ fn silent_turn(
     ]);
 }
 
+#[unit_fixture]
 fn reaches_and_holds(counts: &[u64], bound: u64, what: &str) {
     assert!(
         bound < u64::from(EXTENTS),
@@ -138,6 +143,7 @@ fn a_silent_client_is_read_nine_extents_on_a_volume_that_reads_seven_ahead() {
     );
 }
 
+#[unit_fixture]
 fn acknowledged_get(faults: Faults, seed: u64) -> (Vec<u8>, Option<Outcome>, u64, Vec<u8>) {
     let (storage, buffers) = deep_storage();
     let receive = pool();
@@ -170,6 +176,7 @@ fn acknowledged_get(faults: Faults, seed: u64) -> (Vec<u8>, Option<Outcome>, u64
     (bytes, client.outcome(id), commands, object)
 }
 
+#[unit_fixture]
 fn delivers_the_exact_object(faults: Faults, seed: u64) {
     let (bytes, outcome, commands, object) = acknowledged_get(faults, seed);
     assert_eq!(outcome, Some(Outcome::Complete), "seed {seed}");

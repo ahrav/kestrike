@@ -91,6 +91,7 @@ fn serving() -> (Machine, Token) {
     (machine, token)
 }
 
+#[unit_fixture]
 /// The tokens that differ from `token` in exactly one field, each named by that field. The generation and the
 /// epoch are those of other sessions' machines, the host identifier and the key those of other pairs' machines.
 fn one_field_away(token: Token) -> [(&'static str, Token); 6] {

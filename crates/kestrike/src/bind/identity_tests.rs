@@ -518,6 +518,7 @@ fn a_loop_device_over_an_unlinked_node_of_the_namespace_is_not_admitted() {
     );
 }
 
+#[unit_fixture]
 /// Whether the check refuses the volume's namespace as in use on a host
 /// where process 4242 holds the character node `node` open, after granting
 /// the claim with the node present and closed. `sysfs` is the node's device
@@ -1202,6 +1203,7 @@ fn threads_that_share_one_table_report_each_device_once() {
     );
 }
 
+#[unit_fixture]
 /// Gives the calling thread its own copy of the process's descriptor
 /// table. In the case's fresh child the copy holds only the child's own
 /// descriptors, so no lock file of a concurrent test stays locked through
@@ -1227,6 +1229,7 @@ fn a_thread_kcmp_reports_sharing_its_leader_s_table_is_read_through_the_leader()
     );
 }
 
+#[unit_fixture]
 fn a_thread_sharing_the_leader_s_table_is_read_through_the_leader() {
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one shares the leader's table and one holds its own
@@ -1306,6 +1309,7 @@ fn a_network_device_opened_on_a_thread_with_its_own_table_is_read_through_that_t
     );
 }
 
+#[unit_fixture]
 /// A thread with its own descriptor table opens the ENI's device directory
 /// at a number the leader's table holds for `ens5`, another function's
 /// device; the index read through that opened directory is the ENI's.
@@ -1356,6 +1360,7 @@ fn a_share_read_through_a_thread_is_kept_only_while_that_thread_uses_the_leader_
     );
 }
 
+#[unit_fixture]
 fn a_share_is_kept_only_while_the_thread_uses_the_leader_s_table() {
     let pid = std::process::id();
     let found = thread::scope(|scope| {
@@ -2516,6 +2521,7 @@ fn a_thread_that_exits_during_the_ring_pass_is_skipped() {
     );
 }
 
+#[unit_fixture]
 fn a_ring_pass_beside_exiting_threads_completes() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -2721,6 +2727,7 @@ fn a_descriptor_table_unreadable_beside_its_task_is_unverifiable() {
     }
 }
 
+#[unit_fixture]
 /// The fixture of the two tests below: the volume's namespace with its
 /// generic node present and registered in sysfs, both character nodes
 /// closed, and process 4242 holding one ring whose registered-file table
@@ -3636,6 +3643,7 @@ fn a_namespace_handed_from_a_holder_to_a_descriptor_during_the_check_is_in_use()
     );
 }
 
+#[unit_fixture]
 /// The mount table lines among `lines`, each paired with the directory its
 /// configfs mount shows, under which an enabled NVMe target namespace over
 /// the volume is admitted as unused.
@@ -4152,6 +4160,7 @@ fn a_namespace_handed_from_a_descriptor_to_a_ring_during_the_check_is_in_use() {
     );
 }
 
+#[unit_fixture]
 /// What the check answers when process 4242 moves a ring that holds the
 /// namespace registered to another descriptor number while the check reads
 /// its rings. The table holds a ring with an empty table and the ring
@@ -4598,6 +4607,7 @@ fn a_namespace_handed_from_a_descriptor_to_a_pnfs_layout_during_the_check_is_not
     );
 }
 
+#[unit_fixture]
 /// The events queued on inotify instance `fd`, in queue order, each as its watch descriptor and whether it names the watched directory itself and no entry of it; blocks for the first when `fd` blocks, and returns none when a nonblocking `fd` holds none.
 fn queued_watch_events(fd: i32) -> Vec<(i32, bool)> {
     let mut buffer = [0u8; 4096];
@@ -4621,6 +4631,7 @@ struct BackstoreCheck {
     moved_inside: bool,
 }
 
+#[unit_fixture]
 /// Runs [`Host::check_unused`] on `nvme1n1` once while a file backstore over `/dev/nvme1n1` exists at every instant.
 /// `target/core` lists three file adapters in the order the fixture yields them. The middle one holds many backstore directories with no entry, which take a reading long enough for a change. With `moves`, the backstore starts under the last-listed adapter. Once the first reading opens the middle adapter, and again once the second reading first does, a backstore over the same file is created under the first-listed adapter and only then the last-listed one's is removed; once the process walk opens the process table, the backstore under the last-listed adapter is created again and only then the first-listed one's is removed. Without `moves` the backstore stays under the last-listed adapter.
 fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
@@ -4914,6 +4925,7 @@ fn a_namespace_handed_from_a_descriptor_to_a_use_inside_the_kernel_during_the_ch
     );
 }
 
+#[unit_fixture]
 /// The check's answer beside a use inside the kernel that a process holding
 /// the namespace hands it to during the walk and, when `back` is given,
 /// takes back before the check reads that use the second time. `idle`,
@@ -5182,6 +5194,7 @@ fn a_uevent_sent_during_the_last_second_configfs_reading_refuses_the_check() {
     );
 }
 
+#[unit_fixture]
 /// The check's answers before, during and after a namespace's use moves
 /// between two LUNs of one mass-storage function, and the passes the check
 /// made over the LUNs while it moved. The LUN the listing yields first has
@@ -5298,6 +5311,7 @@ fn a_namespace_moved_between_gadget_luns_during_every_pass_is_unverifiable() {
     assert_eq!(passes, 8, "every pass the check allows itself");
 }
 
+#[unit_fixture]
 /// The check's answers before, during and after a namespace's export moves
 /// between two namespaces of one NVMe target subsystem, and the passes the
 /// check made over the target namespaces while it moved. The namespace the
@@ -5424,6 +5438,7 @@ fn a_namespace_moved_between_nvme_target_namespaces_during_every_pass_is_unverif
     assert_eq!(passes, 8, "every pass the check allows itself");
 }
 
+#[unit_fixture]
 /// The check's answers before, during and after a namespace's heartbeat
 /// moves between two OCFS2 heartbeat regions of one cluster, and the passes
 /// the check made over the regions while it moved. The region the listing
@@ -5539,6 +5554,7 @@ fn a_namespace_moved_between_heartbeat_regions_during_every_pass_is_unverifiable
     assert_eq!(passes, 8, "every pass the check allows itself");
 }
 
+#[unit_fixture]
 /// A fixture with `count` Xen block backends that export nothing, the
 /// backends' `physical_device` entries in the order the listing yields,
 /// which the check reads them in, and the text of a backend that exports
@@ -5561,6 +5577,7 @@ fn xen_backends(count: usize) -> (Fixture, Vec<std::path::PathBuf>, String) {
     (fixture, listed, format!("{major:x}:{minor:x}\n"))
 }
 
+#[unit_fixture]
 /// The bytes written to the FIFO behind `sink` that no reader has taken.
 fn queued(sink: &fs::File) -> libc::c_int {
     use std::os::fd::AsRawFd;
@@ -5571,6 +5588,7 @@ fn queued(sink: &fs::File) -> libc::c_int {
     bytes
 }
 
+#[unit_fixture]
 /// Whether a descriptor of this process is open on the file at `path`.
 fn held_open(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -5584,6 +5602,7 @@ fn held_open(path: &Path) -> bool {
         })
 }
 
+#[unit_fixture]
 /// The check's answer while every read of the FIFO `pause` is answered `0:0`
 /// after `at_read` ran with the number of reads answered before it.
 fn checked_with_paused_backend(
@@ -5630,6 +5649,7 @@ fn checked_with_paused_backend(
     })
 }
 
+#[unit_fixture]
 /// Adds `sent` to the fixture's uevent counter.
 fn send_uevents(fixture: &Fixture, sent: u64) {
     let counter = fixture.host.sys.join("kernel/uevent_seqnum");
@@ -5773,6 +5793,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
     assert_eq!(read, [], "entries read as the kernel's under a mount");
 }
 
+#[unit_fixture]
 /// `check_unused` on a host whose kernel keeps the use `configure` sets up, read through a fixed sysfs path under
 /// `covered`, first as written and then with a tmpfs the mount table lists at `covered`, which shows an empty
 /// directory there in place of the kernel's entries.
@@ -6068,6 +6089,7 @@ struct RingReading {
     moved_inside: bool,
 }
 
+#[unit_fixture]
 /// Makes the runs of one ring pass ([`Host::ring_runs`]) while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant. A whole pass follows its runs with a closing pass, which reads every process after the change and would report the ring whatever the runs read, so the cases judge the runs alone.
 /// Three processes are listed in the order the fixture's `proc` yields them. With `moves`, the ring starts in the last-listed process; once the pass opens the middle process's many tasks, the first-listed process receives the ring (as over `SCM_RIGHTS` or by `pidfd_getfd`) and only then the last-listed one closes it. Without `moves`, the first-listed process holds the ring throughout when `early_holds`, else the last-listed one.
 fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
@@ -6296,6 +6318,7 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
     );
 }
 
+#[unit_fixture]
 /// `check_unused` with `loop0` configured over the namespace, first as written and then with a tmpfs the mount table
 /// lists at `covered`, which shows an empty directory there in place of the kernel's entries.
 fn checked_with_covered_loop(covered: &str) -> [Result<(), IdentityError>; 2] {
@@ -6694,6 +6717,7 @@ enum ListingOrder {
     BySlot,
 }
 
+#[unit_fixture]
 /// The partition whose name lists last in `order`, a by-name listing of the namespace's name and its partitions', or `None` where the namespace's name lists last: no export of a partition then lists after the namespace's.
 fn last_listed_partition(order: &[String]) -> Option<&str> {
     order
@@ -6702,12 +6726,14 @@ fn last_listed_partition(order: &[String]) -> Option<&str> {
         .filter(|&last| last != "nvme1n1")
 }
 
+#[unit_fixture]
 /// The name a directory lists first, or `None` for an empty one.
 fn first_listed(directory: &Path) -> Option<String> {
     let entry = fs::read_dir(directory).unwrap().next()?.unwrap();
     Some(entry.file_name().into_string().unwrap())
 }
 
+#[unit_fixture]
 /// Whether a new entry of a directory comes to list first once the directory's first-listed entry is removed. The call makes `directory` with enough entries that it has left the forms a file system keeps a short directory in, removes the first-listed, and makes new entries until one lists first: on xfs a new entry of the same size takes a later free slot first, and the front one once those are filled. Where none of the new entries lists first, a new entry lists behind the older ones. The call removes `directory` again.
 fn a_new_entry_takes_the_front_slot(directory: &Path) -> bool {
     const ENTRIES: u32 = 2_000;
@@ -6726,6 +6752,7 @@ fn a_new_entry_takes_the_front_slot(directory: &Path) -> bool {
     took
 }
 
+#[unit_fixture]
 fn listing_probe(base: &Path) -> PathBuf {
     crate::scratch::own_dir(base, "listing-order", 0o700)
 }
@@ -6748,6 +6775,7 @@ fn the_listing_order_probe_is_private_under_an_open_umask() {
     );
 }
 
+#[unit_fixture]
 /// Reads the order a directory under `base` lists in, from directories it makes there and removes again. `None` where the fixture cannot be built on the order, which is a fixed property of the file system in both cases. In one the names alone decide the order and the namespace's name lists after each of its sixteen partitions', one seed in seventeen on ext4: a fixture there cannot list a partition's export after the namespace's. In the other a new entry lists behind every older one, as on a tmpfs that lists the oldest entry first: a fixture there cannot make the namespace's export ahead of a reading's position.
 fn listing_order(base: &Path) -> Option<ListingOrder> {
     let probe = listing_probe(base);
@@ -6797,6 +6825,7 @@ fn the_export_fixture_takes_a_partition_that_lists_after_the_namespace() {
     );
 }
 
+#[unit_fixture]
 /// Runs [`Host::check_unused`] on `nvme1n1` once while the RNBD server exports the namespace or one of its partitions at every instant: `nvme1n1p2`, or on a filesystem that lists entries by name the partition there named to list after the namespace.
 /// The listing holds many exports of other devices, which take one reading long enough for a change, and the partition's export lists in its second half. With `moves`, the export changes three times, each new export created before the old one ends. Once the check's first reading has returned its first entries, the namespace's export is created at the front of the listing, and the partition's ends. Once the process walk has opened `proc`, the partition's export is created again, in the second half, and the namespace's ends, while the walk waits at its read of the uptime, a FIFO here. Once the next reading after that has returned its first entries, the export changes to the namespace as the first time. On the kernel the listing is ordered by name hash, so an export created during a reading lists before the reading's position whenever its hash is lower; the front of the listing stands in for that order. Without `moves` the partition's export stays.
 /// Where a new entry lists depends on the filesystem that holds the fixture. Where the newest entry lists first, as on tmpfs, a new export is at the front, and the partition's is put in the second half by more entries of other devices made after it. Where entries list by their names alone, as on ext4, which orders by name hash, the partition is the one of sixteen whose name lists last after the namespace's, and only names of other devices that list after the namespace's are kept, until more than half of them list before the partition's. Otherwise the directory keeps one free entry slot, at the front of the listing, which the namespace's export takes and frees again, and the partition's export is made while the slot is taken, so it lists after the other exports.
@@ -7012,6 +7041,7 @@ fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck>
     })
 }
 
+#[unit_fixture]
 /// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
 fn export_bases() -> Vec<PathBuf> {
     let temp = temp_base();
@@ -7026,6 +7056,7 @@ fn export_bases() -> Vec<PathBuf> {
 /// What a case of the export fixture reports where no base holds the fixture.
 const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
+#[unit_fixture]
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///
 /// # Panics
@@ -7372,6 +7403,7 @@ fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
     }
 }
 
+#[unit_fixture]
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
 fn within_five_seconds<T: Send + 'static>(
     fifo: &Path,
@@ -7521,6 +7553,7 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
 }
 
+#[unit_fixture]
 fn own_thread_status(fixture: &Fixture) {
     let thread = fixture.host.proc.join("thread-self");
     fs::remove_file(&thread).unwrap();
@@ -9621,6 +9654,7 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
     );
 }
 
+#[unit_fixture]
 /// The ID of the mount `directory` stands on, as procfs reports it for a descriptor opened on the directory.
 fn mount_of(directory: &Path) -> u64 {
     let held = File::open(directory).unwrap();
@@ -10016,6 +10050,7 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     );
 }
 
+#[unit_fixture]
 /// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
 /// the thread opens yields a failed read. The filter lasts for the thread's life.
 fn fail_directory_reads() {
@@ -10050,6 +10085,7 @@ fn a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable() {
     );
 }
 
+#[unit_fixture]
 fn a_listing_read_under_the_filter_is_unverifiable() {
     let fixture = Fixture::new(4096);
     let request = DeviceRequest::ebs(VOLUME);
@@ -10440,6 +10476,7 @@ fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_
     );
 }
 
+#[unit_fixture]
 fn aliased(fixture: &mut Fixture, base: &str, alias: &str) {
     symlink(base, fixture.root.join(alias)).unwrap();
     let place = fixture.root.join(alias);

@@ -124,6 +124,7 @@ fn n(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap()
 }
 
+#[unit_fixture]
 /// The model's `ws`: the state of ranges 0 and 1.
 ///
 /// # Errors
@@ -160,6 +161,7 @@ fn ranges(model: &Value) -> Result<[&str; 2], String> {
     }
 }
 
+#[unit_fixture]
 /// `one_of` requires `model[key]` to be a string in `values`. On failure, the error includes `key` and `model[key]`.
 fn one_of<'m>(model: &'m Value, key: &str, values: &[&str]) -> Result<&'m str, String> {
     model[key]
@@ -168,6 +170,7 @@ fn one_of<'m>(model: &'m Value, key: &str, values: &[&str]) -> Result<&'m str, S
         .ok_or_else(|| format!("{key} {}", model[key]))
 }
 
+#[unit_fixture]
 /// The model's `published`: 0 for no upload, 1 for the upload and 2 for its successor.
 ///
 /// # Errors
@@ -457,6 +460,7 @@ impl Replay {
     }
 }
 
+#[unit_fixture]
 /// The model event `ev` names the expected replies in peer order `[1, 0]`.
 fn replies(ev: &Value) -> [Vec<String>; 2] {
     let reply = match (ev["act"].as_str().unwrap(), ev["reply"].as_str().unwrap()) {
@@ -472,6 +476,7 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
     }
 }
 
+#[unit_fixture]
 /// Replays one trace and returns the `(action, reply)` of every state,
 /// `init` first.
 ///

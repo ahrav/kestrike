@@ -19,6 +19,7 @@ fn terms(p: &RawPartition) -> [u128; 6] {
     .map(|t| t as u128)
 }
 
+#[unit_fixture]
 fn partition([free, reserved, resident, retired, waste, metadata]: [u128; 6]) -> RawPartition {
     let narrow = |t: u128| usize::try_from(t).expect("a term fits usize");
     RawPartition {
@@ -31,6 +32,7 @@ fn partition([free, reserved, resident, retired, waste, metadata]: [u128; 6]) ->
     }
 }
 
+#[unit_fixture]
 /// Applies `moves` to `start` in `u128`, each `(from, to, amount)` moving
 /// `amount` from term `from` to term `to`, or returns `None` when a term
 /// would leave `0..=usize::MAX`.
@@ -52,6 +54,7 @@ const RESIDENT: usize = 2;
 const RETIRED: usize = 3;
 const WASTE: usize = 4;
 
+#[unit_fixture]
 fn phase_term(phase: HeldPhase) -> usize {
     match phase {
         HeldPhase::Reserved => RESERVED,

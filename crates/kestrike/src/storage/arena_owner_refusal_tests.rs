@@ -28,11 +28,13 @@ const SLOT: usize = 5;
 /// locators take one 64-byte block, two granules.
 const COUNT: u32 = 4;
 
+#[unit_fixture]
 /// The locator a test appends at `index`, distinct for every index.
 fn locator(index: u32) -> ExtentLocator {
     ExtentLocator::new(0x100 + u64::from(index), 1 + index).expect("a small locator packs")
 }
 
+#[unit_fixture]
 /// Premise: `owner` takes a block for `count` extents.
 fn allocated(tables: &mut Tables, owner: AllocationId, count: u32) -> Block {
     let mut budget = WorkBudget::new(BlockArena::ALLOCATE_STEPS);
@@ -42,6 +44,7 @@ fn allocated(tables: &mut Tables, owner: AllocationId, count: u32) -> Block {
         .expect("premise: the arena has a block for the allocation")
 }
 
+#[unit_fixture]
 /// Premise: `owner` appends `locators` locators to its block's held prefix.
 fn appended(tables: &mut Tables, block: Block, owner: AllocationId, count: u32, locators: u32) {
     let mut arena = tables.arena();

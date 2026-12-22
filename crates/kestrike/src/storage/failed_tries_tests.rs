@@ -45,6 +45,7 @@ struct Reading {
     attempts: usize,
 }
 
+#[unit_fixture]
 fn reading(storage: &Storage<TestPlatform>, attempts: usize) -> Reading {
     Reading {
         control: shard_control(storage).failed_tries.load(Ordering::Relaxed),
@@ -68,6 +69,7 @@ struct Observed {
     granted: (Result<u64, BeginError>, Reading),
 }
 
+#[unit_fixture]
 fn scene(preset: usize) -> Observed {
     let storage = ready(2);
     shard_control(&storage)
@@ -110,6 +112,7 @@ fn scene(preset: usize) -> Observed {
     }
 }
 
+#[unit_fixture]
 /// The outcomes an uncounted shard gives, which hold whatever the count: `Contended` after as many paid
 /// attempts as the call's tries while the gate is held, and a grant on the first attempt once it is free.
 fn the_count_decides_no_outcome(observed: &Observed) {
@@ -135,6 +138,7 @@ fn the_count_decides_no_outcome(observed: &Observed) {
     );
 }
 
+#[unit_fixture]
 /// The control block and the shard report show `count` after the call that `reading` followed.
 fn shows(reading: &Reading, count: usize) -> bool {
     (reading.control, reading.report) == (count, count)

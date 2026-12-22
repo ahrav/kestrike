@@ -55,6 +55,7 @@ fn volume() -> VolumeId {
     VolumeId::new("vol-0123456789abcdef0").unwrap()
 }
 
+#[unit_fixture]
 fn target(g: u64, owner: u64, attempts: u32) -> Target {
     Target {
         generation: ShardGeneration::new(g).unwrap(),
@@ -63,6 +64,7 @@ fn target(g: u64, owner: u64, attempts: u32) -> Target {
     }
 }
 
+#[unit_fixture]
 fn full(phase: Phase, ended: Option<Ended>) -> Status {
     Status {
         tenure: Some((
@@ -86,6 +88,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
     }
 }
 
+#[unit_fixture]
 fn messages() -> Vec<Inbound> {
     let witness = |shard: u32, until_us: u64, target: Target| {
         Inbound::Nominate(Revalidated {
@@ -118,6 +121,7 @@ fn encoded(message: &Message) -> Vec<u8> {
     out
 }
 
+#[unit_fixture]
 fn every_message() -> Vec<Message> {
     let shard = Shard::new(1).unwrap();
     let mut all = Vec::new();
@@ -131,6 +135,7 @@ fn every_message() -> Vec<Message> {
     all
 }
 
+#[unit_fixture]
 fn codec_rows() -> Result<(), String> {
     for message in every_message() {
         let bytes = encoded(&message);

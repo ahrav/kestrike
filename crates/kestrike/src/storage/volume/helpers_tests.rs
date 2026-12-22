@@ -370,6 +370,7 @@ fn adopt(helpers: &mut Helpers, reader: &mut SlotReader) {
     }
 }
 
+#[unit_fixture]
 /// Drives `reader` over the prefix image `bytes` through `helpers`, as an owner does: it reserves a window's charge
 /// before each read, releases it once a suffix read lands in the decode, reserves a destination job's charge before
 /// taking each decode job, and completes the read `pick` names. A threaded
@@ -442,6 +443,7 @@ fn slot_load(
     reader.finish()
 }
 
+#[unit_fixture]
 /// Limits for `helpers` threads with room for every read a reader keeps outstanding.
 fn slot_limits(helpers: u32) -> super::RecoveryLimits {
     let jobs = (READ_DEPTH as u32 + 16).max(helpers);
@@ -816,6 +818,7 @@ fn a_saturated_pool_holds_slot_reads_until_a_terminal_releases_its_charge() {
     );
 }
 
+#[unit_fixture]
 /// Limits with room past the checkpoint's slots and units, and one suffix level of fresh inserts, for a load of
 /// `entries`.
 fn suffix_case(
@@ -946,6 +949,7 @@ fn a_full_helper_queue_holds_the_load_at_its_bounds_and_loads_every_entry_once_i
     );
 }
 
+#[unit_fixture]
 fn a_full_helper_queue_case() {
     let entries = crate::storage::checkpoint::tests::entries(41 * 64 * 6);
     let limits = crate::storage::checkpoint::tests::load_limits(entries.len());

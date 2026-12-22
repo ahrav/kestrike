@@ -41,6 +41,7 @@ struct Get {
     turns: u64,
 }
 
+#[unit_fixture]
 /// Client 1's GET of `name`, driven until it decides or [`TURNS`] pass.
 fn get(scene: &mut Scene<'_, '_>, name: u8) -> Get {
     let now = scene.turn * 100;
@@ -87,6 +88,7 @@ fn counts(scene: &Scene<'_, '_>) -> Counts {
     }
 }
 
+#[unit_fixture]
 fn joins_off() -> OwnerConfig {
     OwnerConfig {
         follow: FollowConfig::OFF,
@@ -106,6 +108,7 @@ struct UnderUpload {
     after: Counts,
 }
 
+#[unit_fixture]
 fn under_upload(config: OwnerConfig) -> UnderUpload {
     let mut seen = None;
     scene_with(config, &PRINCIPALS, |mut scene| {

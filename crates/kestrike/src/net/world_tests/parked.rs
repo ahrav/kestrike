@@ -30,6 +30,7 @@ pub(super) const PARKED_PLAN: Plan = Plan {
     ..UPLOAD_PLAN
 };
 
+#[unit_fixture]
 /// Every planned GET decided.
 fn decided(world: &Mixed<'_, '_, '_>) -> bool {
     world.plan.gets == [0, 0] && world.gets.iter().flatten().all(|get| get.outcome.is_some())
@@ -194,6 +195,7 @@ fn parked_gets_meet_every_fault_under_the_turn_controller() {
 struct Planted;
 
 impl Planted {
+    #[unit_fixture]
     fn release_parked() -> Self {
         PLANT.with(|plant| plant.set(Plant::ReleaseParked));
         Self

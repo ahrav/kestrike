@@ -47,6 +47,7 @@ impl Drop for Planted {
     }
 }
 
+#[unit_fixture]
 fn mark(key: &[u8; 32]) -> u32 {
     KeyHash::of(&SEEDS, key).mark()
 }
@@ -394,6 +395,7 @@ fn an_index_one_write_stale_under_the_current_version_fails_the_property() {
     assert!(failed > 0 && caught > 0, "{failed} failed, {caught} caught");
 }
 
+#[unit_fixture]
 fn stored(entries: &[Entry]) -> Read<CoveragePage> {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
@@ -417,6 +419,7 @@ fn asked(
     Ok(held.pop().flatten().unwrap())
 }
 
+#[unit_fixture]
 fn scanned(read: &Read<CoveragePage>, key: [u8; 32]) -> Vec<(u32, Interval)> {
     (0..)
         .zip(decode_entries(&read.value().entries).unwrap())

@@ -120,6 +120,7 @@ fn gone(held: &VolumeRecord, h: u64) -> VolumeRecord {
     next
 }
 
+#[unit_fixture]
 /// The format version of the volume record `store` holds now, read from its stored bytes without consuming a
 /// scheduled arm.
 fn stored_format(store: &Shared, id: VolumeId) -> u16 {
@@ -127,6 +128,7 @@ fn stored_format(store: &Shared, id: VolumeId) -> u16 {
     u16::from_be_bytes([item.value[4], item.value[5]])
 }
 
+#[unit_fixture]
 /// A client over `store` that counts every request it submits, failed ones included.
 fn counting(
     store: &Shared,
@@ -185,6 +187,7 @@ fn attach_unnamed(
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
+#[unit_fixture]
 /// Names `id`, attached to host `holder`, the spare of `shard` by an exact-version write of the shard record, as
 /// another writer of the store that reads no volume record: a spare whose own record names any shard or none.
 fn name_spare(store: &Shared, shard: Shard, id: VolumeId, holder: u64) {
@@ -206,6 +209,7 @@ fn world() -> Shared {
     store
 }
 
+#[unit_fixture]
 /// [`world`] with `vol-0b`, attached to the standby, named the spare.
 fn spared() -> (Shared, AttachRecorded) {
     let store = world();
@@ -230,6 +234,7 @@ fn drop_request(id: VolumeId, target: Target) -> Retirement {
 /// The requests each step makes, in order; a count names how many pass before the faulted one.
 /// `create_shard` on an empty store: shard read, one create per page, then the shard create.
 const FIRST_PAGE_CREATE: usize = 1;
+#[unit_fixture]
 fn shard_create() -> usize {
     1 + usize::from(empty().pages.get())
 }
@@ -258,6 +263,7 @@ const SPARE_SETTLE: usize = 5;
 const RETIRED_SETTLE: usize = 2;
 const STANDBY_WRITE: usize = 3;
 
+#[unit_fixture]
 /// Schedules `requests` passing requests and then `arm`, asserts that the step returns no witness, and returns
 /// the retry's result.
 fn unknown_then_retry<T: std::fmt::Debug>(
@@ -890,6 +896,7 @@ fn add_spare_refuses_a_used_volume() {
     assert_eq!(stored(&store).1.spare, None);
 }
 
+#[unit_fixture]
 /// `held` with its history compacted from the front and its one attach event kept one number later.
 fn compact_history(held: &VolumeRecord) -> VolumeRecord {
     let mut next = held.clone();
@@ -898,6 +905,7 @@ fn compact_history(held: &VolumeRecord) -> VolumeRecord {
     next
 }
 
+#[unit_fixture]
 /// `held` with a recorded pair of the spare host pinned to its first attach event.
 fn register_pair(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -913,6 +921,7 @@ fn register_pair(held: &VolumeRecord) -> VolumeRecord {
     }
 }
 
+#[unit_fixture]
 /// `held` with its fence raised to the session `(1, 2)`.
 fn raise_fence(held: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
@@ -1122,6 +1131,7 @@ fn flip_marks_a_provisioning_active_volume() {
     );
 }
 
+#[unit_fixture]
 /// The stored volume record of `id`, its format and its commit count.
 fn volume_at(store: &Shared, id: VolumeId) -> (VolumeRecord, u16, usize) {
     let count = commits(store, Key::Volume(id));
@@ -1135,6 +1145,7 @@ type FlipStep = fn(
     Target,
 ) -> bool;
 
+#[unit_fixture]
 /// Runs `flip` for two shards in turn, each over a spare whose record names the shard and an active volume whose
 /// record names none. The flip leaves the spare's record at the value it read, by one write that raises its
 /// version (ACTIVATION-FENCE), and names its shard on the active volume it displaces, which it marks active by
@@ -1369,6 +1380,7 @@ const FLIP_THAT_READS_NO_NAME: FlipAttempt = |mut writer, shard, target| {
     Ok(true)
 };
 
+#[unit_fixture]
 /// Requires that `flip` refuses [`ReconcileError::ForeignVolume`] before any write where the record of `foreign`,
 /// the spare `vol-0b` or the active volume the flip would displace, names `named`: another shard than the flip's,
 /// or, for the spare, no shard. The other record is one the flip admits: where the displaced volume is foreign the
@@ -1432,6 +1444,7 @@ fn a_flip_refuses_a_volume_by_the_shard_its_record_names(
     assert_eq!(stored(&store).1, shard, "{what}: the shard record");
 }
 
+#[unit_fixture]
 /// The shard after [`sid`], which the refusal cases plant on a volume record as the name of another shard.
 fn another_shard() -> Option<Shard> {
     Shard::new(sid().get() + 1)
@@ -1514,6 +1527,7 @@ fn negative_control_a_flip_that_reads_no_name_stops_at_the_displaced_volume_s_wr
     );
 }
 
+#[unit_fixture]
 /// Requires that a flip of `shard` refuses [`ReconcileError::ForeignVolume`] after its shard read and the read of
 /// its spare `spare`, before any write: the shard record keeps its value, and it and the records of the spare and
 /// of the shard's active volume keep their commit counts.
@@ -2236,6 +2250,7 @@ fn retirement_reads_the_volume_before_the_shard() {
     }
 }
 
+#[unit_fixture]
 /// A retirement step whose volume read fails returns that failure with one request sent: the step sends its shard
 /// read only after the volume read returned a record, so a failed read is followed by no second request.
 fn a_retirement_whose_volume_read_fails_sends_no_shard_read(step: RetireStep) {
@@ -2497,6 +2512,7 @@ fn wide() -> crate::failover::bounds::Bounds {
     crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits())
 }
 
+#[unit_fixture]
 /// The standby's local record on the active volume, bound to `instance`, carrying `pair`.
 fn standby_record(instance: &str, pair: Pair) -> crate::failover::record::LocalRecord {
     let binding = crate::failover::record::Binding {
@@ -2677,6 +2693,7 @@ fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     assert_eq!(commits(&store, Key::Volume(active)), before);
 }
 
+#[unit_fixture]
 fn plant_fence(store: &Shared, fence: u64) {
     use crate::storage::store::{Store, Tracked, Write};
     let key = Key::Page(sid(), 0);
@@ -2694,6 +2711,7 @@ fn plant_fence(store: &Shared, fence: u64) {
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
 }
 
+#[unit_fixture]
 fn fenced_world() -> Shared {
     let store = world();
     fence_page(&store, 0, (record().generation.get() << 32) | 2);
@@ -4525,6 +4543,7 @@ fn shard_held(store: &Shared) -> ShardRecord {
     stored(store).1
 }
 
+#[unit_fixture]
 /// Host `h`'s pair for its live attach in `held`: host ID tag `h` under the attach's own key (KEY-PER-ATTACH).
 fn attach_pair(held: &VolumeRecord, h: u64) -> Pair {
     Pair {
@@ -4533,6 +4552,7 @@ fn attach_pair(held: &VolumeRecord, h: u64) -> Pair {
     }
 }
 
+#[unit_fixture]
 /// [`activated`] at `E = 1` with `hosts` attached as standbys and, for those `enrolled` names, enrolled with their
 /// own pairs.
 fn standby_world(hosts: &[u64], enrolled: &[u64]) -> Shared {
@@ -4700,6 +4720,7 @@ fn report_claims_change_no_reservation() {
     assert_eq!(moved.2, charged.2, "no census write");
 }
 
+#[unit_fixture]
 /// The slot of the shard for `candidate` at its stored `(g, owner, E)`, from a census written to list it alone, as
 /// a reconciler wrote it before the shard's record or volume moved under it.
 fn listed_slot(store: &Shared, candidate: u64) -> Slot {
@@ -4717,6 +4738,7 @@ fn listed_slot(store: &Shared, candidate: u64) -> Slot {
     Slot::held(&written, sid(), host(candidate)).unwrap()
 }
 
+#[unit_fixture]
 fn census_held(store: &Shared) -> Census {
     let item = store
         .0
@@ -4727,6 +4749,7 @@ fn census_held(store: &Shared) -> Census {
     Census::decode(&item.value).unwrap()
 }
 
+#[unit_fixture]
 fn entry_of(store: &Shared, standby: u64) -> Option<Entry> {
     Some(Entry {
         target: Target::of(&shard_held(store)),
@@ -4734,6 +4757,7 @@ fn entry_of(store: &Shared, standby: u64) -> Option<Entry> {
     })
 }
 
+#[unit_fixture]
 fn slot_held(store: &Shared) -> Entry {
     census_held(store).slot(sid()).unwrap()
 }
@@ -5432,6 +5456,7 @@ fn the_attach_rule_reads_live_open_and_closed() {
     assert_eq!(Closed::of(&last, host(z), &wide()), None);
 }
 
+#[unit_fixture]
 /// `base` filled to `MAX_EVENTS` entries with ended entries of distinct hosts, each bound to its host's instance, so
 /// the record holds no gone entry to shed and keeps `base`'s live attaches and pairs.
 fn filled_with_ended(base: &VolumeRecord) -> VolumeRecord {
@@ -5851,6 +5876,7 @@ fn a_designation_replay_refuses_a_volume_that_no_longer_serves() {
     assert_eq!(commits(&store, Key::Shard(sid())), designated);
 }
 
+#[unit_fixture]
 /// Shard `sid() + n` of the AZ, owned and activated at `E = 1` on a volume attached to its owner alone, whose record
 /// the cap tests reserve for.
 fn extra_shard(store: &Shared, n: u32) -> crate::net::ownership::Shard {
@@ -6167,6 +6193,7 @@ fn retired(store: &Shared, volume: VolumeId) -> Retired {
     reconciler(store).retire(sid(), volume).unwrap()
 }
 
+#[unit_fixture]
 /// A provisioned record of the volume the provider names first, `vol-0c0`, attached to another host before the
 /// create, so the create's provisioning finds another value under the returned name.
 fn conflicted_world() -> Shared {
@@ -6296,6 +6323,7 @@ fn a_volume_loss_provisions_one_replacement_across_reconciler_restarts() {
     );
 }
 
+#[unit_fixture]
 /// The shard's receipt as stored.
 fn stored_receipt(store: &Shared) -> Receipt {
     client(store)
@@ -7475,6 +7503,7 @@ fn a_duplicate_of_a_finished_create_returns_the_recorded_volume() {
 /// A create of `shard`'s issued or open replacement over `store`, whose provider is the last argument.
 type CreateStep = fn(&Shared, crate::net::ownership::Shard, &mut Provisioner) -> Read<VolumeRecord>;
 
+#[unit_fixture]
 /// Runs `create` for two shards' replacement receipts under one provider and requires that each names its receipt's
 /// shard on the volume record it creates: the record the step returns and the stored record name it, the stored
 /// record is format 4 after its one create, and the attach record that follows keeps the shard.
@@ -7568,12 +7597,14 @@ fn negative_control_a_create_that_names_no_shard_fails_the_naming_check() {
     });
 }
 
+#[unit_fixture]
 /// The volume the provider names first, under which each case of the create's retry rule stores a record ahead of
 /// the retry.
 fn first_created() -> VolumeId {
     vol("vol-0c0")
 }
 
+#[unit_fixture]
 /// A store whose replacement receipt reads issued after a create that lost the provider's answer, with the provider
 /// that holds the created volume, [`first_created`].
 fn issued_world() -> (Shared, Provisioner) {
@@ -7977,6 +8008,7 @@ impl Step {
     }
 }
 
+#[unit_fixture]
 /// [`world`] after another writer recorded its active volume in `state`; the shard record still names that volume
 /// active.
 fn active_volume_recorded(state: VolumeState) -> Shared {
@@ -7988,6 +8020,7 @@ fn active_volume_recorded(state: VolumeState) -> Shared {
     store
 }
 
+#[unit_fixture]
 /// Runs `step` for the active volume recorded in `state` and asserts the refusal, then that the shard record keeps
 /// its commit count, version and value and the volume record its commit count and state, each read before the step.
 fn settling_refuses_the_active_volume(step: Step, state: VolumeState) {
@@ -8127,6 +8160,7 @@ fn stored_shard(store: &Shared, shard: Shard) -> ShardRecord {
     ShardRecord::decode(&item.unwrap().value).unwrap()
 }
 
+#[unit_fixture]
 /// Shard 8, created with `vol-0f9` active and no spare, beside the shard of [`world`].
 fn second_shard(store: &Shared) -> Shard {
     let other = Shard::new(8).unwrap();
@@ -8186,6 +8220,7 @@ const RETIRE_UNDER_ANY_SHARD: RetireStep = |mut writer, shard, volume, _| {
     Ok(())
 };
 
+#[unit_fixture]
 /// Runs `step` for `volume` under `shard` and returns its result and the reads and writes it made.
 fn retirement(
     step: RetireStep,
@@ -8198,6 +8233,7 @@ fn retirement(
     (step(client, shard, volume, target), requests.seen())
 }
 
+#[unit_fixture]
 /// Requires that `step` for `volume` under `given` refuses [`ReconcileError::ForeignVolume`] after its volume read
 /// and its shard read and before any write: the volume record keeps its value, and it and the records of shard
 /// [`sid`] and of shard `other` keep their commit counts.
@@ -8230,6 +8266,7 @@ fn refuses_a_foreign_volume(
     );
 }
 
+#[unit_fixture]
 /// Requires that `step` for `volume`, which the record of shard [`sid`] names in no role and whose own record
 /// names that shard, retires it under that shard in `reads` reads and two writes: the retired state, one commit of
 /// the volume record, and the settling write, one commit of the shard record. The reads are the volume record and
@@ -8260,6 +8297,7 @@ fn retires_its_own_volume(
     );
 }
 
+#[unit_fixture]
 /// After shard 7 flips to its replacement, the records of the replacement, which shard 7 names active, and of the
 /// volume the flip displaced both name shard 7. Shard 8's record names neither, and `step` under shard 8 refuses
 /// each of them and writes nothing. Under shard 7 the same step retires the displaced volume.
@@ -8306,6 +8344,7 @@ fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_another_shard() {
     a_retirement_refuses_a_volume_whose_record_names_another_shard(RETIRE_SPARE);
 }
 
+#[unit_fixture]
 /// A volume whose record names no shard retires under no shard. The first volume of shard 7, which `provision`
 /// recorded and shard 7's record names active, stays short of retired under shard 8, whose record names `vol-0f9`
 /// active and no spare. A volume that no shard record names stays short of retired under shard 7, also once shard
@@ -8385,6 +8424,7 @@ fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_no_shard() {
     a_retirement_refuses_a_volume_whose_record_names_no_shard(RETIRE_SPARE);
 }
 
+#[unit_fixture]
 /// A volume recorded retired or deleted takes no settling write under a shard whose record names it in no role
 /// unless its own record names that shard: one that names shard 7 refuses under shard 8, and one that names no
 /// shard refuses under shard 7. Neither shard record gains a commit.
@@ -8528,6 +8568,7 @@ fn retire_spare_refuses_a_spare_whose_record_names_no_shard() {
     );
 }
 
+#[unit_fixture]
 /// Shard 8 names shard 7's first volume as its spare with either `OWNER` or `SPARE` as the holder. The volume
 /// record has `shard` set to `None` and shard 7's record names the volume active. `step` under shard 8 returns
 /// [`ReconcileError::ForeignVolume`]: shard 7's record still names the volume active, and shard 8's record keeps
@@ -9005,6 +9046,7 @@ const NAME_UNDER_ANY_SHARD: NameStep = |mut writer, shard, target, _, spare| {
     Ok(())
 };
 
+#[unit_fixture]
 /// Runs `step` to name `spare`, whose attach to its host `attached` witnesses, the spare of `shard` at the tenure the
 /// stored record of that shard holds, and returns its result and the reads and writes it made.
 fn naming(
@@ -9020,6 +9062,7 @@ fn naming(
     (named, requests.seen())
 }
 
+#[unit_fixture]
 /// Requires that `step` for `spare` under `given` refuses [`ReconcileError::ForeignVolume`] after its shard read and
 /// its volume read, before its receipt read and any write: the volume record keeps its value, the record of `given`
 /// keeps its spare slot, and the volume record and the records of shard [`sid`] and of shard `other` keep their
@@ -9060,6 +9103,7 @@ fn refuses_to_name_a_foreign_volume(
     );
 }
 
+#[unit_fixture]
 /// Requires that `step` names `spare`, whose record names shard [`sid`] and which that shard's record names in no
 /// role, the spare of that shard in three reads and one write: one commit of the shard's record, whose spare slot
 /// then holds it. The volume record and the record of shard `other` keep their commit counts.
@@ -9089,6 +9133,7 @@ fn names_its_own_volume(
     );
 }
 
+#[unit_fixture]
 /// Two shards do not name one volume spare: a replacement provisioned for shard 7, whose record names shard 7, is
 /// refused under shard 8 and named under shard 7. It is refused under shard 8 again while shard 7 names it spare,
 /// and once shard 7's flip made it active, when its record still reads unused.
@@ -9143,6 +9188,7 @@ fn add_spare_refuses_a_volume_whose_record_names_another_shard() {
     a_naming_refuses_a_volume_whose_record_names_another_shard(ADD_SPARE);
 }
 
+#[unit_fixture]
 /// A volume whose record names no shard is named spare under no shard. The first volume of shard 8, which
 /// `provision` recorded and shard 8's record names active, is refused under shard 7. A volume that no shard record
 /// names is refused under shard 7, also once shard 7's replacement receipt records it as created, the record a
@@ -9323,6 +9369,7 @@ fn two_shards_cannot_both_name_and_activate_one_volume() {
 /// record's create, then the receipt's volume write. It makes no issue write.
 const REISSUED_CREATED_WRITE: usize = CREATED_WRITE - 1;
 
+#[unit_fixture]
 /// [`issued_world`] after a retry of its create that stored the volume record and lost the receipt's volume write:
 /// the receipt still reads issued and names no volume, the record of [`first_created`] is the one the create
 /// stored, provisioning and naming the receipt's shard, and the shard record names the volume in no role.
@@ -9349,6 +9396,7 @@ fn create_in_flight() -> (Shared, Provisioner) {
     (store, provider)
 }
 
+#[unit_fixture]
 /// The commits of the record of `volume`, of the record of shard [`sid`] and of that shard's receipt.
 fn retirement_commits(store: &Shared, volume: VolumeId) -> [usize; 3] {
     [
@@ -9359,6 +9407,7 @@ fn retirement_commits(store: &Shared, volume: VolumeId) -> [usize; 3] {
     .map(|key| commits(store, key))
 }
 
+#[unit_fixture]
 /// A create under shard 7's receipt stored its volume record and stopped short of the receipt's volume write, so
 /// the receipt reads issued and the shard record names the volume in no role. `step` for that volume under shard
 /// 7 refuses `Conflict` on every repeat, after its volume, shard and receipt reads and before any write. The
@@ -9432,6 +9481,7 @@ fn retire_spare_refuses_a_volume_in_no_role_of_an_issued_create() {
 /// receipt and `vol-0c` beside none.
 type ReceiptCase = fn() -> (Shared, Option<Phase>);
 
+#[unit_fixture]
 /// A volume short of active whose record names shard 7 and that no shard record names retires under each state
 /// of shard 7's receipt but an issued one, in three reads and two writes, and the receipt keeps its commit count:
 ///
@@ -9520,6 +9570,7 @@ fn retire_spare_passes_a_receipt_that_does_not_read_issued() {
     a_retirement_passes_a_receipt_that_does_not_read_issued(RETIRE_SPARE);
 }
 
+#[unit_fixture]
 /// A volume at or past active is the product of no create still issued, and `step` reads no receipt for it: the
 /// volume a flip of shard 7 displaced, whose record the flip left active and naming shard 7, retires in two reads
 /// and two writes while shard 7's receipt reads issued, and the repeat for the retired record settles in two
@@ -9579,6 +9630,7 @@ fn retire_spare_at_or_past_active_reads_no_receipt() {
     a_retirement_at_or_past_active_reads_no_receipt(RETIRE_SPARE);
 }
 
+#[unit_fixture]
 /// The volume of an issued create whose record names no shard, as a create that names none stored it, refuses
 /// [`ReconcileError::ForeignVolume`] under its receipt's shard after the volume and shard reads: the check of the
 /// shard the record names comes first, and the step reads no receipt for a record that names none. The create's
@@ -9757,6 +9809,7 @@ fn negative_control_a_retirement_that_refuses_an_open_receipt_keeps_a_refused_cr
 /// The owner's verified instance in these tests.
 const OWNER_INSTANCE: &str = "i-0123456789abcdef0";
 
+#[unit_fixture]
 /// A standby attach record's binding for `h` that also binds the owner's live entry, with `listing`.
 fn binding_of<'a>(
     h: u64,
@@ -9770,6 +9823,7 @@ fn binding_of<'a>(
     }
 }
 
+#[unit_fixture]
 fn owner_peer() -> [crate::failover::attachments::Peer; 1] {
     [crate::failover::attachments::Peer {
         host: host(OWNER),
@@ -9993,6 +10047,7 @@ fn a_host_takes_a_new_entry_only_after_its_entry_is_gone() {
     assert_eq!(again.events[..released.events.len()], released.events[..]);
 }
 
+#[unit_fixture]
 /// One attach, end and gone cycle of `h` on the active volume: the standby attach record, the end in place and the
 /// gone mark, as the reconciler's steps leave them.
 fn cycle(store: &Shared, h: u64) {
@@ -10014,6 +10069,7 @@ fn cycle(store: &Shared, h: u64) {
     edit_volume(store, active, |held| gone(held, h));
 }
 
+#[unit_fixture]
 /// A store whose active volume's record holds `MAX_EVENTS` entries: the owner's live entry, fourteen standby entries
 /// of `hosts[..14]`, each ended and gone, and the ended entry of `hosts[14]`, under a fence raised to an activated
 /// session. A record of 15 entries takes the 16th with no removal. Returns the store and the hosts.
@@ -10052,6 +10108,7 @@ fn full_record() -> (Shared, Vec<u64>) {
     (store, hosts)
 }
 
+#[unit_fixture]
 /// `held` after a standby attach of `h` at number `held.next`, bound to its test instance, with the entry numbered
 /// `removed` gone from it.
 fn shed_into(held: &VolumeRecord, removed: u32, h: u64) -> VolumeRecord {
@@ -10169,6 +10226,7 @@ fn seeded_with(held: VolumeRecord) -> Shared {
     store
 }
 
+#[unit_fixture]
 /// The owner's activated volume record followed by `hidden`'s two attaches, the second gone, then gone entries of
 /// `others`, each bound to its host's test instance. With `unbound`, the first of the others' gone entries binds
 /// no instance.
@@ -10647,11 +10705,13 @@ fn an_unknown_standby_attach_write_leaves_one_entry() {
     }
 }
 
+#[unit_fixture]
 /// The complete listing of the active volume a tick reads in the slot-reuse tests: the owner's instance alone.
 fn owner_listing() -> Vec<String> {
     vec![OWNER_INSTANCE.to_owned()]
 }
 
+#[unit_fixture]
 /// The complete listing of the active volume the slot-reuse scripts leave: the shard owner's instance and the instance
 /// of every attach or ended entry, since a script detaches an instance only before its gone mark.
 fn attached_now(store: &Shared) -> Vec<String> {
@@ -10674,6 +10734,7 @@ fn attached_now(store: &Shared) -> Vec<String> {
     listing
 }
 
+#[unit_fixture]
 /// Records `h`'s standby attach, binding the owner's entry, and enrolls its pair under its attach's key.
 fn attach_enrolled(store: &Shared, h: u64) {
     let gate = StandbyGate::qualified();
@@ -10697,6 +10758,7 @@ fn attach_enrolled(store: &Shared, h: u64) {
     });
 }
 
+#[unit_fixture]
 /// The owner's drop of `h`'s ended pair after a Report showed its key absent: an exact-version write under the
 /// unchanged fence, which the successor rule admits because the prior record holds the entry ended.
 fn drop_ended_pair(store: &Shared, h: u64) {
@@ -10711,6 +10773,7 @@ fn drop_ended_pair(store: &Shared, h: u64) {
     });
 }
 
+#[unit_fixture]
 fn latest_seq(store: &Shared, h: u64) -> u32 {
     stored_volume(store, record().active)
         .latest(host(h))
@@ -10723,6 +10786,7 @@ const SETTLE: Settle = Settle {
     settle: 300,
 };
 
+#[unit_fixture]
 /// The detach witness of `h`'s ended entry, then its gone mark over two settled listings of every attachment but the
 /// witnessed one.
 fn detach_and_release(store: &Shared, h: u64) {
@@ -12572,6 +12636,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
     detach_and_release(&store, SPARE);
 }
 
+#[unit_fixture]
 /// The owner's poll of the active volume over the records `store` holds now and `listing`, with no caller-bound
 /// peer, under a Report in which the owner's pair holds and each pair of `beside` is registered without holding.
 fn owners_poll(
@@ -12611,6 +12676,7 @@ fn owners_poll(
     )
 }
 
+#[unit_fixture]
 /// The owner's retirement request on `trigger` under the records `store` holds now.
 fn owner_retires(store: &Shared, trigger: Trigger) -> crate::failover::poll::Verdict {
     let shard = stored(store).1;
@@ -12882,12 +12948,14 @@ fn ended_successors_fill_the_pair_cap_and_the_next_attach_refuses() {
     bounded(&store, generation);
 }
 
+#[unit_fixture]
 /// The names the cases of HOLD-UNDER-NAMED-SHARD plant on the active volume's record, each with whether a standby
 /// step passes over it: none, as a shard's first volume has it, the shard's own, and another shard's.
 fn names_on_the_active_volume() -> [(Option<Shard>, bool); 3] {
     [(None, true), (Some(sid()), true), (another_shard(), false)]
 }
 
+#[unit_fixture]
 /// Names `named` on the stored record of the active volume, as another writer does; `None` writes nothing. The
 /// stored record then names `named`.
 fn name_the_active_volume(store: &Shared, named: Option<Shard>) {
@@ -12900,6 +12968,7 @@ fn name_the_active_volume(store: &Shared, named: Option<Shard>) {
     assert_eq!(stored_volume(store, record().active).shard, named);
 }
 
+#[unit_fixture]
 /// The commit counts of the active volume's record and of the shard record.
 fn pair_commits(store: &Shared) -> (usize, usize) {
     (
@@ -12908,6 +12977,7 @@ fn pair_commits(store: &Shared) -> (usize, usize) {
     )
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at the standby's attach step, over one shard record and one active volume whose owner
 /// serves. Where the volume record names another shard, the readiness read is false before the step and after it and
 /// `record_standby` refuses `Conflict`, with both records at their commit counts and no entry of the standby. Where
@@ -12953,6 +13023,7 @@ fn a_standby_attach_refuses_an_active_volume_whose_record_names_another_shard(ga
     }
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at the standby's enrollment, over one shard record and one active volume that holds the
 /// standby's attach. Where the volume record names another shard, `records_admit_standby` is false and
 /// `enroll_standby` refuses `Tenure` after its volume read and its shard read, with no `persist` and both records
@@ -13019,6 +13090,7 @@ fn a_standby_enrollment_refuses_an_active_volume_whose_record_names_another_shar
     }
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at the designation, over one shard record, one active volume that enrolls the standby's
 /// pair and a census that lists the standby's slot. Where the volume record names another shard, `designate`
 /// refuses `Conflict` with both records at their commit counts. Where it names no shard or its own, the
@@ -13050,6 +13122,7 @@ fn a_designation_refuses_an_active_volume_whose_record_names_another_shard(gate:
     }
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at the census reservation (FEASIBLE-SLOT), over one shard record and one active volume that
 /// enrolls the candidate's pair. Where the volume record names another shard, `reserve` refuses `Conflict` before
 /// any census write: the AZ holds no census behind the refusal, so it takes no place under the population cap of
@@ -13089,6 +13162,7 @@ fn a_reservation_refuses_an_active_volume_whose_record_names_another_shard_befor
     }
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at a standby step's replay, over one shard record and one active volume. Each step first
 /// completes over a record that names no shard. Another shard's name then lands on the record, and the same call
 /// refuses with both records at their commit counts: `record_standby` over its recorded attach and `designate` over
@@ -13169,6 +13243,7 @@ fn a_replayed_standby_step_refuses_once_the_active_volume_s_record_names_another
     );
 }
 
+#[unit_fixture]
 /// HOLD-UNDER-NAMED-SHARD at the steps on an attach entry of the active volume, a row of
 /// `an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_listings`. A third host's entry stands
 /// live, then ended with its pair dropped and its detach witness taken, then gone; each state is made over a

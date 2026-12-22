@@ -124,6 +124,7 @@ fn open(result: Result<Maintained, MaintainError>) -> MaintainReport {
     }
 }
 
+#[unit_fixture]
 fn maintain(storage: &Storage<TestPlatform>) -> MaintainReport {
     open(storage.maintain(&mut generous()))
 }
@@ -133,12 +134,14 @@ fn publish_big(storage: &Storage<TestPlatform>, n: u8) -> usize {
     super::lookup_tests::publish(storage, key(n), u64::MAX, &[n; 100]).slot_index()
 }
 
+#[unit_fixture]
 fn reserve_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
         .reserve(Some(4), Some(100), &mut generous())
         .map(drop)
 }
 
+#[unit_fixture]
 /// Returns every evicted extent, then publishes fresh keys from `next` until
 /// the volume is full again.
 fn refill(storage: &Storage<TestPlatform>, next: &mut u8) {
@@ -524,6 +527,7 @@ fn a_panic_inside_maintenance_poisons_the_root_gate_even_during_unwinding() {
     }
 }
 
+#[unit_fixture]
 /// Runs close service through maintenance until a call completes a pass.
 fn drain_closed(storage: &Storage<TestPlatform>) -> ClosingReport {
     for _ in 0..20 {
@@ -558,6 +562,7 @@ fn interleaved_callers_do_not_starve_any_stage() {
     interleaved_callers_starve_no_stage(Storage::maintain);
 }
 
+#[unit_fixture]
 /// A maintenance call that does not start at the persisted cursor: it puts
 /// the stage cursor back on Fills and then runs production maintenance.
 fn maintain_from_the_first_stage(
@@ -577,6 +582,7 @@ fn negative_control_a_maintenance_call_that_ignores_the_persisted_cursor_fails_t
     interleaved_callers_starve_no_stage(maintain_from_the_first_stage);
 }
 
+#[unit_fixture]
 /// The interleaved-callers test's history and checks, with `maintain` the
 /// call under test: production [`Storage::maintain`] in the record test, the
 /// call that ignores the cursor in its control.
@@ -1487,6 +1493,7 @@ pub(super) fn stages_ran(report: &MaintainReport) -> [bool; 5] {
     ]
 }
 
+#[unit_fixture]
 fn contiguous_run(start: MaintainStage, report: &MaintainReport) -> (MaintainStage, usize) {
     let ran = stages_ran(report);
     let mut next = start as usize;
@@ -1595,6 +1602,7 @@ fn reclaimed_bytes_are_the_full_extents_returned_and_no_io_is_debited() {
     assert_eq!(maintain(&storage).reclaimed_bytes, 0);
 }
 
+#[unit_fixture]
 /// Each call starts with an allowance of eight storage commands and twice the volume's bytes, so the
 /// zero-debit assertions distinguish a stage that debits nothing from an exhausted allowance.
 fn settled_without_io(storage: &Storage<TestPlatform>) -> (usize, usize) {
@@ -1896,6 +1904,7 @@ fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
     storage
 }
 
+#[unit_fixture]
 /// Every record of `shard`'s fill table, decoded against its next serial.
 fn fill_records(storage: &Storage<TestPlatform>, shard: ShardIndex) -> Vec<super::fill::Record> {
     let table = storage
@@ -1960,6 +1969,7 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
     );
 }
 
+#[unit_fixture]
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
 fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
@@ -1967,6 +1977,7 @@ fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
         .map(|owner| owner.cancel().unwrap())
 }
 
+#[unit_fixture]
 /// A storage whose headroom keeps two free units and one slot and whose
 /// retired allowance is the largest object's charge.
 fn allowance() -> Storage<TestPlatform> {
@@ -1982,6 +1993,7 @@ fn allowance() -> Storage<TestPlatform> {
     }))
 }
 
+#[unit_fixture]
 /// The retired charge the domain counts, and the units every retired
 /// slot's extents hold, counted from the records.
 fn retired_census(storage: &Storage<TestPlatform>) -> (u64, u64) {
@@ -2062,6 +2074,7 @@ fn headroom_evicts_within_the_allowance_and_restores_capacity_for_a_new_object()
 /// A body cap that makes `Cmax` exceed a one-unit object's charge.
 const WIDE_BODY: usize = 3 * crate::storage::IO_UNIT;
 
+#[unit_fixture]
 fn one_retired_beside(wide: bool) -> (Storage<TestPlatform>, u64, usize, u64) {
     let cmax = StorageConfig {
         body_cap: WIDE_BODY,
@@ -2253,6 +2266,7 @@ const RUN_SLOTS: usize = 160;
 /// tail cover a three-extent charge plus the clean reserve.
 const FRAGMENTED_LOW: u64 = 144;
 
+#[unit_fixture]
 /// A publishable body whose record charges `units` units.
 fn resident(units: usize) -> Vec<u8> {
     vec![7; units * crate::storage::IO_UNIT - 300]
@@ -2285,6 +2299,7 @@ fn largest() -> u64 {
     builder.remaining()
 }
 
+#[unit_fixture]
 fn fill_residents(storage: &Storage<TestPlatform>, sizes: &[usize]) -> Vec<(u8, u64)> {
     let mut residents = Vec::new();
     loop {
@@ -2298,6 +2313,7 @@ fn fill_residents(storage: &Storage<TestPlatform>, sizes: &[usize]) -> Vec<(u8, 
     }
 }
 
+#[unit_fixture]
 /// The fragmentation reproducer with a retired allowance of
 /// `retired_units`: a full volume of 16-unit residents, the ones `visited`
 /// selects read since their publication, then headroom until the free units
@@ -2320,11 +2336,13 @@ fn fragmented_with(visited: impl Fn(u8) -> bool, retired_units: u64) -> Storage<
     panic!("headroom never freed the watermark's units");
 }
 
+#[unit_fixture]
 /// [`fragmented_with`] under an unbounded retired allowance.
 fn fragmented(visited: impl Fn(u8) -> bool) -> Storage<TestPlatform> {
     fragmented_with(visited, u64::MAX)
 }
 
+#[unit_fixture]
 /// Runs maintenance until the placeable units reach the watermark with no
 /// eviction in flight, checking that no call evicts more than one victim,
 /// and returns the victims evicted.
@@ -2574,6 +2592,7 @@ fn placeable_eviction_stops_when_every_member_is_leased() {
     drop(leases);
 }
 
+#[unit_fixture]
 /// Fills the empty `storage` with a 16-unit resident at the volume's start
 /// and a held filler, then one-unit walls that cut the rest of the free
 /// space into `holes` in address order; the last hole joins the clean
@@ -2626,6 +2645,7 @@ fn walled<'s>(
     held
 }
 
+#[unit_fixture]
 /// The victims `calls` maintenance calls evict.
 fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
     let before = storage.maintain_totals().evicted;
@@ -2743,6 +2763,7 @@ fn a_watermark_at_the_placeable_ceiling_keeps_residents_within_the_remainder() {
     assert_eq!(evicted_by(&storage, 1), 1, "945 placeable units fall short");
 }
 
+#[unit_fixture]
 /// A storage whose headroom keeps `low_units` free units, one free slot and
 /// a retired allowance of `retired_units`, full of one-unit residents behind
 /// a two-unit one, and the keys of the one-unit residents.
@@ -2759,6 +2780,7 @@ fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Ve
     (storage, keys)
 }
 
+#[unit_fixture]
 /// The totals after `calls` funded calls, each running its headroom stage,
 /// with a reader pinned so every evicted extent stays in flight.
 fn totals_pinned(storage: &Storage<TestPlatform>, calls: usize) -> super::MaintainTotals {
@@ -2775,12 +2797,14 @@ thread_local! {
     static COMMITS: std::cell::RefCell<Vec<Commit>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[unit_fixture]
 fn record_commit(_: super::allocation::AllocationId, commit: Option<Commit>) {
     if let Some(commit) = commit {
         COMMITS.with(|commits| commits.borrow_mut().push(commit));
     }
 }
 
+#[unit_fixture]
 /// Runs `f` and returns its result with every commit a removal step on this thread made while it ran, in order.
 fn commits_during<T>(f: impl FnOnce() -> T) -> (T, Vec<Commit>) {
     COMMITS.with(|commits| commits.borrow_mut().clear());
@@ -2790,6 +2814,7 @@ fn commits_during<T>(f: impl FnOnce() -> T) -> (T, Vec<Commit>) {
     (result, COMMITS.with(|commits| commits.take()))
 }
 
+#[unit_fixture]
 fn three_extents(storage: &Storage<TestPlatform>, id: super::allocation::AllocationId) -> u64 {
     super::sequence_tests::published_sequence(storage, id, 3)
         .extents

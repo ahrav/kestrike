@@ -57,11 +57,13 @@ impl<T: Plain> Untouched<T> {
         Self(vec![UNTOUCHED; words], std::marker::PhantomData)
     }
 
+    #[unit_fixture]
     /// The storage as a call's out-parameter.
     fn out(&mut self) -> *mut T {
         self.0.as_mut_ptr().cast()
     }
 
+    #[unit_fixture]
     /// Whether every byte stands as [`new`](Self::new) made it.
     fn untouched(&self) -> bool {
         self.0.iter().all(|&word| word == UNTOUCHED)
@@ -78,6 +80,7 @@ fn start_over(
     unsafe { calls::start_over(record, result, start) }
 }
 
+#[unit_fixture]
 /// A start no refused record reaches.
 fn unreached(_: Config) -> Result<Runtime, StartError> {
     panic!("a refused record calls no start")
@@ -113,6 +116,7 @@ fn polled(
     })
 }
 
+#[unit_fixture]
 /// The release of a runtime whose port's stop was proven and nothing else ran.
 fn proven() -> Release<Infallible> {
     Ok(ReleaseReport {
@@ -143,21 +147,25 @@ fn stop(runtime: RuntimeToken, report: *mut StopReport) -> i32 {
     unsafe { calls::stop(runtime, report) }
 }
 
+#[unit_fixture]
 fn handle(runtime: RuntimeToken, handle: *mut HandleToken) -> i32 {
     // SAFETY: each case passes a null pointer or a token of its own frame.
     unsafe { calls::handle(runtime, handle) }
 }
 
+#[unit_fixture]
 fn now_us(handle: HandleToken, now_us: *mut u64) -> i32 {
     // SAFETY: each case passes a null pointer or a word of its own frame.
     unsafe { calls::now_us(handle, now_us) }
 }
 
+#[unit_fixture]
 fn counters(handle: HandleToken, size: u32, record: *mut CountersRecord) -> i32 {
     // SAFETY: each case passes a null pointer or a record of its own frame.
     unsafe { calls::counters(handle, size, record) }
 }
 
+#[unit_fixture]
 /// The handle's token of `runtime`, which the boundary writes.
 fn handle_of(runtime: RuntimeToken) -> HandleToken {
     let mut token = sentinel::<HandleToken>();
@@ -389,12 +397,14 @@ impl Scripted {
     }
 }
 
+#[unit_fixture]
 /// The number the boundary gives the handle's own refusal of `config`.
 fn refusal_number(config: Config) -> i32 {
     let refused = config.validate().expect_err("the handle refuses the value");
     abi::start_error(&StartError::Config(refused))
 }
 
+#[unit_fixture]
 /// Every kind of the three validators' refusals that the handle's `field` groups under a name, built directly: the kinds no bound of the handle's own table yields are among them.
 fn grouped() -> Vec<ConfigError> {
     use crate::net::{EndpointConfigError as Endpoint, PacketPoolError as Packets};
@@ -581,6 +591,7 @@ fn each_start_error_has_a_number_of_its_own() {
     assert_eq!(numbers.len(), 24 + 19 + 5);
 }
 
+#[unit_fixture]
 /// A start error for a refusal at `stage`, with a cause and a release no number reads.
 fn refused_at(stage: Stage) -> StartError {
     let cause = Failure::Budget(EngineBudgetExceeded {

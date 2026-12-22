@@ -33,6 +33,7 @@ fn media(control: &SimControl) -> Vec<u8> {
     control.device(prefix, MEDIA as usize - prefix)
 }
 
+#[unit_fixture]
 /// Whether `needle`, at least 32 bytes long, appears in `haystack`.
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     let probe = &needle[..32];
@@ -61,6 +62,7 @@ pub(super) fn relaunch<'s, 'm>(
     }
 }
 
+#[unit_fixture]
 /// Polls `scene` `turns` times without ticking its device, so the commands
 /// the owner issues stay pending; each turn runs as one controller round,
 /// with client `client`'s poll listed first.
@@ -82,6 +84,7 @@ fn untick(scene: &mut Scene<'_, '_>, client: usize, turns: u64) {
     }
 }
 
+#[unit_fixture]
 /// Source slots of `client` a device reference holds.
 fn device_held<'m>(client: &Client<'m, LinkEnd<'m>>) -> usize {
     client
@@ -107,6 +110,7 @@ struct Standing {
     charge: u32,
 }
 
+#[unit_fixture]
 /// Puts `scene` in the state death preserves, then kills its owner: a GET
 /// whose transmit references stay withheld after it completed; a second
 /// GET and a local fill of `object` under key 5 whose commands stand
@@ -159,6 +163,7 @@ fn die_busy<'s, 'm>(
     (standing, control, fill)
 }
 
+#[unit_fixture]
 /// Streams `object` into a local fill under key 5 through `scene`'s owner,
 /// which issues its writes, and returns the fill.
 fn start_fill<'s, 'm>(
@@ -177,6 +182,7 @@ fn start_fill<'s, 'm>(
     fill
 }
 
+#[unit_fixture]
 /// Kills `scene`'s owner with a local fill of `object` under key 5 whose
 /// writes stand pending, and returns the fill, which the caller holds past
 /// the death as the writer of those writes.
@@ -315,6 +321,7 @@ fn a_relaunch_reads_the_media_that_stood_at_death() {
     );
 }
 
+#[unit_fixture]
 /// Kills the scene's owner with a GET of key 1 mid-read, its device
 /// commands pending, and returns the dead device's control.
 fn die_mid_read<'s, 'm>(mut scene: Scene<'s, 'm>, life: &mut Lifecycle<'s, 'm>) -> SimControl {
@@ -564,6 +571,7 @@ fn a_healthy_peer_serves_beside_a_dead_owner() {
     );
 }
 
+#[unit_fixture]
 /// An oracle control sized by the dead device: judges, across one cut, a
 /// history of `held` owner buffers under the dead owner's unproven stop
 /// and the healthy owner's later stop; with `release`, the first buffer
@@ -762,6 +770,7 @@ fn incarnations_stay_within_the_manifest() {
     );
 }
 
+#[unit_fixture]
 /// Polls a dead incarnation's uploading client past its deadline, its links
 /// advancing with it, and for 100 rounds after the client decides. Returns
 /// the outcome the client then holds: a reply still in a link, which
@@ -794,6 +803,7 @@ fn dead_outcome(life: &mut Lifecycle<'_, '_>, at: usize, id: RequestId) -> Optio
     dead.clients[0].put_outcome(id)
 }
 
+#[unit_fixture]
 /// The fill serial client 0's upload `id` names: 0 until the client holds
 /// the owner's authority.
 fn fill_serial(scene: &Scene<'_, '_>, id: RequestId) -> Option<u64> {
@@ -802,6 +812,7 @@ fn fill_serial(scene: &Scene<'_, '_>, id: RequestId) -> Option<u64> {
         .map(|(serial, _, _)| serial)
 }
 
+#[unit_fixture]
 /// Starts an upload of key 6 on client 0 with a 200 ms wait and polls the
 /// client once, which hands its BEGIN to the link before any turn of the
 /// owner: the client holds no authority.
@@ -881,6 +892,7 @@ fn a_living_owner_grants_authority_and_ends_the_upload_timed_out() {
     });
 }
 
+#[unit_fixture]
 /// Begins client 0's upload of key 6 under label 1 and supplies every
 /// fragment of it.
 fn supplied<'t>(

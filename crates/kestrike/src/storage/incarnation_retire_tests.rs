@@ -117,6 +117,7 @@ fn history(start: Option<u64>, uses: usize) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The indices a round's acquires named, sorted.
 fn indices(round: &[(u32, u64)]) -> Vec<u32> {
     let mut indices: Vec<u32> = round.iter().map(|&(index, _)| index).collect();
@@ -124,6 +125,7 @@ fn indices(round: &[(u32, u64)]) -> Vec<u32> {
     indices
 }
 
+#[unit_fixture]
 /// The judgment both fault histories share: the oracle accepts the history, the scripted buffer retired once
 /// and no later round names it.
 fn retires_for_good(seen: &Seen) {

@@ -38,6 +38,7 @@ causes!(
     UnorderedWriter,
 );
 
+#[unit_fixture]
 fn printed(cause: Untrusted) -> &'static str {
     match cause {
         Untrusted::Unknown => "reason=Other sub_reason=Unknown",

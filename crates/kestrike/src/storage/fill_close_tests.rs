@@ -31,10 +31,12 @@ thread_local! {
     static HOOK_RAN: Cell<bool> = const { Cell::new(false) };
 }
 
+#[unit_fixture]
 fn only_observe(_cutoff: &AtomicBool) {
     HOOK_RAN.with(|ran| ran.set(true));
 }
 
+#[unit_fixture]
 fn hook_ran() -> bool {
     HOOK_RAN.with(Cell::get)
 }

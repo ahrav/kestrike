@@ -511,6 +511,7 @@ impl Run {
         }
     }
 
+    #[unit_fixture]
     /// Whether the run discharges `profile`'s gate: a pass activating every
     /// declared obligation, a clean generation gate and every declared
     /// witness fired.

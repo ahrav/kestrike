@@ -116,6 +116,7 @@ struct Seen {
 }
 
 impl Seen {
+    #[unit_fixture]
     /// The captured objects with their row on device unit `self.row`, ascending.
     fn on_landed_unit(&self) -> Vec<u8> {
         let mut on: Vec<u8> = (self.captured.iter())
@@ -126,6 +127,7 @@ impl Seen {
         on
     }
 
+    #[unit_fixture]
     /// The captured objects with their row on another unit, ascending.
     fn off_landed_unit(&self) -> Vec<u8> {
         let mut off: Vec<u8> = (self.captured.iter())
@@ -237,6 +239,7 @@ impl Seen {
     }
 }
 
+#[unit_fixture]
 /// Tenure A's capture 9, the landing of capture 8's unit over the last row's data unit when `landing`,
 /// host loss, C's takeover and warm attach, the entries the successor's index then holds, and a lookup
 /// of every captured object and of object 200 at `Live`.
@@ -352,6 +355,7 @@ fn recovered(landing: bool) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The premises both runs share: the cut's rows span two data units, the last row lies on the second
 /// with eight others, and the successor fenced every page, opened its warm load with no device write
 /// and reached `Live` with every resident slot routed to an object of the history.

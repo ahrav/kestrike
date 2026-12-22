@@ -208,6 +208,7 @@ fn run(close: Close, earlier: u64) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The record of a claimed registration with no interval in progress and `intervals` entered.
 fn unpinned(intervals: u64) -> Option<RegistrationReport> {
     Some(RegistrationReport {
@@ -217,6 +218,7 @@ fn unpinned(intervals: u64) -> Option<RegistrationReport> {
     })
 }
 
+#[unit_fixture]
 /// Premises of every test: a live storage whose era report names an era, and a claimed record that
 /// holds no pin and has counted the earlier intervals before the first entry.
 fn premises(seen: &Seen) {
@@ -226,6 +228,7 @@ fn premises(seen: &Seen) {
     );
 }
 
+#[unit_fixture]
 /// An entry whose cutoff read found admission closed: the refusal is `Closed`, the pin
 /// the entry stored is cleared again and no interval is counted; a later entry on the same record refuses
 /// `Closed` again, where a pin left behind would refuse `Leaked`, a lookup through the registration

@@ -74,6 +74,7 @@ struct Counts {
 }
 
 impl Counts {
+    #[unit_fixture]
     /// The report of the pool the read's buffer came from.
     fn read_pool(&self) -> BufferPoolReport {
         *self
@@ -288,6 +289,7 @@ fn run(before: Before) -> Seen {
     }
 }
 
+#[unit_fixture]
 /// The checks every run shares: the read was pending before the cancel, no
 /// terminal came before the device completed it, exactly one came after, and
 /// the table and the arena ended with nothing outstanding.
@@ -327,6 +329,7 @@ fn common(seen: &Seen, admission: Admission) {
     assert!(seen.released, "{seen:?}");
 }
 
+#[unit_fixture]
 /// On a closed table the cancel is stale, changes no count of the
 /// table or of any pool, and the read ends in its own terminal with its
 /// buffer and the device's bytes.
@@ -346,6 +349,7 @@ fn stale_and_unchanged(seen: &Seen) {
     assert_eq!(seen.settled.read_pool().free, READ_BUFFERS, "{seen:?}");
 }
 
+#[unit_fixture]
 /// Where admission is open or lost the cancel detaches the read, its
 /// buffer waits in quarantine, and the terminal is `Abandoned` with the
 /// device's status and no buffer.

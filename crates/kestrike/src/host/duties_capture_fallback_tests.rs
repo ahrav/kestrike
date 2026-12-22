@@ -19,6 +19,7 @@ use crate::storage::warm_sim::{
 
 const CAPTURED: u8 = 44;
 
+#[unit_fixture]
 fn refused_volume() -> (Shared, Media, Vec<u32>, Vec<u32>) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
@@ -55,6 +56,7 @@ fn refused_volume() -> (Shared, Media, Vec<u32>, Vec<u32>) {
     (store, a.media, slot, blocks)
 }
 
+#[unit_fixture]
 fn unit_bytes(media: &Media, unit: u32) -> Vec<u8> {
     let at = unit as usize * IO_UNIT;
     media.borrow()[at..at + IO_UNIT].to_vec()

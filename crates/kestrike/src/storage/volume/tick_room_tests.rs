@@ -133,6 +133,7 @@ fn text_of(panic: Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_default()
 }
 
+#[unit_fixture]
 /// Header and payload bytes of `record`, which a tick folds to verify it.
 fn folded(record: &Record) -> usize {
     record.layout.header_bytes() + record.layout.payload_len() as usize
@@ -149,6 +150,7 @@ struct Alternation {
     rounds: Vec<(Option<Narrow>, Roomy)>,
 }
 
+#[unit_fixture]
 /// Two short reads in slots 0 and 1, each reissued on the slot it frees, under a byte budget of one read per
 /// call. Each round is a device step and, with `narrow_calls`, a call with one spare output slot, then a device
 /// step and a call with two. `Err` names a premise that failed to form or a panic inside the cache.
@@ -235,6 +237,7 @@ fn alternation(narrow_calls: bool) -> Result<Alternation, String> {
     }
 }
 
+#[unit_fixture]
 /// The calls with room of an alternating history: each ends exactly one read `Complete` with its `Chunk` and
 /// `Done` and the whole byte budget, serves the slot at the cursor and advances the cursor by one, so each slot
 /// delivers a `Done` within `read_ops` calls with room.

@@ -37,11 +37,13 @@ const INTERVALS: usize = 4;
 /// `[5, 9]`, and the largest.
 const ASKED: [u64; 5] = [0, 4, 7, 10, u64::MAX];
 
+#[unit_fixture]
 /// The session of the tenure, at the generation of the seeded shard record.
 fn session() -> Session {
     session_at(3, 0)
 }
 
+#[unit_fixture]
 /// A key on page `page` of the seeded record's two pages; `tail` tells keys of one page apart.
 fn key_on(page: u16, tail: u8) -> [u8; 32] {
     let mut key = [tail; 32];
@@ -49,6 +51,7 @@ fn key_on(page: u16, tail: u8) -> [u8; 32] {
     key
 }
 
+#[unit_fixture]
 /// The entry that blocks versions 5 through 9 of `key`.
 fn blocked(key: [u8; 32]) -> Entry {
     (
@@ -73,6 +76,7 @@ struct World {
     fenced: Vec<Result<Progress, Withdraw>>,
 }
 
+#[unit_fixture]
 fn world() -> World {
     let store = seeded();
     let mut client =
@@ -95,10 +99,12 @@ impl World {
         self.store.0.borrow().commit_count(&Key::Page(shard(), at))
     }
 
+    #[unit_fixture]
     fn known(&self, at: u16) -> Option<Version> {
         self.fencing.known(at).map(|read| read.version())
     }
 
+    #[unit_fixture]
     fn set_limit(&self, limit: usize) {
         self.store.0.borrow_mut().limit = limit;
     }
@@ -108,6 +114,7 @@ impl World {
         ASKED.map(|version| self.fencing.admits(key, CacheVersion(version)))
     }
 
+    #[unit_fixture]
     /// The stored page `at`: its fence, whether it is saturated, and its entry bytes.
     fn stored(&self, at: u16) -> (u64, bool, Vec<u8>) {
         let stored = page(&self.store, at);
@@ -115,6 +122,7 @@ impl World {
     }
 }
 
+#[unit_fixture]
 /// The premises every test shares: both pages fenced, and the keys on the pages the test names.
 fn premises(fenced: &[Result<Progress, Withdraw>], on_one: &[[u8; 32]], on_zero: &[[u8; 32]]) {
     assert_eq!(

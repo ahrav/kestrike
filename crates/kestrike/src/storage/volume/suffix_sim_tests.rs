@@ -58,6 +58,7 @@ use crate::storage::store::sim::{Arm, Shared};
 /// The first prefix unit of [`layout`]'s delta region: `9 + K·S`.
 const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
+#[unit_fixture]
 /// Opens `storage`'s suffix log under `session` over `[0, 16)` of `layout`'s delta region, as a tenure does once its
 /// store records that suffix, so the changes a required log refuses are recorded.
 pub(super) fn record_changes(storage: &Storage<TestPlatform>, session: u64, layout: &Layout) {
@@ -123,6 +124,7 @@ fn bytes(key: &[u8; 32], body: &[u8]) -> Vec<u8> {
     [&key[..4], body].concat()
 }
 
+#[unit_fixture]
 /// The device starts of the delta writes `control` saw, as prefix units.
 fn delta_units(control: &SimControl) -> Vec<u64> {
     (submitted(control, Operation::Write).into_iter())
@@ -131,6 +133,7 @@ fn delta_units(control: &SimControl) -> Vec<u64> {
         .collect()
 }
 
+#[unit_fixture]
 /// The records of the block of LSN `lsn` as the media holds it under the predecessor's session.
 fn block_records(device: &SimControl, lsn: u64) -> Vec<Record> {
     let media = device.shared_media();
@@ -139,6 +142,7 @@ fn block_records(device: &SimControl, lsn: u64) -> Vec<Record> {
     super::sim_tests::block_records_at(&media, unit, predecessor_session().get(), lsn)
 }
 
+#[unit_fixture]
 /// Every record of the blocks `[0, head)` on the media, in LSN order.
 fn media_records(device: &SimControl, head: u64) -> Vec<Record> {
     (0..head)
@@ -155,6 +159,7 @@ fn log(storage: &Storage<TestPlatform>) -> (u64, u64, bool) {
     (tail, capture.suffix.head(), capture.suffix.idle())
 }
 
+#[unit_fixture]
 /// A tenure with `key(1)` published, its INSERT durable and the suffix settled with no removal recorded. Returns
 /// the log's head and the delta units written so far.
 fn one_resident<'s, 'a>(
@@ -173,6 +178,7 @@ fn one_resident<'s, 'a>(
     (dev, head, written)
 }
 
+#[unit_fixture]
 /// Publishes a fill of `key(n)` whose deadline is `expires` ticks, then services the fill tables.
 fn expiring<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -217,6 +223,7 @@ pub(in crate::storage::volume) fn first_write(
     None
 }
 
+#[unit_fixture]
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
 fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
     let Some(token) = first_write(dev, lsn) else {
@@ -226,6 +233,7 @@ fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
 }
 
+#[unit_fixture]
 /// Ticks while the metadata is `Open`, at most 256 times, and faults the first `fail` writes of the block of LSN
 /// `lsn` while each is pending. Returns the writes of that block the device saw, none of which preceded the call.
 fn fault_block_writes(dev: &mut Device<'_, '_>, lsn: u64, fail: usize) -> usize {
@@ -247,6 +255,7 @@ fn fault_block_writes(dev: &mut Device<'_, '_>, lsn: u64, fail: usize) -> usize 
     seen
 }
 
+#[unit_fixture]
 /// `storage` with the words an attach of the predecessor's session publishes: its pair, [`layout`] as the layout
 /// the attach bound, and the `Atomic` verdict behind both.
 fn atomic(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
@@ -896,6 +905,7 @@ impl RemovalDraw {
         }
     }
 
+    #[unit_fixture]
     /// The body of object `n`'s first publication: bytes that the root and the object fix.
     fn body(&self, n: u8) -> Vec<u8> {
         let seed = self.root ^ (u64::from(n) << 32);
@@ -903,12 +913,14 @@ impl RemovalDraw {
         (0..self.len).map(|_| rng.next_u64() as u8).collect()
     }
 
+    #[unit_fixture]
     /// The body of the entry's second publication: its first body with every byte inverted, so the two differ at
     /// every byte.
     fn replacement(&self) -> Vec<u8> {
         self.body(self.entry).iter().map(|byte| !byte).collect()
     }
 
+    #[unit_fixture]
     /// The bystanders in publication order.
     fn bystanders(&self) -> impl Iterator<Item = u8> + '_ {
         self.before.iter().chain(&self.after).copied()
@@ -939,6 +951,7 @@ struct RemovalSeen {
     bystanders: Vec<Looked>,
 }
 
+#[unit_fixture]
 /// The damaged-removal history. Its properties are IDENTITY-BEFORE-BYTES of the `storage` module, under which a
 /// read exposes payload bytes only behind a record header whose key, incarnation, session and cache version pass
 /// the read predicate against the index entry, and NO-SKIP of `storage::recovery::delta_replay`, under which a
@@ -1254,6 +1267,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     )
 }
 
+#[unit_fixture]
 /// Judges one damaged-removal history from what its successor showed: the load, then the read of the entry's key,
 /// whose byte assertion stands ahead of the exact reading of each case, then the bystanders and the count.
 fn judge_removal(seen: &RemovalSeen) {
@@ -1343,6 +1357,7 @@ const REMOVAL_SWEEP_ROOTS: u64 = 500;
 /// certified end 1, below their removal's blocks 2 and 3, and root 3857 draws 6, the LSN of its removal's block.
 const REMOVAL_ROOTS: [u64; 3] = [33538, 7897, 3857];
 
+#[unit_fixture]
 /// Runs the damaged-removal history under each of `roots` with the medium changed as `at_rest` says, each removal
 /// in turn, and judges every run. A judgment that fails prints its assertion, and the first root with a failed
 /// judgment fails the test behind its last removal, so one run names every removal that failed for that root. A
@@ -1503,6 +1518,7 @@ fn named() -> NamedCheckpoint {
     }
 }
 
+#[unit_fixture]
 /// The store of the predecessor's record naming [`named`] at cut 0, and the set that knows it.
 fn named_store() -> (Shared, PossiblyNamed) {
     let shard = ShardRecord {
@@ -1989,6 +2005,7 @@ struct ClosedReturn {
     bystander: Option<Looked>,
 }
 
+#[unit_fixture]
 /// The closed-return history. Its property is the closed case of EXCLUSION-BEFORE-REUSE of the `storage` module:
 /// after a pool-gate holder observes the close, service returns held slots. No fill then gains the right to write
 /// a returned extent without a read of the cutoff behind that close: a reservation reads it under the pool gate
@@ -2244,6 +2261,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     }
 }
 
+#[unit_fixture]
 /// Judges the first tenure and the successor's load of one closed-return history: the premises, then the slot
 /// kept under open admission by a service that left it waiting for the journal and, under the closed one, its
 /// return and the refusals, and last the writes the device accepted and the bytes of the entry's extent, which
@@ -2324,11 +2342,13 @@ fn judge_first_tenure(seen: &ClosedReturn) {
     );
 }
 
+#[unit_fixture]
 /// A complete read of the bytes the fill of `key(n)` published.
 fn complete(n: u8) -> Option<Looked> {
     Some(Ok((ReadStatus::Complete, bytes(&key(n), &[n; 40]))))
 }
 
+#[unit_fixture]
 /// Judges one closed-return history. Step 6's claims come first, so a run in which a record of another key
 /// reached the entry's extent fails through what the successor read; [`judge_first_tenure`] follows, whose count
 /// of the write commands the device accepted rejects a write that left that read as it was. Equal bytes are the
@@ -2740,6 +2760,7 @@ fn a_poisoned_capture_leaves_a_log_of_another_pair_as_the_drain_found_it() {
     }
 }
 
+#[unit_fixture]
 /// Ticks a volume whose capture mutex is poisoned until its sealed blocks drained.
 fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
     for _ in 0..64 {
@@ -3677,6 +3698,7 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
 }
 
+#[unit_fixture]
 /// Each arm's boolean gives the expected `inherited` flag: either a checkpoint or a suffix from another session makes the record inherited.
 fn committed_arms(session: u64) -> [(&'static str, Committed, bool); 3] {
     let earlier = Suffix {
@@ -3698,6 +3720,7 @@ fn committed_arms(session: u64) -> [(&'static str, Committed, bool); 3] {
 
 type Committed = (NamedCheckpoint, Option<Suffix>);
 
+#[unit_fixture]
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
@@ -4852,6 +4875,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[unit_fixture]
 /// Holds the pool gate on another thread from this thread's next retirement, after the commit's removal record was
 /// appended under the gate, until the third wait on [`RETIREMENT_BARRIER`], so the retirement parks.
 fn hold_pool_gate_from_the_retirement(
@@ -4885,6 +4909,7 @@ struct EvictionSeen {
     members_after: usize,
 }
 
+#[unit_fixture]
 /// Two one-unit objects published and their blocks persisted, with `low_units` at `low`, then one eviction whose
 /// REMOVE block stays unwritten. With `parked`, another thread holds the pool gate from the commit on, so the
 /// retirement parks and the mark stays pending. Certification and service run until the slot awaits its block with
@@ -5002,6 +5027,7 @@ thread_local! {
     > = const { std::cell::RefCell::new(None) };
 }
 
+#[unit_fixture]
 /// The eviction of [`eviction_awaiting_its_block`] with a lease taken on the victim between selection and commit,
 /// which [`READER_LEASE`] keeps. Certification and service run until the anchor is released and the lease's right
 /// alone holds the victim, whose REMOVE block stays unwritten; with `parked`, a selection hold that chooses nothing
@@ -5070,6 +5096,7 @@ fn eviction_a_reader_holds(
     (storage, dev, slot)
 }
 
+#[unit_fixture]
 /// [`eviction_a_reader_holds`], then the lease is dropped and the slot awaits its unwritten REMOVE block with no
 /// anchor and no right, as the eviction without a reader does.
 fn eviction_awaiting_its_block_after_a_reader(parked: bool, low: u64) -> EvictionSeen {
@@ -5102,6 +5129,7 @@ fn eviction_awaiting_its_block_after_a_reader(parked: bool, low: u64) -> Evictio
     }
 }
 
+#[unit_fixture]
 /// The low watermark one unit above what two published one-unit objects leave placeable.
 fn low_one_unit_short() -> u64 {
     let marks = super::super::config::VolumeWatermarks {
@@ -5182,6 +5210,7 @@ fn an_evicted_slot_a_reader_holds_leaves_flight_once_its_block_is_durable() {
     }
 }
 
+#[unit_fixture]
 /// Drives the delta writer to a sealed block it cannot stage for want of a buffer: one try at 40, then a
 /// try at 55 whose second sample is `second`. Returns the writer's capture-mutex tries at a third stage at 56.
 fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {

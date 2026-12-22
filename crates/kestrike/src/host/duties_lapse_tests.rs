@@ -64,6 +64,7 @@ impl Store for Outage {
     }
 }
 
+#[unit_fixture]
 /// A pair no record of the shard names: its own host ID and a key no attach derives.
 fn stranger() -> Pair {
     Pair {
@@ -252,6 +253,7 @@ fn run_slow<'w>(
     run
 }
 
+#[unit_fixture]
 /// Whether a published status showed the tenure withdrawn under the `unverified` label with no flip request.
 fn showed_unverified(run: &Run) -> bool {
     run.statuses.iter().any(|(phase, entry)| {
@@ -485,6 +487,7 @@ fn a_store_slower_than_a_window_delays_the_lapse_s_flip_by_its_latency_alone() {
     );
 }
 
+#[unit_fixture]
 /// B's takeover during the outage through the checked sequence, on a second store client and a fencer over the
 /// shared reservation table: the reconciler's checked enrollment of B's pair under its attach's key and its
 /// designation of B are raw writes, as functions outside the cache hosts make them, and `Takeover::run` then commits B's compare-and-swap, takes
