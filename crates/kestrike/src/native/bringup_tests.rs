@@ -223,6 +223,8 @@ pub(super) struct Script {
     pub(super) sized: Cell<Option<(u32, u32)>>,
     /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
     pub(super) function: Cell<Option<u16>>,
+    /// Whether the scripted network function refuses the open a hosted start makes for its clear, where a case sets it: the function's `reset` entry is gone by then, so the open itself is refused, and the attempt is counted.
+    pub(super) unopenable: Cell<bool>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -873,6 +875,10 @@ impl Stages<TestPlatform> for Scripted {
 
     fn function(&mut self, _: &Mappings) -> std::io::Result<Function> {
         self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        if self.script.unopenable.get() {
+            // A removal that fails leaves the function openable, and the case then reads a start that returned.
+            let _ = std::fs::remove_file(self.pci.0.join("reset"));
+        }
         Function::open(&self.pci.0)
     }
 }

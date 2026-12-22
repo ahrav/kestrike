@@ -278,12 +278,13 @@ struct Shown {
     contained: u32,
 }
 
-/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one.
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, and whether that function refuses the open a start makes for its clear.
 #[derive(Default)]
 struct Scene {
     steps: OnceLock<Arc<Steps>>,
     supervisor: OnceLock<Arc<super::registration_tests::Recorder>>,
     function: Option<u16>,
+    unopenable: bool,
 }
 
 impl Scene {
@@ -404,6 +405,7 @@ fn run_scene(
             process.script.fail.set(fail);
             process.script.plant.set(plant);
             process.script.function.set(scene.function);
+            process.script.unopenable.set(scene.unopenable);
             scene.keep(process);
             Hooks::default()
         }
@@ -831,10 +833,11 @@ enum Ended {
 }
 
 /// A start of `step` over `state` and `peer` under `script`, on a thread
-/// of its own, reading `counts`, over a scripted network function whose
-/// command register reads `function` from the environment's stage on,
-/// where the case gives one, and, where `gone`, with a state directory
-/// that is removed once the start holds it open, so it takes no record.
+/// of its own, reading `counts`, over the scripted network function
+/// `given` gives: its command register from the environment's stage on,
+/// where the case gives one, and whether it refuses the open for a clear.
+/// Where `gone`, the state directory is removed once the start holds it
+/// open, so it takes no record.
 /// A start that ends with its network function in reach makes its attempt
 /// at its end record and then parks for good, so this returns once the
 /// thread has parked, with what the start showed at that moment, or once
@@ -843,7 +846,7 @@ enum Ended {
 /// its body in a process of its own; that thread's handle is never
 /// dropped, so nothing detaches it.
 fn started_over(
-    function: Option<u16>,
+    given: Scene,
     gone: bool,
     step: &'static str,
     state: &Path,
@@ -860,10 +863,7 @@ fn started_over(
         if gone {
             std::fs::remove_dir(&served).unwrap();
         }
-        let scene = Arc::new(Scene {
-            function,
-            ..Scene::default()
-        });
+        let scene = Arc::new(given);
         let (seen, parks) = (Arc::clone(&scene), told.clone());
         crate::storage::device::connect::HELD.set(Some(Box::new(move |_: &str| {
             let _ = parks.send(Ended::Parked(Parked {
@@ -897,7 +897,11 @@ fn parked_over(
     script: (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
 ) -> Parked {
-    match started_over(function, gone, step, state, peer, script, counts) {
+    let given = Scene {
+        function,
+        ..Scene::default()
+    };
+    match started_over(given, gone, step, state, peer, script, counts) {
         Ended::Parked(parked) => parked,
         Ended::Returned(_) => panic!("the start ended in place of parking"),
     }
@@ -911,7 +915,7 @@ fn returned(
     script: (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
 ) -> Shown {
-    match started_over(None, false, step, state, peer, script, counts) {
+    match started_over(Scene::default(), false, step, state, peer, script, counts) {
         Ended::Returned(shown) => shown,
         Ended::Parked(_) => panic!("the start parked in place of returning"),
     }
@@ -1235,9 +1239,9 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
     }
 }
 
-/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
+/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A function whose open is refused takes no write at all. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
 ///
-/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; and a rule that returns once a port attached.
+/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; a function that cannot be opened read as one with nothing to clear; and a rule that returns once a port attached.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1264,6 +1268,20 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         let parked = parked_over(alone, false, start, &state, UNROUTED, script, &counts);
         assert!(parked.stood, "a clear that writes zero");
         assert_eq!(parked.clears, 1, "a clear that writes zero");
+        assert_eq!(failed_and_held(&state), [failed, held, "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        let state = scratch("unshown-unopened");
+        let unopenable = Scene {
+            unopenable: true,
+            ..Scene::default()
+        };
+        let ended = started_over(unopenable, false, start, &state, UNROUTED, script, &counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a function that refuses its open: the start ended in place of parking");
+        };
+        assert!(parked.stood, "a function that refuses its open");
+        assert_eq!(parked.clears, 1, "a function that refuses its open");
         assert_eq!(failed_and_held(&state), [failed, held, "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
