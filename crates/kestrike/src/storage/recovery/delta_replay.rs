@@ -138,6 +138,13 @@ struct FirstHole {
     limited: bool,
 }
 
+/// The LSNs of the blocks that open and fail a check of their records, in read order. Such a block's first part
+/// breaks the continuation of the record or sequence that the blocks ahead left, one of its records fails to decode
+/// whole, or one of its inserts fails the reader's limits or session. The first block behind a hole is admitted with
+/// any first part, and the replay drops the parts of a record whose earlier part the hole held, so a block enters
+/// the list for a check of its own.
+pub type Refused = Vec<u64>;
+
 #[cfg(test)]
 thread_local! {
     /// `PROBES` tracks verifications this thread's replays perform under the other block-write encoding.
@@ -490,7 +497,7 @@ pub fn replay<F: Into<Fetch>>(
         !(super::delta::shaped(entry) && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
-    let (entries, levels, mut report) = records(
+    let (entries, levels, mut report, _) = records(
         BlockWrite::Atomic,
         reader,
         (layout, limits),
@@ -506,7 +513,8 @@ pub fn replay<F: Into<Fetch>>(
 }
 
 /// Replays `ancestry` alone from `cut`, as [`records`] reads it: the suffix's live entries in replay order, its report,
-/// and the patch that gives each checkpoint entry its fate.
+/// the patch that gives each checkpoint entry its fate, and the blocks that opened and failed a check of their
+/// records.
 ///
 /// # Errors
 ///
@@ -518,8 +526,8 @@ pub fn patch(
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> Fetch,
-) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch), LoadRefusal> {
-    let (entries, levels, mut report) = records(
+) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Refused), LoadRefusal> {
+    let (entries, levels, mut report, refused) = records(
         write,
         reader,
         (layout, limits),
@@ -534,7 +542,8 @@ pub fn patch(
         .zip(&fate)
         .filter(|(_, fate)| **fate != EXCLUDED);
     let patch = Patch::new(&report, unexcluded.map(|(entry, _)| entry));
-    Ok((resolve(entries, fate, &levels, &mut report), report, patch))
+    let live = resolve(entries, fate, &levels, &mut report);
+    Ok((live, report, patch, refused))
 }
 
 /// The bytes a replay of `blocks` blocks holds at most: each block's unit and parts, and per payload byte its share of
@@ -590,9 +599,10 @@ fn records<F: Into<Fetch>>(
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> F,
-) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport), LoadRefusal> {
+) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Refused), LoadRefusal> {
     let ranged = ranged(limits, reader)?;
     let mut load = SuffixReport::default();
+    let mut refused = Refused::new();
     let mut levels = vec![entries.len()];
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (at, suffix) in ancestry.iter().enumerate() {
@@ -627,6 +637,7 @@ fn records<F: Into<Fetch>>(
             };
             load.other.extend((crossed && !below).then_some(lsn));
             let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
+            let opened = decoded.is_ok();
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
             let mut failed = decoded.as_ref().err().map(|&hole| (hole, crossed));
             let missed = matches!(failed, Some((BlockHole::Unread, _)));
@@ -696,6 +707,7 @@ fn records<F: Into<Fetch>>(
                 if decoded.is_err() {
                     assembler.reset();
                 }
+                refused.extend(opened.then_some(lsn));
             }
             // Collecting in place keeps a decoded block's vector for the next; `decode` clears it, a hole frees it.
             let parts = decoded.unwrap_or_default().into_iter();
@@ -720,7 +732,7 @@ fn records<F: Into<Fetch>>(
         }
         levels.push(entries.len());
     }
-    Ok((entries, levels, load))
+    Ok((entries, levels, load, refused))
 }
 
 /// The fate [`keys`] gives an entry a record excluded.

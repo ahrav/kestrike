@@ -94,6 +94,20 @@ pub(crate) fn limits() -> LoadLimits {
 impl Medium {
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
     fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
+        let (live, report, patch, _) = self.patched(cut, ancestry);
+        (live, report, patch)
+    }
+
+    fn refused(&self, cut: u64, ancestry: &[Suffix]) -> (SuffixReport, Refused) {
+        let (_, report, _, refused) = self.patched(cut, ancestry);
+        (report, refused)
+    }
+
+    fn patched(
+        &self,
+        cut: u64,
+        ancestry: &[Suffix],
+    ) -> (Vec<CaptureEntry>, SuffixReport, Patch, Refused) {
         let layout = Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
             slots: 0,
@@ -720,6 +734,61 @@ fn a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole() {
             lsn: 0,
             cause: BlockHole::Content
         }]
+    );
+}
+
+/// Block 0 holds one insert and the first part of a second, and block 1 holds that insert's last part and a third
+/// insert.
+#[test]
+fn a_block_is_refused_for_a_check_of_its_own_records_and_for_no_part_a_hole_ahead_held() {
+    let (a, wide_b, c) = (wide(0, 0, 1), wide(1, 8, 700), wide(2, 800, 1));
+    let past = wide(limits().slot_count, 900, 1);
+    let blocks = |last: &CaptureEntry| {
+        let records = [a.clone(), wide_b.clone(), last.clone()].map(Record::Insert);
+        let units = packed(0, &records);
+        assert_eq!(units.len(), 2, "the wide insert spans both blocks");
+        units
+    };
+    let chain = [suffix(0, 0, 2)];
+    let content = |lsn: u64| Hole {
+        lsn,
+        cause: BlockHole::Content,
+    };
+    let chunk = Hole {
+        lsn: 0,
+        cause: BlockHole::Chunk,
+    };
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&c));
+    medium.damage(0);
+    let (report, refused) = medium.refused(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &report.dropped[..]),
+        (&[chunk][..], &ids(std::slice::from_ref(&c))[..]),
+        "block 1 passes its checks behind the hole, and its whole insert is dropped"
+    );
+    assert_eq!(
+        refused,
+        Refused::new(),
+        "block 0 fails its chunk check, and block 1's first part continues a record the hole held"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&past));
+    let (report, refused) = medium.refused(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &refused[..]),
+        (&[content(1)][..], &[1][..]),
+        "block 1 is the first hole: its last insert names a slot past the limits"
+    );
+
+    medium.damage(0);
+    let (report, refused) = medium.refused(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &refused[..]),
+        (&[chunk][..], &[1][..]),
+        "block 1 fails the same check behind the hole in block 0"
     );
 }
 

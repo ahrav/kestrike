@@ -10,6 +10,9 @@ use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+use crate::failover::serving::State;
+use crate::host::fallback::{Account, Held, Verdict, decide};
+use crate::storage::MetadataOutcome;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
 
@@ -64,7 +67,7 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_that_decides_it() {
             !decode.done(),
             "the unit's window waits for its second read"
         );
-        assert_eq!(decode.take_reread(true), Some(again));
+        assert_eq!(decode.take_reread(|_, _| true), Some(again));
         let bytes = second
             .iter()
             .flat_map(|unit| unit.iter().copied())
@@ -131,7 +134,7 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_is_judged_on_t
     land(&mut decode, 1, &lied);
     land(&mut decode, 3, &units[3..]);
     let again = Reread::Units { first: 1, count: 2 };
-    assert_eq!(decode.take_reread(true), Some(again));
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
     land(&mut decode, 1, &units[1..3]);
     assert!(decode.done());
     let load = decode.finish().expect("no helper failed");
@@ -148,9 +151,13 @@ fn a_unit_that_its_first_read_verified_and_its_second_read_fails_is_unread() {
     land(&mut decode, 1, &[header_torn(&units[1]), units[2].clone()]);
     land(&mut decode, 3, &units[3..]);
     let again = Reread::Units { first: 1, count: 2 };
-    assert_eq!(decode.take_reread(true), Some(again));
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
     land(&mut decode, 1, &[units[1].clone(), chunk_torn(&units[2])]);
-    assert_eq!(decode.take_reread(true), None, "one second read a window");
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "one second read a window"
+    );
     assert!(decode.done());
     let load = decode.finish().expect("no helper failed");
     assert_eq!(load.reread_units, 1, "unit 1 verifies on the second read");
@@ -185,7 +192,7 @@ fn a_unit_whose_two_reads_verify_differently_under_the_other_encoding_is_unread(
         land(&mut decode, 2, std::slice::from_ref(first));
         land(&mut decode, 3, &units[3..]);
         let mut second_reads = 0;
-        while let Some(Reread::Units { first: at, count }) = decode.take_reread(true) {
+        while let Some(Reread::Units { first: at, count }) = decode.take_reread(|_, _| true) {
             let (at, count) = (at as usize, count as usize);
             match at {
                 2 => land(&mut decode, 2, std::slice::from_ref(second)),
@@ -267,7 +274,7 @@ pub(super) fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
 }
 
 fn confirm_rest(decode: &mut SlotDecode, blocks: &[Vec<u8>]) {
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
         assert_eq!(count, 1, "each block is its own read");
         feed(decode, lsn, &blocks[lsn as usize]);
     }
@@ -278,13 +285,17 @@ fn issued(units: &[Unit], (certified, end): (u64, u64), issues: &[&[u8]]) -> Slo
     let mut decode = suffix_decode(units, (certified, end));
     let again = Reread::Blocks { lsn: 0, count: end };
     for (at, bytes) in issues.iter().enumerate() {
-        let asked = (at > 0).then(|| decode.take_reread(true));
+        let asked = (at > 0).then(|| decode.take_reread(|_, _| true));
         assert_eq!(asked.unwrap_or(Some(again)), Some(again), "issue {at}");
         decode.blocks(0, end, bytes.to_vec());
         settle(&mut decode, None);
     }
     let issues = issues.len();
-    assert_eq!(decode.take_reread(true), None, "{issues} issues settle");
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "{issues} issues settle"
+    );
     assert!(decode.done());
     decode.finish().expect("no helper failed")
 }
@@ -316,13 +327,13 @@ fn a_first_hole_takes_its_class_from_the_reads_of_its_block_that_agree() {
         );
         for issue in later {
             assert_eq!(
-                decode.take_reread(true),
+                decode.take_reread(|_, _| true),
                 Some(again),
                 "certified {certified}"
             );
             feed(&mut decode, 0, issue);
         }
-        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
             assert_eq!((lsn, count), (1, 1), "block 0 is settled");
             feed(&mut decode, 1, &medium[1]);
         }
@@ -526,12 +537,22 @@ fn a_misread_of_the_second_issue_of_the_read_that_holds_the_suffix_end_loads_at_
     );
 }
 
+fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
+    decide(&Account {
+        outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+        cause,
+        unread_units: 0,
+        unread_blocks: load.suffix.missed,
+        authority: State::Serving,
+        identity: true,
+        covered: true,
+        cold_root: true,
+    })
+}
+
 #[test]
 fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_records_is_unread()
 {
-    use crate::failover::serving::State;
-    use crate::host::fallback::{Account, Held, Verdict, decide};
-    use crate::storage::MetadataOutcome;
     let (_, units, written) = removals(1);
     let past = Record::Insert(super::delta_tests::wide(limits().slot_count, 0, 1));
     let packed = packed_at(block(0), [(0, &past)]);
@@ -542,18 +563,7 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
         lsn: 0,
         cause: BlockHole::Content,
     };
-    let verdict = |load: &SlotLoad, cause: Option<LoadCause>| {
-        decide(&Account {
-            outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
-            cause,
-            unread_units: 0,
-            unread_blocks: load.suffix.missed,
-            authority: State::Serving,
-            identity: true,
-            covered: true,
-            cold_root: true,
-        })
-    };
+    let verdict = fallback;
     for certified in [0, 1] {
         let alike = issued(&units, (certified, 2), &[&replaced, &replaced]);
         let cause = alike.suffix.damage_cause();
@@ -588,6 +598,115 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
             "certified {certified}: the fallback holds on the load's cause and on its unread block"
         );
+    }
+}
+
+/// The block at LSN 1 opens, and its insert names a slot past the limits.
+fn past_limits() -> Vec<u8> {
+    let past = Record::Insert(super::delta_tests::wide(limits().slot_count, 0, 1));
+    let packed = packed_at(block(1), [(1, &past)]);
+    assert_eq!(packed.len(), 1, "one block a record");
+    packed[0].to_vec()
+}
+
+fn unread_and_held(load: &SlotLoad, what: &str) {
+    assert_eq!(
+        (&load.suffix.unread[..], load.suffix.missed),
+        (&[1][..], 1),
+        "{what}: a block that one read verified takes no class from two reads that fail its records"
+    );
+    assert!(!load.installable(), "{what}");
+    let cause = load.suffix.damage_cause();
+    assert_eq!(cause, None, "{what}: no damage of a read block");
+    assert_eq!(
+        (
+            fallback(load, cause),
+            fallback(load, Some(LoadCause::Limit))
+        ),
+        (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
+        "{what}: the fallback holds on the load's cause and on its unread block"
+    );
+}
+
+#[test]
+fn a_block_that_fails_its_records_behind_another_block_s_hole_in_its_read_is_unread() {
+    let (_, units, written) = removals(2);
+    let replaced = past_limits();
+    let read_of = |first: &[u8], second: &[u8]| [first, second, &[0; UNIT_LEN][..]].concat();
+    let medium = read_of(&written[0][..], &written[1][..]);
+    let torn = read_of(&chunk_torn(&written[0])[..], &replaced);
+    let failing = read_of(&written[0][..], &replaced);
+    let hole = Hole {
+        lsn: 1,
+        cause: BlockHole::Content,
+    };
+    for certified in [0, 1, 2] {
+        let alike = issued(&units, (certified, 3), &[&failing, &failing]);
+        assert_eq!(
+            (
+                &alike.suffix.damage[..],
+                alike.suffix.missed,
+                alike.suffix.damage_cause()
+            ),
+            (&[hole][..], 0, Some(LoadCause::Limit)),
+            "certified {certified}, control: two reads that return the same bytes fail the insert's limits"
+        );
+
+        let disputed = issued(&units, (certified, 3), &[&medium, &torn, &failing]);
+        unread_and_held(&disputed, &format!("certified {certified}"));
+    }
+}
+
+/// Each entry of `reads` pairs a read's first LSN with its issues, which supply the first read and each requested
+/// reread in order.
+fn issued_by_read(units: &[Unit], bounds: (u64, u64), reads: &[(u64, &[&[u8]])]) -> SlotLoad {
+    let mut decode = suffix_decode(units, bounds);
+    for (lsn, issues) in reads {
+        let count = (issues[0].len() / UNIT_LEN) as u64;
+        decode.blocks(*lsn, count, issues[0].to_vec());
+    }
+    settle(&mut decode, None);
+    let mut next = vec![1; reads.len()];
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
+        let at = reads.iter().position(|read| read.0 == lsn);
+        let at = at.unwrap_or_else(|| panic!("the case holds no read at LSN {lsn}"));
+        let issue = reads[at].1.get(next[at]);
+        let issue =
+            issue.unwrap_or_else(|| panic!("the case holds no further issue of read {lsn}"));
+        next[at] += 1;
+        assert_eq!(count as usize, issue.len() / UNIT_LEN, "read {lsn}");
+        decode.blocks(lsn, count, issue.to_vec());
+        settle(&mut decode, None);
+    }
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+/// Block 0 stands in one read and blocks 1 and 2 in another. Block 2 verifies under the other encoding, so the
+/// first round requests both reads. In that round block 0 fails its chunk check, and block 1 opens and fails its
+/// records. The third read of block 0 verifies.
+#[test]
+fn a_block_that_fails_its_records_behind_a_hole_in_another_read_of_its_round_is_unread() {
+    let (entries, units, written) = removals(3);
+    let replaced = past_limits();
+    let record = Record::Remove {
+        identity: identity_of(&entries[2]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(2), 2, std::slice::from_ref(&record))[0].to_vec();
+    let behind = |second: &[u8]| [second, &sealed[..]].concat();
+    let (medium, failing) = (behind(&written[1][..]), behind(&replaced));
+    let torn = [chunk_torn(&written[0]), torn_at(&written[0], UNIT_LEN - 2)];
+    for certified in [0, 1, 2] {
+        let first: [&[u8]; 3] = [&torn[0][..], &torn[1][..], &written[0][..]];
+        let second: [&[u8]; 3] = [&medium, &failing, &failing];
+        let disputed = issued_by_read(&units, (certified, 3), &[(0, &first), (1, &second)]);
+        assert_eq!(
+            disputed.suffix.other,
+            [2],
+            "certified {certified}: block 2's two reads agree"
+        );
+        unread_and_held(&disputed, &format!("certified {certified}"));
     }
 }
 
@@ -766,7 +885,7 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
         feed(&mut decode, lsn as u64, &chunk_torn(block)[..]);
     }
     let mut rounds = 0;
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
         assert_eq!(
             (lsn, count),
             (rounds, 1),
@@ -784,6 +903,55 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
         "the hole behind the last round stands in a read issued once"
     );
     assert!(!load.installable());
+}
+
+#[test]
+fn a_block_of_the_other_encoding_is_confirmed_in_the_first_round_and_each_hole_counts_once() {
+    let rounds = u64::from(CONFIRM_ROUNDS);
+    for (end, unread) in [(rounds + 2, vec![rounds]), (rounds + 1, Vec::new())] {
+        let crossed = end - 1;
+        let (entries, units, written) = removals(end as usize);
+        let record = Record::Remove {
+            identity: identity_of(&entries[crossed as usize]),
+            cause: Cause::Evict,
+        };
+        let sealed = packed_sectored_at(block(crossed), crossed, std::slice::from_ref(&record));
+        let mut decode = suffix_decode(&units, (0, end));
+        for (lsn, block) in written[..crossed as usize].iter().enumerate() {
+            feed(&mut decode, lsn as u64, &chunk_torn(block)[..]);
+        }
+        feed(&mut decode, crossed, &sealed[0][..]);
+        let mut asked = Vec::new();
+        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
+            assert_eq!(count, 1, "each block is its own read");
+            asked.push(lsn);
+            match lsn == crossed {
+                true => feed(&mut decode, lsn, &sealed[0][..]),
+                false => feed(&mut decode, lsn, &written[lsn as usize][..]),
+            }
+        }
+        assert_eq!(
+            asked,
+            [0, crossed]
+                .into_iter()
+                .chain(1..rounds)
+                .collect::<Vec<_>>(),
+            "end {end}: the first round asks for the first hole's read and for the read of the block of the other encoding"
+        );
+        assert!(decode.done());
+        let load = decode.finish().expect("no helper failed");
+        assert_eq!(
+            load.suffix.other,
+            [crossed],
+            "end {end}: the block's two reads agree"
+        );
+        assert_eq!(
+            (&load.suffix.unread[..], load.suffix.missed),
+            (&unread[..], unread.len() as u64),
+            "end {end}: the hole in a read issued once counts once, and the confirmed block counts as no unread block"
+        );
+        assert!(!load.installable());
+    }
 }
 
 #[test]

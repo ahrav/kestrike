@@ -309,7 +309,7 @@ fn zeros() -> Vec<u8> {
 
 fn confirm_holes(decode: &mut super::checkpoint::SlotDecode) {
     let mut rounds = 0;
-    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+    while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
         assert_eq!(count, 1, "each block is its own read");
         feed(decode, lsn, &zeros());
         rounds += 1;
@@ -393,11 +393,11 @@ fn a_block_that_a_completed_read_returned_stays_unread_behind_an_unreadable_seco
             feed(&mut decode, lsn, &zeros());
         }
         let again = Reread::Blocks { lsn: 1, count: 1 };
-        assert_eq!(decode.take_reread(true), Some(again));
+        assert_eq!(decode.take_reread(|_, _| true), Some(again));
         decode.unreadable(1);
         feed(&mut decode, 1, &[]);
         let (mut rounds, mut thirds) = (0, 0);
-        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(true) {
+        while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
             assert_eq!(count, 1, "each block is its own read");
             let bytes = if lsn == 1 { third.clone() } else { zeros() };
             thirds += usize::from(lsn == 1);
@@ -442,13 +442,17 @@ fn a_unit_absent_from_the_first_issue_gives_a_third_read_no_bytes_to_agree_with(
         ];
         for (at, (bytes, absent)) in issues.into_iter().enumerate() {
             if at > 0 {
-                assert_eq!(decode.take_reread(true), Some(read), "{what}: issue {at}");
+                assert_eq!(
+                    decode.take_reread(|_, _| true),
+                    Some(read),
+                    "{what}: issue {at}"
+                );
             }
             decode.blocks_absent(0, 2, bytes, absent);
             super::checkpoint_tests::settle(&mut decode, None);
         }
         assert_eq!(
-            decode.take_reread(true),
+            decode.take_reread(|_, _| true),
             None,
             "{what}: three issues settle"
         );

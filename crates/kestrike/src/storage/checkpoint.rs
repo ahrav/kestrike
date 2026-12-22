@@ -1502,6 +1502,7 @@ impl SlotReader {
     /// estimate until the load is installed or dropped and the threads that ran the reader's jobs ended; when a warm
     /// bootstrap stages the load, until the volume and its helper pool drop, since the warm state and its free jobs
     /// keep the load's chunks.
+    /// The caller must supply `ancestry` with disjoint suffix LSN ranges in ascending order.
     ///
     /// # Errors
     ///
@@ -1602,6 +1603,7 @@ impl SlotReader {
     /// for that read's terminal. While the decode holds a queued reread ([`Reread`]), the method returns that reread
     /// or `None` (`RereadFirst`): a slot reread when fewer than [`READ_DEPTH`] reads are outstanding, and a suffix
     /// reread when fewer than [`WINDOWS`] windows are held as well.
+    /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
         let (issued, released) = (self.issued, self.decode.released());
@@ -1750,7 +1752,16 @@ impl SlotReader {
         if self.flight.len() + self.blocks.len() >= READ_DEPTH {
             return None;
         }
-        match self.decode.take_reread(held < WINDOWS)? {
+        let (first, region) = self.delta;
+        let range = |lsn: u64, count: u64| {
+            DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
+                .expect("a block read is in range")
+        };
+        let pending = &self.blocks;
+        let free = |lsn: u64, count: u64| {
+            held < WINDOWS && pending.iter().all(|(read, _)| *read != range(lsn, count))
+        };
+        match self.decode.take_reread(free)? {
             Reread::Units { first, count } => {
                 let at = self.start + u64::from(first) * unit;
                 let range =
@@ -1759,9 +1770,7 @@ impl SlotReader {
                 Some(range)
             }
             Reread::Blocks { lsn, count } => {
-                let (first, region) = self.delta;
-                let range = DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
-                    .expect("a block read is in range");
+                let range = range(lsn, count);
                 self.issued += 1;
                 self.blocks.push((range, lsn));
                 Some(range)
