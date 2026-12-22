@@ -1782,6 +1782,8 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let other_format: Plant = Box::new(|state| Record::st1().write_in_the_other_format(state));
     let mut earlier = Record::st1();
     earlier.0.boot = EARLIER_BOOT.to_owned();
+    let mut current = Record::st1();
+    current.0.boot = super::super::BOOT.to_owned();
     let mut rows: Vec<(Plant, &str, Option<String>, u64)> = vec![
         (wrote(Record::sample()), VOLUME_SERIAL, another("kind"), 0),
         (wrote(Record::local()), VOLUME_SERIAL, another("kind"), 0),
@@ -1804,7 +1806,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             foreign,
             0,
         ),
-        (wrote(Record::st1()), VOLUME_SERIAL, None, 1),
+        (wrote(current), VOLUME_SERIAL, None, 0),
         (wrote(earlier), VOLUME_SERIAL, None, 1),
         (Box::new(|_| {}), VOLUME_SERIAL, None, 1),
     ];
@@ -1878,18 +1880,27 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let other = Cycle::of("nvme", &nvme_pairs, SPARE_SERIAL);
     assert_eq!(other.unstopped(&[]).as_deref(), Some(unheld));
     assert_eq!(other.attempts.get(), 0, "a device of another serial");
-    let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
-    Record::local().write(&own.held());
-    let lock = freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
-    let lock = lock.unwrap();
-    assert_eq!(own.unstopped(&[]), None, "a live owner holds the lock");
-    assert_eq!(own.attempts.get(), 1, "beside the lock");
-    drop(lock);
-    let identity = own.held().join(super::super::super::record::IDENTITY);
-    std::fs::remove_file(identity).unwrap();
     let admitted = "the preflight admits a stop over no identity record";
-    assert_eq!(own.unstopped(&[]), None, "{admitted}");
-    assert_eq!(own.attempts.get(), 1, "{admitted}");
+    for (state, boot, attempts) in [
+        ("a record of an earlier boot", EARLIER_BOOT, 1),
+        ("a record of this boot", super::super::BOOT, 0),
+    ] {
+        let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
+        let mut record = Record::local();
+        record.0.boot = boot.to_owned();
+        record.write(&own.held());
+        let lock =
+            freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
+        let lock = lock.unwrap();
+        let live = format!("{state}: a live owner holds the lock");
+        assert_eq!(own.unstopped(&[]), None, "{live}");
+        assert_eq!(own.attempts.get(), attempts, "{live}");
+        drop(lock);
+        let identity = own.held().join(super::super::super::record::IDENTITY);
+        std::fs::remove_file(identity).unwrap();
+        assert_eq!(own.unstopped(&[]), None, "{state}: {admitted}");
+        assert_eq!(own.attempts.get(), attempts, "{state}: {admitted}");
+    }
 }
 
 #[test]
