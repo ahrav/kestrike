@@ -116,9 +116,17 @@ whose file cannot be read or does not.
 Run as root in the host's PID namespace. The state directory and every
 directory above it, the manifest and each approved module file must be
 root-owned and writable by root only.
-The state directory, and every entry on the way to it, must reside on a
-local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS,
-bcachefs or overlayfs. The running
+For the state directory, and for every entry on the way to it, the kernel
+must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
+F2FS, bcachefs or overlayfs. The state directory's file system must take
+an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
+and refuses at its `mappings` step, before any driver write, where the
+file system refuses that open. A volume owner gives `--state-dir` a 0700
+directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs,
+F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a
+state directory on tmpfs or ramfs and one in `/run` or `/var/run`, the
+default `/run/kestrike` among them, so a bind there moves the device and
+the attach then refuses. The running
 kernel's configuration leaves `CONFIG_IOMMUFD` and
 `CONFIG_VFIO_DEVICE_CDEV` unassigned, and holds `CONFIG_VFIO_IOMMU_TYPE1`
 at `y` or `m` on a host with a guest IOMMU and `CONFIG_VFIO_NOIOMMU` at `y`
