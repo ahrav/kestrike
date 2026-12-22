@@ -75,10 +75,9 @@ pub(crate) enum Unlaid {
     Standing(String),
     /// The repository's writer returned an error. The entry may stand where the writer failed behind its rename.
     Unwritten(String),
-    /// The writer returned, and the local source then refused the entry or read another record than the one
-    /// written. A creation mask that clears an owner bit leaves a mode the source refuses, and a retained
-    /// refusal of the record's binding refuses the record. The entry stands, except where the source reports
-    /// it absent or cannot look: an entry removed behind the writer's return by a writer outside the lock.
+    /// After the writer succeeds, `Unread` means the local source refused the entry, read a different record,
+    /// reported the entry absent, or could not determine its presence. Refusal or a mismatched read confirms the
+    /// entry was present at readback.
     Unread(String),
 }
 
