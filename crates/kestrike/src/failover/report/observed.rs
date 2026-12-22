@@ -217,8 +217,8 @@ impl RecoveryTimes {
 
 /// The reads in `reads` that failed their identity or checksum check: every header mismatch and every chunk
 /// mismatch. A first extent's key mismatch, which the owner answers `Missing`, counts among the header mismatches:
-/// the extent holds another key's whole record, or the lease is on an object of another key with an equal
-/// fingerprint, and such a collision counts as one.
+/// the extent holds another key's whole record, or the device answered the read from another extent, or the lease
+/// is on an object of another key with an equal fingerprint, and such a collision counts as one.
 pub fn read_defects(reads: &VolumeReport) -> u64 {
     reads.header_mismatch.saturating_add(reads.chunk_mismatch)
 }

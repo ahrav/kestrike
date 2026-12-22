@@ -363,7 +363,7 @@ pub struct OwnerReport {
     /// live record or retained row, including an expired row.
     pub wrong_operation: u64,
     /// Lookups whose object's first header named another key, answered `Missing`: a fingerprint's collision, or
-    /// another key's record at the object's first extent.
+    /// another key's record at the object's first extent, or the device answered the read from another extent.
     pub false_positives: u64,
     /// Read refusals a correct owner never sees, answered `OwnerUnavailable`.
     pub defects: u64,
@@ -3878,7 +3878,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     // `info` is present once the first extent's header
                     // verified, so a key mismatch without it is the first
                     // extent's, a fingerprint's collision or another key's
-                    // record there, and one with it a later extent's.
+                    // record there or the device answered the read from
+                    // another extent, and one with it a later extent's.
                     let verified = info.is_some();
                     report.false_positives += u64::from(
                         status == ReadStatus::HeaderMismatch(HeaderMismatch::Key) && !verified,
@@ -5465,7 +5466,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
     (status, false)
 }
 
-/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key, the lookup's fingerprint false positive or another key's record at that extent, answers `Missing`, and a later extent's, reached through the object's block, an integrity failure.
+/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key, the lookup's fingerprint false positive or another key's record at that extent or the device answered the read from another extent, answers `Missing`, and a later extent's, reached through the object's block, an integrity failure.
 pub(super) fn read_status(status: ReadStatus, verified: bool) -> Status {
     match status {
         ReadStatus::DeviceError => Status::DeviceError,
