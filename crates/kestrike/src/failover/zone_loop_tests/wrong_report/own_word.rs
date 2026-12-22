@@ -793,3 +793,20 @@ impl Drop for Mesh {
         cures::DECLARING.take();
     }
 }
+
+#[test]
+fn the_ring_holds_in_the_zone_of_48_shards_too() {
+    let size = (30, 48);
+    let (a, b, x, y) = Mesh::settled(size).rings_of_two()[0];
+    println!("   ring: host {a} owns shard {x}, host {b} owns shard {y}");
+    let faults = [(0, Fault::Hush(a, x)), (0, Fault::Hush(b, y))];
+    let (mesh, from) = play(size, &faults, &[x, y], RUN_TICKS);
+    mesh.show("ring of two quiet processes, 30 hosts and 48 shards", from);
+    assert_eq!((a, b, x, y), (1, 2, 30, 1));
+    assert_eq!(mesh.moves(from), [(31, 2, 3, 640)]);
+    assert_eq!(mesh.seen.able[&x].len() + mesh.seen.able[&y].len(), 18);
+    assert_eq!(mesh.health(a, from), [(600, false)]);
+    assert_eq!(mesh.health(b, from), [(600, false)]);
+    assert_eq!(mesh.rows(x), [(HELD.to_owned(), RUN_TICKS)]);
+    assert_eq!(mesh.rows(y), [(HELD.to_owned(), RUN_TICKS)]);
+}
