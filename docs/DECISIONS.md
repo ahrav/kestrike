@@ -660,6 +660,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 - **2026-12-17. overlayfs is accepted.** Containers place `/` and often the temporary directory on it. An overlay reports the owner and mode of the layer that backs each entry, a served lower layer included, and only an account privileged in the mount namespace that holds it can mount one there; an unprivileged account's overlay stays in a namespace that account owns. The rule trusts that account as it trusts root.
 - **2026-12-17. A 9P mount's reported type is trusted.** A 9P2000.L mount reports the `f_type` its server answers, so a server can answer a listed type. Mounting 9P takes `CAP_SYS_ADMIN` in the initial user namespace, so only root places one, and the rule trusts root.
 - **2026-12-17. The state-directory rule gets the same list.** Production reaches the rule through `kestrike-bind`, so the issue's "repair it there too" applies; the list lives in one file that both include.
+- **2026-12-22. The scratch base falls back to `$HOME/.tmp/kestrike-scratch` (`HOME_BASE` and `select` in `crates/kestrike/src/scratch.rs`).** This corrects the words "falls back to `$HOME/.tmp`" of the entry of 2026-12-17 above on the file system rule, which shorten the path; the entry of 2026-12-16 under "Tests" on the scratch roots of the bind cases names it whole. Reason: `select` joins `HOME_BASE`, `.tmp/kestrike-scratch`, to the home directory, so the fallback is that directory below `.tmp`.
 
 ## Single-reach ownership
 
