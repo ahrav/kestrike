@@ -325,6 +325,8 @@ pub(crate) fn judged(
 /// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
 /// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
 /// matching magic and unit length keep the position eligible for further checks.
+///
+/// When `head` contains fewer than 16 bytes, `excluded` returns `false`, so `verified` calls `judged`.
 pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
     if head.len() < UNITS_AT {
         return false;

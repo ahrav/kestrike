@@ -4621,6 +4621,14 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                 "{label:?}: a failed wider slot A piece stops the probes, another version {other_version}"
             );
             assert_eq!(
+                labeled_attach(&at_a, label, (named, layout), Some((8192, 0))),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    vec![(0, 4096), (4096, 4096), (4096, 4096), (8192, 4096)]
+                ),
+                "{label:?}: a failed slot B read of the wider layout behind its verified slot A stops the probes, another version {other_version}"
+            );
+            assert_eq!(
                 labeled_attach(&at_b, label, (named, layout), Some((12_288, 0))),
                 (
                     MetadataOutcome::SlotUnreadable { slot: Slot::B },
