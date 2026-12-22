@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -148,18 +148,25 @@
   keys from the table itself, to its last page:
 
   ```sh
-  aws dynamodb scan --profile {store_read_profile} --region {region} --table-name {store_table} \
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb scan \
+    --profile {store_read_profile} --region {region} --table-name {store_table} \
     --consistent-read --projection-expression '#k' --expression-attribute-names '{"#k":"pk"}' \
     --filter-expression 'begins_with(#k, :s) OR begins_with(#k, :r)' \
-    --expression-attribute-values '{":s":{"S":"shard#"},":r":{"S":"replacement#"}}'
+    --expression-attribute-values '{":s":{"S":"shard#"},":r":{"S":"replacement#"}}' \
+    --output json
   ```
 
   The keys that begin `shard#` and `replacement#` are the list; read each record as above. Run the command as
-  written and add no option to it: the AWS CLI then follows the table to its last page. `--max-items` cuts the
+  written and add no option to it: the AWS CLI then follows the table to its last page, and the listing ignores
+  the endpoint URLs that the shell's environment and the profile's configuration set and runs the AWS CLI on
+  `PATH`, as the record reads do, so the keys and the records come from the own endpoint of `{region}`. `--max-items` cuts the
   output at its count and adds `NextToken`; `--no-paginate` prints the first page alone, which carries
   `LastEvaluatedKey` when the table holds more; `--starting-token`, and `--segment` with `--total-segments`, read a
   part of the table and mark nothing. An output that carries `NextToken` or `LastEvaluatedKey` was cut short and is
-  no list. The shard rows of `status.json` are no such list either: the document holds the shards of the current
+  no list. The command asks for JSON output, whatever format the profile configures: the listing is read only
+  where its output is one JSON object that holds an `Items` array and neither `LastEvaluatedKey` nor
+  `NextToken`. An absent output, or an output of another form, is unread and is no list, whatever status the
+  command ends with. The shard rows of `status.json` are no such list either: the document holds the shards of the current
   directory alone, and the store keeps the record and the receipt of a shard the directory omits
   ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record names a shard only where a replacement's
   create or a flip wrote it. Step 4's `retire` writes only under the shard the record names and reads no other
@@ -186,7 +193,7 @@
   pending.
 - **Timeout:** none.
 - **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
-  - The scan fails, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
+  - The scan fails, its output is absent or is no JSON object that holds an `Items` array, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
     added: the list proves nothing; stop for every candidate.
   - The receipt reads `Open` or `Issued` at the candidate's token: its create may still be answered with this
     volume. While EC2 keeps the token, a retry of the create under it gets this volume and records it in the
@@ -205,10 +212,11 @@
     `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above; a held receipt takes
     no settling read until its release. On this tree no production path runs the loop's create step, so the
     receipt stays `Issued` until one does. Reread the receipt `replacement#<shard>` and go on by what it reads.
-    The branches below read the receipt's `attempt` and `phase`, and the store read returns the record's bytes:
-    the command that decodes them is `TBD - BLOCKS EXECUTION`
-    ([reading a store record](README.md#reading-a-store-record)). Until it exists, stop for every volume under
-    the token and escalate to `{escalation_owner}` with the item's `val` and `ver`:
+    The branches below read the receipt's `attempt` and `phase`, which `kestrike-record 'replacement#<shard>'`
+    prints in its `attempt:` and `phase:` lines ([reading a store record](README.md#reading-a-store-record)). A
+    receipt that cannot be read or decoded stops every volume under the token: escalate to `{escalation_owner}`
+    with the item's `val` and `ver`. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
+    or `created` with its volume for the phases the branches name `Open`, `Issued` and `Created`:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
       Under a pending receipt the loop leaves the volume unattached and the shard gets no replacement from it:
