@@ -254,6 +254,7 @@ fn bare_crate(lane: &Lane) -> PathBuf {
         &lane.path("scripts/tool.sh"),
     );
     made(&krate.join("src/generated/installs"));
+    made(&krate.join("src/generated/outputs"));
     krate
 }
 
@@ -280,6 +281,7 @@ fn scratch_crate_under(root: &Path) -> PathBuf {
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&krate.join("native/header-digest.sh"), &digest);
     made(&krate.join("src/generated/installs"));
+    made(&krate.join("src/generated/outputs"));
     krate
 }
 
@@ -2303,7 +2305,11 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs"), OsString::from("lock")],
+        [
+            OsString::from("installs"),
+            OsString::from("lock"),
+            OsString::from("outputs")
+        ],
         "record left its temporary file"
     );
     let step = recorder.run(None);
@@ -2407,7 +2413,11 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs"), OsString::from("lock")],
+        [
+            OsString::from("installs"),
+            OsString::from("lock"),
+            OsString::from("outputs")
+        ],
         "the failed write left a file"
     );
 }

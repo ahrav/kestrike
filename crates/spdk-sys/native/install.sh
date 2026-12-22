@@ -213,7 +213,7 @@ normalize_include_root() {
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured tools
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
@@ -301,12 +301,17 @@ record() (
     1) ;;
     *) die "comparing the lineage of $prefix with the copy of $install" ;;
   esac
+  tools=$("${TOOL[@]}" image) || exit
+  [[ $tools == /* && $tools != *$'\n'* && -f $tools && -x $tools ]] \
+    || die "native-install image answered \`$tools\`, which is no executable file by an absolute path"
   # The sweep must preserve every output a record names. A reader needs its selected output from the record read
   # through the final output read.
   [[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
     || die "src/generated/lock is no regular file of this checkout, so $install stays as it is"
   flock -w 600 -x "$lock" \
     || die "flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so $install stays as it is"
+  "$tools" "$CRATE/../.." native-install tree src/generated {lock}>&- \
+    || die "native-install tree refused src/generated (exit $?), so $install stays as it is"
   status=0
   cmp -s -- "$install" "$scratch/read" || status=$?
   case $status in

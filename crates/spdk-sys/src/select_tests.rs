@@ -6199,6 +6199,23 @@ esac
         );
         assert_eq!(&std::fs::read_to_string(&install).unwrap(), text);
     }
+    std::fs::write(&install, &second).unwrap();
+    let (installs, aside) = (tree_of.join("installs"), root.join("aside"));
+    std::fs::rename(&installs, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &installs).unwrap();
+    let (passed, stderr) = ended(record(None, None));
+    let refusal = "native-install tree refused src/generated (exit 1), so ";
+    assert!(
+        !passed && stderr.contains("installs is no directory\n") && stderr.contains(refusal),
+        "record wrote through a linked installs directory: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), second);
+    let left: Vec<_> = std::fs::read_dir(&tree_of)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("record."))
+        .collect();
+    assert!(left.is_empty(), "the refused record left {left:?}");
 }
 
 fn output_files(krate: &Path, name: &str) -> BTreeSet<String> {
