@@ -1321,6 +1321,54 @@ fn a_write_back_owed_behind_a_refused_retry_is_written_by_the_next_retry() {
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+#[test]
+fn a_named_standby_whose_owed_write_back_retry_refuses_still_takes_over() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    record_d(&store);
+    let registry = own_holds();
+    let armed = store.clone();
+    let now = Cell::new(0);
+    let fails = Cell::new(false);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| match period {
+            1 => {
+                for arm in [Arm::Pass; 6] {
+                    armed.schedule(arm);
+                }
+                armed.schedule(Arm::Timeout { commit: false });
+                None
+            }
+            2 => {
+                fails.set(true);
+                designate(&armed, Some(d_host()));
+                fence_owner(&armed);
+                None
+            }
+            3 => Some(witness_of(&armed)),
+            8 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &|key| {
+            if fails.get() {
+                Err(AdmissionError::DurableWrite)
+            } else {
+                persist_d(key)
+            }
+        },
+    );
+    assert_eq!(
+        stood.exit, None,
+        "the takeover of the named standby ends the wait in a tenure"
+    );
+    assert_eq!(stood.tenure.map(|tenure| tenure.owner), Some(d_host()));
+}
+
 /// B is attached with no enrolled pair beside an owner at `E = 0`, where the role read's records fail
 /// STANDBY-TENURE: each view period issues one role read and calls neither the enrollment nor the persist. The
 /// owner's bump to `E = 1` makes the records pass, and that period's enrollment persists and writes B's pair once.
