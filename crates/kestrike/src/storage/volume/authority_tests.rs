@@ -5550,8 +5550,11 @@ fn stepped_as_given(
     outcome
 }
 
-/// A Report-basis close stamped ahead of the authority's sample makes every gate reject that sample. The volume defers a due Report while the clock reading is at or below the close stamp. Above the stamp, the volume can submit the Report and reopen the window.
-fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispatch: Dispatch) {
+/// A Report-basis close stamped ahead of the authority's sample makes every gate reject that sample. The volume defers a due Report until the clock reads above the close stamp, when the volume can submit the Report and reopen the window. When `planted` is true, `stepped_as_given` steps the expiry at `close`: the window ends at `close`, but every gate still admits `own`.
+fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(
+    dispatch: Dispatch,
+    planted: bool,
+) {
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use crate::failover::serving::{Denial, MetadataKind, Operation, Readiness};
     let arena = arena();
@@ -5614,9 +5617,18 @@ fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispa
         "control: the open window admits the own sample at each gate"
     );
     dispatch(&mut volume, Event::Expire { now: close });
+    let observed = gates(&volume);
+    if planted {
+        assert_eq!(
+            (volume.serving_window(), observed),
+            ((Some(start), Some(close), Some(close)), admitted),
+            "premise: the planted dispatcher stepped the expiry at its stamp alone, and every gate admits the own \
+             sample"
+        );
+    }
     let expired = [Err(Denial::WindowExpired); 4];
     assert_eq!(
-        gates(&volume),
+        observed,
         (expired, expired, (false, false)),
         "the own sample {own} lies before the recorded close {close}"
     );
@@ -5661,14 +5673,14 @@ fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispa
 
 #[test]
 fn a_report_basis_expiry_stamped_ahead_of_the_own_sample_closes_every_gate_at_that_sample() {
-    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispatched);
+    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispatched, false);
 }
 
 #[test]
 #[should_panic(expected = "the own sample 1000 lies before the recorded close 1002")]
 fn negative_control_a_report_basis_expiry_stepped_as_given_leaves_every_gate_open_at_the_own_sample()
  {
-    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(stepped_as_given);
+    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(stepped_as_given, true);
 }
 
 /// A clock fault on the pass behind a Report-basis close stamped ahead records the last sample as `faulted_at` and keeps the stamp as the recorded close. A due Report waits at each reading at or below the stamp.
