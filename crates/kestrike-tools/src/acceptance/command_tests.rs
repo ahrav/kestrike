@@ -182,13 +182,7 @@ impl Twin {
         }
         set(&mut environ, "KESTRIKE_TWIN_MARKER", "twin".into());
         let root = self.root().to_path_buf();
-        Sources::new(root.clone(), root, environ)
-            .with_cargo(base.cargo().to_owned())
-            .with_python(
-                base.python()
-                    .expect("the sources name a stand-in")
-                    .to_owned(),
-            )
+        Sources::new(root.clone(), root, environ).with_cargo(base.cargo().to_owned())
     }
 
     /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
@@ -1395,7 +1389,6 @@ fn the_digests_and_the_lane_adapter_are_the_build_time_ones_and_pin_under_the_to
     }
     let scratch = Scratch::new("acceptance-adapter");
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), Vec::new())
-        .with_python("python-of-the-sources".into())
         .with_limit(Duration::from_secs(7));
     let lane = adapter(&scratch.0, Path::new(crate::acceptance::IMAGE), &sources);
     assert_eq!(lane.limit, LANE_TIMEOUT);

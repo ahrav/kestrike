@@ -4,14 +4,18 @@
 //! the driver's own writer makes the file, so a change of the driver's header, phase lines,
 //! rows or closing line that the reader does not take fails a case of this crate, for the forms
 //! a clean run on the stand-in writes: no member of the client, no patch set of a native
-//! install or one that the driver's caller states, the owner 0 and no instant of an engine's
-//! admission on every row, each
+//! install, the owner 0 and no instant of an engine's admission on every row, each
 //! request a hit, a miss or an acknowledged fill, and a closing line of a run that closed.
 
-use super::super::super::fixtures::{Desk, held, number, recorded, rows, text};
+use std::collections::BTreeMap;
+
+use super::super::super::fixtures::{Desk, held, number, recorded, retried, rows, text};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
-use crate::tools::measure_drive::{Pair, Patches, Plan, StandIn, Tape, drive};
+use crate::tools::measure_drive::{
+    Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, Port, StandIn,
+    Tape, drive,
+};
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
 /// classes, with 4 requests in flight in a closed loop and one second of saturation.
@@ -26,6 +30,79 @@ const WORKLOAD: &str = r#"{
  "seeds": [1, 2]
 }
 "#;
+
+/// [`WORKLOAD`] and the tape of its seed 1 under a plan of its values, as the driver's reader
+/// takes them.
+fn taped() -> (Workload, Tape) {
+    let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
+    let mut taped = Vec::new();
+    tape::write(&workload, 1, &mut taped).expect("the tape is written");
+    let taped = String::from_utf8(taped).expect("the tape is UTF-8");
+    let plan = Plan::new(
+        "pair",
+        workload.object_bytes(),
+        workload.metadata_bytes(),
+        workload.concurrency(),
+        workload.steady_s(),
+        workload.saturation_s(),
+        workload.sha256(),
+    );
+    let plan = plan.expect("the plan holds the workload's values");
+    let tape = Tape::read(&taped, plan).expect("the driver's reader takes the tape");
+    (workload, tape)
+}
+
+/// The stand-in behind a port and a runtime that count. At its answer `k`, counted from 0,
+/// the six counts of its port are `k`, `2k`, `3k`, a missing count, `5k` and `6k`; it has
+/// retried `10k` GETs; and a thread of its runtime has turned its poll `100k` times.
+#[derive(Default)]
+struct Counting {
+    inner: StandIn,
+    answers: u64,
+}
+
+impl Client for Counting {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.inner.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.inner.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        self.inner.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.inner.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.inner.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.inner.unix_us()
+    }
+
+    fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {
+        let k = self.answers;
+        self.answers += 1;
+        Counters {
+            port: Port {
+                bw_in_allowance_exceeded: Some(k),
+                bw_out_allowance_exceeded: Some(2 * k),
+                pps_allowance_exceeded: Some(3 * k),
+                conntrack_allowance_exceeded: None,
+                linklocal_allowance_exceeded: Some(5 * k),
+                rx_missed_frames: Some(6 * k),
+            },
+            handle: BTreeMap::from([("fetch.get_retries".to_owned(), 10 * k)]),
+            poll: Poll::Runtime(Some(100 * k)),
+        }
+    }
+}
 
 /// The driver runs the workload's tape on its stand-in, stated as a build without debug
 /// assertions that linked no native install, and the command takes the file it wrote: exit 0,
@@ -44,23 +121,16 @@ const WORKLOAD: &str = r#"{
 /// A patch set that the driver's caller states reaches the reader in the driver's own text:
 /// with one digest stated four times no line carries a mark, and with no pair for the owner
 /// each line carries `owner_unstated`.
+///
+/// The stand-in reads no port and keeps no counter. Each of the six snapshots the record
+/// holds, the two of each phase, states `null` for each of the six counts, and so does each
+/// difference: a missing count is never 0. Each latency line's note states the rise of the
+/// client's GET retries as unknown. The driver's thread turns the stand-in's poll, so each of
+/// the file's eight opening and closing lines states the driver's count of its turns, which
+/// the reader takes and keeps for nothing.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
-    let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
-    let mut taped = Vec::new();
-    tape::write(&workload, 1, &mut taped).expect("the tape is written");
-    let taped = String::from_utf8(taped).expect("the tape is UTF-8");
-    let plan = Plan::new(
-        "pair",
-        workload.object_bytes(),
-        workload.metadata_bytes(),
-        workload.concurrency(),
-        workload.steady_s(),
-        workload.saturation_s(),
-        workload.sha256(),
-    );
-    let plan = plan.expect("the plan holds the workload's values");
-    let tape = Tape::read(&taped, plan).expect("the driver's reader takes the tape");
+    let (workload, tape) = taped();
     let mut samples = Vec::new();
     let driven = drive(&mut StandIn::default(), &tape, false, None, &mut samples);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
@@ -99,6 +169,34 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let unstamped = rows.iter().all(|row| row.ends_with(",null]"));
         assert!(!rows.is_empty() && unstamped, "{phase}");
     }
+    let none = "[null, null, null, null, null, null]";
+    let phase = format!("{{\"begin\": {none}, \"end\": {none}, \"difference\": {none}}}");
+    let counters = format!("{{\"load\": {phase}, \"steady\": {phase}, \"saturation\": {phase}}}");
+    assert_eq!(held(&record, &["counters"]), counters);
+    let bounds = lines.iter().filter(|line| line.starts_with("{\"phase\":"));
+    let turned = bounds.filter(|line| line.contains(",\"handle_counters\":{},\"poll_turns\":"));
+    assert_eq!(turned.count(), 8);
+    let retries = ended
+        .err
+        .iter()
+        .filter(|note| note.contains("fetch.get_retries"));
+    let retries: Vec<&String> = retries.collect();
+    let latency = [
+        "hit-latency-p50",
+        "hit-latency-p90",
+        "hit-latency-p99",
+        "hit-latency-large-p99",
+        "fill-latency-p99",
+    ];
+    let printed = latency
+        .iter()
+        .filter(|row| ended.out.contains(&format!("\"io2-served.{row}\"")));
+    let printed: Vec<&str> = printed.copied().collect();
+    assert!(!printed.is_empty(), "{}", ended.out);
+    assert_eq!(
+        retries,
+        retried(&printed, "is unknown").iter().collect::<Vec<_>>()
+    );
 
     let digest = "c4".repeat(32);
     let pair = Pair::new(Some(&digest), &digest).expect("a pair of one digest");
@@ -127,4 +225,55 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         };
         assert!(marked.out.lines().all(carried), "{}", marked.out);
     }
+}
+
+/// What a client answers at a phase's bounds reaches the record through the driver's own
+/// writer and the command's reader: the driver asks [`Counting`] eight times, at the two
+/// bounds of the load, of the steady phase, of the read-back and of the saturation, and writes
+/// each answer into that bound's line. The record states the port's counts of the answers 0
+/// and 1 for the load, 2 and 3 for the steady phase and 6 and 7 for the saturation, each
+/// count's difference of one answer's step, and the fourth count as missing by itself in every
+/// reading and difference; the read-back's answers 4 and 5 enter no member. Each latency
+/// line's note states a rise of 10 GET retries over the steady phase, the answer 3 less the
+/// answer 2. Each of the eight lines states the runtime's count of its poll's turns and not
+/// the driver's count of its own. A writer that set a count in another place and a reader that
+/// took the answers of other bounds fail here.
+#[test]
+fn a_client_s_answers_at_each_bound_reach_the_record_and_the_notes_through_the_driver() {
+    let (_, tape) = taped();
+    let mut samples = Vec::new();
+    let mut client = Counting::default();
+    let driven = drive(&mut client, &tape, false, None, &mut samples);
+    assert!(driven.is_ok(), "the run closes: {driven:?}");
+    assert_eq!(client.answers, 8);
+    let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    let bounds = lines.iter().filter(|line| line.starts_with("{\"phase\":"));
+    for (k, line) in bounds.enumerate() {
+        let turns = format!(",\"poll_turns\":{}}}", 100 * k);
+        assert!(line.ends_with(&turns), "{line}");
+    }
+
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    let (ended, record) = recorded(&desk, &lines, "record.json");
+    let step = "\"difference\": [1, 2, 3, null, 5, 6]";
+    let counters = format!(
+        "{{\"load\": {{\"begin\": [0, 0, 0, null, 0, 0], \"end\": [1, 2, 3, null, 5, 6], {step}}}, \
+         \"steady\": {{\"begin\": [2, 4, 6, null, 10, 12], \"end\": [3, 6, 9, null, 15, 18], {step}}}, \
+         \"saturation\": {{\"begin\": [6, 12, 18, null, 30, 36], \
+         \"end\": [7, 14, 21, null, 35, 42], {step}}}}}"
+    );
+    assert_eq!(held(&record, &["counters"]), counters);
+    let retries = ended
+        .err
+        .iter()
+        .filter(|note| note.contains("fetch.get_retries"));
+    let retries: Vec<&String> = retries.collect();
+    assert!(!retries.is_empty(), "{:?}", ended.err);
+    let risen = ": phase steady: the rise of the client's fetch.get_retries is 10";
+    assert!(
+        retries.iter().all(|note| note.ends_with(risen)),
+        "{retries:?}"
+    );
 }
