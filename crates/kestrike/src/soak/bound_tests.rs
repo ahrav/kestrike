@@ -1115,6 +1115,67 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[test]
+fn a_soak_refused_at_its_gate_by_a_foreign_registrant_prints_that_registrant_s_host_id_and_key() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_soak_refused_at_its_gate_by_a_foreign_registrant_prints_that_registrant_s_host_id_and_key",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+
+            use crate::failover::evidence::Registrant;
+            use crate::storage::{GateRefusal, MetadataOutcome};
+            let dir = state("gate-foreign");
+            let log = dir.join("standard-error");
+            let file = fs::File::create(&log).unwrap();
+            let storage = smoke_storage();
+            let arena = sim_arena();
+            let (disk, control) = sim_device();
+            let (disk, registry) = reserving(disk);
+            registry.borrow_mut().after_acquire = Some(Registrant {
+                cntlid: 20,
+                holder: false,
+                pair: gate_fixture::foreign(),
+            });
+            let volume = attach(
+                &storage,
+                &arena,
+                disk,
+                ScriptedClock::trusted(),
+                ServingAuthority::fixture(),
+            )
+            .map_err(|(error, _)| error)
+            .expect("the soak's attach");
+            let reader = storage.register().unwrap();
+            let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+            soak.device = Some(control);
+            let failure = crate::exact_child::on_standard_error(file.as_fd(), || {
+                for _ in 0..200 {
+                    if soak.failure().is_some() {
+                        break;
+                    }
+                    soak.poll();
+                }
+                soak.failure()
+            });
+            let printed = fs::read_to_string(&log).unwrap();
+            assert_eq!(
+                (failure.ok().flatten(), printed.as_str()),
+                (
+                    Some(SoakFailure::Metadata {
+                        outcome: MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant)
+                    }),
+                    "kestrike-soak: the gate's Report beside ForeignRegistrant lists the registrant of host ID \
+                     02020202020202020202020202020202 and key 0x0000000200000001\n"
+                ),
+                "(the soak's failure, its standard error) behind a gate that found a second registrant"
+            );
+            fs::remove_file(&log).unwrap();
+            remove(&dir);
+        },
+    );
+}
+
 fn refused_before_the_attach(
     address: &'static str,
     (entries, max_transfer): (u32, u32),
