@@ -4855,7 +4855,7 @@ enum Ends {
     /// as active: the park publishes its parked status from its start.
     Foreign,
     /// Behind a restart that met the name at step 1: the park takes its parked status at the one role read it
-    /// judges, the first that returns the two records.
+    /// judges, its first.
     Named,
 }
 
@@ -4866,7 +4866,7 @@ enum Ends {
 /// park begins and holds behind the park what the park published alone. A retired role's park over a retired
 /// volume has no parked status and publishes nothing. A retired role's park behind a role read of another
 /// shard's name publishes its parked status as it begins, ahead of the read that ends it. The park of a restart
-/// that met the name at step 1 takes its status at the first role read that returns the two records, and this
+/// that met the name at step 1 takes its status at its first role read, and this
 /// read returned it nothing: it publishes nothing. No status comes back unpublished in any row.
 #[test]
 fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
@@ -6652,21 +6652,30 @@ fn a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_reco
     }
 }
 
-/// A park whose first role read fails stands, and that read is no judgment: the park judges the first of its role
-/// reads that returns the two records, and takes its parked status there where that read returns another shard's
-/// name. The name lands in the vetting step and step 1 refuses the volume, as in the restart's case. The caller's
-/// stop takes the `Starting` status, so the cell is empty as the park begins, and arms the store's next request
-/// to fail: the park's first read of the volume's record. The client stays usable, so the park reads its role
-/// again a period later, and that read returns the name. A view period takes two calls of `park` here: the two
-/// calls of the first period find nothing in the cell, and the two of the second find the parked status,
-/// published ahead of each. A park that judged its first role read alone, failed or not, would publish nothing.
+/// A park's first role read closes its one judgment where it fails on a usable client too: the park stands, reads
+/// its role again a period later, and takes no parked status there, whatever that read returns. The name lands in
+/// the vetting step and step 1 refuses the volume, as in the restart's case, under a shard record that names a
+/// standby on another host. The caller's stop takes the `Starting` status, so the cell is empty as the park
+/// begins, and arms the store's next request to fail: the park's first read of the volume's record. The client
+/// stays usable, so the park reads its role again a period later, and that read returns the name. A view period
+/// takes two calls of `park`, and the host's agent turns in each, half a restart grace apart, over the `Starting`
+/// status the stop took and what the call found in the cell. Each call finds nothing, no status comes back
+/// unpublished, and the host reads healthy inside the grace and unhealthy in the turn past it, so its standby can
+/// be declared. A park that judged the first of its role reads that returned the two records would publish a
+/// parked status from the second period on, which the agent exempts from its silence rule: the host would read
+/// healthy for the park's life.
 #[test]
-fn a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of_another_shard_s_name()
+fn a_park_whose_first_role_read_fails_takes_no_parked_status_at_a_later_read_of_another_shard_s_name()
  {
+    use crate::failover::records::Record;
     let (shard, holder) = (inputs().shard(), *inputs().holder());
     let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
     let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
     let (world, link) = (World::warm(false), Rc::new(Link::default()));
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
     let lands = world.store.clone();
     let vet: Vet = Box::new(move |_, _, _, _| {
         name_lands(&lands, holder.volume, another);
@@ -6677,13 +6686,33 @@ fn a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of
         Rc::clone(&link),
         Rc::new(Cell::new(None)),
     );
-    let found = Rc::clone(&stood);
-    let took = RefCell::new(Vec::new());
-    let mut turn = || took.borrow_mut().push(link.status.take());
+    let stopped = Rc::clone(&stood);
+    let (mut agent, placement) = agent_of(&world);
+    let (behind, read) = (world.store.clone(), RefCell::new(Vec::new()));
+    let mut now = 0;
+    let mut turn = || {
+        now += RESTART_GRACE_US / 2;
+        let (found, call) = (link.status.take(), read.borrow().len());
+        // The agent takes the `Starting` status the stop took in its first turn, and what the cell held.
+        let first = stood.get().filter(|_| call == 0);
+        let statuses: Vec<Status> = first.into_iter().chain(found).collect();
+        let synced = Synced {
+            records: &[shard_now(&behind)],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        drop(agent.turn(now, inputs));
+        read.borrow_mut().push((found, agent.healthy(now)));
+    };
     let drive = Drive {
         vet,
         stopping: Box::new(move || {
-            found.set(at_stop.status.take());
+            stopped.set(at_stop.status.take());
             failing.schedule(Arm::Unavailable);
         }),
         park: &mut turn,
@@ -6712,24 +6741,30 @@ fn a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of
         ],
         "behind the stop, the park's failed read of the volume's record and its second role read"
     );
+    let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+    let after = VolumeRecord::decode(&item.value).unwrap();
+    assert_eq!(
+        after.shard,
+        Some(another),
+        "the volume's record names the other shard at the park's second role read and behind the park"
+    );
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
-    let parked = Status {
-        ended: Some(Label::Retire),
-        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
-    };
     assert_eq!(
         stood.get(),
         Some(starting),
         "the stop took the Starting status"
     );
+    let read = read.take();
+    let found: Vec<_> = read.iter().map(|(found, _)| *found).collect();
+    let healthy: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
     assert_eq!(
-        took.take(),
-        [None, None, Some(parked), Some(parked)],
-        "what each call of `park` found in the cell"
+        (&found[..], &healthy[..]),
+        (&[None; 4][..], &[true, true, true, false][..]),
+        "what each call of `park` found in the cell, and the health bit behind each turn"
     );
     assert!(
         ending.unpublished.is_none(),
-        "the cell took the parked status"
+        "no status comes back unpublished"
     );
 }
 
@@ -6747,8 +6782,8 @@ enum First {
     Leaves,
 }
 
-/// A park behind a restart's end judges one of its role reads for another shard's name, the first that returns
-/// the two records, and keeps a status it took there for its life. The caller's stop takes the `Starting` status,
+/// A park behind a restart's end judges one of its role reads for another shard's name, its first,
+/// and keeps a status it took there for its life. The caller's stop takes the `Starting` status,
 /// so the cell is empty as the park begins, and a view period takes two calls of `park`.
 ///
 /// In the row that lands the name late nobody holds the reservation, so the restart refuses `Unheld` behind its

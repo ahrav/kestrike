@@ -28,14 +28,16 @@
 //!   the role read returned such a pair, and a retired role behind it ([`Unbegun::foreign`]), the park
 //!   publishes from its start. Behind a restart's end ahead of a tenure, whose sequence can meet a name that
 //!   landed behind its role read, the park judges one of its own role reads, which stand behind the caller's
-//!   stop (STOP-BEFORE-WAIT): the first that returns the two records. Where that read returns such a pair the
+//!   stop (STOP-BEFORE-WAIT): its first, whether that read returns the two records or fails on a usable client.
+//!   Where that read returns such a pair the
 //!   park publishes from it on, and the status stays its status for the park's life. Where the name then
 //!   leaves the volume's record while the shard record still names this host owner, the role read returns the
 //!   role the park waits in, so the park stays and goes on publishing, and the process's restart is its
-//!   supervisor's or an operator's act. Where that read returns any other pair the park publishes nothing for
-//!   its life: a name that lands behind the judged read leaves the host silent to the agent past the restart
-//!   grace, so its standby can be declared. A read that fails on a usable client is no judgment, and the
-//!   park's next read that returns the two records is the judged one. A standby's wait that
+//!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
+//!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
+//!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
+//!   judgment as one that returns does: the park reads its role again a period later, and no later read is
+//!   judged. A standby's wait that
 //!   ends ahead
 //!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
@@ -602,7 +604,7 @@ where
 /// while `record` names `holder`'s host owner and that volume active. A host that reads such a pair refuses the
 /// volume and knows why, so a park publishes a parked status behind it: from its start where the role read
 /// returned the pair ([`Unbegun::foreign`]), and, where it began with no parked status behind a restart's end,
-/// from the first of its own role reads that returns the two records, where that read returns the pair
+/// from the first of its own role reads, where that read returns the pair
 /// ([`parked`]).
 fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord) -> bool {
     (record.owner, record.active, volume.volume) == (holder.host, holder.volume, holder.volume)
@@ -1652,8 +1654,8 @@ where
                 // With no served tenure a park publishes nothing, but for a fresh acquisition's request to
                 // retire and for another shard's name on the volume's record: read at the role read, the park
                 // publishes from its start, and behind a restart's end, whose sequence can meet a name that
-                // landed behind the role read, the park judges one role read of its own, the first that returns
-                // the two records, and publishes from it on where it returns the name. Every restart's end ahead
+                // landed behind the role read, the park judges one role read of its own, its first, and
+                // publishes from it on where that read returns the name. Every restart's end ahead
                 // of a tenure gives the park the status it may take there, whatever its refusal.
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
                 break 'ended Unstopped {
@@ -1997,7 +1999,7 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// served tenure, whose park publishes nothing as it begins.
     parks_on: Option<Status>,
     /// The status a park behind this end that began with none takes as its parked status at the one role read
-    /// it judges, the first that returns the two records, where that read returns another shard's name on the
+    /// it judges, its first, where that read returns another shard's name on the
     /// volume this host still owns as active ([`parked`]): the `Starting` status for a restart's end ahead of a
     /// tenure, whose sequence can meet a name that landed behind its role read. `None` for every other end.
     parks_named: Option<Status>,
@@ -2045,16 +2047,19 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// it [`Rerun::Unwound`].
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
-/// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: the first that
-/// returns the two records. Where that read returns such a pair the park takes `named` as its parked status and
+/// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
+/// that read returns the two records or fails on a usable client. Where that read returns such a pair the park
+/// takes `named` as its parked status and
 /// publishes it ahead of each call of `park` from then on; the first such call follows that read with no store
 /// request between. The status stays the park's for its life, also where a later read returns no such pair
-/// (ONE-EXIT). Where that read returns any other pair the park takes no status, at that read or at a later
-/// one: a name that lands behind the judged read publishes nothing, and the agent's silence rule reads the
+/// (ONE-EXIT). Where that read returns any other pair, or fails, the park takes no status, at that read or at a
+/// later one: a name that lands behind the judged read publishes nothing, and the agent's silence rule reads the
 /// process silent past the restart grace. One read is judged because a status once taken is kept: judged at
 /// each read, a name that landed during the park and was then corrected would exempt the host from that rule
-/// for the park's life. A read that fails on a usable client is no judgment: the park reads its role again a
-/// period later, and that read is judged. The judged read is one of the park's own role reads, which stand
+/// for the park's life. A first read that fails on a usable client closes the judgment too: the park reads its
+/// role again a period later, and that read is not judged, since a judgment that stayed open while reads fail
+/// would stretch the one read's window to the length of a store outage. The judged read is one of the park's
+/// own role reads, which stand
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
 /// one that begins with the `stop` set among them, takes none.
 ///
@@ -2088,13 +2093,13 @@ fn parked<S: Store, L: WatermarkLog>(
         }
     };
     // HOLD-UNDER-NAMED-SHARD: a park with no parked status judges one role read for another shard's name on the
-    // volume this host still owns as active, the first that returns the two records, and takes `named` where
+    // volume this host still owns as active, its first, and takes `named` where
     // that read returns one. The period publishes it ahead of the next call of `park`, which follows the read
-    // at once: a read of such a pair returns the retired role, which keeps the park. The judged read spends
-    // `named` whatever it returns, so no later read takes a status.
+    // at once: a read of such a pair returns the retired role, which keeps the park. The first read spends
+    // `named` whatever it holds, a failure on a usable client included, so no later read takes a status.
     let seen = |read: &Surveyed| {
-        if let Ok((_, volume, record)) = read
-            && let Some(named) = named.take()
+        if let Some(named) = named.take()
+            && let Ok((_, volume, record)) = read
             && status.get().is_none()
             && named_elsewhere(holder, record, volume)
         {
