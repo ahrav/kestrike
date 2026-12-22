@@ -33,8 +33,6 @@
 //!   under the other block-write encoding, and it runs over each read's latest bytes.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
 //!   A block that two reads opened with different bytes counts as unread.
-//!   Replay accepts the latest read's classification when every read fails to open the block and either two reads
-//!   return identical bytes or the second and third reads both fail the header's magic check.
 //!   The bytes of a block that was never written fail the magic check.
 //!   A failure of a suffix's records counts as damage when each block that the failed check read has returned its
 //!   latest bytes twice, and so has each other block of that suffix that was read more than once.
@@ -2027,10 +2025,11 @@ pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
 enum Settled {
     /// The latest issue opens the block, and every issue that opened it returned the same bytes.
     Loads,
-    /// Every issue failed a check of the block's header, chunk or parts, and two issues returned the same bytes or
-    /// the second and third issues both fail the header's magic check. The block takes the class of its latest bytes.
+    /// Either the latest issue fails the content check and another issue returned the same bytes, or every issue
+    /// fails the header or chunk check and two issues returned the same bytes or the second and third issues both
+    /// fail the header's magic check.
     Classed,
-    /// Two issues opened the block with different bytes.
+    /// Two issues passed the header and chunk checks but returned different bytes.
     Unread,
     /// The replay needs another issue of the read to decide how to count the block.
     Open,
@@ -2305,7 +2304,8 @@ impl ReplayJob {
         let last = images.len() - 1;
         let pairs = || (0..last).flat_map(|a| (a + 1..=last).map(move |b| (a, b)));
         let opened = |at: usize| holes[at].is_none();
-        if pairs().any(|(a, b)| opened(a) && opened(b) && images[a] != images[b]) {
+        let sealed = |at: usize| matches!(holes[at], None | Some(BlockHole::Content));
+        if pairs().any(|(a, b)| sealed(a) && sealed(b) && images[a] != images[b]) {
             return Settled::Unread;
         }
         if opened(last) {
@@ -2318,8 +2318,14 @@ impl ReplayJob {
             )
         };
         let alike = |(a, b): (usize, usize)| images[a].is_some() && images[a] == images[b];
-        let closed = (0..last).all(|at| !opened(at));
-        match closed && (pairs().any(alike) || (last == 2 && magic(1) && magic(2))) {
+        let classed = match sealed(last) {
+            true => (0..last).any(|at| alike((at, last))),
+            false => {
+                (0..last).all(|at| !sealed(at))
+                    && (pairs().any(alike) || (last == 2 && magic(1) && magic(2)))
+            }
+        };
+        match classed {
             true => Settled::Classed,
             false => Settled::Open,
         }

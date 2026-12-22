@@ -791,7 +791,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   read to open; where one did, those units count as unread and hold. For a suffix, the read that held a first
   hole, each read that held a block that verifies under the other block-write encoding, and each read issued once
   that holds a block a failed record check read are issued once more; a failed block behind its suffix's first
-  hole is read once. The medium holds one image of a block, and a read that opens the block returned that image; a
+  hole is read once. The medium holds one image of a block, and a read that passes both of a block's checksums returned that image; a
   read opens a block where the block's header, its chunk and the decoding of its parts pass. A block that two reads
   opened with different bytes counts as unread and holds. A block whose latest read does not open takes its class
   when no read opened it, and two of its reads returned the same bytes or its second and third reads both fail the

@@ -16,6 +16,7 @@ enum Image {
     Torn,
     TornElsewhere,
     Another,
+    Malformed,
 }
 
 impl Image {
@@ -33,15 +34,19 @@ enum Ruled {
 }
 
 fn ruled(images: &[Image]) -> Ruled {
-    let opened = |image: Image| images.contains(&image);
     let latest = images[images.len() - 1];
+    let sealed = |image: &Image| image.opens() || *image == Image::Malformed;
     let pairs = || (0..images.len()).flat_map(|a| (a + 1..images.len()).map(move |b| (a, b)));
-    if opened(Image::Right) && opened(Image::Another) {
+    let differ =
+        |(a, b): (usize, usize)| sealed(&images[a]) && sealed(&images[b]) && images[a] != images[b];
+    let earlier = &images[..images.len() - 1];
+    let alike = pairs().any(|(a, b)| images[a] == images[b]);
+    if pairs().any(differ) {
         Ruled::Unread
     } else if latest.opens() {
         Ruled::Loads(latest)
-    } else if !images.iter().any(|image| image.opens())
-        && pairs().any(|(a, b)| images[a] == images[b])
+    } else if (sealed(&latest) && earlier.contains(&latest))
+        || (!images.iter().any(sealed) && alike)
     {
         Ruled::Classed
     } else {
@@ -76,13 +81,17 @@ fn expected(order: &[Vec<Image>], certified: u64) -> Expected {
         })
         .collect();
     let loads = |ruled: &Ruled| matches!(ruled, Ruled::Loads(_));
+    let malformed = |at: usize| order[issues - 1][at] == Image::Malformed;
+    let passes =
+        |at: usize| loads(&settled[at]) || (settled[at] == Ruled::Classed && malformed(at));
     let first = settled.iter().position(|ruled| !loads(ruled));
     let hole = first.map(|at| {
         let cause = match settled[at] {
             Ruled::Unread => BlockHole::Unread,
+            _ if malformed(at) => BlockHole::Content,
             _ => BlockHole::Chunk,
         };
-        let damaged = (at as u64) < certified || settled[at + 1..].iter().any(loads);
+        let damaged = (at as u64) < certified || (at..blocks).any(passes);
         (
             Hole {
                 lsn: at as u64,
@@ -132,18 +141,18 @@ fn removal(entries: &[CaptureEntry], lsn: u64, seq: u64, entry: usize) -> Unit {
     packed[0].clone()
 }
 
-fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 4]> {
+fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 5]> {
     let images = |lsn: u64| {
         let right = removal(entries, lsn, lsn, lsn as usize);
         let another = removal(entries, lsn, lsn, ANOTHER + lsn as usize);
         let torn = [chunk_torn(&right), torn_at(&right, UNIT_LEN - 2)];
         let [torn, elsewhere] = torn;
-        [right, torn, elsewhere, another]
+        [right, torn, elsewhere, another, malformed(lsn)]
     };
     (0..blocks).map(images).collect()
 }
 
-fn issue_of(bank: &[[Unit; 4]], issue: &[Image]) -> Vec<u8> {
+fn issue_of(bank: &[[Unit; 5]], issue: &[Image]) -> Vec<u8> {
     let units = issue
         .iter()
         .zip(bank)
@@ -153,7 +162,7 @@ fn issue_of(bank: &[[Unit; 4]], issue: &[Image]) -> Vec<u8> {
 
 fn run(
     units: &[Unit],
-    bank: &[[Unit; 4]],
+    bank: &[[Unit; 5]],
     order: &[Vec<Image>],
     certified: u64,
 ) -> (SlotLoad, usize) {
@@ -259,8 +268,9 @@ fn every_order_of_three_issues_of_a_read_of_two_blocks_ends_as_the_rule_s_words_
         Image::Torn,
         Image::TornElsewhere,
         Image::Another,
+        Image::Malformed,
     ];
-    assert_eq!(held_to_the_rule(&images, 2), 4096 * 3);
+    assert_eq!(held_to_the_rule(&images, 2), 15_625 * 3);
 }
 
 #[test]
@@ -663,4 +673,75 @@ fn a_round_that_withholds_a_block_leaves_no_replay_owed_to_the_round_behind_it()
         (2, &[1][..]),
         "the second issue withholds block 1 and changes block 0, and the third issue repeats it"
     );
+}
+
+fn malformed(lsn: u64) -> Unit {
+    let mut unit = Box::new([0; UNIT_LEN]);
+    super::delta::seal_into(Crc32c::detect(), block(lsn), &[], &mut unit);
+    unit
+}
+
+#[test]
+fn a_block_that_one_read_shows_sealed_and_malformed_takes_no_class_from_reads_that_fail_its_checksums()
+ {
+    let (entries, units) = small();
+    let sealed = malformed(0);
+    let torn = chunk_torn(&removal(&entries, 0, 0, 0));
+    let behind = removal(&entries, 1, 1, 1);
+    let behind = [chunk_torn(&behind), torn_at(&behind, UNIT_LEN - 2), behind];
+    let read = |ahead: [&Unit; 3]| -> Vec<Vec<u8>> {
+        let issues = ahead.iter().zip(&behind);
+        issues
+            .map(|(ahead, behind)| read_of(&[&ahead[..], &behind[..]]))
+            .collect()
+    };
+    let content = Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    };
+    for certified in [0, 1] {
+        let what = format!("certified {certified}");
+        let issues = read([&sealed, &torn, &torn]);
+        let ahead = issued(
+            &units,
+            (certified, 2),
+            &[&issues[0], &issues[1], &issues[2]],
+        );
+        unread_and_held(
+            &ahead,
+            &[0],
+            &format!("{what}, malformed and then one misread twice"),
+        );
+        no_hole_at(&ahead, 0, &what);
+
+        let issues = read([&torn, &torn, &sealed]);
+        let last = issued(
+            &units,
+            (certified, 2),
+            &[&issues[0], &issues[1], &issues[2]],
+        );
+        unread_and_held(
+            &last,
+            &[0],
+            &format!("{what}, one misread twice and then malformed"),
+        );
+        no_hole_at(&last, 0, &what);
+
+        let issues = read([&sealed, &sealed, &sealed]);
+        let alike = issued(
+            &units,
+            (certified, 2),
+            &[&issues[0], &issues[1], &issues[2]],
+        );
+        assert_eq!(
+            (&alike.suffix.damage[..], &alike.suffix.unread[..]),
+            (&[content][..], &[][..]),
+            "{what}: each read returns the malformed block alike"
+        );
+        assert_eq!(
+            fallback(&alike, alike.suffix.damage_cause()),
+            Verdict::Drop,
+            "{what}"
+        );
+    }
 }
