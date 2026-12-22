@@ -97,7 +97,7 @@
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "M1", "field": "Deviation"}],
    "in": ["A `foreign-format` entry whose version in either slot, where it can be read, is above this build's `VERSION` and is not `0x8005`: the volume holds a newer build's root, also where the outcome names slot A with an earlier build's version and the newer build's root stands in slot B; do not take step M3 while a rollback is open, and escalate to `{escalation_owner}`.",
-          "The rule for a `foreign-format` request, over both root slots, stands here and every other text links it.",
+          "The rule for a `foreign-format` request, over both root slots, stands here in full: the five steps that decide keep their sentence of refusal, and every routing text links this step.",
           "A slot reads one of five ways: no whole root of another version; an earlier build's version, below this build's `VERSION`; a newer build's, above it and not `0x8005`; `0x8005`; or unread.",
           "Where either slot reads `0x8005` or is unread, the request is held with a rollback open or without. Where either slot reads a newer build's version, the request is held while a rollback is open. Every other pair is served through steps M2 and M3.",
           "A held request stands with the volume retained and takes no step M3 and no [RB-retirement](RB-retirement.md) exit B, also where the loop reads its active volume lost."],
