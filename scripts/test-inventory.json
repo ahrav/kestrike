@@ -4686,6 +4686,7 @@
             "storage::checkpoint::tests::a_reader_keeps_its_read_depth_across_suffix_and_slot_reads",
             "storage::checkpoint::tests::a_reservation_at_or_below_the_highest_capture_refuses",
             "storage::checkpoint::tests::a_retry_refused_before_sending_keeps_the_slot_an_earlier_sent_write_may_name",
+            "storage::checkpoint::tests::a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_record_and_the_open_log",
             "storage::checkpoint::tests::a_short_completion_counts_its_missing_units_as_unread",
             "storage::checkpoint::tests::a_short_suffix_read_leaves_the_blocks_past_its_whole_units_unread",
             "storage::checkpoint::tests::a_slot_and_suffix_stream_equals_batch_replay_and_guard",

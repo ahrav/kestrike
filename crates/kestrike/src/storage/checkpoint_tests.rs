@@ -6589,6 +6589,88 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
     }
 }
 
+#[test]
+fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_record_and_the_open_log()
+ {
+    use crate::storage::LSN_LIMIT;
+    let layout = *suffix_set(1).layout();
+    let bounds = open_bounds();
+    let end = LSN_LIMIT + 1;
+    let start = end - bounds.step;
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let store = Shared::new();
+        let seeded = ShardRecord {
+            attempts: 1,
+            checkpoint: Some(prior()),
+            cut: start,
+            ..record()
+        };
+        client(&store).create_shard(seeded).unwrap();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        let (first, decided) =
+            open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        assert!(opened && !decided, "premise: {write:?}: the log opens");
+        let reserved = (true, suffix(SESSION, start, start, end));
+        assert_eq!(log_state(&attached), reserved, "premise: {write:?}");
+        let cut = attached.with_suffix(|log| {
+            let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+            for at in 0..bounds.step {
+                let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                log.append(0, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                log.written(lsn);
+            }
+            log.seal_cut()
+        });
+        assert_eq!(cut, Ok(end), "premise: {write:?}: the head at the end");
+        let mut proof = walked_at(1);
+        proof.cut_at(end);
+        let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+        let mut stage = staged(&mut possible, named(1, 1));
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &retained,
+            (own(), Some(prior())),
+            (&intact.unwrap(), CaptureEpoch::default()),
+            &mut stage,
+        )
+        .expect("premise: the tenure's Publish at the last cut commits");
+        assert_eq!(
+            (published.value().cut, published.value().ancestry.as_slice()),
+            (end, &[][..]),
+            "premise: {write:?}: the Publish drops the tenure's suffix"
+        );
+        let state = || {
+            let head = attached.with_suffix(|log| log.head());
+            (record_state(&store, shard()), log_state(&attached), head)
+        };
+        let before = state();
+        let (again, decided) = open_suffix(
+            &mut host,
+            &mut possible,
+            (published, own()),
+            (&attached, &[]),
+            bounds,
+        );
+        assert_eq!(
+            (again.map(|_| ()), decided),
+            (Err(WriteRefused::Spent), true),
+            "{write:?}: the second opening"
+        );
+        assert_eq!(state(), before, "{write:?}: the record and the open log");
+        assert_eq!(
+            before.1, reserved,
+            "{write:?}: the log stands as its tenure opened it"
+        );
+    }
+}
+
 /// `open_suffix` reuses the tenure's recorded suffix only where it ends within the `J` blocks of the layout's delta
 /// region from its start, the length a replay reads. A suffix one block longer is refused `Manifest` before any
 /// request, a due certification included, and with the log unplaced. A suffix of `J` blocks is reused with no
