@@ -277,7 +277,7 @@ fn a_success_settles_the_set_only_after_every_earlier_write() {
     );
 }
 
-fn layout(slot_units: u32) -> Layout {
+pub(crate) fn layout(slot_units: u32) -> Layout {
     Layout {
         units: crate::failover::records::FIRST_SLOT_UNIT + 3 * u64::from(slot_units),
         slots: 3,
@@ -309,7 +309,7 @@ pub(crate) fn load_limits(count: usize) -> LoadLimits {
     }
 }
 
-fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+pub(crate) fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
     let mut bytes = vec![0xEE; layout.units as usize * IO_UNIT];
     let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
         + slot as usize * layout.slot_units as usize)
@@ -491,12 +491,13 @@ fn the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps() {
     for units in [1, 2, 2001] {
         for destinations in [1, 9, 69] {
             assert_eq!(
-                guard_buffers(units as u32, &limits, destinations),
+                guard_buffers((units as u32, units as u32), &limits, destinations),
                 guard_bound(units, &limits, destinations),
                 "{units} units over {destinations} destinations"
             );
             let estimate = |limits: &LoadLimits| {
-                SlotDecode::bytes(units as u32, limits, destinations, (0, 0)).unwrap() as u128
+                SlotDecode::bytes((units as u32, units as u32), limits, destinations, (0, 0))
+                    .unwrap() as u128
             };
             assert_eq!(
                 estimate(&limits) - estimate(&small),
@@ -530,7 +531,13 @@ fn a_full_slot_decode_holds_exact_chunks_within_the_charge() {
     ] {
         let (layout, ck, bytes) = slot_image(entries, false);
         let charge = |windows| {
-            SlotDecode::bytes(ck.units, &limits, 4, (windows, READ_LEN as usize)).unwrap()
+            SlotDecode::bytes(
+                (ck.units, layout.slot_units),
+                &limits,
+                4,
+                (windows, READ_LEN as usize),
+            )
+            .unwrap()
         };
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
@@ -601,7 +608,13 @@ fn a_decode_whose_extents_reach_every_destination_holds_its_cap_within_the_charg
         ..load_limits(count)
     };
     let (layout, ck, bytes) = slot_image(&entries, false);
-    let charge = SlotDecode::bytes(ck.units, &limits, 64, (WINDOWS, READ_LEN as usize)).unwrap();
+    let charge = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        64,
+        (WINDOWS, READ_LEN as usize),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut reader = SlotReader::new(
@@ -1807,20 +1820,48 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         "a layout whose bytes pass u64, before the budget"
     );
     let bytes = SlotDecode::bytes(
-        ck.units,
+        (ck.units, layout.slot_units),
         &load_limits(entries.len()),
         4,
         (WINDOWS, READ_LEN as usize),
     )
     .unwrap();
     let limits = load_limits(entries.len());
-    let past = SlotDecode::bytes(ck.units, &limits, 4, (usize::MAX, usize::MAX));
+    let past = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        4,
+        (usize::MAX, usize::MAX),
+    );
     assert_eq!(past, None, "an estimate past u128 is refused");
     assert_eq!(reader(&layout, ck, &EngineBudget::new(bytes)), Ok(()));
     assert_eq!(
         reader(&layout, ck, &EngineBudget::new(bytes - 1)),
         Err(ReaderRefusal::Memory),
         "a budget one byte short of the decode"
+    );
+    let narrow = NamedCheckpoint { units: 2, ..ck };
+    assert!(layout.slot_units >= 2 * narrow.units, "{layout:?}");
+    let estimate = |slot_units| {
+        let windows = (WINDOWS, READ_LEN as usize);
+        SlotDecode::bytes((narrow.units, slot_units), &limits, 4, windows).unwrap()
+    };
+    let wide = estimate(layout.slot_units);
+    assert_eq!(
+        wide,
+        estimate(narrow.units),
+        "a narrow checkpoint is charged the rows it names, whatever rows its slot holds"
+    );
+    assert_eq!(
+        crate::storage::recovery::checkpoint::rows_bound(narrow.units, layout.slot_units),
+        u128::from(narrow.units - 1) * 41,
+        "the base's 41 rows a named data unit"
+    );
+    assert_eq!(reader(&layout, narrow, &EngineBudget::new(wide)), Ok(()));
+    assert_eq!(
+        reader(&layout, narrow, &EngineBudget::new(wide - 1)),
+        Err(ReaderRefusal::Memory),
+        "a narrow checkpoint is charged the rows it names"
     );
     let refused = SlotReader::new(
         Crc32c::detect(),
@@ -4565,8 +4606,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let levels = dense_levels(kind, count, &limits);
         let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
         let blocks = ancestry[0].end;
-        let charge = SlotDecode::bytes(ck.units, &limits, shards, (WINDOWS, READ_LEN as usize))
-            .unwrap()
+        let charge = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (WINDOWS, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
@@ -4592,8 +4638,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let end = first + u64::from(ck.units) * IO_UNIT as u64;
         let held = ((end - 1) / READ_LEN - first / READ_LEN + 1) as usize;
         assert!(held < WINDOWS, "the slot spans {held} windows");
-        let reached = SlotDecode::bytes(ck.units, &limits, shards, (held, READ_LEN as usize))
-            .unwrap()
+        let reached = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (held, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
@@ -4685,6 +4736,89 @@ fn a_short_suffix_read_leaves_the_blocks_past_its_whole_units_unread() {
     assert_eq!(
         slot.suffix.unread,
         (lsn + 1..lsn + blocks).collect::<Vec<_>>()
+    );
+    assert!(!slot.installable());
+}
+
+/// The delta region's wrap can map two suffixes' LSNs to one device range, and a terminal names its read by range.
+/// The later suffix's read of a pending range waits for the earlier read's terminal, so each terminal lands on the
+/// LSNs of its own read.
+#[test]
+fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
+    let count = 300;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let levels = dense_levels(0, count, &limits);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut last = None;
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        last = Some(range);
+        let start = range.start() as usize;
+        probe.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let last = last.expect("the suffix issues a read");
+    let blocks = u64::from(last.byte_len()) / unit;
+    let earlier = *ancestry.last().expect("one suffix");
+    let lsn = earlier.end - blocks;
+    assert_eq!(
+        (last.start() - delta) / unit,
+        lsn % region,
+        "the last read ends the suffix"
+    );
+    // Shifting the last read's LSNs by `region` makes the later suffix read the same device range.
+    ancestry.push(Suffix {
+        session: earlier.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    loop {
+        let range = reader.next_read().expect("the earlier suffix's reads");
+        if range == last {
+            break;
+        }
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    for _ in 0..WINDOWS {
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "the later suffix's read of {last:?} waits while the earlier read of it is pending"
+        );
+    }
+    reader.fail_read(last);
+    assert_eq!(
+        reader.next_read(),
+        Some(last),
+        "the later suffix reads the range once the earlier read ended"
+    );
+    let beside = reader.next_read();
+    let beside = beside.expect(
+        "the waits held no window, so a further read issues beside the later suffix's read",
+    );
+    for range in [last, beside] {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (lsn..earlier.end).collect::<Vec<_>>(),
+        "the failed terminal lands on the earlier suffix's LSNs"
     );
     assert!(!slot.installable());
 }

@@ -284,7 +284,7 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
 fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
     use super::held_directory::INTERRUPTED;
     type Open = fn(&HeldDirectory) -> std::io::Result<()>;
-    let opens: [(&str, Open); 8] = [
+    let opens: [(&str, Open); 9] = [
         ("entry", |held| {
             held.entry(OsStr::new("record"), libc::O_RDONLY, 0)
                 .map(drop)
@@ -304,6 +304,7 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         }),
         ("parent", |held| held.parent().map(drop)),
         ("readable", |held| held.readable().map(drop)),
+        ("unnamed", |held| held.unnamed_with(0o600).map(drop)),
         ("names", |held| held.names().map(drop)),
     ];
     let attempts = 9;
@@ -335,6 +336,77 @@ fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_ar
         seen, expected,
         "(the open, the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, \
          whether the created entry stands)"
+    );
+}
+
+#[test]
+fn an_unnamed_file_takes_writes_and_holds_no_name_in_the_held_directory() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("unnamed");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut file = held.unnamed_with(0o600).unwrap();
+    let written = file.write_all(b"staged").map_err(|error| error.kind());
+    let own = file.metadata().unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    let refused = held
+        .entry(OsStr::new("."), libc::O_WRONLY | libc::O_TMPFILE, 0o600)
+        .map(drop)
+        .map_err(|error| error.kind());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (written, own.is_file(), own.len(), own.nlink(), entries),
+        (Ok(()), true, 6, 0, 0),
+        "(the write, a regular file, its length, its link count, the directory's entries)"
+    );
+    assert_eq!(
+        refused,
+        Err(ErrorKind::InvalidInput),
+        "an entry name of `.` is refused, so the unnamed open is the method's alone"
+    );
+}
+
+#[test]
+fn a_link_names_an_unnamed_file_in_the_held_directory_once_and_replaces_no_entry() {
+    let dir = scratch("link");
+    let (first, moved) = (dir.join("first"), dir.join("moved"));
+    fs::create_dir(&first).unwrap();
+    let held = HeldDirectory::open(&first).unwrap();
+    fs::rename(&first, &moved).unwrap();
+    fs::create_dir(&first).unwrap();
+    fs::write(moved.join("taken"), b"kept").unwrap();
+    let file = held.unnamed_with(0o600).unwrap();
+    let link = |name: &str| {
+        held.link(&file, OsStr::new(name))
+            .map_err(|error| error.kind())
+    };
+    let made = [
+        link("named"),
+        link("named"),
+        link("taken"),
+        link("a/b"),
+        link(".."),
+    ];
+    let linked = held.links(OsStr::new("named"), &file).ok();
+    let kept = fs::read(moved.join("taken")).unwrap();
+    let entries = [&moved, &first].map(|at| fs::read_dir(at).unwrap().count());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        made,
+        [
+            Ok(()),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::AlreadyExists),
+            Err(ErrorKind::InvalidInput),
+            Err(ErrorKind::InvalidInput),
+        ],
+        "a link at (a free name, the same name again, a taken name, a path of two components, `..`)"
+    );
+    assert_eq!(
+        (linked, kept.as_slice(), entries),
+        (Some(true), &b"kept"[..], [2, 0]),
+        "(the free name links the file, the taken name's bytes, the entries of the held directory and of the \
+         directory that took its path)"
     );
 }
 
@@ -577,6 +649,125 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
 }
 
 #[test]
+fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    use std::io::Read;
+
+    use super::held_directory::PINNED;
+    let mut seen = Vec::new();
+    for pinned_fifo in [true, false] {
+        let dir = scratch("replaced");
+        let (record, other) = (dir.join("record"), dir.join("other"));
+        match pinned_fifo {
+            true => super::fixture::make_fifo(&record),
+            false => fs::write(&record, b"the pinned file").unwrap(),
+        }
+        fs::write(&other, b"the new file").unwrap();
+        let held = HeldDirectory::open(&dir).unwrap();
+        let (from, to) = (other.clone(), record.clone());
+        PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
+        let mut opened = None;
+        let new_opened = super::fixture::data_opened(&other, || {
+            opened = Some(held.regular(OsStr::new("record"), false));
+        });
+        let read = opened
+            .unwrap()
+            .map_err(|error| error.kind())
+            .map(|mut file| {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+        let named = fs::read(&record).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((pinned_fifo, read, new_opened, named));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                Err(ErrorKind::InvalidData),
+                false,
+                b"the new file".to_vec()
+            ),
+            (
+                false,
+                Ok(b"the pinned file".to_vec()),
+                false,
+                b"the new file".to_vec()
+            ),
+        ],
+        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+    );
+}
+
+#[test]
+fn a_pin_by_path_makes_its_open_through_the_bounded_loop_and_returns_interrupted_once_its_retries_are_spent()
+ {
+    use super::held_directory::{CALLS, INTERRUPTED};
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (scripted, answer, calls) in [
+        (0, Ok(()), 2),
+        (8, Ok(()), 2),
+        (9, interrupted, 0),
+        (12, interrupted, 0),
+    ] {
+        let dir = scratch("interrupted-pin");
+        fs::write(dir.join("record"), b"kept").unwrap();
+        CALLS.set(0);
+        INTERRUPTED.set(scripted);
+        let opened = HeldDirectory::regular_at(&dir.join("record"), false)
+            .map(drop)
+            .map_err(|error| (error.kind(), error.raw_os_error()));
+        let made = scripted - INTERRUPTED.replace(0);
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((scripted, opened, made, CALLS.replace(0)));
+        expected.push((scripted, answer, scripted.min(9), calls));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the attempts scripted to end with EINTR, the open's answer, the interrupted attempts made, the open \
+         calls the loop made: one for the pin and one for the reopen)"
+    );
+}
+
+#[test]
+fn a_reopen_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
+    use super::held_directory::{INTERRUPTED, PINNED};
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for write in [false, true] {
+        for (scripted, answer) in [
+            (0, Ok(())),
+            (8, Ok(())),
+            (9, interrupted),
+            (12, interrupted),
+        ] {
+            let dir = scratch("interrupted-reopen");
+            fs::write(dir.join("record"), b"kept").unwrap();
+            let held = HeldDirectory::open(&dir).unwrap();
+            PINNED.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+            let opened = held
+                .regular(OsStr::new("record"), write)
+                .map(drop)
+                .map_err(|error| (error.kind(), error.raw_os_error()));
+            let made = scripted - INTERRUPTED.replace(0);
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((write, scripted, opened, made));
+            expected.push((write, scripted, answer, scripted.min(9)));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(a write open, the reopen's attempts scripted to end with EINTR, the open's answer, the interrupted \
+         attempts the reopen made)"
+    );
+}
+
+#[test]
 fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_errors() {
     use super::mappings::Mappings;
     let dir = scratch("regular");
@@ -628,7 +819,7 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             }
             _ => super::fixture::data_opened(&at, &mut act),
         };
-        seen.push((name, write, opened && name != "record", answers));
+        seen.push((name, write, opened, answers));
     }
     fs::remove_dir_all(&dir).unwrap();
     let all = |answer: Result<(), &str>, write: bool| {
@@ -641,8 +832,8 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
     assert_eq!(
         seen,
         [
-            ("record", false, false, all(Ok(()), false)),
-            ("record", true, false, all(Ok(()), true)),
+            ("record", false, true, all(Ok(()), false)),
+            ("record", true, true, all(Ok(()), true)),
             ("absent", false, false, all(Err("NotFound"), false)),
             ("link", false, false, all(Err("FilesystemLoop"), false)),
             ("directory", false, false, all(Err("InvalidData"), false)),
@@ -651,6 +842,6 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             ("fifo", true, false, all(Err("InvalidData"), true)),
             ("socket", false, false, all(Err("InvalidData"), false)),
         ],
-        "(the entry, a write open, a data open of a special file, each reader's answer)"
+        "(the entry, a write open, a data open of the entry, each reader's answer)"
     );
 }

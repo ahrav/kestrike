@@ -53,7 +53,15 @@ pub(crate) fn arena_sized(sizes: [u32; 3]) -> &'static BufferArena<TestPlatform>
 }
 
 /// An arena a test can move or drop. `sources`, `receives` and `headers` count its read-response, packet receive and header buffers.
-pub(crate) fn owned_arena([sources, receives, headers]: [u32; 3]) -> BufferArena<TestPlatform> {
+pub(crate) fn owned_arena(sizes: [u32; 3]) -> BufferArena<TestPlatform> {
+    strided_arena(sizes, [16384, 4096])
+}
+
+/// [`owned_arena`] whose packet receive and header buffers have the strides `receive` and `header`.
+pub(crate) fn strided_arena(
+    [sources, receives, headers]: [u32; 3],
+    [receive, header]: [u32; 2],
+) -> BufferArena<TestPlatform> {
     let pools = [
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -63,12 +71,12 @@ pub(crate) fn owned_arena([sources, receives, headers]: [u32; 3]) -> BufferArena
         PoolSpec {
             kind: PoolKind::PacketReceive,
             count: receives,
-            buffer_len: 16384,
+            buffer_len: receive,
         },
         PoolSpec {
             kind: PoolKind::PacketHeader,
             count: headers,
-            buffer_len: 4096,
+            buffer_len: header,
         },
     ];
     let config = BufferConfig {

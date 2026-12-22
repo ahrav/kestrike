@@ -1,5 +1,10 @@
 //! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -142,8 +147,9 @@ whose counts pass 32 bits, pools whose records take more than 268435456 bytes or
 take more than the 268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
-table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
-2097152; a samples file longer than 8 GiB; a
+table_depth, a read_ahead above the build's limit, a buffer_bytes that is no power of two from 8192 to
+2097152, or a write_join stated as 0, no multiple of 4096, or above buffer_bytes or 262144; a samples file longer
+than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
@@ -157,14 +163,15 @@ above its free count, or, beside a shape, an arena other than the pages of 2 MiB
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
-commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
+commit, whose measure command has the EBS kind alone: a volume ID. A build of the start commit refuses any
+stated write_join. Each bound and rule above is the one of the
 build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
 them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
 measured them. It also refuses:
 a run where the merge's read of its own executable fails, where no cell-record that lists a unit stands in the
 run's directory;
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape,
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -551,6 +558,11 @@ fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>,
     String::deserialize(source).map(Some)
 }
 
+/// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
+fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(source).map(Some)
+}
+
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
 struct Keyed<T>(T);
 
@@ -602,6 +614,8 @@ pub(crate) struct Shaped {
     buffer_bytes: u32,
     table_depth: u16,
     metadata_commands: u32,
+    #[serde(default, deserialize_with = "joined")]
+    write_join: Option<u32>,
     sha256: String,
 }
 
@@ -690,6 +704,8 @@ struct Record {
     hugepages: Option<Keyed<Pages>>,
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
+    #[serde(deserialize_with = "stated")]
+    restart_wait_us: Option<u64>,
     #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
@@ -1134,6 +1150,7 @@ impl Shaped {
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
+            write_join: self.write_join.unwrap_or(0),
         }
     }
 
@@ -1144,8 +1161,12 @@ impl Shaped {
     fn formed(&self) -> bool {
         let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pooled = values.pools().is_some_and(|pools| pools.is_ok());
-        let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
+        let pooled = values.cell_pools().is_some_and(|pools| pools.is_ok());
+        let granted = granted(IO_UNIT as u64, &values);
+        let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
+        let join = values.write_join;
+        let joined =
+            granted.is_ok_and(|granted| join <= granted.transfer) && super::binding::joins(join);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
                 self.read_commands,
@@ -1156,16 +1177,20 @@ impl Shaped {
         });
         self.read_ops > 0
             && self.read_commands > 0
+            && self.metadata_commands > 0
             && pooled
             && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
+            && self.write_join != Some(0)
+            && join.is_multiple_of(IO_UNIT as u32)
+            && joined
     }
 
     pub(crate) fn charged(&self) -> Result<u64, String> {
-        let pools = match self.values().pools() {
+        let pools = match self.values().cell_pools() {
             Some(Ok(pools)) => pools,
             Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
             None => return Err("the buffer pools: counts above 32 bits".to_owned()),

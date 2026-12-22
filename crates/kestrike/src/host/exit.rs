@@ -43,8 +43,9 @@ pub enum Exit {
     /// [`Exit::Fault`]. On `Retire`, the process parks and retains the volume, leaving the flip request pending.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
-    /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
-    /// the fencing checks (malformed entries, a record that does not decode, no record, or a fence that is no
+    /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
+    /// beside recorded registrants, or a coverage page that fails
+    /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
     /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
@@ -96,7 +97,12 @@ pub enum Rerun {
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
     /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
     /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
-    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin`. The incarnation's
+    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence,
+    /// and a standby's takeover that unwinds inside its run, the caller's connect among it (`recover::stand_by`).
+    /// An unwind of what a standby's wait calls outside that run and its role reads ends no incarnation and
+    /// leaves through `begin`: the view period, the witness clock, the step that persists the local record, a
+    /// store request of the enrollment and the lookup of a peer's instance that a takeover asks ahead of its run.
+    /// The incarnation's
     /// driver ends further unwinds this way, which its module lists (`incarnation`'s CAUSE-KEPT and
     /// STOP-BEFORE-WAIT).
     Unwound,

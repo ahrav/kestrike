@@ -5,7 +5,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::store::sim::{Arm, AsReconciler, Counting, MemLog, Requests, Shared};
 use super::super::super::store::{
-    Client, Key, Outcome, RecordClass, Refusal, Store, StoreError, Tallied, Write,
+    Client, Key, Outcome, RecordClass, Refusal, Regression, Store, StoreError, Tallied, Write,
 };
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::{
@@ -698,6 +698,99 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     }
 }
 
+/// A stored page that reads saturated and holds entries refuses as malformed at a successor's fence: nothing of it
+/// is adopted and nothing is written (row one). The same flag with no entry fences as a saturated page (row two),
+/// and the same interval with the flag clear fences as an interval (row three). Under the fence of a tenure later
+/// than the successor, the refused page answers as a newer fence, ahead of the form check (row four), and under the
+/// successor's own fence it refuses as row one does (row five), as the flag beside two intervals does (row six).
+/// The three rows that refuse as malformed run last, row one first. Behind each refused row a fresh fencing of the
+/// successor fences every page in one call, which returns the row's refusal and writes no page.
+#[test]
+fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
+    let held = entry(0, 5, 9);
+    let two = [held, entry(0, 11, 12)];
+    let (lower, own, above) = (earlier().get(), later().get(), next().get());
+    let malformed = Err(Withdraw::Malformed { page: 0 });
+    let newer = Err(Withdraw::NewerFence {
+        page: 0,
+        fence: above,
+    });
+    let done = Ok(Progress::Done);
+    let every: &[u64] = &[0, 4, 5, 9, 10, u64::MAX];
+    let none: &[Entry] = &[];
+    for (row, fence, saturated, entries, answer, covered) in [
+        ("row two", lower, true, none, done, every),
+        ("row three", lower, false, &[held][..], done, &[5, 9][..]),
+        ("row four", above, true, &[held][..], newer, &[][..]),
+        ("row one", lower, true, &[held][..], malformed, &[][..]),
+        ("row five", own, true, &[held][..], malformed, &[][..]),
+        ("row six", lower, true, &two[..], malformed, &[][..]),
+    ] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut writer = unfenced(&earlier());
+        assert_eq!(writer.fence(&mut client, 0), Ok(Progress::Done));
+        let planted = CoveragePage {
+            fence,
+            saturated,
+            entries: super::encode_entries(entries),
+        };
+        let basis = writer.known(0).unwrap();
+        client.replace(basis, planted.clone()).unwrap();
+        let before = commits(&store, 0);
+        let mut fencing = unfenced(&later());
+        let mut successor = process(&store, &MemLog::default());
+        assert_eq!(
+            fencing.fence(&mut successor, 0),
+            answer,
+            "{row}: the fence of the planted page"
+        );
+        assert_eq!(fencing.known(0).is_some(), answer.is_ok(), "{row}");
+        for &version in every {
+            assert_eq!(
+                fencing.partial().covers(&held.0, CacheVersion(version)),
+                covered.contains(&version),
+                "{row}: version {version}"
+            );
+        }
+        let stored = match answer {
+            Ok(_) => CoveragePage {
+                fence: own,
+                ..planted
+            },
+            Err(_) => {
+                assert_eq!(fencing.partial(), unfenced(&later()).partial(), "{row}");
+                planted
+            }
+        };
+        assert_eq!(page(&store, 0), stored, "{row}");
+        assert_eq!(
+            commits(&store, 0),
+            before + usize::from(answer.is_ok()),
+            "{row}"
+        );
+        assert_eq!(
+            fencing.fence(&mut successor, 1),
+            answer,
+            "{row}: the next page"
+        );
+        if answer.is_err() {
+            let unwritten = [commits(&store, 0), commits(&store, 1)];
+            let mut batch = process(&store, &MemLog::default());
+            assert_eq!(
+                unfenced(&later()).fence_all(&mut batch),
+                answer,
+                "{row}: the fence of every page"
+            );
+            assert_eq!(
+                [commits(&store, 0), commits(&store, 1)],
+                unwritten,
+                "{row}: the fence of every page writes none"
+            );
+        }
+    }
+}
+
 #[test]
 fn fence_earlier_write_held_across_the_successor_fence_is_refused() {
     let store = seeded();
@@ -1024,7 +1117,8 @@ fn a_page_reply_applies_only_to_the_request_its_fencing_awaits() {
 
 /// A re-read of a fenced page that shows a fence below the tenure's session at a higher version is a store
 /// regression: on a client that holds no mark of the page, the step withdraws with a regression, adopts nothing and
-/// acknowledges nothing.
+/// acknowledges nothing. The page planted here is valid in every other respect. Behind a size rejection, on the
+/// re-read ahead of the saturated write, the same page answers the same regression.
 #[test]
 fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     let store = seeded();
@@ -1056,4 +1150,202 @@ fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     );
     assert_eq!(fencing.known(0), known.as_ref());
     assert!(fencing.coverage().is_none(), "the regression latches");
+    let limit = Some(page_len(0));
+    reread_of_a_planted_page_withdraws("rejected", &record(), limit, lower, regressed());
+}
+
+/// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
+/// entries, as the fence of a tenure's start does: the tenure withdraws as malformed, keeps the page's known value,
+/// adopts nothing of the page and commits no write. The page is planted under the tenure's own fence and read through
+/// a client that holds no mark of the page. Planted one fence below the tenure's session, the same page answers a
+/// store regression ahead of the form check, which a case of its own holds.
+#[test]
+fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
+    let planted = CoveragePage {
+        fence: earlier().get(),
+        saturated: true,
+        entries: super::encode_entries(&[entry(0, 1, 2)]),
+    };
+    let malformed = Withdraw::Malformed { page: 0 };
+    reread_of_a_planted_page_withdraws("own fence", &record(), None, planted, malformed);
+}
+
+/// One fence below the session of the tenure that fences in the re-read cases.
+fn below() -> u64 {
+    earlier().get() - 1
+}
+
+/// The store regression that a fencing answers for page 0.
+fn regressed() -> Withdraw {
+    let page = Key::Page(shard(), 0);
+    Withdraw::Store(StoreError::Regression(Regression::Value(page)))
+}
+
+/// Runs a serving tenure's re-read of page 0 over a planted page and holds what it leaves. A fencing of `record`
+/// fences both pages under one session, `planted` is written as page 0 by an exact-version write on the store double,
+/// and a coverage write of page 0 runs through a client that holds no mark of the page. Under `limit`, the store's
+/// size limit set behind the plant, the store rejects that write for its size and the re-read is the one ahead of the
+/// saturated write; with none the write fails its condition and re-reads. The write answers `Err(answer)`, whole. The
+/// page's known value, the stored page and both pages' commit counts are as they were, the fencing answers no
+/// coverage, its held coverage equals that of a fencing which holds the write's own entry alone, the client that read
+/// is not withdrawn, and a write on page 1 returns the same answer, latched. In the two calls the store receives two
+/// requests for page 0, the coverage write and its re-read, and none for page 1.
+fn reread_of_a_planted_page_withdraws(
+    row: &str,
+    record: &ShardRecord,
+    limit: Option<usize>,
+    planted: CoveragePage,
+    answer: Withdraw,
+) {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = Fencing::new(record, &earlier(), INTERVALS).unwrap();
+    for at in 0..record.pages.get() {
+        assert_eq!(fencing.fence(&mut client, at), Ok(Progress::Done));
+    }
+    let known = fencing.known(0).cloned().unwrap();
+    let write = Write::Exact {
+        expect: known.version(),
+        value: planted.encode(),
+    };
+    assert!(matches!(
+        store.clone().write(&Key::Page(shard(), 0), &write),
+        Outcome::Committed(_)
+    ));
+    if let Some(limit) = limit {
+        store.0.borrow_mut().limit = limit;
+    }
+    let requests = |at| store.0.borrow().requests(&Key::Page(shard(), at));
+    let before = [commits(&store, 0), commits(&store, 1)];
+    let received = [requests(0), requests(1)];
+    let covered = entry(0, 5, 9);
+    let mut lane = process(&store, &MemLog::default());
+    assert_eq!(
+        fencing.cover_page(&mut lane, &[covered]),
+        Err(answer),
+        "{row}: the re-read of the planted page"
+    );
+    assert!(!lane.withdrawn(), "{row}: the answer is the fencing's");
+    assert_eq!(fencing.known(0), Some(&known), "{row}");
+    assert!(fencing.coverage().is_none(), "{row}: the answer latches");
+    let mut held = Fencing::new(record, &earlier(), INTERVALS).unwrap();
+    held.hold(covered);
+    assert_eq!(
+        fencing.partial(),
+        held.partial(),
+        "{row}: nothing of the page is adopted"
+    );
+    assert_eq!(page(&store, 0), planted, "{row}");
+    assert_eq!(
+        fencing.cover_page(&mut lane, &[entry(1, 5, 9)]),
+        Err(answer),
+        "{row}: latched for the other page"
+    );
+    assert_eq!(
+        [commits(&store, 0), commits(&store, 1)],
+        before,
+        "{row}: no page is written"
+    );
+    assert_eq!(
+        [requests(0), requests(1)],
+        [received[0] + 2, received[1]],
+        "{row}: the store received the coverage write and its re-read alone"
+    );
+}
+
+/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's encoding
+/// exceeds the page bound: the fence is tested ahead of the form check. The page holds two entries of two keys of
+/// page 0 under a bound of one entry and is valid in every other respect.
+#[test]
+fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
+    let mut sibling = entry(0, 1, 1);
+    sibling.0[31] ^= 1;
+    assert_eq!(page_of(&sibling.0, record().pages), 0);
+    let capped = ShardRecord {
+        page_cap: NonZeroU32::new(page_len(1) as u32).unwrap(),
+        ..record()
+    };
+    let planted = CoveragePage {
+        fence: below(),
+        saturated: false,
+        entries: super::encode_entries(&[entry(0, 1, 1), sibling]),
+    };
+    reread_of_a_planted_page_withdraws("oversized", &capped, None, planted, regressed());
+}
+
+/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's entry
+/// bytes do not decode (row one), where its one entry names a key of another page (row two) and where its one entry
+/// holds an interval whose low bound is above its high bound (row three): the fence is tested ahead of the form check.
+#[test]
+fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_regression() {
+    let mut inverted = super::encode_entries(&[entry(0, 1, 1)]);
+    inverted[32] = 2;
+    assert_eq!(decode_entries(&inverted), None);
+    for (row, entries) in [
+        ("undecodable", vec![0; 47]),
+        ("misplaced", super::encode_entries(&[entry(1, 1, 1)])),
+        ("inverted", inverted),
+    ] {
+        let planted = CoveragePage {
+            fence: below(),
+            saturated: false,
+            entries,
+        };
+        reread_of_a_planted_page_withdraws(row, &record(), None, planted, regressed());
+    }
+}
+
+/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page holds more
+/// intervals of one key than the tenure's interval bound: the fence is tested ahead of the form check. The page holds
+/// one interval more than the bound and is valid in every other respect.
+#[test]
+fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_regression() {
+    let intervals: Vec<Entry> = (0..=INTERVALS as u64)
+        .map(|at| entry(0, 2 * at + 1, 2 * at + 1))
+        .collect();
+    let planted = CoveragePage {
+        fence: below(),
+        saturated: false,
+        entries: super::encode_entries(&intervals),
+    };
+    reread_of_a_planted_page_withdraws("past the bound", &record(), None, planted, regressed());
+}
+
+/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page reads
+/// saturated and holds an entry: the fence is tested ahead of the form check. Under the tenure's own fence the same
+/// page refuses as malformed, which `a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed` holds.
+/// A second row plants the same page under the fence of an activated session of the generation before, a fence that
+/// an earlier tenure could have written, and holds the same regression.
+#[test]
+fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_a_regression() {
+    let planted = CoveragePage {
+        fence: below(),
+        saturated: true,
+        entries: super::encode_entries(&[entry(0, 1, 2)]),
+    };
+    let mut second = planted.clone();
+    second.fence = session_at(2, 0).get();
+    assert!(Session::is_activated(second.fence));
+    reread_of_a_planted_page_withdraws("saturated", &record(), None, planted, regressed());
+    reread_of_a_planted_page_withdraws("an earlier tenure", &record(), None, second, regressed());
+}
+
+/// The re-read behind a size rejection, the one ahead of the saturated write, takes the same two tests in the same
+/// order as the re-read behind a failed condition. A page that reads saturated and holds an entry refuses as
+/// malformed under the tenure's own fence (row one), so the form check stands on this road too, and answers a store
+/// regression one fence below the tenure's session (row two). The saturated write commits under neither row.
+#[test]
+fn a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries() {
+    let malformed = Withdraw::Malformed { page: 0 };
+    for (row, fence, answer) in [
+        ("own fence", earlier().get(), malformed),
+        ("one fence below", below(), regressed()),
+    ] {
+        let planted = CoveragePage {
+            fence,
+            saturated: true,
+            entries: super::encode_entries(&[entry(0, 1, 2)]),
+        };
+        reread_of_a_planted_page_withdraws(row, &record(), Some(page_len(0)), planted, answer);
+    }
 }

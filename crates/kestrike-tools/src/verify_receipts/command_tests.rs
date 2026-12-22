@@ -1,10 +1,14 @@
-//! The second judgment starts a judge after every catalog record passes the shape rule.
+//! The second judgment starts a judge after every catalog record passes the shape rule, and
+//! `receipt` and `credit` take the last of two modules.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Checkout, Rejudges};
+use super::{Checkout, Rejudges, request};
+use crate::args::Parsed;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::arguments::parse;
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
@@ -156,4 +160,25 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
     let (record, reason, _) = judged(&list);
     assert_eq!(record, text(line.chars().take(256).collect()));
     assert_eq!(reason, cut(line.chars().count() - 256));
+}
+
+/// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
+/// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
+#[test]
+fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
+    let read = |words: &[&str]| {
+        let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+        match parse(&words) {
+            Parsed::Run(values) => values,
+            other => panic!("the reader refuses {words:?}: {other:?}"),
+        }
+    };
+    let twice = ["--module", "a_model", "--module", "b_model"];
+    for command in ["receipt", "credit"] {
+        let lane = [command, "--job", "loom", "--evidence", "e"];
+        let values = read(&[&lane[..], &twice].concat());
+        let (_, _, module, ..) = request(&values).expect("the words are a lane's request");
+        assert_eq!(module, Some(Text::from("b_model")), "{command}");
+    }
+    read(&[&["admit", "--job", "loom"], &twice[..]].concat());
 }

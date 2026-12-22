@@ -1361,7 +1361,8 @@ pub enum Withdraw {
     /// saturated write, and any other error, lands here.
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
-    /// than `C_page`, or more intervals of one key than the tenure's interval bound.
+    /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
+    /// entries.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -1767,9 +1768,10 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Malformed`] when
-    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, or it holds more
-    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can;
-    /// [`Withdraw::Store`] for any other client error.
+    /// its entries do not decode or hold a key of another page, its encoding exceeds `C_page`, it holds more
+    /// intervals per key than `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can,
+    /// or it reads saturated and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other
+    /// client error.
     fn checked(
         &self,
         page: u16,
@@ -1791,9 +1793,12 @@ impl Fencing {
             .collect();
         keys.sort_unstable();
         let bound = self.coverage.limits.intervals.max(1);
+        // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
+        // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
         if read.value().encoded_len() > self.coverage.limits.page_bytes
             || !entries_on(&read.value().entries, page, self.coverage.pages)
             || keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
+            || (read.value().saturated && !read.value().entries.is_empty())
         {
             return Err(Withdraw::Malformed { page });
         }
@@ -1982,8 +1987,8 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// The latched withdrawal, with no request; [`Fencing::checked`]'s errors on a re-read;
-    /// [`Withdraw::Store`] for any other write error.
+    /// The latched withdrawal, with no request; otherwise [`Fencing::cover_end`]'s errors other than
+    /// [`Withdraw::Unpaired`], in that list's order.
     ///
     /// # Panics
     ///
@@ -2073,9 +2078,17 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
-    /// the latched withdrawal; [`Fencing::checked`]'s errors on a re-read; [`Withdraw::Store`] with
-    /// [`StoreError::Regression`] for a re-read whose fence is below the tenure's session; [`Withdraw::Store`] for a
-    /// rejected saturated write and any other write error. Each error but `Unpaired` latches.
+    /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
+    /// whose fence is below the tenure's session, whatever the page's form, and then [`Fencing::checked`]'s errors;
+    /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
+    /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`Refusal::Condition`] and
+    /// [`Refusal::Unsent`], the refusal of a write whose call ended before its first request byte, which withdraws
+    /// nothing and ends [`Cover::Unresolved`] as an unknown outcome does. Each error but `Unpaired` latches.
+    ///
+    /// A regression reaches this list from two places. The store client refuses a read or a committed write that
+    /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
+    /// the client. The regression of a lower-fence page that the client returned is the fencing's: it withdraws the
+    /// tenure and does not withdraw the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         let awaited = (self.awaiting).map(|n| Step {
             fencing: self.id,
@@ -2187,25 +2200,28 @@ impl Fencing {
     }
 
     /// Applies a re-read of page `page`, which the tenure fenced; an unavailable read keeps the known value. Fences
-    /// never decrease and a newer one withdraws; a fence below the tenure's session on a page the tenure fenced shows
-    /// the store lost the tenure's write, a regression. So an accepted read shows the tenure's own fence. After a
+    /// never decrease and a newer one withdraws; a read that shows a fence below the tenure's session on a page the
+    /// tenure fenced fails to show the tenure's fence write, a regression. The fence is tested ahead of the page's
+    /// form: a read page below the tenure's session answers the regression whatever else it holds, and every other
+    /// read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. After a
     /// failed condition the read becomes the known value and its blocked set enters the coverage. After a size
-    /// rejection (`saturate`) the read only supplies the known version: the saturation, which blocks every pair on
-    /// the page, enters the coverage, and the saturated write on the known value follows.
+    /// rejection (`saturate`) an accepted read becomes the known value as well, and in place of its blocked set the
+    /// saturation, which blocks every pair on the page, enters the coverage, and the saturated write on the known
+    /// value follows.
     fn reread(
         &mut self,
         page: u16,
         read: Result<Read<CoveragePage>, StoreError>,
         saturate: bool,
     ) -> Result<Cover, Withdraw> {
-        let read = self.checked(page, read)?;
         if read
             .as_ref()
-            .is_some_and(|read| read.value().fence < self.own)
+            .is_ok_and(|read| read.value().fence < self.own)
         {
             let regression = Regression::Value(Key::Page(self.shard, page));
             return Err(Withdraw::Store(StoreError::Regression(regression)));
         }
+        let read = self.checked(page, read)?;
         if !saturate {
             let Some(read) = read else {
                 return Ok(Cover::Unresolved);

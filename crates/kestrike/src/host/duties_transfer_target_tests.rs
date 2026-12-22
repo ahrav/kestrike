@@ -327,7 +327,7 @@ fn at_target(left: &Requested, (make, wanted): (Make, Limits), held: &Held) -> A
     let named = (left.record.checkpoint).expect("premise: the record names a checkpoint");
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let host = Host::over((store, &left.registry, media), &first).restarting_as(identity);
-    let (load, fallen, read_at) = host.run(|brought, read, _| {
+    let (load, fallen, read_at) = host.run(|brought, read, _, given| {
         let restart = read.value();
         assert_eq!(
             (restart.checkpoint, restart.cut, restart.ancestry),
@@ -354,7 +354,7 @@ fn at_target(left: &Requested, (make, wanted): (Make, Limits), held: &Held) -> A
         };
         let before = commits(store);
         let gate = HostGate::qualified();
-        let returned = fall_back(&gate, unbrought, &mut client(store), &mut status);
+        let returned = fall_back(&gate, unbrought, &mut client(store), given, &mut status);
         (load, Some((returned, commits(store) - before)), read_at)
     });
     let record = record_of(store);
