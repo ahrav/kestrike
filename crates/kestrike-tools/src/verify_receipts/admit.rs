@@ -26,7 +26,7 @@ use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
 use super::shapes::check_shape;
-use super::shared::{Crash, READ_LIMIT, read_json, spelled};
+use super::shared::{Crash, Link, NUMBER_BYTES, READ_LIMIT, read_json, read_json_within, spelled};
 use super::starts::Starts;
 use super::values::{member, members};
 use super::world_rules::rule_texts;
@@ -69,12 +69,9 @@ fn path(top: &Path, relative: &str) -> PathBuf {
     spelled(&top.join(relative))
 }
 
-/// `read_text` reads the file through [`read_committed`] within [`READ_LIMIT`] bytes and
-/// converts `\r\n` and `\r` to `\n`.
-///
 /// # Errors
 ///
-/// `read_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
+/// `read_text` returns the fault of [`evidence::read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
 fn read_text(path: &Path) -> Result<String, Fault> {
     let bytes = evidence::read_committed(path, READ_LIMIT)?;
@@ -135,7 +132,7 @@ pub(super) fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
 impl<'a> Checkout<'a> {
     /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
     /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
-    /// that [`read_committed`] checked and [`declare`] reads, so the filter, the declaration and
+    /// that [`selector::read_committed`] checked and [`declare`] reads, so the filter, the declaration and
     /// each judgment take one list of lanes. `catalog` is the whole catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
@@ -143,7 +140,8 @@ impl<'a> Checkout<'a> {
     ///
     /// # Errors
     ///
-    /// `read` returns the first error in this order: [`read_json`] on the inventory; a `qualified`
+    /// `read` returns the first error in this order: [`read_json_within`] on the inventory under
+    /// [`Link::Refused`]; a `qualified`
     /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
     /// [`read_strict`] on the catalog; the selector's error for the three files; the
     /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
@@ -152,7 +150,8 @@ impl<'a> Checkout<'a> {
         Self::read_through(top, READ_BYTES, selector::read_committed)
     }
 
-    /// `read_through` is [`Checkout::read`] with `selector` in the place of [`read_committed`].
+    /// `read_through` matches [`Checkout::read`] when `bound` is [`READ_BYTES`] and `selector` is
+    /// [`selector::read_committed`].
     /// The strict read of the inventory refuses a file of more than `bound` bytes.
     fn read_through(
         top: &'a Path,
@@ -161,7 +160,8 @@ impl<'a> Checkout<'a> {
     ) -> Result<Self, Fault> {
         // The faults of this read stand ahead of the catalog's crash and the selector's errors.
         // The lanes come from the selector's read.
-        let first = read_json(&path(top, INVENTORY))?;
+        let inventory = path(top, INVENTORY);
+        let first = read_json_within(&inventory, Link::Refused, READ_LIMIT, NUMBER_BYTES)?;
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::credit::Refused;
 use super::domains::BARRIERS;
-use super::evidence::{named, opened, read_open};
+use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::shared::{Crash, READ_LIMIT, read_json, same_json};
 use super::starts::{Limit, Starts};
@@ -288,9 +288,7 @@ pub fn barrier_receipt(
             inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
         }
     }
-    let declared = top.join(BARRIERS);
-    let file = std::fs::File::open(&declared).map_err(|error| Fault::system(&declared, &error))?;
-    let bytes = read_open(file, &declared, READ_LIMIT)?;
+    let bytes = read_committed(&top.join(BARRIERS), READ_LIMIT)?;
     inputs.insert(BARRIERS, Value::String(python::hexdigest(&bytes).into()));
     let sited = python::truthy(held(judged.unwrap_or(&report), "sites"));
     let mut receipt = Object::new();

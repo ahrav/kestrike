@@ -2,9 +2,10 @@
 //! `receipt` and `credit` take the last of two modules.
 
 use std::ffi::OsString;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use super::{Checkout, Rejudges, request};
+use super::{Checkout, Rejudges, bounds, request};
 use crate::args::Parsed;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -12,7 +13,10 @@ use crate::verify_receipts::arguments::parse;
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
+use crate::verify_receipts::shared::READ_LIMIT;
 use crate::verify_receipts::starts::Starts;
+use crate::verify_receipts::test_support::{fifo_at, unwaited};
+use crate::verify_receipts::unheld::LANE_SCRIPT;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -164,6 +168,36 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
 
 /// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
 /// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
+#[test]
+fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
+    let scratch = Scratch::new("verify-receipts-bounds");
+    let path = scratch.0.join(LANE_SCRIPT);
+    fs::create_dir(path.parent().expect("the script stands in a directory"))
+        .expect("the directory is made");
+    let read = |top: &Path| {
+        let fault = bounds(top).map(drop);
+        fault.map_err(|fault| fault.to_string())
+    };
+    let shown = path.display();
+    fifo_at(&path);
+    let top = scratch.0.clone();
+    assert_eq!(
+        unwaited(&path, move || read(&top)),
+        Err(format!("ValueError: {shown}: it is no regular file"))
+    );
+    fs::remove_file(&path).expect("the FIFO is removed");
+    let file = File::create_new(&path).expect("the script is new");
+    let longest = usize::try_from(READ_LIMIT + 1).expect("the limit is a length");
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    file.set_len(READ_LIMIT + 1).expect("the script grows");
+    assert_eq!(
+        read(&scratch.0),
+        Err(format!(
+            "ValueError: {shown}: it holds more than {READ_LIMIT} bytes"
+        ))
+    );
+}
+
 #[test]
 fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
     let read = |words: &[&str]| {

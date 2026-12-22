@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
@@ -180,8 +181,37 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
     )))
 }
 
-/// `read_json` opens `path` in the form of `paths::pure_bytes` with [`File::open`], which follows
-/// links, reads
+/// `Link` selects whether [`open_nowait`] follows a symbolic link at the last component of its
+/// path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// [`open_nowait`] opens the link's target.
+    Followed,
+    /// [`open_nowait`] fails with `ELOOP`.
+    Refused,
+}
+
+/// `open_nowait` opens a FIFO for reading whether or not a writer holds it, and the open of a
+/// terminal leaves the process's controlling terminal unchanged. A caller reads the opened
+/// file's type before its bytes, as [`bounded_read`] does.
+///
+/// # Errors
+///
+/// `open_nowait` returns the open's error: `ELOOP` for a symbolic link at the last component
+/// under [`Link::Refused`].
+pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
+    let unfollowed = match link {
+        Link::Followed => 0,
+        Link::Refused => libc::O_NOFOLLOW,
+    };
+    File::options()
+        .read(true)
+        .custom_flags(unfollowed | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+/// `read_json` opens the path [`spelled`] returns for `path` through [`open_nowait`], links
+/// followed, reads
 /// it once and decodes the bytes as UTF-8 and then with [`json::try_parse`].
 ///
 /// # Errors
@@ -191,23 +221,37 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 /// or the text nests deeper than [`READ_DEPTH`] levels. A reservation of the read buffer or of the
 /// parse that the allocator refuses is the same crash, with the reason `<n> more bytes do not fit
 /// in memory`, when the crash's own sentence still finds room. The reason
-/// ends in `: <repr of the opened path>` when [`File::open`] fails or the read returns `EISDIR`.
+/// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
+/// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
+/// the reason `it is no regular file` and reads no byte of it.
 /// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
 /// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
-    read_json_within(path, READ_LIMIT, NUMBER_BYTES)
+    read_json_within(path, Link::Followed, READ_LIMIT, NUMBER_BYTES)
 }
 
-/// `read_json_within` uses [`read_json`]'s rules with two byte limits: `limit` caps the file size,
+/// `read_json_within` uses [`read_json`]'s rules with `link` as the open's rule and two byte
+/// limits: `limit` caps the file size,
 /// and `number` caps the longest run of `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
-pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result<Value, Crash> {
+pub(super) fn read_json_within(
+    path: &Path,
+    link: Link,
+    limit: u64,
+    number: usize,
+) -> Result<Value, Crash> {
     let shown = Text::from_os(path.as_os_str());
     let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
     let opened = spelled(path);
     let name = python::repr_3_9(&Value::String(Text::from_os(opened.as_os_str())));
     let named = |error: &io::Error| crash(&system(error, Some(&name)));
-    let file = File::open(&opened).map_err(|error| named(&error))?;
-    let read = read_at_most(&file, limit);
+    let file = open_nowait(&opened, link).map_err(|error| named(&error))?;
+    let read = match file.metadata() {
+        Err(error) => Err(error),
+        Ok(status) if !status.is_file() && !status.is_dir() => {
+            return Err(crash("it is no regular file"));
+        }
+        Ok(_) => read_at_most(&file, limit),
+    };
     let bytes = match settled(read, close(file)) {
         Err(Unclosed::Directory(error)) => return Err(named(&error)),
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),

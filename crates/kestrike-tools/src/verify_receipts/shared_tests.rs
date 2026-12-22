@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use super::shared::{
     READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
 };
-use super::test_support::{args, ascii_or_utf8, case, field, items, object, recorded_rows};
+use super::test_support::{
+    args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -158,6 +160,19 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
             "an object of arrays nested 257 levels"
         ]
     );
+}
+
+#[test]
+fn a_fifo_with_no_writer_and_a_device_are_no_regular_file_and_get_no_wait() {
+    let scratch = Scratch::new("read-fifo");
+    let fifo = scratch.0.join("fifo.json");
+    fifo_at(&fifo);
+    let read = fifo.clone();
+    let from_fifo = unwaited(&fifo, move || sentence(read_json(&read)));
+    let refused = |path: &Path| format!("unreadable {}: it is no regular file", path.display());
+    assert_eq!(from_fifo, refused(&fifo));
+    let null = Path::new("/dev/null");
+    assert_eq!(sentence(read_json(null)), refused(null));
 }
 
 #[test]
@@ -420,18 +435,18 @@ fn the_longest_number_is_counted_outside_strings() {
 
 #[test]
 fn a_file_with_a_number_over_the_bound_is_a_crash() {
-    use super::shared::{NUMBER_BYTES, read_json_within};
+    use super::shared::{Link, NUMBER_BYTES, read_json_within};
     let scratch = Scratch::new("read-number");
     let path = scratch.0.join("number.json");
     fs::write(&path, "[0.12345, \"0.123456789\"]").unwrap();
     let prefix = format!("unreadable {}: ", path.display());
-    let within = read_json_within(&path, READ_LIMIT, 7).unwrap();
+    let within = read_json_within(&path, Link::Followed, READ_LIMIT, 7).unwrap();
     assert_eq!(json::line(&within), "[0.12345, \"0.123456789\"]");
-    let over = sentence(read_json_within(&path, READ_LIMIT, 6));
+    let over = sentence(read_json_within(&path, Link::Followed, READ_LIMIT, 6));
     assert_eq!(
         over,
         format!("{prefix}it holds a number of more than 6 bytes")
     );
-    let long = sentence(read_json_within(&path, 5, NUMBER_BYTES));
+    let long = sentence(read_json_within(&path, Link::Followed, 5, NUMBER_BYTES));
     assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
 }

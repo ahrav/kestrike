@@ -16,6 +16,7 @@ use crate::json::{self, DEPTH_REASON, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::{Text, text};
+use crate::verify_receipts::{Link, open_nowait};
 
 /// [`declared`] uses this message for site validation refusals.
 pub const DECLARATION_REFUSAL: &str = "the declaration needs sites with unique symbols, unique names and an order of release or acquire";
@@ -58,6 +59,8 @@ impl Site {
 /// reading the file fails, UTF-8 decoding fails, the JSON is malformed, or the root is not an object
 /// with a `sites` member. The function propagates errors from [`declared`]. JSON nesting beyond
 /// [`json::MAX_DEPTH`] causes `load_declaration` to return [`End::Fault`].
+/// When metadata identifies a FIFO or device and the close succeeds, `load_declaration` returns
+/// [`End::Refused`] with the statement `it is no regular file`.
 pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
     loaded(path, fixtures::close)
 }
@@ -79,9 +82,15 @@ pub(super) fn loaded(
         )))
     };
     let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())));
-    let mut file = File::open(pure).map_err(|error| unreadable(&error))?;
+    let mut file = open_nowait(&pure, Link::Followed).map_err(|error| unreadable(&error))?;
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = file.metadata().and_then(|status| {
+        if status.is_file() || status.is_dir() {
+            file.read_to_end(&mut bytes).map(drop)
+        } else {
+            Err(io::Error::other("it is no regular file"))
+        }
+    });
     close(file).map_err(|error| unreadable(&error))?;
     read.map_err(|error| unreadable(&error))?;
     let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;

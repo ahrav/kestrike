@@ -9,6 +9,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::shared::Crash;
+use crate::verify_receipts::test_support::{fifo_at, unwaited};
 
 const SHA: &str = "abababababababababababababababababababababababababababababababab";
 
@@ -285,6 +286,26 @@ fn each_planted_defect_of_the_scan_or_its_identity_earns_its_refusal() {
     assert_eq!(
         json::line(&refusals[0].reason),
         r#""the declared callers' run: the callers exited 1; no ok line for x""#
+    );
+}
+
+#[test]
+fn a_fifo_at_the_barriers_file_ends_the_receipt_with_no_wait_for_a_writer() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    fs::remove_file(&declared).unwrap();
+    fifo_at(&declared);
+    let (top, evidence) = (lane.scratch.0.clone(), lane.evidence());
+    let fault = unwaited(&declared, move || {
+        let receipt = barrier_receipt(&top, &evidence, &no_gap);
+        receipt.unwrap_err().to_string()
+    });
+    assert_eq!(
+        fault,
+        format!(
+            "Crash: unreadable declaration {}: it is no regular file",
+            declared.display()
+        )
     );
 }
 
