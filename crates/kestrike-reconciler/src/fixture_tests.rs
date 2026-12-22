@@ -4,11 +4,13 @@
 //! target includes `fixture`'s file by path, and with it every module that file declares.
 
 use std::fs::{self, DirBuilder, File};
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use crate::fixture::{Scratch, held};
 
@@ -502,5 +504,74 @@ fn a_cleanup_holds_the_mount_table_against_the_root_s_canonical_path() {
     run_alone(
         Command::new(std::env::current_exe().unwrap()).env("TMPDIR", through),
         "fixture_tests::a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_read",
+    );
+}
+
+/// The cleanup leaves a tree that was moved aside, with another directory made at its path, while the mount
+/// table was read. Such a table names the moved tree's mount point under the tree's new name, which lies
+/// below no path the cleanup took ahead of the read, and the handle still reaches the moved tree. The case
+/// hands the cleanup a FIFO for its table. A second thread opens the FIFO for writing, which returns once
+/// the cleanup, behind its first match of the root, has opened it for the read. The thread moves the
+/// fixture's directory into another fixture's, plants a directory with a marker at its path, and writes a
+/// table that names a mount point at `below` in the moved tree. The moved tree's two files stand, and the
+/// marker stands. A cleanup that judges the table by the root it matched ahead of the read finds no mount
+/// point below that root and removes the moved tree's entries through the handle.
+///
+/// A cleanup that returns with no read of the table leaves the second thread at its open. The reader that
+/// the case opens behind the cleanup lets the thread go on, and the case fails at its first reading: the
+/// thread did not act while the read waited.
+#[test]
+fn a_cleanup_leaves_a_tree_that_was_moved_aside_while_the_mount_table_was_read() {
+    let aside = Scratch::new("moved-aside");
+    let scratch = Scratch::new("moved");
+    let path = scratch.path().to_owned();
+    fs::create_dir(path.join("below")).unwrap();
+    File::create_new(path.join("below/inside")).unwrap();
+    File::create_new(path.join("inside")).unwrap();
+    let table = aside.path().join("table");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&table)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let moved = fs::canonicalize(aside.path()).unwrap().join("moved");
+    let mut replacement = Planted(Vec::new());
+    let returned = AtomicBool::new(false);
+    let while_read = thread::scope(|scope| {
+        let mover = scope.spawn(|| {
+            let mut writer = File::options().write(true).open(&table).unwrap();
+            let while_read = !returned.load(Ordering::SeqCst);
+            fs::rename(&path, &moved).unwrap();
+            replacement.plant(path.clone());
+            let text = format!(
+                "21 1 8:1 / / rw,relatime - xfs /dev/root rw\n\
+                 22 21 8:1 /bound {} rw,relatime - xfs /dev/root rw\n",
+                escaped(&moved.join("below"))
+            );
+            writer.write_all(text.as_bytes()).unwrap();
+            while_read
+        });
+        scratch.cleanup(&table);
+        returned.store(true, Ordering::SeqCst);
+        let _reader = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&table);
+        mover.join().unwrap()
+    });
+    assert_eq!(
+        (
+            while_read,
+            moved.join("inside").is_file(),
+            moved.join("below/inside").is_file(),
+            path.join(MARKER).is_file()
+        ),
+        (true, true, true, true),
+        "left: whether the tree was moved while the cleanup read its table; whether the moved tree's file \
+         stands, and the file below its mount point; and whether the marker stands in the directory made at \
+         {}",
+        path.display()
     );
 }

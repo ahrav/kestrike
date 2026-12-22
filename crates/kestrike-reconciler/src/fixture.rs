@@ -8,12 +8,14 @@
 //! and then the directory at the path by a removal that takes an empty directory alone. While the fixture
 //! lives, the held directory keeps its inode, so no other directory has its device and inode numbers.
 //!
-//! The mount table is read once, behind the root's match: it is a snapshot, and a mount or a move made behind
-//! the read is not excluded. The removal of the acquired directory is not atomic. Its last step names the
-//! path: it removes an empty directory that took the path behind the drop's read, and it cannot empty one
-//! that holds an entry. Where the mount table or the root's canonical path cannot be read, the drop removes
-//! nothing; where the handle's entries cannot be read, it removes none of them, and the directory at the path
-//! only where it is empty.
+//! The mount table is read once, behind the root's match, and behind the read the drop matches the root
+//! again: the directory at the path is still the held one, and the held directory's own name, read through
+//! the handle, is the canonical path the table is judged against. The table is a snapshot, and a mount or a
+//! move made behind the read is not excluded. The removal of the acquired directory is not atomic. Its last
+//! step names the path: it removes an empty directory that took the path behind the drop's read, and it
+//! cannot empty one that holds an entry. Where the mount table, the root's canonical path or the handle's
+//! name cannot be read, the drop removes nothing; where the handle's entries cannot be read, it removes none
+//! of them, and the directory at the path only where it is empty.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -80,6 +82,13 @@ fn one_component(name: &str) -> bool {
         (components.next(), components.next()),
         (Some(Component::Normal(part)), None) if part == OsStr::new(name)
     )
+}
+
+/// The link the process's descriptor table holds for the open directory `held`. It names that directory
+/// whatever a path names by then: its entries are reached below the link, and a read of the link gives the
+/// directory's own name.
+fn through(held: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()))
 }
 
 impl Scratch {
@@ -207,28 +216,40 @@ impl Scratch {
     /// - a mount point at the root or below it, a table that cannot be read, holds no line or does not parse,
     ///   or a root whose canonical path cannot be had: nothing is removed.
     ///
-    /// The table is read once, behind the root's match and ahead of the first removal. It is a snapshot: a
-    /// mount or a move made behind the read is not excluded.
+    /// The table is read once, behind the root's match and ahead of the first removal, and it is judged
+    /// against the root's canonical path as read ahead of it. Behind the read the root is matched again: the
+    /// entry at the path is still the held directory, and the held directory's own name, read through the
+    /// handle, is that canonical path. A tree that was moved while the table was read stands in the table
+    /// under its new name, with each mount point it holds; it fails the second match, and nothing is removed.
+    /// Nor is anything where the handle's name cannot be read. The table is a snapshot: a mount or a move
+    /// made behind the read is not excluded.
     pub(crate) fn cleanup(&self, mounts: &Path) {
-        let stands = match (fs::symlink_metadata(&self.path), self.held.metadata()) {
-            (Ok(found), Ok(held)) => {
-                found.is_dir() && (found.dev(), found.ino()) == (held.dev(), held.ino())
-            }
-            _ => false,
+        if !self.stands() {
+            return;
+        }
+        let (Ok(root), Ok(table)) = (fs::canonicalize(&self.path), fs::read(mounts)) else {
+            return;
         };
-        let free = stands
-            && match (fs::canonicalize(&self.path), fs::read(mounts)) {
-                (Ok(root), Ok(table)) => mount_free(&root, &table),
-                _ => false,
-            };
-        if free {
+        let named = fs::read_link(through(&self.held)).is_ok_and(|name| name == root);
+        if self.stands() && named && mount_free(&root, &table) {
             self.clear();
         }
     }
 
+    /// Whether the entry at the fixture's path is the held directory, by its device and inode numbers.
+    /// Another entry, no entry, and a path or a handle that cannot be read are each no match.
+    fn stands(&self) -> bool {
+        match (fs::symlink_metadata(&self.path), self.held.metadata()) {
+            (Ok(found), Ok(held)) => {
+                found.is_dir() && (found.dev(), found.ino()) == (held.dev(), held.ino())
+            }
+            _ => false,
+        }
+    }
+
     /// Removes the held directory's entries and then the directory at the fixture's path where it is empty.
-    /// It makes no check of its own: [`Scratch::cleanup`] calls it behind the root's match and the read of
-    /// the mount table.
+    /// It makes no check of its own: [`Scratch::cleanup`] calls it behind the root's two matches and the read
+    /// of the mount table.
     ///
     /// Each entry is named through the handle, as `/proc/self/fd/<descriptor>/<entry>`, and removed with the
     /// standard library's removal, which removes a link as a link. So the entries removed are the held
@@ -237,8 +258,11 @@ impl Scratch {
     /// is empty. Where the entries cannot be read through `/proc`, none is removed, and no tree is removed by
     /// name in their place. A removal that fails is ignored, and what it did not remove stays.
     pub(crate) fn clear(&self) {
-        let through = PathBuf::from(format!("/proc/self/fd/{}", self.held.as_raw_fd()));
-        for entry in fs::read_dir(&through).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(through(&self.held))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let path = entry.path();
             let _ = match entry.file_type() {
                 Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
