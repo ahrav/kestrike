@@ -402,102 +402,76 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
-/// Direct references to the volume's `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written` in
-/// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
+/// In `cell`, direct references to `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const HEAD_ONLY: [&str; 6] = [
-        ".write_join =",
-        "volume.write_join",
-        "volume().write_join",
-        ".checkpoint_run()",
-        ".stage_unit_run(",
-        "UnitDone::Written {",
-    ];
-    let outside_head_form = |text: &str| {
-        let opening = concat!("head_form", "! {");
-        let mut kept = String::new();
-        let mut rest = text;
-        while let Some(at) = rest.find(opening) {
-            kept.push_str(&rest[..at]);
-            let body = &rest[at + opening.len() - 1..];
-            let mut depth = 0_i32;
-            let end = body.char_indices().find(|&(_, c)| {
-                depth += i32::from(c == '{') - i32::from(c == '}');
-                c == '}' && depth == 0
-            });
-            let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
-            rest = &body[end..];
-        }
-        kept.push_str(rest);
-        kept
-    };
     let held = outside_head_form(concat!(
         "a();\nsuper::binding::head_form",
         "! { x.checkpoint_run(); { y(); } }\nb();\n"
     ));
     assert_eq!(held, "a();\nsuper::binding::\nb();\n");
-    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/storage/device/spdk/hardware_tests/cell");
-    const ENTRIES: usize = 1024;
-    const BYTES: u64 = 4 << 20;
-    let mut files = Vec::new();
-    for directory in ["", "owner_tests", "measure"] {
-        let entries: Vec<_> = (std::fs::read_dir(cell.join(directory)).unwrap())
-            .take(ENTRIES + 1)
-            .collect();
-        assert!(
-            entries.len() <= ENTRIES,
-            "{directory}: above {ENTRIES} entries"
-        );
-        for entry in entries {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let name = path
-                .strip_prefix(&cell)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
-            let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
-            if name.ends_with(".rs") && !own.contains(&name.as_str()) {
-                let regular = entry.file_type().unwrap().is_file();
-                assert!(regular, "{name}: a source that is no regular file");
-                files.push((name, path));
-            }
-        }
+    let body = |inside: &str| format!("super::binding::head_form{} {{ {inside} }}\n", '!');
+    let correct = [
+        body("let brace = \"}\"; x.checkpoint_run();"),
+        body("let (open, close) = ('{', b'}'); x.stage_unit_run(run);"),
+        body("let raw = r#\"}\"}\"#; /* } */ x.checkpoint_run(); // }\n"),
+        "if values.write_join == 0 {}\n".to_owned(),
+        "let said = \"// volume.write_join = join; x.checkpoint_run()\";\n".to_owned(),
+        "// x.checkpoint_run()\n/* y.stage_unit_run( /* */ */ z();\n".to_owned(),
+        "fn lent<'a>(held: &'a str) -> &'a str { held }\n".to_owned(),
+    ];
+    for source in correct {
+        assert_eq!(head_only(&source), [""; 0], "{source}");
     }
-    assert!(files.len() > 40 && files.len() < ENTRIES, "{}", files.len());
-    let read = |path: &std::path::Path| {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .unwrap();
-        let held = file.metadata().unwrap();
-        assert!(held.is_file() && held.len() <= BYTES, "{}", path.display());
-        let mut text = String::new();
-        file.take(BYTES + 1).read_to_string(&mut text).unwrap();
-        assert!(text.len() as u64 <= BYTES, "{}", path.display());
-        text
-    };
+    let direct = [
+        ("values.write_join = 4096;\n".to_owned(), ".write_join ="),
+        (
+            "let slashes = \"//\"; x.checkpoint_run();\n".to_owned(),
+            ".checkpoint_run()",
+        ),
+        (
+            "let quote = '\"'; x.stage_unit_run(run);\n".to_owned(),
+            ".stage_unit_run(",
+        ),
+        (
+            body("let brace = \"}\";") + "x.checkpoint_run();\n",
+            ".checkpoint_run()",
+        ),
+    ];
+    for (source, item) in direct {
+        assert_eq!(head_only(&source), [item], "{source}");
+    }
+    let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+    let scanned: Vec<(String, String)> = cell_sources()
+        .into_iter()
+        .filter(|(name, _)| !own.contains(&name.as_str()) && !name.starts_with("binding/"))
+        .collect();
+    assert!(scanned.len() > 40, "{}", scanned.len());
+    for directory in ["owner_tests/", "measure/"] {
+        let read = scanned.iter().any(|(name, _)| name.starts_with(directory));
+        assert!(read, "{directory}: the walk reads each subdirectory");
+    }
     let mut named = Vec::new();
-    for (name, path) in files {
-        let text = outside_head_form(&read(&path));
-        let found = HEAD_ONLY.iter().filter(|item| text.contains(*item));
+    for (name, text) in &scanned {
+        let found = head_only(text).into_iter();
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
     assert_eq!(named, Vec::<String>::new());
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let (head, start) = (
-        uncommented(include_str!("binding.rs")),
-        uncommented(include_str!("binding_start.rs")),
+        uncommented(include_str!("binding.rs"), false),
+        uncommented(include_str!("binding_start.rs"), false),
     );
     let forward = "volume.write_join = join;";
-    let control = uncommented(&format!("// {forward}\n/* {forward}\n/* */ */\nkept();\n"));
+    let control = format!("// {forward}\n/* {forward}\n/* */ */\nkept();\n");
+    let control = uncommented(&control, false);
     assert_eq!(control.trim(), "kept();", "a forward in a comment");
+    let quoted = format!("let slashes = \"//\"; {forward} let star = \"/*\";\n");
+    assert_eq!(
+        uncommented(&quoted, false),
+        quoted,
+        "a forward between two string literals"
+    );
     for item in [
         forward,
         "volume.checkpoint_run()",
@@ -509,24 +483,161 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
-/// `uncommented` strips line comments and nested block comments. It recognizes `//` and `/*` as comment openers even inside string literals.
-fn uncommented(source: &str) -> String {
-    let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
-    while let Some(next) = rest.chars().next() {
-        if rest.starts_with("/*") {
-            (depth, rest) = (depth + 1, &rest[2..]);
-        } else if depth > 0 && rest.starts_with("*/") {
-            (depth, rest) = (depth - 1, &rest[2..]);
-        } else if depth == 0 && rest.starts_with("//") {
-            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
-        } else {
-            if depth == 0 {
-                code.push(next);
+const HEAD_ONLY: [&str; 6] = [
+    ".write_join =",
+    "volume.write_join",
+    "volume().write_join",
+    ".checkpoint_run()",
+    ".stage_unit_run(",
+    "UnitDone::Written {",
+];
+
+/// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
+fn head_only(source: &str) -> Vec<&'static str> {
+    let text = outside_head_form(&uncommented(source, true));
+    let names = |item: &&str| {
+        let assigns = |at: usize| !text[at + item.len()..].starts_with('=');
+        let mut places = text.match_indices(*item).map(|(at, _)| at);
+        places.any(|at| !item.ends_with(" =") || assigns(at))
+    };
+    HEAD_ONLY.into_iter().filter(names).collect()
+}
+
+/// `outside_head_form` counts braces to find the end of each `head_form` body. Callers must supply text in which every brace is a token.
+fn outside_head_form(text: &str) -> String {
+    let opening = concat!("head_form", "! {");
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(opening) {
+        kept.push_str(&rest[..at]);
+        let body = &rest[at + opening.len() - 1..];
+        let mut depth = 0_i32;
+        let end = body.char_indices().find(|&(_, c)| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            c == '}' && depth == 0
+        });
+        let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
+        rest = &body[end..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// `cell_sources` pairs source text with paths relative to the `cell` directory, including paths in subdirectories.
+fn cell_sources() -> Vec<(String, String)> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const ENTRIES: usize = 1024;
+    const BYTES: u64 = 4 << 20;
+    let open = |path: &std::path::Path, flags: i32| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(libc::O_NOFOLLOW | flags);
+        options.open(path)
+    };
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let root = open(&cell, libc::O_DIRECTORY).expect("the cell's directory");
+    let (mut held, mut sources, mut seen) = (vec![(String::new(), root)], Vec::new(), 0);
+    while let Some((prefix, directory)) = held.pop() {
+        let through = format!("/proc/self/fd/{}", directory.as_raw_fd());
+        let through = std::path::Path::new(&through);
+        for entry in std::fs::read_dir(through).unwrap() {
+            seen += 1;
+            assert!(seen <= ENTRIES, "above {ENTRIES} entries");
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().expect("a UTF-8 name");
+            let (kind, path) = (entry.file_type().unwrap(), through.join(&name));
+            let name = format!("{prefix}{name}");
+            assert!(!kind.is_symlink(), "{name}: a symbolic link");
+            if kind.is_dir() {
+                let below = open(&path, libc::O_DIRECTORY);
+                held.push((format!("{name}/"), below.expect("a subdirectory")));
+            } else if name.ends_with(".rs") {
+                let file = open(&path, libc::O_NONBLOCK).expect("a source");
+                let stated = file.metadata().unwrap();
+                let regular = stated.is_file() && stated.len() <= BYTES;
+                assert!(regular, "{name}: no regular file of at most {BYTES} bytes");
+                let mut text = String::new();
+                file.take(BYTES + 1).read_to_string(&mut text).unwrap();
+                assert!(text.len() as u64 <= BYTES, "{name}: above {BYTES} bytes");
+                sources.push((name, text));
             }
-            rest = &rest[next.len_utf8()..];
         }
     }
+    sources.sort();
+    sources
+}
+
+/// `uncommented` strips line comments and nested block comments, and keeps `//` and `/*` inside a string or character literal as the literal's text. With `blank` set it also drops the text between each literal's quotes.
+fn uncommented(source: &str, blank: bool) -> String {
+    let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
+    while let Some(next) = rest.chars().next() {
+        let taken = if rest.starts_with("/*") {
+            depth += 1;
+            2
+        } else if depth > 0 {
+            let closes = rest.starts_with("*/");
+            depth -= usize::from(closes);
+            if closes { 2 } else { next.len_utf8() }
+        } else if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some((open, len, close)) = literal(rest, code.chars().next_back()) {
+            let kept = if blank { open } else { len - close };
+            code.push_str(&rest[..kept]);
+            code.push_str(&rest[len - close..len]);
+            len
+        } else {
+            code.push(next);
+            next.len_utf8()
+        };
+        rest = &rest[taken..];
+    }
     code
+}
+
+/// For a string or character literal at the start of `rest`, `literal` returns three byte counts: opening delimiter length (through the quote), total literal length, and closing delimiter length. `literal` recognizes `b`, `c`, or `r` as a prefix only at an identifier boundary, determined by the preceding character `before`.
+fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let prefixes = ["br", "cr", "b", "c", "r"].into_iter();
+    let mut lens = (prefixes.filter(|prefix| rest.starts_with(prefix))).map(str::len);
+    let prefix = match before.is_some_and(word) {
+        true => 0,
+        false => lens.next().unwrap_or(0),
+    };
+    let raw = rest[..prefix].ends_with('r');
+    let hashes = rest[prefix..].bytes().take_while(|byte| *byte == b'#');
+    let hashes = if raw { hashes.count() } else { 0 };
+    let open = prefix + hashes + 1;
+    let quote = rest[prefix + hashes..].chars().next()?;
+    if raw && quote == '"' {
+        let closing = format!("\"{}", "#".repeat(hashes));
+        let end = rest[open..].find(&closing).map(|at| open + at);
+        return Some(match end {
+            Some(end) => (open, end + closing.len(), closing.len()),
+            None => (open, rest.len(), 0),
+        });
+    }
+    if raw || !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let mut inside = rest[open..].char_indices();
+    if quote == '\'' {
+        let (_, first) = inside.clone().next()?;
+        let closed = rest[open + first.len_utf8()..].starts_with('\'');
+        if first != '\\' {
+            return closed.then_some((open, open + first.len_utf8() + 1, 1));
+        }
+    }
+    let mut escaped = false;
+    let end = inside.find(|&(_, c)| {
+        let ends = !escaped && c == quote;
+        escaped = !escaped && c == '\\';
+        ends
+    });
+    Some(match end {
+        Some((at, _)) => (open, open + at + 1, 1),
+        None => (open, rest.len(), 0),
+    })
 }
 
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
@@ -546,27 +657,26 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "forward_single_reach",
     ];
     const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
-    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/storage/device/spdk/hardware_tests/cell");
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
-    for entry in std::fs::read_dir(&cell).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    let sources = cell_sources();
+    for (name, text) in &sources {
         let form = ["binding.rs", "binding_start.rs"];
-        if !name.ends_with(".rs") || form.contains(&name.as_str()) {
+        if form.contains(&name.as_str()) || name.starts_with("binding/") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
         let uses = text.matches(concat!("head_form", "!")).count();
         if uses > 0 {
             head_forms.insert(name.clone(), uses);
         }
-        named.extend(soak_names(&text));
+        named.extend(soak_names(&outside_head_form(&uncommented(text, true))));
     }
-    let reach = std::fs::read_to_string(cell.join("owner_tests/reach.rs")).unwrap();
-    let uses = reach.matches(concat!("head_form", "!")).count();
-    head_forms.insert("owner_tests/reach.rs".to_owned(), uses);
+    let reach = sources
+        .iter()
+        .find(|(name, _)| name == "owner_tests/reach.rs");
+    let reach = reach
+        .map(|(_, text)| text.as_str())
+        .expect("the reach cases");
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
