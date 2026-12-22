@@ -35,6 +35,7 @@ use super::changes::{Changes, Pass};
 use super::held_directory::Place;
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
+use super::mappings::canonical_bdf;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
 use crate::failover::records::Reach;
@@ -2405,11 +2406,20 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// An error of a kind other than `NotFound`: that of
+    /// `InvalidInput`, ahead of the table's read, where `bdf` is no
+    /// canonical PCI address: both paths are built from it, and a string of
+    /// another form names another directory than one function's. Otherwise
+    /// an error of a kind other than `NotFound`: that of
     /// [`mount_table`](Self::mount_table) for a table that cannot be read,
     /// that of [`Mounts::of`] for a table it rejects, and that of
     /// [`shown`](Self::shown) where a mount covers either attribute.
     pub(crate) fn function_attributes(&self, bdf: &str) -> io::Result<(PathBuf, PathBuf)> {
+        if !canonical_bdf(bdf) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("function address {bdf:?} is not a canonical PCI address"),
+            ));
+        }
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let function = self.pci(bdf);

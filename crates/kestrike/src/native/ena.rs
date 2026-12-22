@@ -490,16 +490,24 @@ impl<'e> EnaPort<'e> {
     /// `host`, and leases it from `registration`. Descriptors name arena
     /// memory only once the port starts.
     ///
+    /// The judged open describes the host at one moment, and the port's
+    /// stop proof rests on it. It takes the calling thread's mount table
+    /// for the kernel's own text, assumes that no mount is made between
+    /// that table's read and the two opens, and takes the regular file of
+    /// sysfs at each path for this function's attribute.
+    ///
     /// # Errors
     ///
     /// [`PortError`] naming the first failed check. A refused open of the
-    /// function is [`PortError::Pci`] with the refusal's kind: `Other` where
+    /// function is [`PortError::Pci`] with the refusal's kind. `Other` where
     /// the bind module's rule does not show the function's `config` or
     /// `reset` as the kernel's own under the calling thread's mount table,
     /// as where a mount covers either or the table lists no whole sysfs at
     /// the host's `sys`, and where that table cannot be read or does not
-    /// pass that module's check of it; `InvalidInput` where either is no
-    /// regular file on sysfs.
+    /// pass that module's check of it. `InvalidInput` where `bdf` is no
+    /// canonical PCI address, and where a descriptor that opened is no
+    /// regular file on sysfs. Otherwise the kind of the I/O error of
+    /// opening or reading `config` or opening `reset`.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.

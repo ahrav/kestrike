@@ -17,13 +17,16 @@
 //! it. Every later write and read-back goes through those two descriptors.
 //! The two judgments rest on two premises. The mount table is the kernel's
 //! own text and lists every mount that stands when the paths are opened.
-//! And the regular file of sysfs at each path is the function's attribute:
-//! the descriptor's read tells a regular file of sysfs from every other
-//! file and admits each attribute of sysfs alike. The proof also assumes
-//! that the configuration space the kernel shows the guest is the function's
-//! own command register, as for a passed-through function whose hardware
-//! enforces bus-master enable, and requires host evidence that a cleared
-//! enable stops receive DMA into posted buffers.
+//! And the file admitted at each path is the function's attribute: the
+//! descriptor's read holds the file type that `fstat` reports to a regular
+//! file and the file system type that `fstatfs` reports to sysfs, a type
+//! that a file system served from outside the kernel, as by a 9P2000.L
+//! server, reports as it chooses, and it admits every regular file of that
+//! type alike. The proof also assumes that the configuration space behind
+//! that `config` attribute is the function's own command register, as for a
+//! passed-through function whose hardware enforces bus-master enable, and
+//! requires host evidence that a cleared enable stops receive DMA into
+//! posted buffers.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -68,11 +71,11 @@ impl std::fmt::Debug for Stall {
 impl Function {
     /// Opens the function at `bdf` under `host`'s sysfs and reads whether it supports function-level reset.
     ///
-    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. [`attribute`] then opens each and admits its descriptor as a regular file on sysfs before anything is read from it or written to it. The two descriptors serve every later write and read-back. The first judgment takes the table for the kernel's own text and covers the mounts it lists as read: a mount made behind that read is outside it. The second admits any regular file of sysfs.
+    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. [`attribute`] then opens each and admits its descriptor as a regular file on sysfs before anything is read from it or written to it. The two descriptors serve every later write and read-back. The first judgment takes the table for the kernel's own text and covers the mounts it lists as read: a mount made behind that read is outside it. The second admits any regular file whose file system reports the type of sysfs.
     ///
     /// # Errors
     ///
-    /// The bind module's error, of kind `Other`, where its rule does not show `config` or `reset` as the kernel's own or the mount table cannot be read or does not pass that module's check of it; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
+    /// The bind module's error where it refuses: `InvalidInput` where `bdf` is no canonical PCI address, and `Other` where its rule does not show `config` or `reset` as the kernel's own or the mount table cannot be read or does not pass that module's check of it. `InvalidInput` as well where either descriptor is no regular file on sysfs. Otherwise the I/O error of opening or reading `config` or opening `reset`.
     pub fn open(host: &Host, bdf: &str) -> io::Result<Self> {
         let (config, reset) = host.function_attributes(bdf)?;
         let config = attribute(Access::ReadWrite, &config)?;
@@ -196,9 +199,9 @@ pub(super) enum Access {
     ReadWrite,
 }
 
-/// Opens `path` for `access` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a directory, a device node and a FIFO are refused, whatever path led to them.
+/// Opens `path` for `access` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the file type `fstat` reports for the descriptor, on sysfs, by the file system type `fstatfs` reports for it. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass. A directory, a device node, a FIFO and a file of a file system that reports another type are refused, whatever path led to them.
 ///
-/// The function builds the open's options itself from `access`, so the open creates, truncates and appends nothing and its flags are these alone: the open neither blocks, so the open of a FIFO at `reset` fails where it would wait for a reader, nor makes a terminal the process's controlling terminal. The function judges the descriptor and leaves the path to its caller: [`Function::open`] hands it paths the bind module judged.
+/// The function builds the open's options itself from `access`, so the open creates, truncates and appends nothing and its flags are these two alone. `O_NONBLOCK` ends the wait for a FIFO's other end, so the open of a FIFO at `reset` fails where it would wait for a reader, and `O_NOCTTY` keeps a terminal from becoming the process's controlling terminal; neither bounds the lookup of the path or the file system's own open. The function judges the descriptor and leaves the path to its caller: [`Function::open`] hands it paths the bind module judged.
 ///
 /// # Errors
 ///
@@ -216,8 +219,7 @@ pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
     let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
-    let sysfs = local_fs::type_of(file.as_fd()).is_ok_and(|kind| kind == libc::SYSFS_MAGIC);
-    if regular && sysfs {
+    if regular && local_fs::type_of(file.as_fd()).is_ok_and(|kind| kind == libc::SYSFS_MAGIC) {
         Ok(file)
     } else {
         Err(io::Error::new(
