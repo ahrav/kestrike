@@ -1,7 +1,7 @@
 use super::*;
 use crate::host::serve::tests::warm_volume_holding;
 use crate::storage::EngineBudgetExceeded;
-const REPLAY_BLOCK: usize = 111_556;
+const REPLAY_BLOCK: usize = 71_756;
 
 fn reserved(end: u64) -> World {
     let (store, media, _) = warm_volume_holding((1, end), false, |replace, _| vec![replace]);
