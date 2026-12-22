@@ -40,6 +40,8 @@
 //!   entry that binds none taking the instance the directory lists for its host. A survey listing or a listing
 //!   of the step's own call that shows any other instance drops the entry's kept listing and alarms `Foreign`,
 //!   as the loss flip's fence does, and the pair starts again once the instance is gone.
+//! - FOREIGN-END: at the owner's fenced `End`, an unrecorded attachment raises `Reason::Foreign` before the
+//!   deposition check, and the owner's entry stays live.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
@@ -49,8 +51,8 @@ use std::collections::BTreeMap;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, UNREAD, admits,
-    bound as bound_instance, end_binds, mark_sheds,
+    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
+    bound as bound_instance, end_binds, mark_sheds, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -194,15 +196,6 @@ pub(super) enum Fenced {
     },
 }
 
-/// `foreign` implements ATTACH-OUTSIDE-DESIRED-STATE for the record owner's fence steps.
-fn foreign<'a>(
-    held: &VolumeRecord,
-    peers: &[Peer],
-    mut rows: impl Iterator<Item = &'a String>,
-) -> bool {
-    rows.any(|row| InstanceId::new(row).is_some_and(|listed| !admits(held, peers, listed)))
-}
-
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// SIGHTING-RESETS over a survey's whole listing, `rows`: [`Self::forget_seen`] of each row's attachment
     /// entries, where a row that lists its volume `InUse` with no attachment record shows an attachment whose
@@ -330,6 +323,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let peers = tick.view.directory.peers();
             let surveyed = listing(tick.view, volume).unwrap_or(UNREAD);
+            let sighted = tick.fresh.get(&volume).into_iter().flatten();
+            if foreign(held, &peers, sighted.chain(surveyed)) {
+                return (Verdict::Alarm(Reason::Foreign), None);
+            }
             let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);
                 ended.map_err(|error| self.failed(error))

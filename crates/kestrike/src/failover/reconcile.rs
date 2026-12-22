@@ -708,6 +708,15 @@ pub(crate) fn admits(held: &VolumeRecord, peers: &[Peer], instance: InstanceId) 
     bound(held, instance) || named.any(|peer| looked_up(peer.host))
 }
 
+/// The takeover fence checks ATTACH-OUTSIDE-DESIRED-STATE against the attachment listing for `held`'s volume.
+pub(crate) fn unrecorded<'a>(
+    held: &VolumeRecord,
+    peers: &[Peer],
+    mut rows: impl Iterator<Item = &'a String>,
+) -> bool {
+    rows.any(|row| InstanceId::new(row).is_some_and(|listed| !admits(held, peers, listed)))
+}
+
 /// The longest span from the request of an attachment listing to the volume read of the owner's poll that judges
 /// that listing. [`Periods::new`](crate::host::duties::Periods::new) admits only periods whose span stays below it,
 /// and a settle time covers that span only above it ([`Settle::settle`]).
@@ -1470,7 +1479,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// `end_deposed` checks the witness before the end step of the owner's latest entry (END-RECORDED-FIRST). A
     /// witness mismatch on the reread returns [`ReconcileError::Stale`] after the end step. If [`mark_room`]
-    /// rejects the volume record the end step reads for a live attach, `end_deposed` returns
+    /// rejects the volume record the end step reads for a live attach, or `listing` shows an instance that no
+    /// attach or ended entry of that record binds ([`unrecorded`]), `end_deposed` returns
     /// [`ReconcileError::Conflict`] before the end write. `mark_room` checks that record with `peers` and with
     /// `listing`, the caller's listing of the witnessed volume or [`UNREAD`].
     ///
@@ -1551,7 +1561,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
-                    if !mark_room(held, host, own, fenced.peers, fenced.listing) {
+                    if unrecorded(held, fenced.peers, fenced.listing.iter())
+                        || !mark_room(held, host, own, fenced.peers, fenced.listing)
+                    {
                         return Err(ReconcileError::Conflict);
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
