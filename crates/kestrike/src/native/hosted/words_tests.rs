@@ -488,16 +488,17 @@ fn loaded() -> Loaded {
     loaded
 }
 
-/// An end record's three counts of 2 MiB pages.
-fn counts(first: u64, second: u64, third: u64) -> Record {
+/// An end record's three counts of 2 MiB pages and its share of them.
+fn counts(first: u64, second: u64, third: u64, share: u64) -> Record {
     let count = |pages: u64| format!("2048kB:{pages}");
     Record::default()
         .with("first", count(first))
+        .with("share", count(share))
         .with("second", count(second))
         .with("third", count(third))
 }
 
-/// A LOADED STOP REPLIES BEHIND THE END RECORD: a put and a get that the stop met in flight each end `Stopped` with their admission published, and over counts that fell while the start was up and returned to the first the reply reads `ok` with each outcome and the three counts. The same load fails by its counts where the second is not lower than the first (`check:held`), where the third is short of the first by one page (`check:freed`), and where the end record does not stand (`check:end`).
+/// A LOADED STOP REPLIES BEHIND THE END RECORD: a put and a get that the stop met in flight each end `Stopped` with their admission published, and over counts that fell while the start was up and returned to the first, or to one page below it under a share of one page, the reply reads `ok` with each outcome and the three counts. The same load fails by its counts where the second is not lower than the first (`check:held`), where the third is short of the first by one page under a share of no page (`check:freed`), and where the end record does not stand (`check:end`).
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -507,26 +508,31 @@ fn a_loaded_stop_s_reply_holds_each_stopped_request_and_the_three_counts() {
     let stopped = "prepared=Published put=Stopped:admitted gets=Stopped:admitted";
     let replies = [
         (
-            counts(8, 3, 8),
+            counts(8, 3, 8, 0),
             true,
             format!("ok {stopped} first=2048kB:8 second=2048kB:3 third=2048kB:8"),
         ),
         (
-            counts(8, 8, 8),
+            counts(8, 3, 7, 1),
+            true,
+            format!("ok {stopped} first=2048kB:8 second=2048kB:3 third=2048kB:7"),
+        ),
+        (
+            counts(8, 8, 8, 0),
             true,
             format!(
                 "failed code=check:held {stopped} first=2048kB:8 second=2048kB:8 third=2048kB:8"
             ),
         ),
         (
-            counts(8, 3, 7),
+            counts(8, 3, 7, 0),
             true,
             format!(
                 "failed code=check:freed {stopped} first=2048kB:8 second=2048kB:3 third=2048kB:7"
             ),
         ),
         (
-            counts(8, 3, 8),
+            counts(8, 3, 8, 0),
             false,
             format!(
                 "failed code=check:end {stopped} first=2048kB:8 second=2048kB:3 third=2048kB:8"
@@ -568,7 +574,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
     }
     gate.open();
     assert_eq!(stopper.join().unwrap().outcome, Some(Outcome::Stopped));
-    let reply = unturned.reply(&counts(8, 3, 8), true);
+    let reply = unturned.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);
     let unprepared = Loaded {
@@ -578,7 +584,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
         gets: Vec::new(),
         sent: true,
     };
-    let reply = unprepared.reply(&counts(8, 3, 8), true);
+    let reply = unprepared.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:prepared prepared=Expired put=RefusedBusy:unadmitted gets= ";
     assert!(reply.starts_with(expected), "{reply}");
 }
@@ -640,7 +646,7 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
             panic!("the loaded stop ends the service");
         };
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
-        told(&stream, &loaded.reply(&counts(8, 3, 8), true)).unwrap();
+        told(&stream, &loaded.reply(&counts(8, 3, 8, 0), true)).unwrap();
         let reply = asker.join().unwrap().expect("the reply reaches its asker");
         let pairs = pairs(&reply);
         let keys: Vec<&str> = pairs.keys().copied().filter(|key| *key != "code").collect();
@@ -715,6 +721,62 @@ fn a_concurrent_step_makes_no_get_behind_its_deadline() {
     drop(runtime);
 }
 
+/// The loaded stop's rule on its third count, with no runtime under it and every other fact passing: behind the release the count stands between the first less the end record's own share and the first, at each of the first count's page sizes. A third count one page short passes under a share of one page and fails under a share of none; one below that level, and one above the first, fail. A record with no share, a share that reads `unread`, `unasked` or a text that is no count, a share above the first, and a share or a third count that names one page size more or one less than the first, each fail. Every failure reads `check:freed`.
+///
+/// The case rejects a rule that asks the third count equal to the first, which fails each stop on a host whose environment keeps a page to its process's exit; one that takes a share it did not read as a share of no page; and one that compares only the page sizes two counts share.
+#[test]
+fn a_loaded_stop_s_third_count_stands_between_the_first_less_the_record_s_share_and_the_first() {
+    let met = Met {
+        stopped: true,
+        admitted: true,
+        fact: "Stopped:admitted".to_owned(),
+    };
+    let code = |(first, second, third, share): (&str, &str, &str, Option<&str>)| {
+        let end = Record::default()
+            .with("first", first)
+            .with("second", second)
+            .with("third", third);
+        let end = share.map_or(end.clone(), |share| end.with("share", share));
+        let gets = std::slice::from_ref(&met);
+        let line = graded("Published", &met, gets, true, &end, true);
+        let mut words = line.split(' ').map(str::to_owned);
+        (words.next() == Some("failed".to_owned())).then(|| words.next().unwrap_or_default())
+    };
+    let (one, two) = ("2048kB:8", "2048kB:8,1048576kB:2");
+    let (held, both) = ("2048kB:3", "2048kB:3,1048576kB:2");
+    let passes = [
+        (one, held, "2048kB:7", Some("2048kB:1")),
+        (one, held, "2048kB:8", Some("2048kB:1")),
+        (one, held, "2048kB:8", Some("2048kB:0")),
+        (
+            two,
+            both,
+            "2048kB:7,1048576kB:2",
+            Some("2048kB:1,1048576kB:0"),
+        ),
+    ];
+    for end in passes {
+        assert_eq!(code(end), None, "{end:?}");
+    }
+    let fails = [
+        (one, held, "2048kB:6", Some("2048kB:1")),
+        (one, held, "2048kB:9", Some("2048kB:1")),
+        (one, held, "2048kB:7", Some("2048kB:0")),
+        (one, held, "2048kB:8", None),
+        (one, held, "2048kB:8", Some("unread")),
+        (one, held, "2048kB:8", Some("unasked")),
+        (one, held, "2048kB:8", Some("one page")),
+        (one, held, "2048kB:8", Some("2048kB:9")),
+        (one, held, "2048kB:8", Some("2048kB:0,1048576kB:0")),
+        (one, held, "2048kB:8,1048576kB:0", Some("2048kB:0")),
+        (two, both, two, Some("2048kB:0")),
+        (two, both, "2048kB:8", Some("2048kB:0,1048576kB:0")),
+    ];
+    for end in fails {
+        assert_eq!(code(end), Some("code=check:freed".to_owned()), "{end:?}");
+    }
+}
+
 /// The loaded stop's rule over what each request read behind the stop, with no runtime under it: the reply reads `ok` only where the put and each get ended `Stopped` with its admission published. Its two controls change one bit each: a put that read `Stopped` with no admission, beside an admitted get and counts that pass, fails with `check:put`, since a put the engine never admitted was never in flight; and a get that read `Stopped` with no admission, beside an admitted put, fails with `check:get`.
 #[test]
 fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
@@ -751,7 +813,7 @@ fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
             &met(put),
             &[met(get)],
             true,
-            &counts(8, 3, 8),
+            &counts(8, 3, 8, 0),
             true,
         );
         assert_eq!(line, reply);
@@ -1022,7 +1084,7 @@ fn a_load_whose_get_the_transport_never_took_fails_the_reply_beside_its_admissio
     }
     gate.open();
     assert_eq!(stopper.join().unwrap().outcome, Some(Outcome::Stopped));
-    let reply = unsent.reply(&counts(8, 3, 8), true);
+    let reply = unsent.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:sent prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);
 }

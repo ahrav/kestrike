@@ -371,10 +371,17 @@
 //!   each get ended `Stopped` with its
 //!   admission published, the engine counted each get's first send ahead
 //!   of the stop, the second count is lower than the first, the
-//!   third equals the first with no allowance for the environment's share,
+//!   third stands between the first less the `end` record's own share and
+//!   the first at each of the first count's page sizes,
 //!   and the `end` record stands with its verdict of `ok`; the code names
 //!   the first that fails,
-//!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. A stop
+//!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. The
+//!   environment keeps up to its share of pages to the process's exit, so
+//!   a third count inside that band says the release ran and not that
+//!   every page is free: that is the count behind the exit alone, which
+//!   `check` holds to the first. A share the record does not hold as a
+//!   count of the first's page sizes fails `freed`, and none is read as a
+//!   share of no page. A stop
 //!   that came at `--limit-ms` with a get's first frame not yet taken by
 //!   the transport fails with `check:sent`, though that get reads
 //!   `Stopped` with its admission: it met no stop under load. Where the port's

@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use super::super::containment::{FRAME, read_frame};
 use super::{
     Completion, Handle, HeldDirectory, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN,
-    Taken, Ticket, Trusted, Words, count_of, lower, number, owned,
+    Taken, Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
 };
 
 #[cfg(test)]
@@ -640,7 +640,7 @@ impl Loaded {
         }
     }
 
-    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the engine counted each get's first send ahead of the stop, the second count is lower than the first, the third equals the first, and the record stands; a put the engine never admitted was never in flight, so it passes no more than a get that was not, and a get whose first frame the transport never took met no stop under load. The code names the first of these that does not hold, `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`.
+    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the engine counted each get's first send ahead of the stop, the second count is lower than the first, the third stands between the first less the record's own share and the first at each of the first count's page sizes, and the record stands; a put the engine never admitted was never in flight, so it passes no more than a get that was not, and a get whose first frame the transport never took met no stop under load. The environment keeps up to its share of pages to the process's exit, so the third count inside that band is no reading of every page as free. The code names the first of these that does not hold, `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`.
     pub(crate) fn reply(self, end: &Record, ended: bool) -> String {
         // Behind a proven stop every ticket answers, and a take removes its completion.
         let met = |ticket: &Result<Ticket, Refusal>| {
@@ -691,13 +691,21 @@ fn graded(
     let read = |count: &str| count_of(count).flatten();
     let held =
         (read(second).zip(read(first))).is_some_and(|(second, first)| lower(&second, &first));
+    // The environment keeps its share of pages to the process's exit, so the third count, read in the process behind the release, stands between the first less that share and the first at each page size. The share is the end record's own. A share or a third that is no count of exactly the first's page sizes fails the grade, as a share above the first does: none is taken as zero.
+    let level = (read(first).zip(read(count("share"))))
+        .and_then(|(first, share)| less(&first, &share).map(|level| (first, level)));
+    let freed = level
+        .zip(read(third))
+        .is_some_and(|((first, level), third)| {
+            third.keys().eq(first.keys()) && !above(&third, &first) && !above(&level, &third)
+        });
     let holds = [
         ("prepared", prepared == "Published"),
         ("put", put.stopped && put.admitted),
         ("get", gets.iter().all(|get| get.stopped && get.admitted)),
         ("sent", sent),
         ("held", held),
-        ("freed", read(first).is_some() && first == third),
+        ("freed", freed),
         ("end", ended),
     ];
     let failed = holds.into_iter().find(|(_, holds)| !holds);
