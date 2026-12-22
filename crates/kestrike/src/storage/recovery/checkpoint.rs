@@ -2308,7 +2308,8 @@ pub struct SlotDecode {
     /// `rest` holds the rows beyond a stitched window's `room`.
     rest: Option<Rest>,
     stitched: usize,
-    parts: Vec<usize>,
+    /// The stitched windows that left a [`Rest`].
+    splits: usize,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2402,7 +2403,7 @@ impl SlotDecode {
             spares: Vec::new(),
             rest: None,
             stitched: 0,
-            parts: Vec::new(),
+            splits: 0,
         })
     }
 
@@ -2673,7 +2674,7 @@ impl SlotDecode {
         if let Some((first, skip)) = out.rest {
             let mut bytes = std::mem::take(&mut out.bytes);
             bytes.drain(..((first - out.first) as usize * UNIT_LEN).min(bytes.len()));
-            self.parts.push(self.stitched);
+            self.splits += 1;
             self.rest = Some(Rest {
                 first,
                 skip,
@@ -2688,7 +2689,9 @@ impl SlotDecode {
     /// The reads released: the slot windows every destination applied, in unit order, and the suffix reads landed.
     pub fn released(&self) -> usize {
         let applied = self.confirmed.iter().min().copied().unwrap_or(0);
-        applied - self.parts.partition_point(|&part| part <= applied) + self.reads
+        // Only the split that left `self.rest` can lie beyond `applied`.
+        let waits = (self.rest.as_ref()).is_some_and(|rest| rest.after > applied);
+        applied + usize::from(waits) - self.splits + self.reads
     }
 
     /// The bytes of one destination's slot and unit bitmaps, which a destination job holds under its input charge.

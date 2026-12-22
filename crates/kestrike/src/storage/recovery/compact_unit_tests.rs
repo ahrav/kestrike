@@ -2091,6 +2091,134 @@ fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge
     }
 }
 
+/// `parts` records the one-based stitch position of each split read's first window.
+#[derive(Default)]
+struct Listed {
+    landed: std::collections::BTreeSet<usize>,
+    next: usize,
+    stitched: usize,
+    queued: usize,
+    applied: usize,
+    parts: Vec<usize>,
+    rest: Option<usize>,
+    failed: bool,
+}
+
+impl Listed {
+    /// `splits[unit]` is true when the read of `unit` holds more rows than one window.
+    fn stitch(&mut self, splits: &[bool]) {
+        loop {
+            match self.rest {
+                Some(after) if self.applied >= after && !self.failed => self.rest = None,
+                Some(_) => return,
+                None if !self.landed.remove(&self.next) => return,
+                None => {
+                    self.next += 1;
+                    if splits[self.next - 1] {
+                        self.parts.push(self.stitched + 1);
+                        self.rest = Some(self.stitched + 1);
+                    }
+                }
+            }
+            self.stitched += 1;
+            self.queued += 1;
+        }
+    }
+
+    fn released(&self) -> usize {
+        self.applied - self.parts.partition_point(|&part| part <= self.applied)
+    }
+
+    /// `land` compares the decoder's released-read count with the model's immediately after `unit` lands and after
+    /// each job completes.
+    fn land(&mut self, fed: &mut Fed, (slot, splits): (&Slot, &[bool]), unit: usize, case: &str) {
+        fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        self.landed.insert(unit);
+        self.stitch(splits);
+        assert_eq!(
+            fed.decode.released(),
+            self.released(),
+            "{case}: unit {unit} landed"
+        );
+        while let Some(job) = fed.decode.work() {
+            let taken = std::mem::take(&mut self.queued);
+            fed.decode.landed(run(job));
+            self.applied += taken;
+            self.stitch(splits);
+            assert_eq!(
+                fed.decode.released(),
+                self.released(),
+                "{case}: a job applied {taken} windows behind unit {unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn released_reads_agree_with_a_list_of_the_split_windows_at_every_step() {
+    let write = BlockWrite::Atomic;
+    let least = capacity(write, 0);
+    let started = |units: usize| {
+        let slot = (limits(), units as u32);
+        let mut fed = Fed::reading_under(write, units, slot, 1, (READER, CAPTURE));
+        let replay = fed.decode.work().unwrap();
+        assert!(matches!(replay, Work::Replay(_)));
+        fed.decode.landed(run(replay));
+        fed
+    };
+    let plans: [&[usize]; 3] = [&[CHARGED, CHARGED, 5], &[least, 5], &[least; 6]];
+    for plan in plans {
+        let entries = one_tenure(plan.iter().sum(), sized);
+        let masked: Vec<(u8, usize)> = plan.iter().map(|&held| (SHAPE, held)).collect();
+        let slot = Slot::whole(write, &entries, &masked);
+        let units = slot.units.len();
+        let splits: Vec<bool> = std::iter::once(false)
+            .chain(plan.iter().map(|&held| held > CHARGED))
+            .collect();
+        let count = splits.iter().filter(|&&split| split).count();
+        let odds_first = (1..units).step_by(2).chain((0..units).step_by(2));
+        let orders: [Vec<usize>; 3] = [
+            (0..units).collect(),
+            (0..units).rev().collect(),
+            odds_first.collect(),
+        ];
+        for order in orders {
+            let case = format!("{count} split reads, units landed in the order {order:?}");
+            let (mut fed, mut listed) = (started(units), Listed::default());
+            for &unit in &order {
+                listed.land(&mut fed, (&slot, &splits), unit, &case);
+            }
+            assert_eq!(
+                (listed.parts.len(), fed.decode.released()),
+                (count, units),
+                "{case}"
+            );
+        }
+        if count != 1 {
+            continue;
+        }
+        let case = "a helper fails while a job holds the window that split";
+        let (mut fed, mut listed) = (started(units), Listed::default());
+        listed.land(&mut fed, (&slot, &splits), 0, case);
+        fed.land_unapplied(1, &slot.units[1..2]);
+        listed.landed.insert(1);
+        listed.stitch(&splits);
+        let job = fed.decode.work().unwrap();
+        let taken = std::mem::take(&mut listed.queued);
+        fed.decode.fail();
+        listed.failed = true;
+        fed.decode.landed(run(job));
+        listed.applied += taken;
+        listed.stitch(&splits);
+        assert_eq!(
+            (listed.rest, listed.applied, listed.released()),
+            (Some(2), 2, 1),
+            "{case}: the second window stays undecoded behind both applied windows"
+        );
+        assert_eq!(fed.decode.released(), 1, "{case}");
+    }
+}
+
 fn wide_images() -> [Slot; 2] {
     let write = BlockWrite::Sealed;
     let full = capacity(write, ALL);
