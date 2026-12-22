@@ -155,9 +155,8 @@ pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 /// If the final path component is a symlink, the descriptor refers to the symlink itself.
 fn pinned(path: &Path) -> io::Result<File> {
-    let name = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    opened_at(libc::AT_FDCWD, &name, libc::O_PATH, 0)
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    opened_at(None, &name, libc::O_PATH, 0)
 }
 
 /// If `name` names a symlink, `identity` identifies the link itself.
@@ -181,13 +180,20 @@ fn own(directory: &File, name: &str, file: &File) -> io::Result<bool> {
 }
 
 fn opened(directory: &File, name: &str, flags: libc::c_int, mode: u32) -> io::Result<File> {
-    opened_at(directory.as_raw_fd(), &named(name)?, flags, mode)
+    opened_at(Some(directory), &named(name)?, flags, mode)
 }
 
-fn opened_at(at: libc::c_int, name: &CStr, flags: libc::c_int, mode: u32) -> io::Result<File> {
+fn opened_at(
+    directory: Option<&File>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: u32,
+) -> io::Result<File> {
+    let at = directory.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     // SAFETY: `name` is a NUL-terminated string the caller keeps alive throughout the call, and
-    // `openat` reads that string alone.
+    // `openat` reads that string alone. `at` is `AT_FDCWD` or the descriptor of `directory`,
+    // which the borrow keeps open throughout the call.
     let descriptor = unsafe { libc::openat(at, name.as_ptr(), flags, mode) };
     if descriptor < 0 {
         return Err(io::Error::last_os_error());
