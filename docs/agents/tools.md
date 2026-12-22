@@ -3974,6 +3974,17 @@ this section states for the word `cleared`:
 - `make install` runs `pip install` for SPDK's Python package, so pip needs an index, or a
   directory of wheels, that holds `hatchling`: `PIP_CONFIG_FILE` names either, as this section
   states for `cleared`.
+- The record that `build` ends on holds the digest of the install's headers, and
+  `rte_build_config.h` among them states what DPDK's configuration found on the host. A library
+  that the record's host did not offer adds a line to that header, as `RTE_HAS_JANSSON` for a
+  `jansson` that the `pkg-config` on `PATH` finds. `build` then ends in `record`, behind the whole
+  native build, with
+  `install.sh: RECORD records headers with digest DIGEST, and this install's headers digest DIGEST`
+  ahead of its remedy, and the install it leaves builds no crate against that record.
+  `regenerate.sh`, which that line names, makes a record for the hosts the records are taken on
+  and runs under one distribution's clang alone, as [the CI guide](ci.md) states. A host that
+  builds against the checkout's record takes the library out of the reach of that `pkg-config`
+  and builds again, into an empty PREFIX.
 
 `arm-part FILE` reads an Arm main ID register in the text form Linux gives `MIDR_EL1` under
 `/sys/devices/system/cpu/cpu<n>/regs/identification/`: `0x`, 1 to 16 hexadecimal digits of either case
