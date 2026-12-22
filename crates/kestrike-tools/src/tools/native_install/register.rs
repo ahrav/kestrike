@@ -45,10 +45,14 @@ pub(super) fn regular(file: &Path) -> io::Result<File> {
     Ok(opened)
 }
 
-/// `head` returns the first `LONGEST + 1` bytes of the regular file `file`, and `None` where
-/// `file` is absent. The byte past [`LONGEST`] makes a longer text fail [`decoded`].
-fn head(file: &Path) -> io::Result<Option<Vec<u8>>> {
-    let opened = match regular(file) {
+/// `head` returns up to `LONGEST + 1` bytes from `open(file)`, and `None` where `file` is
+/// absent. The byte past [`LONGEST`] makes a longer text fail [`decoded`]. A failed read returns
+/// its error even after a partial read.
+fn head<R: Read>(
+    file: &Path,
+    open: impl FnOnce(&Path) -> io::Result<R>,
+) -> io::Result<Option<Vec<u8>>> {
+    let opened = match open(file) {
         Ok(opened) => opened,
         Err(error) if absent(&error) => {
             // The open of a link whose target is missing fails with `ENOENT`, and
@@ -77,8 +81,15 @@ fn head(file: &Path) -> io::Result<Option<Vec<u8>>> {
 /// which [`decoded`] returns `None`. The last refusal shows the bytes read, `LONGEST + 1` at
 /// most.
 pub fn arm_part(file: &OsStr) -> Result<String, Stop> {
+    part_by(file, regular)
+}
+
+fn part_by<R: Read>(
+    file: &OsStr,
+    open: impl FnOnce(&Path) -> io::Result<R>,
+) -> Result<String, Stop> {
     let shown = Path::new(file).display();
-    let text = head(Path::new(file))
+    let text = head(Path::new(file), open)
         .map_err(|error| Stop::refused(format!("reading {shown} failed: {error}")))?;
     let Some(text) = text else {
         return Ok(String::new());

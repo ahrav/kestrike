@@ -1,9 +1,10 @@
+use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use super::{arm_part, decoded};
+use super::{arm_part, decoded, part_by};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 use crate::tools::json_field::document::Stop;
@@ -151,22 +152,43 @@ fn arm_part_refuses_a_register_file_the_user_cannot_open() {
     assert!(reason.starts_with(&head), "{reason}");
 }
 
-/// `/proc/self/mem` opens as a regular file and its initial read fails with `EIO`, which isolates
-/// the read-error path of `arm_part`.
+/// `Failing` yields its bytes and then fails each read with `EIO`.
+struct Failing(&'static [u8]);
+
+impl Read for Failing {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.0.is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        let taken = self.0.len().min(buffer.len());
+        buffer[..taken].copy_from_slice(&self.0[..taken]);
+        self.0 = &self.0[taken..];
+        Ok(taken)
+    }
+}
+
+/// At EOF, `part_by` decodes the complete register text into `(implementer, part)`. Even after
+/// reading the complete register text, `part_by` reports `EIO` if the next read fails with `EIO`.
 #[test]
-fn arm_part_refuses_a_register_file_whose_read_fails_behind_its_open() {
-    let memory = Path::new("/proc/self/mem");
-    let fails = fs::File::open(memory).is_ok_and(|mut opened| {
-        opened.metadata().is_ok_and(|found| found.is_file()) && opened.read(&mut [0]).is_err()
-    });
-    assert!(
-        fails,
-        "this case needs a procfs at /proc whose `self/mem` opens as a regular file and fails a \
-         read at its start"
+fn arm_part_refuses_a_register_whose_read_fails_at_its_start_or_behind_a_whole_register_text() {
+    let file = OsStr::new("/a/register");
+    let whole = b"0x00000000410fd841\n";
+    assert_eq!(
+        part_by(file, |_| Ok(&whole[..])),
+        Ok("0x41 0xd84\n".to_owned())
     );
-    let reason = refusal(memory);
-    assert!(
-        reason.starts_with("reading /proc/self/mem failed: ") && reason.ends_with("(os error 5)"),
-        "{reason}"
-    );
+    for given in [&b""[..], b"0x", b"0x00000000410fd841", whole] {
+        let shown = given.escape_ascii();
+        let stop = part_by(file, |_| Ok(Failing(given))).expect_err("the failed read is refused");
+        assert_eq!(
+            (stop.code, stop.named, stop.stdout.as_str()),
+            (1, true, ""),
+            "{shown}: {}",
+            stop.stderr
+        );
+        assert_eq!(
+            stop.stderr, "reading /a/register failed: Input/output error (os error 5)",
+            "{shown}"
+        );
+    }
 }
