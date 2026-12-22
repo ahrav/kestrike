@@ -1450,6 +1450,14 @@ fn line_of(printed: &str, name: &str) -> String {
 
 const CAPACITY: &str = "\"ConsumedCapacity\":{\"TableName\":\"t\",\"CapacityUnits\":1.0}";
 
+const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; }\n\
+     date() { wide; command date \"$@\"; }\nsed() { wide; command sed \"$@\"; }";
+
+fn zeros(bytes: usize) -> String {
+    let tail = ["", "AA==", "AAA="][bytes % 3];
+    format!("{}{tail}", "AAAA".repeat(bytes / 3))
+}
+
 /// A capture makes one request and keeps the whole reply once with its key and times; the check reads the saved
 /// reply alone, makes no request, and decodes the saved value only behind the envelope check.
 #[test]
@@ -1488,6 +1496,15 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
             (2, "no item: shard#7\n".to_owned()),
         ),
     ];
+    // Each of these values is canonical base64 and decodes to 409,600 bytes or fewer, so it passes the envelope
+    // check. The decoder refuses the decoded bytes with status 1.
+    for held in ["AA==".to_owned(), "AAA=".to_owned(), zeros(409_600)] {
+        let refused = (1, format!("ver: 5\nval: {held}\n"));
+        let val = format!("{{\"B\":\"{held}\"}}");
+        cases.push((item(pk, ver, &val, wid), refused));
+    }
+    let lined = |value: &str| format!("{{\"B\":\"{value}\"}}");
+    let past = lined(&zeros(409_601));
     for reply in [
         String::new(),
         "{}\n".to_owned(),
@@ -1513,13 +1530,62 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         item(pk, ver, &val, "{\"B\":\"AAAAAAAAAAAAAAAAAAAAAB==\"}"),
         item(pk, ver, &val, "{\"S\":\"AAAAAAAAAAAAAAAAAAAAAA==\"}"),
         item(pk, ver, &val, "null"),
+        item(pk, "{\"N\":\"5\\n\"}", &val, wid),
+        item(pk, "{\"N\":\"1\\nowner: 9\"}", &val, wid),
+        item(pk, ver, &lined(&format!("{b64}\\n")), wid),
+        item(pk, ver, &lined(&format!("garbage\\n{b64}")), wid),
+        item(pk, ver, &val, &lined("AAAAAAAAAAAAAAAAAAAAAA==\\n")),
+        item(pk, ver, &val, &lined("garbage\\nAAAAAAAAAAAAAAAAAAAAAA==")),
+        item(pk, ver, &lined("AB=="), wid),
+        item(pk, ver, &lined("AAB="), wid),
+        item(pk, ver, &past, wid),
     ] {
         cases.push((reply, unreadable.clone()));
+    }
+    let control = run_script(
+        &dir,
+        WIDE,
+        "date > /dev/null; sed -n p /dev/null",
+        b"",
+        "exit 97",
+    );
+    assert_eq!(control.status.code(), Some(0), "{}", text(&control.stderr));
+    let marked = match fs::read_to_string(dir.join("trace.wide")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        read => read.unwrap(),
+    };
+    fs::remove_file(dir.join("trace.wide"))
+        .or_else(|error| match error.kind() {
+            ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        })
+        .unwrap();
+    let under =
+        ["declare -n LC_ALL=other", "declare -l LC_ALL"].map(|state| format!("{WIDE}\n{state}"));
+    let mut stated = Vec::new();
+    if marked == "wide\nwide\n" {
+        stated.extend(
+            under
+                .iter()
+                .map(|prefix| (prefix.as_str(), cases[0].clone())),
+        );
+    } else {
+        let reason = "this host holds no en_US.UTF-8 locale for the cases that hold LC_ALL under a name \
+                      reference or the lowercase attribute";
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run: {reason}"
+        );
+        eprintln!("not run: {reason}");
     }
     // The last case reads the first reply in a shell that holds `pk` as a name reference to `base`, a name that
     // both forms assign: each form removes the reference ahead of its read.
     let aliased = ("declare -n pk=base", cases[0].clone());
-    let cases = cases.into_iter().map(|case| ("", case)).chain([aliased]);
+    let cases = cases
+        .into_iter()
+        .map(|case| ("", case))
+        .chain(stated)
+        .chain([aliased]);
     for (prefix, (reply, (status, outcome))) in cases {
         fs::write(dir.join("record.reply"), &reply).unwrap();
         let output = run_script(
@@ -1569,6 +1635,10 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(decodes(&dir), usize::from(status < 2), "{reply}");
         assert_eq!(saved("reply"), reply);
         assert_eq!(saved("read"), read, "{reply}");
+        assert!(
+            !dir.join("trace.wide").exists(),
+            "{prefix}: a form ran under another locale than C"
+        );
     }
     let kept = captures(&dir);
     for (prefix, entered) in [
@@ -1577,6 +1647,7 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         ("", "shard#7"),
         ("readonly pk='shard#9'", "shard#7\n"),
         ("readonly base=kept", "shard#7\n"),
+        ("readonly LC_ALL=en_US.UTF-8", "shard#7\n"),
     ] {
         let output = run_script(&dir, prefix, &capture, entered.as_bytes(), "exit 97");
         let stderr = text(&output.stderr);
@@ -1619,4 +1690,14 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     assert_eq!(captures(&dir), kept);
     let twice = dir.join("shard-7.20260101T000000.000000000Z.reply");
     assert_eq!(fs::read_to_string(twice).unwrap(), good);
+    let name = b"shard-7.20260101T000000.000000000Z\n";
+    let _ = decodes(&dir);
+    let read = run_script(&dir, "", &check, name, "exit 97");
+    assert_eq!(read.status.code(), Some(0), "{}", text(&read.stderr));
+    assert_eq!(decodes(&dir), 1);
+    let held = run_script(&dir, "readonly LC_ALL=en_US.UTF-8", &check, name, "exit 97");
+    assert_eq!(held.status.code(), Some(2), "{}", text(&held.stderr));
+    assert_eq!(text(&held.stdout), "no capture\n");
+    assert_eq!(asked(&text(&held.stderr)), "");
+    assert_eq!(decodes(&dir), 0);
 }

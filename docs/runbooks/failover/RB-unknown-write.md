@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -81,10 +81,10 @@ The capture takes the key `shard#<shard>`:
 
 ```bash
 (
-  LC_ALL=C; shopt -u nocasematch; umask 077; set -C
-  unset -n pk probe refusal expected issued replied base &&
-  unset -v pk probe refusal expected issued replied base &&
-    IFS= read -r pk || { echo 'key refused'; exit 2; }
+  shopt -u nocasematch; umask 077; set -C
+  unset -n LC_ALL pk probe refusal expected issued replied base &&
+  unset -v LC_ALL pk probe refusal expected issued replied base &&
+    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -120,10 +120,10 @@ The check takes the name the capture printed and makes no request:
 
 ```bash
 (
-  LC_ALL=C; shopt -u nocasematch
-  unset -n base pk ver val fields s &&
-  unset -v base pk ver val fields s &&
-    IFS= read -r base || { echo 'no capture'; exit 2; }
+  shopt -u nocasematch
+  unset -n LC_ALL base pk ver val fields s &&
+  unset -v LC_ALL base pk ver val fields s &&
+    LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }
   pk=$(sed -n '1s/^pk: //p' "$base.read") && [ -n "$pk" ] ||
     { echo 'no capture'; exit 2; }
   jq -e -s 'length == 1 and (.[0] | type == "object"
@@ -134,12 +134,14 @@ The check takes the name the capture printed and makes no request:
   jq -e --arg pk "$pk" '.Item | type == "object"
       and (.pk | type == "object" and keys == ["S"] and .S == $pk)
       and (.ver | type == "object" and keys == ["N"] and (.N | type == "string"
-        and test("^[1-9][0-9]{0,19}$")
+        and test("\\A[1-9][0-9]{0,19}\\z")
         and (length < 20 or . <= "18446744073709551615")))
       and (.val | type == "object" and keys == ["B"] and (.B | type == "string"
-        and test("^[A-Za-z0-9+/]+={0,2}$")))
+        and test("\\A(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?\\z")
+        and length > 0 and (length / 4 * 3
+          - (if endswith("==") then 2 elif endswith("=") then 1 else 0 end)) <= 409600))
       and (.wid | type == "object" and keys == ["B"] and (.B | type == "string"
-        and test("^[A-Za-z0-9+/]{21}[AQgw]==$")))' "$base.reply" > /dev/null ||
+        and test("\\A[A-Za-z0-9+/]{21}[AQgw]==\\z")))' "$base.reply" > /dev/null ||
     { echo 'item unreadable'; exit 2; }
   ver=$(jq -r '.Item.ver.N' "$base.reply") &&
     val=$(jq -r '.Item.val.B' "$base.reply") &&
@@ -153,7 +155,8 @@ The check takes the name the capture printed and makes no request:
 ```
 
 The check reads the key from `<name>.read` and the reply from `<name>.reply`. `no capture` means the name holds
-no saved key. `item unreadable` means the saved reply is not one JSON object with its consumed capacity, or its
+no saved key, or the shell holds one of the check's names, `LC_ALL` among them, read-only: make the check again
+in a new shell. `item unreadable` means the saved reply is not one JSON object with its consumed capacity, or its
 item fails step 2's envelope check. `no item:` and the key is a reading: the reply holds its consumed capacity
 and no item. Each of the three ends with exit 2 and decodes nothing. Behind the envelope check the commands
 print the saved key and times and `ver:`, then the decoder's lines for the saved `val`. Where the decoder
@@ -278,7 +281,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   generation and attempt count needs the decode of the earlier item and of the later one.
   On every shard-record read, including step 4's watch, check the item before using a version or decoding a value: each such read is a capture, and the check of the capture makes this check on the saved reply.
   Each of these attributes must have its one indicated tag with a string value: `pk` (S) equal to the requested key,
-  `ver` (N) a positive u64 in canonical decimal, and `val` and `wid` (B) in standard base64, decoding to at most
+  `ver` (N) a positive u64 in canonical decimal, and `val` and `wid` (B) in canonical standard base64, decoding to at most
   400 KiB and exactly 16 bytes respectively. Compare versions as numbers and values at equal versions as bytes.
   A value used to select an entry must decode as the requested shard; so must every saved value before deciding
   tenure. If a decode fails or names another shard, including on a repeat, take this step's Deviation. Compare
