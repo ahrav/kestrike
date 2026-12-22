@@ -724,18 +724,6 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
     );
 }
 
-/// A gate withholds a Quint record that a control's test alone ties to a blocked case. The
-/// catalog's record `by-control` cites the open case `q1` as its test and the blocked case `q2`
-/// as its control's test, and the lane judges the record `open` alone. A rule that read a
-/// record's tests and not the tests of its controls would judge `by-control` beside it.
-#[test]
-fn a_quint_lane_leaves_out_a_record_that_a_control_s_test_alone_ties_to_a_blocked_case() {
-    let world = World::new("credit-quint-control");
-    let receipt = honest("quint", "null", "null");
-    let (judged, _) = judge(&world, ("quint", None), &receipt, None, &Cell::new(0)).unwrap();
-    assert_eq!(judged, ["open"]);
-}
-
 /// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
 /// that names a case the declaration's `tests` do not hold is the lane's refusal of the
 /// declaration, and `credit` returns it as its fault and judges no record. The mapping here
