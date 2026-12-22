@@ -301,27 +301,28 @@ For the shard of each role, the named host:
    attach request or designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where
    no earlier blocker of the plan stands. Where the volume record closes the host's attach the row reads
    `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
-   (`Zone::crowded`). While the shard stands without a protecting standby, a host that holds a live attach of
-   the active volume also waits for an advance of its own report that counts for the first survey
-   that read the shard so (`Zone::undated`): an advance the loop stamps in that survey, or one behind it that
-   follows a read of the host's report source that answered at or behind that survey. A read answers with a
+   (`Zone::crowded`). While the shard stands without a protecting standby, a host whose live attach of the
+   active volume holds an enrolled pair also waits for an advance of its own report that counts
+   (`Zone::undated`). The rule dates the report against the later of two surveys, the first that read the
+   shard so and the first that read the shard's present owner: an advance counts where the loop stamps it in
+   that survey, or behind it after a read of the host's report source that answered at or behind that survey.
+   A read answers with a
    report the loop accepts, with the same report again or with no publication; a failed read, a refused
-   report and a replay are no answer. Behind a takeover or a handoff, where the clock was closed at the
-   takeover (the shard row held no `exposure_us`), that is the first survey that
-   reads the new shard record: a report that advanced ahead of it shows the host under the tenure it
+   report and a replay are no answer. Behind a takeover or a handoff that is the first survey that
+   reads the new shard record, whether or not the shard row held an `exposure_us` ahead of it: a report that
+   advanced ahead of it shows the host under the tenure it
    lost, whatever its entries read, and so may a report that the loop first reads behind it with no answered
    read since that survey. A host that stopped behind either is counted on no tick, and a host that runs on
-   is counted from its next advance.
-   Where the clock stood open at the takeover, as behind a failed instance listing, the wait dates from the
-   survey that opened it, and an advance that counts for that survey passes.
+   is counted from its next advance behind an answered read.
    Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
-   `host/recover.rs`). Where the host holds a live attach of the shard's active volume and the shard row holds
-   an `exposure_us`, count it only where its last advance counts for that exposure: the advance is as old at
-   the document's tick as that `exposure_us`, or it is younger and the reconciler took the host's report
-   before it in, or read the host's report source with an answer, no longer before the tick than that
-   `exposure_us`. A report that holds no entry
+   `host/recover.rs`). Where the host's live attach of the shard's active volume holds an enrolled pair and
+   the shard row holds an `exposure_us`, count it only where its last advance counts: the reconciler took
+   that report in on the later of the survey that opened the exposure, `exposure_us` before the document's
+   tick, and the first survey that read the shard's present owner, or behind that survey after it took the
+   host's report before it in, or read the host's report source with an answer, at or behind that survey.
+   A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
