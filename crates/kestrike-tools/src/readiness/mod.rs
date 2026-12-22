@@ -329,8 +329,8 @@
 //!
 //! # The report of `check`
 //!
-//! On a record that passes, `check` prints a JSON report, then the report's `verdict`, NOT READY,
-//! on a line of its own, and exits 0. The report holds:
+//! On a record that passes, `check` prints a JSON report as one document, whose `verdict` member
+//! reads NOT READY, and exits 0. The report holds:
 //!
 //! - `gates`, every gate that reads `lifted: false`, in record order;
 //! - `open`, each gate whose lift `check` contradicts, with the contradictions a lift would meet,
