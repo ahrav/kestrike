@@ -439,26 +439,30 @@ pub(super) fn held<D: Disk>(
 /// is what hands the device the writes the round before set up, so a round that took a terminal is followed at
 /// once, and the first round runs ahead of the first wait.
 ///
+/// `deadline` is a reading of the side's clock, which the caller forms. The clock is read ahead of each round,
+/// behind the wait where one stands ahead of it, and a round's poll is admitted only where that reading is no
+/// later than `deadline`: no poll is admitted behind `deadline`, and every terminal of an admitted poll is
+/// taken, also where the poll returns behind it.
+///
 /// # Errors
 ///
-/// In words: the errors of [`Writer::round`], a `READY` the side's output refused, or `within` nanoseconds passed
-/// first.
+/// In words: the errors of [`Writer::round`], a `READY` the side's output refused, or a reading behind
+/// `deadline` ahead of a round, with `done` not yet holding.
 pub(super) fn write_until<'a, D: Disk>(
     side: &mut Side<'_>,
     writer: &mut Writer,
     (table, arena): (&mut CommandTable<'a, D>, &'a BufferArena<TestPlatform>),
     done: impl Fn(&Writer) -> bool,
-    within: u64,
+    deadline: u64,
 ) -> Result<(), String> {
-    let pace = side.steps.pace;
-    let (deadline, trial) = (pace.now() + within, writer.trial());
+    let (pace, trial) = (side.steps.pace, writer.trial());
     let mut took = 1;
     while !done(writer) {
-        if pace.now() > deadline {
-            return Err("the writer passed its deadline".to_owned());
-        }
         if took == 0 {
             pace.turn();
+        }
+        if pace.now() > deadline {
+            return Err("the writer passed its deadline".to_owned());
         }
         let ready = writer.ready.is_some();
         took = writer.round(table, arena, pace)?;
@@ -489,19 +493,21 @@ pub(super) fn hold<'a, D: Disk>(
     }
     let mut trial = Trial::new(number, side.inputs.region_of(number));
     let mut writer = side.writer(number, in_flight);
-    let patience = side.inputs.patience();
+    let (patience, pace) = (side.inputs.patience(), side.steps.pace);
     let held = take(side, table, &mut trial, issuer).and_then(|()| {
-        writer.start(table, arena, side.steps.pace);
+        writer.start(table, arena, pace);
         let met = |writer: &Writer| writer.met.is_some();
-        let met = write_until(side, &mut writer, (&mut *table, arena), met, patience);
+        let patient = pace.now() + patience;
+        let met = write_until(side, &mut writer, (&mut *table, arena), met, patient);
         writer.close();
         let collected = |writer: &Writer| writer.tokens().is_empty();
+        let bound = pace.now() + STEP;
         met.and(write_until(
             side,
             &mut writer,
             (table, arena),
             collected,
-            STEP,
+            bound,
         ))
     });
     trial.fault = held.err();

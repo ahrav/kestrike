@@ -54,7 +54,7 @@ fn met<'a, D: Disk>(
     let due = |writer: &Writer| {
         writer.met.is_some() || writer.ready.is_some_and(|at| pace.now() >= at + wait)
     };
-    write_until(side, writer, (&mut *table, arena), due, STEP)?;
+    write_until(side, writer, (&mut *table, arena), due, pace.now() + STEP)?;
     writer.close();
     writer.round(table, arena, pace)?;
     let rung = pace.now();
@@ -135,40 +135,44 @@ fn sent<D: Disk>(
     (ended.and(stray.map_or(Ok(()), Err)), overdue)
 }
 
-/// Collects the terminals the trial's writes still owe, within [`STEP`], and sets up no write. `overdue` is
-/// the token of a fence that passed its deadline and so still stands in the table. A poll of the collection
-/// that returns that fence's terminal puts its status into a note of the trial, at the poll's reading, and
-/// the collection goes on: the trial holds the end of every write the device answers within the bound,
-/// whatever became of the fence. The deadline stays the fence's end and the trial's fault, so the late
-/// terminal ends no wait and confirms nothing. [`STEP`] bounds how long the side polls and not the result: a
-/// terminal of a poll that began inside the bound is taken.
+/// Collects the terminals the trial's writes still owe, until `deadline`, and sets up no write. `deadline` is
+/// the collection's one bound, a reading of the side's clock that [`fenced`] forms ahead of the turn it takes
+/// ahead of this call. `overdue` is the token of a fence that passed its deadline and so still stands in the
+/// table. A poll of the collection that returns that fence's terminal puts its status into a note of the
+/// trial, at the poll's reading, and the collection goes on: the trial holds the end of every write whose
+/// terminal a poll admitted by the bound returns, whatever became of the fence. The deadline stays the fence's
+/// end and the trial's fault, so the late terminal ends no wait and confirms nothing. The bound is the side's
+/// patience at its polls and no cutoff of a result: the clock is read behind each wait and ahead of the poll
+/// that follows it, no poll is admitted behind `deadline`, and every terminal of an admitted poll is taken,
+/// also where the poll returns behind it.
 ///
 /// # Errors
 ///
 /// In words: the errors of [`write_until`]; a terminal that is neither a write's of the trial nor the overdue
-/// fence's, behind every terminal of its poll; or a write still owed its terminal behind the bound.
+/// fence's, behind every terminal of its poll; or a write still owed its terminal at a reading behind the
+/// bound.
 fn collected<'a, D: Disk>(
     side: &mut Side<'_>,
     (table, arena): (&mut CommandTable<'a, D>, &'a BufferArena<TestPlatform>),
     trial: &mut Trial,
     writer: &mut Writer,
-    overdue: Option<CommandToken>,
+    (overdue, deadline): (Option<CommandToken>, u64),
 ) -> Result<(), String> {
     let idle = |writer: &Writer| writer.tokens().is_empty();
     let Some(overdue) = overdue else {
-        return write_until(side, writer, (table, arena), idle, STEP);
+        return write_until(side, writer, (table, arena), idle, deadline);
     };
     let pace = side.steps.pace;
-    let deadline = pace.now() + STEP;
     let mut out = Vec::with_capacity(usize::from(table.report().depth));
-    // As `write_until` does, the device moves only behind a poll that returned no terminal.
+    // As `write_until` does, the device moves only behind a poll that returned no terminal, and the clock is
+    // read behind that wait and ahead of the poll.
     let mut took = 1;
     while !idle(writer) {
-        if pace.now() > deadline {
-            return Err("the writer passed its deadline".to_owned());
-        }
         if took == 0 {
             pace.turn();
+        }
+        if pace.now() > deadline {
+            return Err("the writer passed its deadline".to_owned());
         }
         table.poll(&mut out);
         writer.polled();
@@ -197,11 +201,13 @@ fn collected<'a, D: Disk>(
 
 /// One trial's steps on `table`: the writing up to the meeting, the fence, the collection of every terminal
 /// still owed, and the confirming Report. Whatever became of the writing or of the fence, the side sets up no
-/// further write and collects the terminals its writes still owe, within [`STEP`], so the trial holds the end
-/// of every write the device answers by then. The bound is the side's patience at its polls and no cutoff
-/// of a result: a terminal of a poll that began inside it is taken, and a write with no terminal by then
-/// fails the trial. One turn stands ahead of the collection, so the device moves
-/// and the collection's polls read later than the fence's end. Behind a fence that ended with success the
+/// further write and collects the terminals its writes still owe, by one bound: [`STEP`] behind the fence's
+/// end where the trial holds a fence, one that passed its deadline among them, and behind the reading at
+/// which the collection starts where it holds none. The bound is the side's patience at its polls and no
+/// cutoff of a result: no poll is admitted behind it, every terminal of an admitted poll is taken, and a write
+/// whose terminal no admitted poll returned fails the trial. One turn stands ahead of the collection, so the
+/// device moves and the collection's polls read later than the fence's end; the bound is formed ahead of that
+/// turn, which so lies inside it. Behind a fence that ended with success the
 /// writer takes its veto, by the fence's end, behind the last terminal collected. The confirming Report
 /// follows on the idle table: the fence counts as confirmed where it shows the own pair as the one holder,
 /// with its host identifier on one row.
@@ -210,9 +216,9 @@ fn collected<'a, D: Disk>(
 ///
 /// # Errors
 ///
-/// In words, the first of: the errors of the writing or of the fence, a write still owed its terminal behind
-/// the collection's bound, a confirming Report that failed, and one that does not show the own pair as the
-/// one holder.
+/// In words, the first of: the errors of the writing or of the fence, a write still owed its terminal at a
+/// reading behind the collection's bound, a confirming Report that failed, and one that does not show the own
+/// pair as the one holder.
 fn fenced<'a, D: Disk>(
     side: &mut Side<'_>,
     (table, arena): (&mut CommandTable<'a, D>, &'a BufferArena<TestPlatform>),
@@ -225,8 +231,15 @@ fn fenced<'a, D: Disk>(
         Err(fault) => (Err(fault), None),
     };
     writer.close();
+    // The collection's one bound, formed ahead of its first turn: the fence's end where the trial holds a
+    // fence, and this reading where it holds none, and thirty seconds.
+    let from = trial
+        .fence
+        .as_ref()
+        .map_or_else(|| pace.now(), |fence| fence.end);
+    let bound = (overdue, from + STEP);
     pace.turn();
-    let collected = collected(side, (&mut *table, arena), trial, writer, overdue);
+    let collected = collected(side, (&mut *table, arena), trial, writer, bound);
     if let Some(Fence {
         end, ended: Ok(()), ..
     }) = &trial.fence

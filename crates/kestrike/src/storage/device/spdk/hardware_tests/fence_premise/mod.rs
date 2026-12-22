@@ -96,10 +96,14 @@
 //! meeting of this form: the side sends no fence and the trial reads `failure`. A trial reads `failure` as
 //! well where its fence did not end with success, where the confirming Report does not show the own pair as
 //! the one holder, where a write stays owed its terminal past the collection's thirty seconds, and where it
-//! took no scans. The thirty seconds are the side's patience at its polls and no cutoff of a result: a
-//! terminal of a poll that began inside them is taken, with its time in its write's row, and a write with no
-//! terminal by then fails the trial. The clock is read ahead of each wait, so the last poll can begin one
-//! turn behind them. A trial that ends with a command still owed its terminal is recorded as
+//! took no scans. The thirty seconds are the side's patience at its polls and no cutoff of a result. They run
+//! from the fence's end, which for a fence that passed its own thirty seconds is the reading at which the side
+//! gave it up, or from the collection's start where the trial holds no fence, and the turn ahead of the
+//! collection's first poll lies inside them. The clock is read behind each wait and ahead of the poll that
+//! follows it, and a poll is admitted only where that reading is no later than the bound; a poll admitted
+//! there can return behind the bound, and its terminals are taken, each with its time in its write's row. A
+//! write whose terminal no admitted poll returned fails the trial. A trial that ends with a command still owed
+//! its terminal is recorded as
 //! it stands; the case's stop ends that command, and what the stop returns for it is not recorded. The form's
 //! record, its
 //! stamps and its lines carry the word `own-key`, its header states the stamp with that form's value, and its
@@ -110,7 +114,9 @@
 //! ignored and libtest runs none of them without one of the two, may give `--nocapture`, and gives
 //! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
 //! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
-//! the restart's and the own key's, which attach under the one recorded pair. A start
+//! the restart's and the own key's, which attach under the one recorded pair. Both take that pair from the
+//! local record only through the owner lock's restart admission of that record against the host and the
+//! locked mappings file; a refusal ends the case at its start with nothing attached. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
