@@ -1,30 +1,36 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::pci::Function;
+use crate::bind::Host;
 
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
 pub(super) struct Dir(pub(super) PathBuf);
+
+/// Writes into `dir` the `config` and the write-only `reset` of a scripted function, as [`Dir::new`] describes them.
+fn function_files(dir: &Path, command: u16, capabilities: Option<bool>) {
+    let mut config = [0u8; 256];
+    config[4..6].copy_from_slice(&command.to_le_bytes());
+    if let Some(flr) = capabilities {
+        config[6] = 1 << 4;
+        config[0x34] = 0x40;
+        config[0x40..0x42].copy_from_slice(&[0x01, 0x50]);
+        config[0x50..0x52].copy_from_slice(&[0x10, 0x00]);
+        let caps: u32 = if flr { 1 << 28 } else { 0 };
+        config[0x54..0x58].copy_from_slice(&caps.to_le_bytes());
+    }
+    fs::write(dir.join("config"), config).unwrap();
+    fs::write(dir.join("reset"), "").unwrap();
+    fs::set_permissions(dir.join("reset"), fs::Permissions::from_mode(0o200)).unwrap();
+}
 
 impl Dir {
     pub(super) fn new(command: u16, capabilities: Option<bool>) -> Self {
         let base = crate::bind::fixture::temp_base();
         let dir = crate::scratch::own_dir(&base, "pci-fixture", 0o700);
-        let mut config = [0u8; 256];
-        config[4..6].copy_from_slice(&command.to_le_bytes());
-        if let Some(flr) = capabilities {
-            config[6] = 1 << 4;
-            config[0x34] = 0x40;
-            config[0x40..0x42].copy_from_slice(&[0x01, 0x50]);
-            config[0x50..0x52].copy_from_slice(&[0x10, 0x00]);
-            let caps: u32 = if flr { 1 << 28 } else { 0 };
-            config[0x54..0x58].copy_from_slice(&caps.to_le_bytes());
-        }
-        fs::write(dir.join("config"), config).unwrap();
-        fs::write(dir.join("reset"), "").unwrap();
-        fs::set_permissions(dir.join("reset"), fs::Permissions::from_mode(0o200)).unwrap();
+        function_files(&dir, command, capabilities);
         Self(dir)
     }
 
@@ -147,4 +153,103 @@ fn an_all_zero_read_back_proves_no_stop() {
         function.command().unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+/// The address of the function a [`Scratch`] host's `sys` shows.
+const BDF: &str = "0000:00:06.0";
+
+/// A scratch host in a directory of the test user's own under the crate's checked scratch base. Its `sys` shows the function at [`BDF`] as two ordinary files: a `config` whose command register holds memory decoding, bus-master enable and interrupt disable and whose capability list advertises function-level reset, and a write-only `reset`.
+struct Scratch {
+    root: PathBuf,
+    host: Host,
+}
+
+impl Scratch {
+    /// The host under a mount table that lists a root, a `proc` and a whole `sysfs`, and behind them the lines of `mounts` in the table format of [`mountinfo`](crate::bind::fixture::mountinfo), each place taken from the host's root.
+    fn new(mounts: &str) -> Self {
+        let base = crate::bind::fixture::temp_base();
+        let root = crate::scratch::own_dir(&base, "pci-host", 0o700);
+        let host = Host {
+            root: root.clone(),
+            sys: root.join("sys"),
+            proc: root.join("proc"),
+            dev: root.join("dev"),
+            ..Host::system()
+        };
+        let function = host.pci(BDF);
+        fs::create_dir_all(&function).unwrap();
+        function_files(&function, 0x0406, Some(true));
+        fs::create_dir_all(host.proc.join("thread-self")).unwrap();
+        let table = format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounts}"
+        );
+        let records = crate::bind::fixture::mountinfo(&table, "/");
+        fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
+        Self { root, host }
+    }
+
+    /// What `open` of the function came to and, where it gave a function, what `act` on that function came to: the open's refusal by its kind and its text, or `act`'s result by its kind.
+    fn opened_then(&self, open: Opener, act: impl FnOnce(&Function) -> io::Result<()>) -> Opened {
+        open(&self.host, BDF)
+            .map(|function| act(&function).map_err(|error| error.kind()))
+            .map_err(|refused| (refused.kind(), refused.to_string()))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What opens the function at an address of a host for a case.
+type Opener = fn(&Host, &str) -> io::Result<Function>;
+
+/// The port's opener, over the function's directory under the host's `sys`.
+fn port(host: &Host, bdf: &str) -> io::Result<Function> {
+    Function::open(&host.pci(bdf))
+}
+
+/// What [`Scratch::opened_then`] reads: `Err` is the open's refusal, and `Ok` holds the result of the act on the opened function.
+type Opened = Result<Result<(), io::ErrorKind>, (io::ErrorKind, String)>;
+
+/// The refusal of the binder's rule for an attribute that a mount of the judged table covers.
+fn covered() -> Opened {
+    Err((io::ErrorKind::Other, "a mount covers the entry".to_owned()))
+}
+
+/// Under a mount that the host's mount table lists at the function's `config`, `open` is refused by the binder's rule of covers. The file such a mount shows takes the clear of bus mastering and gives it back on the read-back while the function keeps its enable, so an open that takes it lets a clear over the covering file read as a stop.
+fn a_mount_at_config_refuses(open: Opener) {
+    let scratch = Scratch::new(&format!(
+        "tmpfs /sys/bus/pci/devices/{BDF}/config tmpfs rw 0 0\n"
+    ));
+    let cleared = scratch.opened_then(open, |function| function.set_bus_master(false));
+    assert!(
+        cleared == covered(),
+        "the open under a mount at `config`, then the clear of bus mastering, came to {cleared:?}"
+    );
+}
+
+/// Under a mount that the host's mount table lists at the function's `reset`, `open` is refused by the same rule. The file such a mount shows takes the write that counts as the function-level reset, and the function is not reset.
+fn a_mount_at_reset_refuses(open: Opener) {
+    let scratch = Scratch::new(&format!(
+        "tmpfs /sys/bus/pci/devices/{BDF}/reset tmpfs rw 0 0\n"
+    ));
+    let reset = scratch.opened_then(open, Function::reset);
+    assert!(
+        reset == covered(),
+        "the open under a mount at `reset`, then the reset, came to {reset:?}"
+    );
+}
+
+/// The port's opener refuses a `config` that a mount covers.
+#[test]
+fn a_mount_at_config_is_refused_by_the_rule_of_covers() {
+    a_mount_at_config_refuses(port);
+}
+
+/// The port's opener refuses a `reset` that a mount covers.
+#[test]
+fn a_mount_at_reset_is_refused_by_the_rule_of_covers() {
+    a_mount_at_reset_refuses(port);
 }
