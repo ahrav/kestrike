@@ -4378,12 +4378,49 @@ fn inode(file: &Path) -> (u64, u64) {
 }
 
 #[cfg(not(spdk_sys_asan))]
-fn standing(script: &Script) -> [(Vec<u8>, (u64, u64)); 2] {
-    let files = [
-        script.copy("libspdk_env_dpdk.a"),
+type Sample = (PathBuf, Vec<u8>, (u64, u64), [i64; 4]);
+
+#[cfg(not(spdk_sys_asan))]
+fn sampled(file: &Path) -> Sample {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let read = || {
+        let mut opened = std::fs::File::open(file)?;
+        let found = opened.metadata()?;
+        let mut bytes = Vec::new();
+        match found.is_dir() {
+            true => bytes = entries(file).join(OsStr::new("\n")).into_encoded_bytes(),
+            false => drop(opened.read_to_end(&mut bytes)?),
+        }
+        let times = [
+            found.mtime(),
+            found.mtime_nsec(),
+            found.ctime(),
+            found.ctime_nsec(),
+        ];
+        Ok((bytes, (found.dev(), found.ino()), times))
+    };
+    let (bytes, inode, times) =
+        read().unwrap_or_else(|e: std::io::Error| std::panic!("{}: {e}", file.display()));
+    (file.to_path_buf(), bytes, inode, times)
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn standing(script: &Script) -> Vec<Sample> {
+    let copies = script.planned().into_iter().map(|(_, copy)| copy);
+    [
         script.out.join("link-plan.txt"),
-    ];
-    files.map(|file| (std::fs::read(&file).unwrap(), inode(&file)))
+        script.out.join("archives"),
+    ]
+    .into_iter()
+    .chain(copies)
+    .map(|file| sampled(&file))
+    .collect()
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn resampled(stood: &[Sample]) -> Vec<Sample> {
+    stood.iter().map(|(file, ..)| sampled(file)).collect()
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -4491,7 +4528,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         refused.stderr
     );
     assert!(
-        standing(&script) == stood,
+        resampled(&stood) == stood,
         "the refused run wrote a checked copy or the link plan"
     );
 }
@@ -4886,9 +4923,41 @@ fn a_refused_rerun_leaves_the_copies_and_the_plan_of_the_last_run_that_passed() 
     assert!(!refused.passed, "{}", refused.stderr);
     assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
     assert!(
-        standing(&script) == stood,
+        resampled(&stood) == stood,
         "the refused run wrote a checked copy or the link plan"
     );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_refusal_snapshot_reads_a_copy_written_again_in_place_with_its_own_bytes_and_time() {
+    use std::io::Write;
+    let warm = Warm::new("snapshot");
+    let script = warm.built();
+    let stood = standing(&script);
+    assert_eq!(stood.len(), script.planned().len() + 2);
+    assert_eq!(resampled(&stood), stood);
+    let checked = script.copy("libspdk_env_dpdk.a");
+    let (rewritten, bytes, ..) = stood[2..]
+        .iter()
+        .find(|(file, ..)| *file != checked)
+        .expect("the plan publishes a second archive");
+    let kept = std::fs::metadata(rewritten).unwrap().modified().unwrap();
+    let mut opened = std::fs::File::options()
+        .write(true)
+        .open(rewritten)
+        .unwrap();
+    opened.write_all(bytes).unwrap();
+    opened.set_modified(kept).unwrap();
+    drop(opened);
+    let after = resampled(&stood);
+    let moved: Vec<&Path> = after
+        .iter()
+        .zip(&stood)
+        .filter(|(now, then)| now != then)
+        .map(|(now, _)| now.0.as_path())
+        .collect();
+    assert_eq!(moved, [rewritten.as_path()]);
 }
 
 #[cfg(not(spdk_sys_asan))]
