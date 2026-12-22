@@ -966,17 +966,31 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
     }
 }
 
-/// The first line of the help's example, which opens its subshell.
-const OPENING: &str = "  (";
-
+/// The help's example with its indent of two spaces removed: the whole indented block that holds the line closing
+/// the example's subshell, from the first line below the paragraph above the block to the last line above the
+/// paragraph below it. A command that the help places ahead of the subshell or behind it is part of the text the
+/// cases run and of the text README's block is compared with.
 fn example_text() -> String {
-    let lines: Vec<&str> = HELP.lines().skip_while(|line| *line != OPENING).collect();
-    let end = lines.iter().position(|line| *line == "  )").unwrap();
-    lines[..=end]
+    let lines: Vec<&str> = HELP.lines().collect();
+    let indented = |line: &&str| line.is_empty() || line.starts_with("  ");
+    let close = lines.iter().position(|line| *line == "  )").unwrap();
+    let first = lines[..close]
         .iter()
-        .map(|line| line.strip_prefix("  ").unwrap())
+        .rposition(|line| !indented(line))
+        .unwrap()
+        + 1;
+    let last = lines[close..]
+        .iter()
+        .position(|line| !indented(line))
+        .unwrap()
+        + close;
+    lines[first..last]
+        .iter()
+        .map(|line| line.strip_prefix("  ").unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
+        .trim_matches('\n')
+        .to_owned()
 }
 
 fn example() -> String {
@@ -1340,15 +1354,15 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
 fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
     let readme = fs::read_to_string(path).unwrap();
-    let fence = "```bash\n";
-    let first = OPENING.trim_start();
-    let opened = readme.find(&format!("{fence}{first}\n")).unwrap() + fence.len();
-    let block = &readme[opened..];
-    let block = &block[..block.find("\n```\n").unwrap()];
     let expected = example_text()
         .replace("<profile>", "{store_read_profile}")
         .replace("<region>", "{region}")
         .replace("<table>", "{store_table}");
+    let fence = "```bash\n";
+    let first = expected.lines().next().unwrap();
+    let opened = readme.find(&format!("{fence}{first}\n")).unwrap() + fence.len();
+    let block = &readme[opened..];
+    let block = &block[..block.find("\n```\n").unwrap()];
     assert_eq!(block, expected);
 }
 
