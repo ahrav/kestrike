@@ -13,6 +13,13 @@ The code stands in two places:
 
 The header is written by hand, with no generator. It states a constant for every enumerator a call of this revision reads or returns, and one for the version; the causes of a refused request come with the request calls.
 
+## The host the library runs on
+
+The library holds the native layer, and two facts of that layer bind the host a program runs on. They hold as well for a program that links the cache crate itself, a Rust service among them.
+
+- **The shared objects it names.** Beside the C library, `libm.so.6`, `libgcc_s.so.1` and the loader, the library names `libuuid.so.1`, `libssl.so.3`, `libcrypto.so.3` and `libnuma.so.1`: the system libraries of the native install's metadata that the link keeps. A program linked against the library stops on a host that lacks one, ahead of `main`, with the loader's line, as `error while loading shared libraries: libnuma.so.1: cannot open shared object file`. `readelf -d libkestrike_c.so` prints the names as its `(NEEDED)` lines. The names come from the install's metadata, so a deployment reads them from the file it ships. The crate's `load` target holds the library it builds to the names above.
+- **The CPU.** The native layer is compiled for the CPU of its install, which `crates/spdk-sys/src/lib.rs` states under "Prerequisite install": the build host's own, or `x86-64-v2` for the portable x86_64 install. The library runs on a host whose CPU holds the instructions of that one. What a start returns on a host that lacks one is not established: no run on such a host stands behind this guide.
+
 ## Built against the header of the library it loads
 
 A program is built against the header of the library it loads; one built against a header of another revision is rebuilt. The rule is the ruling of 19 December 2026 on the C record's two head words, in its words:
