@@ -537,7 +537,7 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
-/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error, a negative number, and writes no allowance counter. A count of zero or one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
 #[test]
 fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     let wrote = |count: c_int| {
@@ -547,9 +547,9 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
         }
     };
     assert_eq!(
-        counted(|_: &mut [u64; 5]| 0),
+        counted(|_: &mut [u64; 5]| -libc::ETIME),
         None,
-        "a failed fetch: no allowance written and none counted"
+        "a failed fetch: the command's error and no allowance written"
     );
     assert_eq!(counted(wrote(0)), None, "none counted");
     assert_eq!(counted(wrote(4)), None, "one of the five not counted");

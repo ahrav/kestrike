@@ -1,47 +1,74 @@
-net/ena: return a failed statistics command from the read of every statistic
+net/ena: return a failed statistics command from both reads of statistics
 
-ena_xstats_get, the driver's read of every extended statistic at once, fills
-a local array through ena_copy_customer_metrics and a local structure through
-ena_copy_ena_srd_info and reads the customer metrics and the SRD statistics
-out of the two. Behind 0004-ena-report-failed-metrics-copy.patch the metrics
-copy returns the failure of its admin command, and this read took no notice
-of it: where the command failed it read the array, which has no initializer,
-and returned the full count with bytes of the stack as the metrics.
+The driver reads its extended statistics in two functions. ena_xstats_get
+reads every statistic at once, and ena_xstats_get_by_id reads the IDs its
+caller names. Each fills a local array through ena_copy_customer_metrics and
+a local structure through ena_copy_ena_srd_info, by one admin command each,
+and reads the customer metrics and the SRD statistics out of the two.
+
+Behind 0004-ena-report-failed-metrics-copy.patch the metrics copy returns
+the failure of its command. ena_xstats_get took no notice of it: where the
+command failed it read the array, which has no initializer, and returned the
+full count with bytes of the stack as the metrics. ena_xstats_get_by_id
+skipped each metric ID and returned a count below the number of IDs asked
+for. Where a call names a metric beside another statistic, such a count does
+not say which slot was written, and the library reads a driver's count as
+that many values written from the front: it hands the driver the IDs in
+chunks and writes each chunk behind the count of the chunks before it
+(lib/ethdev/rte_ethdev.c lines 3648 to 3674), so behind a skipped ID the
+values of the next chunk stand in the wrong slots.
+
 ena_copy_ena_srd_info returned nothing. Where its command failed it left the
-structure as the caller zeroed it, and the read returned five zeros as the
-SRD statistics. The library reaches this read for rte_eth_xstats_get and for
-a read by ID that names a basic statistic beside a driver's.
+structure as the caller zeroed it, and ena_xstats_get returned five zeros as
+the SRD statistics. ena_xstats_get_by_id filled its structure and then read
+the five values from the adapter's kept copy (ena_ethdev.c line 3660), which
+a primary process writes only in its handler of a secondary's request (lines
+4167 to 4170): in a primary with no secondary it returned that copy's zeros
+whatever the device answered.
 
-The patch makes ena_copy_ena_srd_info return 0 where the device answered and
-the command's result where the command failed. It returns 0 as well for a
-device without the SRD capability, for which it runs no command, and for a
-command the base layer answers as unsupported: the driver lists the five SRD
-names on every device (ena_ethdev.c line 856), and the zeros it gives there
-are its constant for a capability the device lacks, not what a failed read
-left. ena_xstats_get returns the result of a failed copy, of the metrics or
-of the SRD information, ahead of its read of what that copy was to fill. A
-call for the count alone, with a table shorter than the count or with none,
-returns ahead of both copies as before (lines 3544 to 3548) and runs no
-command. ena_xstats_get_by_id is as 0004 left it: it takes no notice of the
-SRD copy's result and reads the SRD statistics from the adapter's kept copy.
+The patch changes four things.
+
+ena_copy_ena_srd_info returns 0 where the device answered and the command's
+result where the command failed. It returns 0 as well for a device without
+the SRD capability, for which it runs no command, and for a command the base
+layer answers as unsupported: the driver lists the five SRD names on every
+device (line 856), and the zeros it gives there are its constant for a
+capability the device lacks, not what a failed read left.
+
+ena_xstats_get returns the result of a failed copy, of the metrics or of the
+SRD information, ahead of its read of what that copy was to fill. A call for
+the count alone, with a table shorter than the count or with none, returns
+ahead of both copies as before (lines 3544 to 3548) and runs no command.
+
+ena_xstats_get_by_id returns the result of a failed copy at the first ID of
+that copy's statistics, and its caller reads no value of the call; a slot
+ahead of that ID may be written by then. It reads the SRD statistics from
+the structure the call has just filled, which a secondary's proxy fills from
+the shared copy as well (lines 626 to 641). An ID outside every range is
+skipped as before: it is no failed command.
 
 Each failure of the two copies is a negative error number: -EINVAL for a
 count that is not the capability's, the base layer's ENA_COM_ values
 (base/ena_plat_dpdk.h lines 49 to 59) and, from a secondary process, the
 proxy's -rte_errno and -EIO (ena_ethdev.c lines 489 to 531). The library
-takes a negative return of this read as the read's error and a positive one
-as a count (lib/ethdev/rte_ethdev.c lines 3784 to 3792), so
-ena_xstats_copy_error returns a negative result as it is and any other as
--EIO: no failure reads as a count. The lines are the pinned commit's.
+takes a negative return of either read as the read's error and a positive
+one as a count (lib/ethdev/rte_ethdev.c lines 3667 to 3670 and 3784 to
+3792), so ena_xstats_copy_error returns a negative result as it is and any
+other as -EIO: no failure reads as a count, also where a later pin changes
+a layer below the copies. The lines are the pinned commit's.
 
-The message of 0004 says that ena_xstats_get "takes no notice of the result
-and reads its buffer as before". Behind this patch that sentence no longer
-holds.
+Two sentences of the message of 0004 no longer hold behind this patch: that
+ena_xstats_get_by_id "neither writes nor counts a metric ID" behind a
+failed copy and "returns a count below the number of IDs asked for", and
+that ena_xstats_get "takes no notice of the result and reads its buffer as
+before". Of the last hunk of 0004 this patch takes out the two lines that
+skip a metric ID behind a failed copy, with their comment and the variable
+they read.
 
 Upstream DPDK holds the two reads and the two copies at the head of its main
 branch, whose file is that of its tag v26.11, and at the heads of its stable
 branches 24.11 and 25.11 byte for byte as the pinned commit does, with the
-same defect, so the change is ours and takes no upstream hunk.
+same defects, so the change is ours and takes no upstream hunk.
 
 diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev.c
 --- a/dpdk/drivers/net/ena/ena_ethdev.c
@@ -124,3 +151,49 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	stats_begin = &srd_info;
  	for (stat = 0; stat < ENA_STATS_ARRAY_ENA_SRD; stat++, count++) {
  		stat_offset = ena_stats_srd_strings[stat].stat_offset;
+@@ -3621,7 +3639,7 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+ 	int valid = 0;
+ 	bool were_metrics_copied = false;
+ 	bool was_srd_info_copied = false;
+-	int metrics_rc = 0;
++	int rc;
+ 	uint64_t metrics_stats[ENA_MAX_CUSTOMER_METRICS];
+ 	struct ena_stats_srd srd_info = {0};
+ 
+@@ -3643,15 +3661,17 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+ 			 */
+ 			if (!were_metrics_copied) {
+ 				were_metrics_copied = true;
+-				metrics_rc = ena_copy_customer_metrics(adapter,
++				rc = ena_copy_customer_metrics(adapter,
+ 						metrics_stats,
+ 						adapter->metrics_num);
++				/* A failed copy wrote no metric: the read
++				 * returns the error, and its caller reads
++				 * no value of the call.
++				 */
++				if (rc != 0)
++					return ena_xstats_copy_error(rc);
+ 			}
+ 
+-			/* A failed copy wrote no metric: the ID is not read. */
+-			if (metrics_rc != 0)
+-				continue;
+-
+ 			values[i] = *((uint64_t *)&metrics_stats + id);
+ 			++valid;
+ 			continue;
+@@ -3668,9 +3688,11 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+ 			 */
+ 			if (!was_srd_info_copied) {
+ 				was_srd_info_copied = true;
+-				ena_copy_ena_srd_info(adapter, &srd_info);
++				rc = ena_copy_ena_srd_info(adapter, &srd_info);
++				if (rc != 0)
++					return ena_xstats_copy_error(rc);
+ 			}
+-			values[i] = *((uint64_t *)&adapter->srd_stats + id);
++			values[i] = *((uint64_t *)&srd_info + id);
+ 			++valid;
+ 			continue;
+ 		}

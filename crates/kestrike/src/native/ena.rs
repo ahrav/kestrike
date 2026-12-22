@@ -436,7 +436,7 @@ fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     })
 }
 
-/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` leaves each allowance counter unwritten and out of its count, so a read of them gives `None`.
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes no allowance counter, so a read of them gives `None`.
 pub(crate) fn counted<const N: usize>(
     read: impl FnOnce(&mut [u64; N]) -> c_int,
 ) -> Option<[u64; N]> {
