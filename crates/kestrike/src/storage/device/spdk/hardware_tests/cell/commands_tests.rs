@@ -1821,6 +1821,14 @@ fn counting() -> impl FnMut() -> Option<u64> {
     }
 }
 
+fn striding(base: &super::inputs::Base) -> impl FnMut() -> Option<u64> + use<> {
+    let (stride, mut now) = (base.limit_s * 1_000_000 / 16, 0);
+    move || {
+        now += stride;
+        Some(now)
+    }
+}
+
 fn stopped_with_no_unit(base: &super::inputs::Base) -> (i32, Option<String>) {
     let mut units = Fake {
         live: Vec::new(),
@@ -21217,7 +21225,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
             &base,
             &directory_held(&held),
             units,
-            &mut counting(),
+            &mut striding(&base),
             || Ok(release),
             (Some(BOOT), false),
         );
@@ -21287,7 +21295,9 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     let live = [&foreign, &unstated].map(|unit| (unit.clone(), Ok(UNSTATED.to_owned())));
     let mut units = Placed::of(live.to_vec());
     let state = held_id(&held);
-    let refused = stopped(&base, state, &mut units, &mut counting(), |_| (true, None));
+    let refused = stopped(&base, state, &mut units, &mut striding(&base), |_| {
+        (true, None)
+    });
     let refusal = refused.unwrap_err();
     for unit in [&foreign, &unstated] {
         let named = format!("stop left the unit {unit} running: it states no ");
