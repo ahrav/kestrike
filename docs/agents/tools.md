@@ -4130,8 +4130,12 @@ The refusals read
 `native-install: DIRECTORY is no directory, so every output stays`,
 `native-install: DIRECTORY stands on another mount than GENERATED, so every output stays`,
 `native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the mount of DIRECTORY, named by 16 lowercase hexadecimal digits`,
-`native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
+`native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays`,
+`native-install: reading the output ENTRY failed, so every output stays: <error>` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
+The refusal of an output that cannot be read names the entry of `outputs` whose type, mount or
+file's type the word could not look up, with the system's error, and it removes nothing, as
+every other refusal.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
 exchanged between the word's read and the script's removal is outside it; the lock orders the
 programs that take it. The word reads the mount of an entry from the kernel's `statx`, as the
@@ -4156,6 +4160,18 @@ the process, or names one whose path is no UTF-8 or holds a line feed.
 at a file of another form, with `native-install: RECORD is no regular file` at a link or an entry
 of another type, and with `native-install: reading RECORD failed: <error>` at a failed open or
 read. `record` gives it the copy it took of the install record.
+
+The parse above is what the writers hold a record to, and each reader refuses more of its own.
+`recorded` of `crates/spdk-sys/native/select.rs`, the build's read, also refuses a record
+that is no UTF-8 or holds no `Target: ` or no `Header digest: ` line, and a lineage that
+holds one of `Source: ` and `Patches: ` without the other, one of them twice, one with no
+value, or a line that measures one build. The envelope reader,
+`crates/kestrike-tools/src/qualified_envelope/records.rs`, refuses a record that is no UTF-8,
+one whose `Output: ` line holds white space, one whose output holds no regular file
+`bindings.rs`, and the same faults of the lineage. `native_identity` of
+`scripts/rust-lane.sh` ends the lane at a record that holds a NUL byte, at a line that
+measures one build, at a lineage the install does not measure, and at an output whose
+directory does not stand.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
