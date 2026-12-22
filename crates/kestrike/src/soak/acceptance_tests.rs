@@ -4269,6 +4269,63 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
 }
 
 #[test]
+fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_refuses() {
+    const BDF: &str = "0000:5c:1f.5";
+    child(
+        "the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_refuses",
+        || {
+            use std::os::fd::AsFd;
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let device = Named::of(&nvme).unwrap();
+            std::fs::write(setup.host().pci(BDF).join("device"), "0x0011\n").unwrap();
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-inputs", 0o700);
+            let log = dir.join("standard-error");
+            let file = std::fs::File::create(&log).unwrap();
+            let mut out = Watched::default();
+            let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
+                super::acceptance::opened(
+                    setup.host(),
+                    &setup.lock,
+                    provenance,
+                    device,
+                    false,
+                    &mut out,
+                )
+            });
+            assert_eq!(
+                ended.ok(),
+                Some(Ok(Judged::Refused)),
+                "the mode ends at its claim"
+            );
+            let said = std::fs::read_to_string(&log).unwrap();
+            let taken = super::bound::InForce::acceptance(|name| std::env::var(name).ok());
+            assert_eq!(said, format!("kestrike-soak: {taken}\n"));
+            assert!(
+                said.starts_with(
+                    "kestrike-soak: inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU="
+                ),
+                "{said}"
+            );
+            assert!(
+                out.flushed.is_some() && calls().is_empty(),
+                "the refused claim is printed with no native call: {:?}",
+                calls()
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+#[test]
 fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_3() {
     let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
     let line = (
