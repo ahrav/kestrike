@@ -1042,8 +1042,9 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
 /// ends unstarted, for `serve` and `start-fail` alike: no stage is called,
 /// so no environment probes a device the inventory names, no stage's time
 /// is recorded, no second count is asked for, and the end record names no
-/// stage and a release with nothing to run. The start's line names the
-/// word that gives the stale file, `--mappings`.
+/// stage and a release with nothing to run. The start's line names no
+/// word: the file is another host's or another boot's, which a new bind
+/// corrects and no value of `--mappings`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1062,9 +1063,8 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
-        let named = ": --mappings gives the refused value";
-        let said = shown.said.iter().any(|line| line.ends_with(named));
-        assert!(said, "{step}: {:?}", shown.said);
+        let worded = |line: &String| line.contains("gives the refused value");
+        assert!(!shown.said.iter().any(worded), "{step}: {:?}", shown.said);
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
         let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
@@ -1460,8 +1460,9 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 /// count, the record reads a release that ran to its end, and the start
 /// met its own rule with the host's count as its third; `reason_code`
 /// names the first of these that fails, and the facts beside the line say
-/// which: both counts where they differ, the stage a release held at, the
-/// first fact of its rule a recorded start fails. A check that left its
+/// which: that no count or no whole record was read, both counts where
+/// they differ, the stage a release held at, the first fact of its rule a
+/// recorded start fails. A check that left its
 /// reader the code alone fails the rows that read those facts.
 #[cfg_attr(
     miri,
@@ -1474,6 +1475,11 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             let mut count = || host.clone();
             check(Ok((&held(state), trusted())), &mut count).0
         };
+        // Beside the line stand the facts behind its reason, for the error stream.
+        let facts = |state: &Path, host: Option<Free>| {
+            let mut count = || host.clone();
+            check(Ok((&held(state), trusted())), &mut count).1
+        };
         let result = |ok: bool, reason: &str| {
             format!(
                 "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
@@ -1482,6 +1488,10 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let empty = scratch("check-empty");
         assert_eq!(line(&empty, free(10)), result(false, "\"check:record\""));
         assert_eq!(line(&empty, None), result(false, "\"check:count\""));
+        let no_record = "the state directory holds no whole end record";
+        assert_eq!(facts(&empty, free(10)).as_deref(), Some(no_record));
+        let no_count = "the host showed no readable count of its free hugepages";
+        assert_eq!(facts(&empty, None).as_deref(), Some(no_count));
         std::fs::write(empty.join("end"), "format=1\nword=serve\n").unwrap();
         let partial = line(&empty, free(10));
         assert_eq!(
@@ -1508,11 +1518,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let sizes = Some(Free::from([(2048, 10)]));
         assert_eq!(line(&served, sizes), result(false, "\"check:unequal\""));
         assert_eq!(line(&served, None), result(false, "\"check:count\""));
-        // Beside the line stand the facts behind its reason, for the error stream: none where the line reads ok, and both counts where they differ, so its reader need not read either again at another moment.
-        let facts = |state: &Path, host: Option<Free>| {
-            let mut count = || host.clone();
-            check(Ok((&held(state), trusted())), &mut count).1
-        };
+        // None where the line reads ok, and both counts where they differ, so its reader need not read either again at another moment.
         assert_eq!(facts(&served, free(10)), None, "an ok line has no facts");
         let differ = "the host shows 2048kB:9,1048576kB:0 free and the end record's first count reads 2048kB:10,1048576kB:0";
         assert_eq!(facts(&served, free(9)).as_deref(), Some(differ));
@@ -1723,6 +1729,11 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let unread = no_share(None, free(6), free(10));
         let unread = start("check-unread", "serve", ROUTED, None, &unread, true);
         assert_eq!(line(&unread, free(10)), result(false, "\"check:first\""));
+        let no_first = facts(&unread, free(10));
+        assert_eq!(
+            no_first.as_deref(),
+            Some("the end record holds no first count")
+        );
         let _ = std::fs::remove_dir_all(&unread);
 
         // A release that ran to its end behind a start that did not meet its rule. The last row's arena's stage took no page of the pools' one, which `check` holds through the start's rule and under no code of its own.
@@ -1932,10 +1943,11 @@ fn the_end_record_stands_ahead_of_the_lines_on_the_error_stream() {
 /// A start that fails at its arena's stage on a host whose first count
 /// shows fewer free pages of the words' size than the arena's backing
 /// takes says both numbers on a line of its own: the cases' arena backs
-/// one page of 2 MiB, and the host shows none. The control is the same
-/// failure on a host that shows ten, which gets no such line: the line
-/// states two reads, and the stage's own error stays the first line,
-/// which names no word, since a stage refused and no word's value.
+/// one page of 2 MiB, and the host shows none. Two controls get no such
+/// line: the same failure on a host that shows ten, and a start on a host
+/// that shows none which fails at its stations, behind the arena's stage.
+/// The line states two reads, and the stage's own error stays the first
+/// line, which names no word, since a stage refused and no word's value.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1945,6 +1957,12 @@ fn a_start_refused_at_its_arena_says_the_pages_the_host_was_short_of() {
     let state = scratch("short");
     let at_arena = (Some(Stage::Arena), None);
     let short = "free hugepages of 2048kB: the arena's backing takes 1, and the host showed 0 ahead of the start";
+    let counted = |said: &[String]| -> Vec<String> {
+        let lines = said
+            .iter()
+            .filter(|line| line.starts_with("free hugepages of "));
+        lines.cloned().collect()
+    };
     for (pages, said) in [(0, Some(short)), (10, None)] {
         let counts = [free(pages), free(pages)];
         let shown = run_start("serve", &state, ROUTED, at_arena, &counts, true);
@@ -1956,12 +1974,26 @@ fn a_start_refused_at_its_arena_says_the_pages_the_host_was_short_of() {
         );
         let worded = shown.said[0].contains("gives the refused value");
         assert!(!worded, "a stage's refusal names no word: {:?}", shown.said);
-        let lines = shown.said.iter().map(String::as_str);
-        let counted: Vec<&str> = lines
-            .filter(|line| line.starts_with("free hugepages of "))
-            .collect();
-        assert_eq!(counted, Vec::from_iter(said), "{pages} free pages");
+        let said = said.map(str::to_owned);
+        assert_eq!(
+            counted(&shown.said),
+            Vec::from_iter(said),
+            "{pages} free pages"
+        );
     }
+    // A start that fails behind the arena's stage on a host that showed no free page: the stage that refused is not the arena's.
+    let behind = no_share(free(0), free(0), free(0));
+    let shown = run_start("start-fail", &state, UNROUTED, (None, None), &behind, true);
+    assert!(
+        shown.said[0].starts_with("the start failed: "),
+        "{:?}",
+        shown.said
+    );
+    assert_eq!(
+        counted(&shown.said),
+        Vec::<String>::new(),
+        "at the stations"
+    );
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -3312,7 +3344,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// alone and an end record that reads no stage: more than one peer, a base
 /// port whose source ports pass the port numbers, a relative hugepage
 /// directory, a budget of one byte, which the one entry's debit passes, no
-/// `read-response` pool, a recovery or a teardown deadline of zero, and a
+/// `read-response` pool, a recovery or a teardown deadline of zero, a
+/// reserve of none, which holds no batch of the program's one, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
@@ -3336,7 +3369,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str, &str); 12] = [
+    let rows: [(&str, Words, &str, &str, &str); 13] = [
         (
             "two peers",
             Box::new(peers),
@@ -3411,6 +3444,13 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
+            "--reserve",
+        ),
+        (
+            "a reserve of none, below the program's batch of one",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "0")])),
+            "unstarted",
+            "Config(Endpoint(Batch))",
             "--reserve",
         ),
         (

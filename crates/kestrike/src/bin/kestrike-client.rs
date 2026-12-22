@@ -224,9 +224,13 @@
 //! held), `check:start` (the start did not meet its own rule, the arena's
 //! backing pages among its facts). Behind the line it writes the facts
 //! behind that reason on the error stream, one line: the refusal of the
-//! directory or its lock, the host's count and the recorded first count
+//! directory or its lock, that the host showed no readable count, that no
+//! whole `end` record stands or that it holds no first count, the host's
+//! count and the recorded first count
 //! where they differ, the stage the release held at, or the first fact of
 //! its rule the recorded start fails; a line whose `ok` is true has none.
+//! A monitor takes or discards that stream as it takes the line: a `check`
+//! whose error stream takes no more bytes waits there, with no lock held.
 //! It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
@@ -239,14 +243,16 @@
 //! hold the facts, and their `ok` reads `true` only by the rule.
 //! The reason of a start whose configuration the hosted checks refuse
 //! ends with the word that gives the refused field, as
-//! `: --shard gives the refused value` for a shard of zero; a refusal of a
-//! value the program gives itself names no word. A start that failed at
+//! `: --shard gives the refused value` for a shard of zero. It names no
+//! word for a value the program gives itself, and none for mappings of
+//! another host or boot, which a new bind corrects. A start that failed at
 //! the arena's stage on a host that showed, in its first count, fewer free
 //! pages of the `--page` size than the arena's backing takes says both
 //! numbers on a line of their own behind the stage's error, and judges no
 //! cause by them. The reason of a `stop` whose `end` record reads no stop
-//! that freed names the first fact of the rule that fails, ahead of the
-//! record's pairs.
+//! that freed names, ahead of the record, the first fact of the rule that
+//! a `serve`'s record fails, and for a record of another word that it is
+//! no `serve`'s.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
 //! space in a value, one to a line in a record and space-separated behind

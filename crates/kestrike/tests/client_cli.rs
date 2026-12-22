@@ -649,41 +649,29 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(cannot, Some(1), "the words cannot run");
     let nothing = stop(&["true".as_ref()]).0;
     assert_eq!(nothing, Some(1), "no end record behind the words");
-    // Each row's line names the first fact of the rule that the record fails, ahead of the record: a reader of the line alone learns why the stop did not free. A record whose verdict its own counts do not give is no record the writer made.
+    // Each row's line names, ahead of the record, the first fact of the rule that a serve's record fails, so a reader of the line alone learns why the stop did not free; a record of another word fails by its word, whatever its own rule reads. A record whose verdict its own counts do not give is no record the writer made.
     let lower = "the third count is lower than the first less the environment's share";
     let no_lower = "the second count is not lower than the first less the environment's share";
+    let other = "the record is no serve's";
+    let unread = "a count is unread";
     for (word, counts, held, ok, fact) in [
-        ("start-fail", good, "none", true, "the record is no serve's"),
-        ("serve", good, "PortStop", false, "the release held"),
-        ("serve", [ten, six, nine], "none", false, lower),
-        ("serve", [ten, ten, ten], "none", false, no_lower),
-        (
-            "serve",
-            ["unread", six, ten],
-            "none",
-            false,
-            "a count is unread",
-        ),
-        (
-            "serve",
-            [ten, "unasked", ten],
-            "none",
-            false,
-            "a count is unread",
-        ),
+        ("start-fail", good, "none", true, Some(other)),
+        ("start-fail", [ten, six, nine], "none", false, Some(other)),
+        ("serve", good, "PortStop", false, Some("the release held")),
+        ("serve", [ten, six, nine], "none", false, Some(lower)),
+        ("serve", [ten, ten, ten], "none", false, Some(no_lower)),
+        ("serve", ["unread", six, ten], "none", false, Some(unread)),
+        ("serve", [ten, "unasked", ten], "none", false, Some(unread)),
         // A verdict the record's own counts do not give.
-        (
-            "serve",
-            [ten, six, nine],
-            "none",
-            true,
-            "no whole end record",
-        ),
+        ("serve", [ten, six, nine], "none", true, None),
     ] {
         end_record(&planted, (word, "a"), counts, held, ok);
         let (status, said) = stop(&ended);
         assert_eq!(status, Some(1), "{word} {counts:?} {held}");
-        assert!(said.contains(fact), "{word} {counts:?} {held}: {said}");
+        let expected = fact.map_or("no whole end record".to_owned(), |fact| {
+            format!("reads no stop that freed: {fact}: End {{")
+        });
+        assert!(said.contains(&expected), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
     plant("a");

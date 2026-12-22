@@ -581,17 +581,20 @@ impl Start {
 
     /// The word that gives `field`, a field of the hosted configuration as
     /// [`ConfigError::field`] names it: the fields [`hosted`](Self::hosted)
-    /// takes from the words and whose refusals a word's value reaches.
-    /// `None` for every other field: the ones the program gives its own
-    /// value, which no word corrects, and the node mask and the burst's
-    /// batch, which the words' grammar keeps inside their checks.
+    /// takes from the words and whose refusals a word's value reaches. The
+    /// client's batch is the program's own, one, and its refusal is the
+    /// reserve's: a `--reserve` of zero holds no batch. `None` for every
+    /// other field: the mappings, whose path the grammar and the admission
+    /// hold and whose refusal here is a file of another host or boot, which
+    /// a new bind corrects and no word; the ones the program gives its own
+    /// value; and the node mask and the burst's batch, which the words'
+    /// grammar keeps inside their checks.
     fn word(field: &str) -> Option<&'static str> {
         Some(match field {
-            "mappings" => "--mappings",
             "slots" => "--shard",
             "dataplane.peers" => "--peer",
             "dataplane.pools" => "--pool",
-            "dataplane.reserve" => "--reserve",
+            "dataplane.reserve" | "clients.batch" => "--reserve",
             "dataplane.port" => "--port",
             "dataplane.hugepage_dir" => "--hugepage-dir",
             "dataplane.engine_bytes" => "--engine-bytes",
@@ -2045,10 +2048,12 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             "the end record is another start's than the one that was up: {end:?}"
         )),
         Some(end) if end.kind == Kind::Serve && end.ok() => 0,
-        // The first fact of the rule that fails stands ahead of the record's own pairs.
+        // The first fact of the rule that a serve's record fails stands ahead of the record; a record of another word fails by its word, whatever its own rule reads.
         Some(end) => failed(format_args!(
             "the end record reads no stop that freed: {}: {end:?}",
-            end.unmet().unwrap_or("the record is no serve's")
+            end.unmet()
+                .filter(|_| end.kind == Kind::Serve)
+                .unwrap_or("the record is no serve's")
         )),
         None => failed("the state directory holds no whole end record"),
     }
@@ -2075,9 +2080,11 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment. Beside the line stand the facts behind a reason
 /// the record and the host's count give, as a line for the error stream:
-/// the two counts that differ, the stage a release held at, the first fact
-/// of the rule the recorded start fails. A reason the caller refused
-/// with has the caller's own line and none here.
+/// that the host showed no readable count, that no whole end record
+/// stands or that it holds no first count, the two counts that differ,
+/// the stage a release held at, the first fact of the rule the recorded
+/// start fails. A reason the caller refused with has the caller's own
+/// line and none here, and a line whose `ok` is true has none.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
