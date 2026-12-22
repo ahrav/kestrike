@@ -7,9 +7,10 @@
 //! defines `pthread_create` and `pthread_detach` among them, and so gives
 //! another artifact: no test reads that one. Every test target of the crate
 //! takes the library from [`library`], and so reads one file of one build.
-//! The targets share two more steps here: [`output`], which runs a child
-//! process to its end, and [`own_dir`], which claims a directory for the
-//! program a case compiles.
+//! The targets share three more steps here: [`output`], which runs a child
+//! process to its end, [`own_dir`], which claims a directory for the
+//! program a case compiles, and [`program`], which compiles a program
+//! against the shipped library, runs it and gives what it printed.
 
 use std::env;
 use std::fs;

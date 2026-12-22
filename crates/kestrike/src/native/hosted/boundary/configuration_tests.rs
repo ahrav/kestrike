@@ -347,8 +347,14 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
         over
     ];
     let clients = vec![valid.clients[0]; over];
-    let slots = vec![valid.slots[0]; over];
     let endpoints = vec![0_u32; over];
+    // Each slot names one endpoint of this case's own array, so the slots' row stands at the cap of their endpoints together as well.
+    let one = abi::Slot {
+        endpoints: endpoints.as_ptr(),
+        endpoints_count: 1,
+        shard: 1,
+    };
+    let slots = vec![one; over];
     let path = vec![b'/'; abi::PATH_CAP as usize + 1];
     type Stand = Box<dyn Fn(&mut abi::Config, u32)>;
     type Held = fn(&Config) -> usize;
@@ -447,10 +453,19 @@ fn each_list_and_each_path_is_read_up_to_its_own_cap_and_refused_above_it() {
         });
         let mut record = valid.record;
         (record.slots, record.slots_count) = (pair.as_ptr(), 2);
+        // With no path the build's only allocations are its copies of the lists, so a count that stands still shows that the refusal came ahead of every copy.
+        (record.hugepage_dir_len, record.mappings_len) = (0, 0);
+        let before = crate::instrument::allocations();
         // SAFETY: both slots stand in this frame over endpoints of one element more than the cap, and every other pointer names storage `valid` holds.
         let built = unsafe { build(&record) };
+        let copied = crate::instrument::allocations() != before;
         let endpoints = |built: Config| built.slots.iter().map(|slot| slot.endpoints.len()).sum();
         let read: Option<usize> = built.map(endpoints);
-        assert_eq!(read, held, "slots of {first} endpoints and of one");
+        let formed = (held, held.is_some());
+        assert_eq!(
+            (read, copied),
+            formed,
+            "slots of {first} endpoints and of one"
+        );
     }
 }
