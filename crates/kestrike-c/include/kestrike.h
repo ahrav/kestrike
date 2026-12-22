@@ -173,7 +173,10 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_SILENCE_FLOOR_US 120
 /* `metadata_cap` and `body_cap`, both zero */
 #define KESTRIKE_START_CONFIG_BODY_CAP 121
-/* `entries` */
+/*
+ * `entries`, also where the library could not reserve its places for that
+ * many entries
+ */
 #define KESTRIKE_START_CONFIG_ENTRIES 122
 /* `engine_bytes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES 123

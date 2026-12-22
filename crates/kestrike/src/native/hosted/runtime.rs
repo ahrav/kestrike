@@ -43,7 +43,7 @@ use super::super::burst::{Burst, Port};
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
-use super::config::{Charged, Config, ConfigError};
+use super::config::{Charged, Config, ConfigError, Valid};
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
@@ -457,12 +457,20 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
-    start_over(config, Environment::reserve, native)
+    start_launched(start_reserved(config)?)
 }
 
-/// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives.
-///
-/// ONE START IN A PROCESS: `reserve` is called once, on the calling thread, behind the configuration's checks and ahead of the table's allocation and the thread's spawn, so a second start reads `Started` with nothing built. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then.
+/// The first half of [`start`]: [`reserved`] under the reservation of the process's one environment.
+pub(super) fn start_reserved(config: Config) -> Result<HeldStart, StartError> {
+    reserved(config, Environment::reserve)
+}
+
+/// The second half of [`start`]: [`launched`] over the process's native rig, [`native`].
+pub(super) fn start_launched(held: HeldStart) -> Result<Runtime, StartError> {
+    launched(held, native)
+}
+
+/// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives: the start's two halves, [`reserved`] and then [`launched`] over what it holds.
 pub(crate) fn start_over<S, P>(
     config: Config,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
@@ -472,9 +480,46 @@ where
     S: Stages<P>,
     P: Platform,
 {
+    launched(reserved(config, reserve)?, rig)
+}
+
+/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, and the reservation of the process's one environment. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and the process's start is unspent.
+pub(super) struct HeldStart {
+    valid: Valid,
+    reservation: Reservation<'static>,
+}
+
+/// The first half of a start: the configuration's checks, then the reservation of the process's one environment that `reserve` gives.
+///
+/// ONE START IN A PROCESS: `reserve` is called once, on the calling thread, behind the configuration's checks and ahead of the table's allocation and the thread's spawn, so a second start reads `Started` with nothing built.
+///
+/// # Errors
+///
+/// `Config` for a configuration its checks refuse, with `reserve` not called; `Started` where `reserve` gives no reservation.
+pub(super) fn reserved(
+    config: Config,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
+) -> Result<HeldStart, StartError> {
     // THE TABLE'S ENTRIES ARE CHARGED FIRST: the checks debited them to the budget the validated value carries, and its one consuming call builds the table from the same entries and caps and hands on what was charged.
     let valid = config.validate().map_err(StartError::Config)?;
     let reservation = reserve().ok_or(StartError::Started)?;
+    Ok(HeldStart { valid, reservation })
+}
+
+/// The second half of a start: the table, the shell and the polling thread, over the rig `rig` builds on that thread, from what `held` holds. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then.
+///
+/// # Errors
+///
+/// `Stage` for a stage that refused, the polling thread's own among them, and whatever `rig` refuses with.
+pub(super) fn launched<S, P>(
+    held: HeldStart,
+    rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError> + Send + 'static,
+) -> Result<Runtime, StartError>
+where
+    S: Stages<P>,
+    P: Platform,
+{
+    let HeldStart { valid, reservation } = held;
     let (table, charged) = valid.table();
     let shell = Shell::new(table);
     spawn(shell, move |shell, tell| {

@@ -1127,3 +1127,29 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
     assert_eq!(numbers.len(), causes.len());
     assert!(!numbers.contains(&0), "zero numbers no cause");
 }
+
+/// Under the allocator's scripted refusal of the thread's next allocation, each of the two tables' constructors gives no table, the refusal having fired once; with no refusal each gives a table whose first place takes a value: a first loan under generation 1, and a kept value under its ticket. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a table whose constructor aborts where the allocator refuses its places, as a collected table's does: the process ends inside the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_reservation_gives_no_table_of_loans_and_none_of_kept_completions() {
+    let refused = |built: &dyn Fn() -> bool| {
+        let before = crate::instrument::refusals();
+        crate::instrument::refuse_next();
+        let built = built();
+        (built, crate::instrument::refusals() - before)
+    };
+    let loans = || tables::Loans::<u8>::try_new(4).is_some();
+    let kept = || tables::Kept::<u8>::try_new(4).is_some();
+    assert_eq!(refused(&loans), (false, 1), "the loans");
+    assert_eq!(refused(&kept), (false, 1), "the kept completions");
+    let Some(mut loans) = tables::Loans::<u8>::try_new(4) else {
+        panic!("the allocator gives the loans their places");
+    };
+    assert_eq!(loans.hold(7), Ok((0, 1)));
+    let Some(mut kept) = tables::Kept::<u8>::try_new(4) else {
+        panic!("the allocator gives the kept completions their places");
+    };
+    assert_eq!(kept.keep(0, 9, 7).ok(), Some(&7));
+}
