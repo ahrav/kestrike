@@ -4822,6 +4822,25 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                 "{label:?}: a failed continuation of a candidate stops the probes, another version {other_version}"
             );
         }
+        let both = blank(&store);
+        both.borrow_mut()[..8192].copy_from_slice(&at_a.borrow()[..8192]);
+        both.borrow_mut()[8192..16_384].copy_from_slice(&at_b.borrow()[8192..16_384]);
+        for label in labels {
+            assert_eq!(
+                labeled_attach(&both, label, (named, layout), Some((12_288, 0))),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    vec![
+                        (0, 4096),
+                        (4096, 4096),
+                        (4096, 4096),
+                        (8192, 4096),
+                        (12_288, 4096)
+                    ]
+                ),
+                "{label:?}: a failed continuation of the wider slot B behind its verified slot A stops the probes, another version {other_version}"
+            );
+        }
         let mut torn = wide_root(8192, other_version, Slot::A);
         torn[5000] ^= 1;
         let torn_a = blank(&store);
