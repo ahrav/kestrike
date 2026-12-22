@@ -15,6 +15,7 @@ use std::process::{Command, Output, Stdio};
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::rust_text;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
 use crate::paths::tests::Scratch;
@@ -2632,8 +2633,7 @@ fn checked(
 }
 
 fn text_of(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text".to_owned())
+    rust_text::source_text(path).map_err(|refusal| refusal.to_string())
 }
 
 /// `impls_outside` scans only `package/src`.
@@ -3006,12 +3006,20 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         let refusal = format!("crates/kestrike-tools/src/{name}: line 1 holds macro_use");
         assert_eq!(walked, Err(refusal), "{name}");
     }
-    let refusal = "crates/kestrike-tools/src/bytes.rs: the file is no UTF-8 text";
-    assert_eq!(bytes, Err(refusal.to_owned()));
+    let undecoded = |path: &str| {
+        let invalid = String::from_utf8(vec![0xff]).expect_err("0xff is no UTF-8 text");
+        let invalid = invalid.utf8_error();
+        format!(
+            "crates/kestrike-tools/{path}: {} is not UTF-8: {invalid}",
+            dir.join(path).display()
+        )
+    };
+    assert_eq!(bytes, Err(undecoded("src/bytes.rs")));
+    let unopened = format!("{}: ", dir.join("src/absent.rs").display());
     assert!(
         absent
             .as_ref()
-            .is_err_and(|refusal| refusal.contains("os error 2")),
+            .is_err_and(|refusal| refusal.starts_with(&unopened) && refusal.contains("os error 2")),
         "{absent:?}"
     );
     let refusal = "crates/kestrike-tools/src/tools/probe/mod.rs: line 2 holds macro_use";
@@ -3050,7 +3058,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert_eq!(raw, Err(refusal.clone()));
     assert_eq!(escape, Err(refusal));
     assert_eq!(returned, held("src/h\n.inc"));
-    let refusal = format!("{LIB}: crates/kestrike-tools/tests/bytes.rs: the file is no UTF-8 text");
+    let refusal = format!("{LIB}: {}", undecoded("tests/bytes.rs"));
     assert_eq!(unreadable, Err(refusal));
     assert_eq!(skipped, Ok(Vec::new()), "a file the listing holds");
     let quoted = "crates/kestrike-tools/src/quoted.rs".to_owned();
