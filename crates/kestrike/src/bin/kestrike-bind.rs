@@ -2620,6 +2620,393 @@ mod tests {
         }
     }
 
+    const NAMED: [(&str, &str); 47] = [
+        ("`Lock(", "Lock("),
+        ("`OtherOwner {", "OtherOwner { bdf: "),
+        ("`RecordChanged {", "RecordChanged { state_dir: "),
+        (
+            "`AlreadyBound: a mappings record exists in",
+            "AlreadyBound: a mappings record exists in ",
+        ),
+        ("`Request`", "Request"),
+        ("`Wc(Kernel)`", "Wc(Kernel)"),
+        ("`Wc(Interface(\"<symbol>\"))`", "Wc(Interface(\""),
+        ("`Wc(Module(\"<name>\"))`", "Wc(Module(\""),
+        ("`Wc(Loaded(\"<name>\"))`", "Wc(Loaded(\""),
+        ("`identity: not-found`", "identity: not-found"),
+        ("`duplicate`", "identity: duplicate"),
+        ("`kind-model`", "identity: kind-model kind="),
+        ("`kind-pci`", "identity: kind-pci kind="),
+        ("`serial-stated`", "identity: serial-stated kind="),
+        ("`serial-missing`", "identity: serial-missing kind="),
+        ("`namespaces count=<n>`", "identity: namespaces count="),
+        ("`attribute name=<name>`", "identity: attribute name="),
+        ("`in-use device=<name>`", "identity: in-use device="),
+        (
+            "`unverifiable what=<label>`",
+            "identity: unverifiable what=",
+        ),
+        (
+            "`substituted namespace=<name>`",
+            "identity: substituted namespace=",
+        ),
+        (
+            "`Identity(OpenFile(\"<namespace>\"))`",
+            "Identity(OpenFile(\"",
+        ),
+        ("`Eni(NotFound)`", "Eni(NotFound)"),
+        ("`Eni(Primary)`", "Eni(Primary)"),
+        ("`Eni(Management)`", "Eni(Management)"),
+        ("`NextHop(<ip>)`", "Eni(NextHop("),
+        ("`Metadata(\"<path>\")`", "Eni(Metadata(\""),
+        ("`Duplicate`", "Eni(Duplicate)"),
+        ("`Attribute(\"<name>\")`", "Eni(Attribute(\""),
+        ("`NotEna`", "Eni(NotEna)"),
+        ("`Unverifiable(\"<what>\")`", "Eni(Unverifiable(\""),
+        ("`Neighbor(<ip>)`", "Eni(Neighbor("),
+        ("`Limit(\"<what>\")`", "Eni(Limit(\""),
+        ("`Changed`", "Changed"),
+        ("`Posture`", "Posture"),
+        ("`Group`", "Group"),
+        ("`Host`", "Host"),
+        ("`Io(<error>)`", "Mappings(Io("),
+        ("`Format(\"<field>\")`", "Mappings(Format(\""),
+        ("`Mappings(Version)`", "Mappings(Version)"),
+        ("`Mappings(Instance)`", "Mappings(Instance)"),
+        ("`Mappings(Boot)`", "Mappings(Boot)"),
+        ("`NotRecorded(<device>)`", "NotRecorded(DeviceState { bdf: "),
+        ("`Network(<device>)`", "Network(DeviceState { bdf: "),
+        ("`Unrestored((<first>, <second>))`", "Unrestored(("),
+        ("`VfioInUse`", "VfioInUse"),
+        ("`VfioGroup(\"<step>\")`", "VfioGroup(\""),
+        (
+            "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
+            "; device now DeviceState { bdf: ",
+        ),
+    ];
+
+    const fn named(error: &BindError) -> Result<usize, &'static str> {
+        match error {
+            BindError::Lock(_) => Ok(0),
+            BindError::OtherOwner { .. } => Ok(1),
+            BindError::RecordChanged { .. } => Ok(2),
+            BindError::AlreadyBound { .. } => Ok(3),
+            BindError::Request => Ok(4),
+            BindError::Wc(WcError::Kernel(_)) => Ok(5),
+            BindError::Wc(WcError::Interface(_)) => Ok(6),
+            BindError::Wc(WcError::Module(_)) => Ok(7),
+            BindError::Wc(WcError::Loaded(_)) => Ok(8),
+            BindError::Wc(
+                WcError::Manifest(_) | WcError::ManifestFile { .. } | WcError::ManifestModule(_),
+            ) => Err("the binary reads the manifest and prints its refusal on the manifest's line"),
+            BindError::Wc(WcError::Mapping | WcError::Unverifiable) => {
+                Err("the dataplane's check of a BAR mapping returns it, and no bind or release")
+            }
+            BindError::Identity(IdentityError::VolumeId | IdentityError::SerialGrammar) => {
+                Err("the parser's usage line refuses the value ahead of the binder")
+            }
+            BindError::Identity(IdentityError::NotFound) => Ok(9),
+            BindError::Identity(IdentityError::Duplicate) => Ok(10),
+            BindError::Identity(IdentityError::KindModel { .. }) => Ok(11),
+            BindError::Identity(IdentityError::KindPci { .. }) => Ok(12),
+            BindError::Identity(IdentityError::SerialStated { .. }) => Ok(13),
+            BindError::Identity(IdentityError::SerialMissing { .. }) => Ok(14),
+            BindError::Identity(IdentityError::Namespaces(_)) => Ok(15),
+            BindError::Identity(IdentityError::Attribute(_)) => Ok(16),
+            BindError::Identity(IdentityError::InUse(_)) => Ok(17),
+            BindError::Identity(IdentityError::Unverifiable(_)) => Ok(18),
+            BindError::Identity(IdentityError::Substituted(_)) => Ok(19),
+            BindError::Identity(IdentityError::OpenFile(_)) => Ok(20),
+            BindError::Eni(EniError::Id) => {
+                Err("the parser's usage line refuses the value ahead of the binder")
+            }
+            BindError::Eni(EniError::NotFound) => Ok(21),
+            BindError::Eni(EniError::Primary) => Ok(22),
+            BindError::Eni(EniError::Management) => Ok(23),
+            BindError::Eni(EniError::NextHop(_)) => Ok(24),
+            BindError::Eni(EniError::Metadata(_)) => Ok(25),
+            BindError::Eni(EniError::Duplicate) => Ok(26),
+            BindError::Eni(EniError::Attribute(_)) => Ok(27),
+            BindError::Eni(EniError::NotEna) => Ok(28),
+            BindError::Eni(EniError::Unverifiable(_)) => Ok(29),
+            BindError::Eni(EniError::Neighbor(_)) => Ok(30),
+            BindError::Eni(EniError::Limit(_)) => Ok(31),
+            BindError::Changed => Ok(32),
+            BindError::Posture => Ok(33),
+            BindError::Group => Ok(34),
+            BindError::Host => Ok(35),
+            BindError::Mappings(MappingsError::Io(_)) => Ok(36),
+            BindError::Mappings(MappingsError::Format(_)) => Ok(37),
+            BindError::Mappings(MappingsError::Version) => Ok(38),
+            BindError::Mappings(MappingsError::Instance) => Ok(39),
+            BindError::Mappings(MappingsError::Boot) => Ok(40),
+            BindError::NotRecorded(_) => Ok(41),
+            BindError::Network(_) => Ok(42),
+            BindError::Unrestored(_) => Ok(43),
+            BindError::VfioInUse => Ok(44),
+            BindError::VfioGroup(_) => Ok(45),
+            BindError::Step { .. } => Ok(46),
+        }
+    }
+
+    fn words(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn help_and_step_3() -> (String, String) {
+        let runbook = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/runbooks/failover/RB-bind-volume.md"
+        );
+        let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
+        let step = runbook.split_once("\n### Step 3: Bind\n");
+        let step = step.expect("premise: the bind runbook's step 3").1;
+        (words(HELP), words(step))
+    }
+
+    #[test]
+    fn every_first_line_of_a_refused_bind_or_release_stands_in_the_help_or_in_step_3_of_the_bind_runbook()
+     {
+        let (help, step) = help_and_step_3();
+        let absent: Vec<&str> = (NAMED.iter().map(|(name, _)| *name))
+            .filter(|name| !help.contains(name) && !step.contains(name))
+            .collect();
+        assert_eq!(
+            absent, [""; 0],
+            "(the codes that neither the help nor step 3 of the bind runbook names)"
+        );
+        let state = || DeviceState {
+            bdf: "0000:00:1f.0".into(),
+            driver: None,
+            driver_override: None,
+        };
+        let hop = Ipv4Addr::new(10, 0, 0, 1);
+        let kind = DeviceKind::Nvme;
+        let identity = [
+            IdentityError::VolumeId,
+            IdentityError::SerialGrammar,
+            IdentityError::NotFound,
+            IdentityError::Duplicate,
+            IdentityError::KindModel { kind, read: None },
+            IdentityError::KindPci { kind, read: None },
+            IdentityError::SerialStated { kind },
+            IdentityError::SerialMissing { kind },
+            IdentityError::Namespaces(2),
+            IdentityError::Attribute("serial"),
+            IdentityError::InUse("nvme1n1".into()),
+            IdentityError::Unverifiable("canary"),
+            IdentityError::Substituted("nvme1n1".into()),
+            IdentityError::OpenFile("nvme1n1".into()),
+        ];
+        let eni = [
+            EniError::Id,
+            EniError::NotFound,
+            EniError::Primary,
+            EniError::Management,
+            EniError::NextHop(hop),
+            EniError::Metadata("mac".into()),
+            EniError::Duplicate,
+            EniError::Attribute("mac"),
+            EniError::NotEna,
+            EniError::Unverifiable("routes"),
+            EniError::Neighbor(hop),
+            EniError::Limit("listing"),
+        ];
+        let wc = [
+            WcError::Kernel(KernelFault::ReleaseUnread {
+                approved: "6.1.0-wc".into(),
+            }),
+            WcError::Interface("iommu"),
+            WcError::Module("vfio".into()),
+            WcError::Loaded("vfio".into()),
+            WcError::Manifest("mode"),
+            WcError::ManifestFile {
+                step: ManifestStep::Open,
+                kind: io::ErrorKind::NotFound,
+            },
+            WcError::ManifestModule(ModuleLine::Form),
+            WcError::Mapping,
+            WcError::Unverifiable,
+        ];
+        let mappings = [
+            MappingsError::Io(io::ErrorKind::NotFound.into()),
+            MappingsError::Format("key"),
+            MappingsError::Version,
+            MappingsError::Instance,
+            MappingsError::Boot,
+        ];
+        let step_of = |error| BindError::Step {
+            step: "unbind",
+            error,
+            state: state(),
+        };
+        let samples = [
+            BindError::Lock(io::ErrorKind::WouldBlock.into()),
+            BindError::OtherOwner {
+                bdf: "0000:00:1f.0".into(),
+                state_dir: "/run/b".into(),
+            },
+            BindError::RecordChanged {
+                state_dir: "/run/b".into(),
+            },
+            already_bound(&bind_request(&[])),
+            BindError::Request,
+            BindError::Changed,
+            BindError::Posture,
+            BindError::Group,
+            BindError::Host,
+            BindError::NotRecorded(state()),
+            BindError::Network(state()),
+            BindError::Unrestored(Box::new((BindError::Changed, BindError::Host))),
+            BindError::VfioInUse,
+            BindError::VfioGroup("node"),
+            step_of(Some(io::ErrorKind::NotFound.into())),
+            step_of(None),
+        ]
+        .into_iter()
+        .chain(identity.map(BindError::Identity))
+        .chain(eni.map(BindError::Eni))
+        .chain(wc.map(BindError::Wc))
+        .chain(mappings.map(BindError::Mappings));
+        let mut covered = std::collections::BTreeSet::new();
+        let mut elsewhere = 0;
+        for sample in samples {
+            let line = sample.to_string();
+            match named(&sample) {
+                Ok(row) => {
+                    let fragment = NAMED[row].1;
+                    let printed = match row {
+                        46 => line.contains(fragment),
+                        _ => line.starts_with(fragment),
+                    };
+                    assert!(printed, "row {row}, {fragment:?}: {line}");
+                    covered.insert(row);
+                }
+                Err(why) => {
+                    assert!(!why.is_empty(), "{line}");
+                    elsewhere += 1;
+                }
+            }
+        }
+        assert_eq!(
+            (covered.len(), elsewhere),
+            (NAMED.len(), 8),
+            "(the rows a sample covers, the samples the tool prints on no first line): {covered:?}"
+        );
+    }
+
+    const OWN: [(&str, &str); 23] = [
+        (
+            "`<slip>; give --wc-manifest <file> ...`",
+            "\"kestrike-bind: {message}; give --wc-manifest <file> with",
+        ),
+        (
+            "`unknown argument <text>`",
+            "usage(&format!(\"unknown argument {",
+        ),
+        (
+            "`<option> needs a value`",
+            "usage(&format!(\"{name} needs a value\"))",
+        ),
+        (
+            "`<option> needs UTF-8`",
+            "usage(&format!(\"{name} needs UTF-8\"))",
+        ),
+        (
+            "`<option> needs` with the grammar of its value",
+            "usage(&format!(\"{name} needs {what}\"))",
+        ),
+        (
+            "`<option> given twice`",
+            "usage(&format!(\"{name} given twice\"))",
+        ),
+        ("`choose one action`", "usage(\"choose one action\")"),
+        (
+            "`--kind and --serial need --volume`",
+            "usage(\"--kind and --serial need --volume\")",
+        ),
+        (
+            "`--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`",
+            "\"--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits\",",
+        ),
+        (
+            "`--wc-manifest is required`",
+            "usage(\"--wc-manifest is required\")",
+        ),
+        (
+            "`the help text: <error>`",
+            "\"kestrike-bind: the help text: {error}\"",
+        ),
+        ("`must run as root`", "\"kestrike-bind: must run as root\""),
+        (
+            "`must run in the host's PID namespace`",
+            "\"kestrike-bind: must run in the host's PID namespace\"",
+        ),
+        (
+            "`cannot identify the PID namespace: <error>`",
+            "\"kestrike-bind: cannot identify the PID namespace: {error}\"",
+        ),
+        (
+            "`<path> must be root's or the owner's, writable by them alone, on a local file system type`",
+            "eprintln!(\"kestrike-bind: {error}\");",
+        ),
+        (
+            "`write-combining manifest <file>: Manifest(\"<what>\")`",
+            "\"kestrike-bind: write-combining manifest {}: {error}\",",
+        ),
+        (
+            "`<file> must be root-owned and writable by root only`",
+            "\"kestrike-bind: {} must be root-owned and writable by root only\",",
+        ),
+        (
+            "`instance metadata: <error>`",
+            "\"kestrike-bind: instance metadata: {error}\"",
+        ),
+        (
+            "`owner lock: <report>`",
+            "format!(\"kestrike-bind: owner lock: {kept}\\n\")",
+        ),
+        ("`kestrike-bind: cause:`", "\"kestrike-bind: cause: {}\""),
+        ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
+        ("`bound`", "format!(\"bound {mappings:?}\")"),
+        ("`released`", "\"released\".to_owned()"),
+    ];
+
+    #[test]
+    fn every_line_the_binary_prints_itself_stands_in_the_help_or_in_step_3_of_the_bind_runbook() {
+        let (help, step) = help_and_step_3();
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/kestrike-bind.rs");
+        let source = std::fs::read_to_string(source).expect("premise: the binary's source");
+        let production = source.split_once("\nmod tests {");
+        let production = words(production.expect("premise: the binary's cases").0);
+        let unnamed: Vec<&str> = (OWN.iter())
+            .filter(|(name, _)| !help.contains(name) && !step.contains(name))
+            .map(|(name, _)| *name)
+            .collect();
+        let unprinted: Vec<&str> = (OWN.iter())
+            .filter(|(_, printed)| !production.contains(printed))
+            .map(|(_, printed)| *printed)
+            .collect();
+        assert_eq!(
+            (unnamed, unprinted),
+            (Vec::new(), Vec::new()),
+            "(the lines that neither the help nor step 3 of the bind runbook names, the lines the binary's \
+             source no longer prints)"
+        );
+        assert_eq!(
+            (
+                production.matches("eprintln!(").count(),
+                production.matches("usage(").count(),
+                production
+                    .matches("usage(&format!(\"{name} needs UTF-8\"))")
+                    .count(),
+            ),
+            (10, 14, 1),
+            "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
+             value outside UTF-8): a new site names its line in the list above and in the help"
+        );
+    }
+
     const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
     const KEPT: [&str; 2] = ["a kept entry", "another kept entry"];
     const KEPT_LINES: &str =
