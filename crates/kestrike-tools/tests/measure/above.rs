@@ -64,6 +64,12 @@ pub(crate) struct Shadow<'a> {
 
 pub(crate) const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attribute {
+    Outer,
+    Inner,
+}
+
 pub(crate) fn lexed(text: &str) -> Result<Tokens, String> {
     rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))
@@ -113,23 +119,33 @@ pub(crate) fn top_level(entries: &[Entry]) -> Vec<usize> {
     (0..entries.len()).filter(top).collect()
 }
 
+fn attribute(text: &str, entries: &[Entry], group: usize) -> Option<Attribute> {
+    let square = matches!(
+        entries[group].kind(),
+        Kind::Group { bracket, .. } if *bracket == Bracket::Square
+    );
+    let ahead = |by: usize| {
+        let sibling = group.checked_sub(by).map(|at| &entries[at]);
+        let sibling = sibling.filter(|entry| entry.group() == entries[group].group());
+        sibling.map_or("", |entry| spelled(text, entry))
+    };
+    match (square, ahead(1), ahead(2)) {
+        (true, "#", _) => Some(Attribute::Outer),
+        (true, "!", "#") => Some(Attribute::Inner),
+        _ => None,
+    }
+}
+
 /// `conditional` returns the line of the first inner attribute at the top level of `text` that
 /// holds the identifier `cfg`. `tops` is the `top_level` of `entries`. An inner attribute of a
 /// module's file stands on the module's declaration, where a `cfg` can leave the module inactive.
 pub(crate) fn conditional(text: &str, entries: &[Entry], tops: &[usize]) -> Option<usize> {
-    let word = |place: usize| spelled(text, &entries[tops[place]]);
-    let held = |place: &usize| {
-        let group = tops[*place];
-        let square = matches!(
-            entries[group].kind(),
-            Kind::Group { bracket, .. } if *bracket == Bracket::Square
-        );
-        let cfg = |entry: &Entry| spelled(text, entry) == "cfg";
-        let inner = square && word(place - 1) == "!" && word(place - 2) == "#";
-        inner && inside(entries, group).iter().any(cfg)
+    let cfg = |entry: &Entry| spelled(text, entry) == "cfg";
+    let held = |group: &&usize| {
+        let inner = attribute(text, entries, **group) == Some(Attribute::Inner);
+        inner && inside(entries, **group).iter().any(cfg)
     };
-    let place = (2..tops.len()).find(held)?;
-    Some(entries[tops[place]].line())
+    tops.iter().find(held).map(|group| entries[*group].line())
 }
 
 /// A `use` that `<` follows is the precise-capturing bound `use<..>` of an `impl Trait` type,
@@ -217,8 +233,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
                 let (line, token) = (entry.line(), &text[entry.range()]);
                 match entry.kind() {
                     Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
-                        let mark = before.checked_sub(1).map(|mark| tops[mark]);
-                        if mark.map_or("", word) != "#" {
+                        if attribute(text, entries, tops[before]) != Some(Attribute::Outer) {
                             break;
                         }
                         return Err(format!("{path}: line {line} holds an attribute on {named}"));
@@ -347,24 +362,13 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
         while let Some(group) = outer.and_then(|group| entries[group].group()) {
             outer = Some(group);
         }
-        let square = outer.is_some_and(|outer| {
-            matches!(
-                entries[outer].kind(),
-                Kind::Group { bracket, .. } if *bracket == Bracket::Square
-            )
-        });
-        let before = |by: usize| {
-            let before = outer
-                .and_then(|outer| outer.checked_sub(by))
-                .filter(|at| entries[*at].group().is_none());
-            before.map_or("", word)
-        };
         let line = entry.line();
-        if square && before(1) == "!" && before(2) == "#" {
-            return Err(format!("line {line} holds an inner path attribute"));
-        }
-        if !square || before(1) != "#" {
-            continue;
+        match outer.and_then(|outer| attribute(text, entries, outer)) {
+            Some(Attribute::Inner) => {
+                return Err(format!("line {line} holds an inner path attribute"));
+            }
+            Some(Attribute::Outer) => {}
+            None => continue,
         }
         let path = plain(text, entries.get(at + 2))
             .ok_or_else(|| format!("line {line} holds a path attribute with no plain string"))?;
