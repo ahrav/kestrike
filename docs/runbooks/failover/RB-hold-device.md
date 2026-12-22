@@ -37,7 +37,7 @@ no flip, retains the volume and ends by one of these events: a rerun after the f
 takeover (the host's health bit reads false while the restart holds and the record names a standby on another
 host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
 loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
-attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build and its `measure` build no sequence reaches
+attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build no sequence reaches
 the device acceptance record, so no hold stands on that record's refusal.
 
 ### Step D1: Read the hold
