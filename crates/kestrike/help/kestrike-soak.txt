@@ -80,19 +80,41 @@ teardown (the unregistration, the detach and the environment finish) under a
 third. The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena,
 which holds its two reservation buffers of 4 KiB.
 
-The soak run exits 0 when the soak drained with no failure, 1 when it
-recorded a failure, a failed receipt write included, or ended inconclusive,
-and 2 for a word of the command line it does not take, a usage error, a
-receipt it cannot create, a composition error, a stop, unregistration or
-detach error, or a drain, environment finish or arena release error of a run
-that recorded no failure. A stop that stays unproven keeps the process
-parked with its mappings and outstanding commands held.
+Exit status, each with what stands behind it:
 
-The device acceptance mode exits 0 when the driver attaches and its record
-accepts every supply, 1 when the attach or a supply is refused, 2 for a word
-of the command line it does not take or a usage or composition error, and 3
-when the write or the flush of its standard output returns an error or the
-write outlasts its bound.
+  0  The soak run drained with no failure, and the receipt holds the run's
+     lines. In the device acceptance mode the driver attached and its
+     record accepts every supply, and the record stands on standard
+     output. For --help or -h, this text stands on standard output.
+  1  The soak run recorded a failure, a failed receipt write included, or
+     ended inconclusive. The receipt holds the lines the run wrote, and a
+     failed receipt write leaves it short of them. In the device
+     acceptance mode the attach or a supply is refused, and the refusal or
+     the record stands on standard output.
+  2  The program ended on an error: a word of the command line it does not
+     take, a usage error, a receipt the run cannot open or create, a
+     composition error, a stop, unregistration or detach error, or a
+     drain, environment finish or arena release error of a run that
+     recorded no failure. What stands behind it follows the place of the
+     error. A refused word, a missing or invalid input, a refused state
+     directory or owner lock and a recorded kind the driver does not
+     attach come ahead of the receipt's open: the run makes no receipt,
+     and a receipt that stands keeps its bytes. A receipt the run cannot
+     open or create receives no byte. Every later error up to and
+     including the attach comes ahead of the run's first receipt write: a
+     regular receipt that stood keeps its bytes, and a receipt the open
+     created stands empty. An error behind that write leaves the lines the
+     run wrote. In the device acceptance mode the status is a usage or
+     composition error, and the mode opens no receipt.
+  3  Standard output did not take what the program printed: in the device
+     acceptance mode the write or the flush of the record or the refusal,
+     and for --help or -h the write of this text, returned an error or
+     outlasted its bound of 30 seconds. The record, the refusal or the
+     text is not known to stand whole on standard output.
 
-`--help` or `-h` as the one word prints this text and exits 0, or 3 where
-the write of the text returns an error or outlasts the same bound.
+A stop that stays unproven keeps the process parked with its mappings and
+outstanding commands held, so the run returns no exit status.
+
+The program writes each `kestrike-soak:` line to standard error within a
+bound of 30 seconds. A line that standard error refuses, or does not take
+within the bound, leaves the exit status as it stands.

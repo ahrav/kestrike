@@ -1006,6 +1006,197 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
     );
 }
 
+/// `status_rows` joins continuation lines to the preceding exit-status text with a single space.
+fn status_rows(help: &str) -> Vec<(i32, String)> {
+    let mut rows: Vec<(i32, String)> = Vec::new();
+    let block = help
+        .lines()
+        .skip_while(|line| !line.starts_with("Exit status"))
+        .skip(2)
+        .take_while(|line| !line.is_empty());
+    for line in block {
+        match (line.strip_prefix("     "), rows.last_mut()) {
+            (Some(more), Some((_, text))) => {
+                text.push(' ');
+                text.push_str(more);
+            }
+            _ => {
+                let (status, text) = line.trim_start().split_once("  ").unwrap();
+                rows.push((status.parse().unwrap(), text.to_owned()));
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_closed_standard_error()
+ {
+    use std::os::unix::process::CommandExt;
+    const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
+    const UNDELIVERED: &str =
+        "kestrike-soak: standard output: No space left on device (os error 28)\n";
+    fn close_standard_error() -> std::io::Result<()> {
+        // SAFETY: `close` is async-signal-safe, and descriptor 2 is the forked child's own copy.
+        unsafe { libc::close(2) };
+        Ok(())
+    }
+    let closing = |command: &mut Command, closed: bool| {
+        if closed {
+            // SAFETY: `close_standard_error` runs in the forked child ahead of the exec and makes one `close` call.
+            unsafe { command.pre_exec(close_standard_error) };
+        }
+    };
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "echo line >&2"]).env_clear();
+    let open = shell.output().unwrap();
+    closing(&mut shell, true);
+    let closed = shell.output().unwrap();
+    assert_eq!(
+        (open.status.code(), open.stderr, closed.status.success()),
+        (Some(0), b"line\n".to_vec(), false),
+        "the premise: a shell's write to a closed standard error fails: {closed:?}"
+    );
+    let dir = scratch("statuses");
+    let record = dir.join("mappings");
+    let (standing, fresh) = (dir.join("receipt"), dir.join("fresh-receipt"));
+    fs::write(&record, b"not a mappings record").unwrap();
+    fs::write(&standing, STANDING).unwrap();
+    let stand = entries(&dir);
+    let table = status_rows(HELP);
+    assert_eq!(
+        table.iter().map(|&(status, _)| status).collect::<Vec<_>>(),
+        [0, 1, 2, 3],
+        "the table holds each status the program returns once"
+    );
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        whole.contains(
+            "A line that standard error refuses, or does not take within the bound, leaves the exit status as it stands."
+        ),
+        "the help states what a refused line of standard error leaves"
+    );
+    let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
+    let word = refused_word("\"--version\"");
+    struct Ending<'a> {
+        row: &'a str,
+        word: Option<&'a str>,
+        full_output: bool,
+        status: i32,
+        printed: &'a str,
+        line: &'a str,
+        stated: &'a [&'a str],
+    }
+    let rows = [
+        Ending {
+            row: "an absent input",
+            word: None,
+            full_output: false,
+            status: 2,
+            printed: "",
+            line: absent,
+            stated: &[
+                "a usage error",
+                "A refused word, a missing or invalid input",
+                "the run makes no receipt",
+            ],
+        },
+        Ending {
+            row: "a refused word",
+            word: Some("--version"),
+            full_output: false,
+            status: 2,
+            printed: "",
+            line: &word,
+            stated: &[
+                "a word of the command line it does not take",
+                "a receipt that stands keeps its bytes",
+            ],
+        },
+        Ending {
+            row: "the help text",
+            word: Some("--help"),
+            full_output: false,
+            status: 0,
+            printed: HELP,
+            line: "",
+            stated: &["For --help or -h, this text stands on standard output."],
+        },
+        Ending {
+            row: "the help text on a standard output that refuses writes",
+            word: Some("--help"),
+            full_output: true,
+            status: 3,
+            printed: "",
+            line: UNDELIVERED,
+            stated: &["for --help or -h the write of this text, returned an error"],
+        },
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for ending in rows {
+        let Ending {
+            row,
+            word,
+            full_output: full,
+            status,
+            printed,
+            line,
+            stated: phrases,
+        } = ending;
+        let stated = &table
+            .iter()
+            .find(|&&(stated, _)| stated == status)
+            .unwrap()
+            .1;
+        for phrase in phrases {
+            assert!(
+                stated.contains(phrase),
+                "{row}: the row of {status} holds {phrase:?}: {stated}"
+            );
+        }
+        for closed in [false, true] {
+            let receipt = if word.is_some() { &standing } else { &fresh };
+            let mut command = soak_command(&record, receipt, "1");
+            match word {
+                Some(word) => command.arg(word),
+                None => command.env_remove("KESTRIKE_N_REG"),
+            };
+            if full {
+                let refusing = fs::OpenOptions::new().write(true).open("/dev/full");
+                command.stdout(refusing.unwrap());
+            }
+            closing(&mut command, closed);
+            let output = command.output().unwrap();
+            seen.push((
+                (row, closed),
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+                fs::read(&standing).unwrap(),
+                entries(&dir),
+            ));
+            expected.push((
+                (row, closed),
+                Some(status),
+                printed.to_owned(),
+                if closed {
+                    String::new()
+                } else {
+                    line.to_owned()
+                },
+                STANDING.to_vec(),
+                stand.clone(),
+            ));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "((the row, whether standard error is closed), the exit status, standard output, standard error, the \
+         standing receipt's bytes, the state directory's entries)"
+    );
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;
