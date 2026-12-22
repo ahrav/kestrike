@@ -3136,6 +3136,18 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
     let whole = format!("const _: () = assert!(true);\n{probe}{group}tools!(group, probe);\n");
     assert_eq!(list_loads(&files, &whole), Ok(2));
     assert_eq!(list_loads(&files, "tools!();"), Ok(0));
+    let escaped = "/pack\"age\\src\t\u{301}\r\n\0/tools/probe.rs";
+    let written = format!("#[path = {escaped:?}]\npub mod probe;\n");
+    let escapes = ["\\\"", "\\\\", "\\t", "\\u{301}", "\\r", "\\n", "\\0"];
+    let held = escapes.iter().all(|escape| written.contains(escape));
+    assert!(held, "{written} holds each escape");
+    let name = "crates/kestrike-tools/src/tools/probe.rs".to_owned();
+    let named = [(PathBuf::from(escaped), name)];
+    assert_eq!(list_loads(&named, &written), Ok(1));
+    let refusal = Err(format!(
+        "{LIST}: the path {escaped:?} names no source file under src"
+    ));
+    assert_eq!(list_loads(&files, &written), refusal);
     for (list, at) in [
         (format!("{probe}mod seal_helper;\n"), 3),
         (format!("{probe}pub mod seal_helper;\n"), 3),
@@ -3143,6 +3155,7 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
         (probe.replacen("pub mod", "pub(crate) mod", 1), 2),
         (probe.replacen("path = ", "path = r", 1), 2),
         (probe.replacen("probe.rs", "probe\\x2ers", 1), 2),
+        (probe.replacen("probe.rs", "pro\\'be.rs", 1), 2),
         (format!("#[cfg(any())]\n{probe}"), 3),
         (format!("/// The probe.\n{probe}"), 3),
         (

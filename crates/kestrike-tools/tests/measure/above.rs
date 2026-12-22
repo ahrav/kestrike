@@ -277,18 +277,47 @@ pub(crate) fn macro_use(text: &str) -> Result<(), String> {
     }
 }
 
-/// `plain` returns the value of a backslash-free string literal, with CRLF normalized to LF to
-/// match rustc's input.
-fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
+/// `quoted` returns the text between the quotes of a string literal, with CRLF normalized to LF
+/// to match rustc's input.
+fn quoted(text: &str, entry: Option<&Entry>) -> Option<String> {
     match entry.map(Entry::kind) {
         Some(Kind::Literal {
             kind: LiteralKind::Str,
             content: Some(content),
-        }) if !text[content.clone()].contains('\\') => {
-            Some(text[content.clone()].replace("\r\n", "\n"))
-        }
+        }) => Some(text[content.clone()].replace("\r\n", "\n")),
         _ => None,
     }
+}
+
+fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
+    quoted(text, entry).filter(|value| !value.contains('\\'))
+}
+
+fn unescaped(content: &str) -> Option<String> {
+    let mut value = String::new();
+    let mut rest = content;
+    while let Some(at) = rest.find('\\') {
+        value.push_str(&rest[..at]);
+        let escape = rest[at + 1..].chars().next()?;
+        rest = &rest[at + 1 + escape.len_utf8()..];
+        value.push(match escape {
+            '\\' | '"' => escape,
+            '0' => '\0',
+            't' => '\t',
+            'r' => '\r',
+            'n' => '\n',
+            'u' => {
+                let (digits, behind) = rest.strip_prefix('{')?.split_once('}')?;
+                rest = behind;
+                let hexadecimal = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+                let code = u32::from_str_radix(digits, 16).ok();
+                char::from_u32(code.filter(|_| hexadecimal && digits.len() <= 6)?)?
+            }
+            _ => return None,
+        });
+    }
+    value.push_str(rest);
+    Some(value)
 }
 
 /// `paths` returns the string of each `path = "..."` inside a top-level outer attribute of `text`.
@@ -342,8 +371,8 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
 /// # Errors
 ///
 /// Each `mod` in `text` must belong to a top-level declaration `#[path = "..."] pub mod <name>;`
-/// that opens the text or follows a `;`, and the string must be backslash-free. `listed` reports
-/// the line of the first `mod` that violates this rule.
+/// that opens the text or follows a `;`. `unescaped` must decode the `path` literal's content to
+/// `Some`. `listed` reports the line of the first `mod` that violates this rule.
 pub(crate) fn listed(text: &str) -> Result<Vec<String>, String> {
     let tokens = lexed(text)?;
     let entries = tokens.entries();
@@ -362,7 +391,10 @@ pub(crate) fn listed(text: &str) -> Result<Vec<String>, String> {
         let attribute = token(-2).and_then(|(group, _)| {
             let held: Vec<(usize, &str)> = run(text, inside(entries, group), group).collect();
             let form = held.len() == 4 && held[..3] == [(0, "["), (1, "path"), (1, "=")];
-            plain(text, entries.get(group + 3)).filter(|_| form)
+            let written = quoted(text, entries.get(group + 3));
+            written
+                .and_then(|content| unescaped(&content))
+                .filter(|_| form)
         });
         let named = token(1).is_some_and(|(_, entry)| matches!(entry.kind(), Kind::Ident { .. }));
         let opens = place == Some(3) || word(-4) == ";";
