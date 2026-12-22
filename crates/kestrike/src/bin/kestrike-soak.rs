@@ -82,12 +82,21 @@ const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mapping
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
-fn number(name: &str, default: u64) -> Option<u64> {
-    match std::env::var(name) {
+fn number(value: Result<String, VarError>, default: u64) -> Option<u64> {
+    match value {
         Ok(text) => text.parse().ok(),
         Err(VarError::NotPresent) => Some(default),
         Err(VarError::NotUnicode(_)) => None,
     }
+}
+
+fn run_configs(
+    read: impl Fn(&'static str) -> Result<String, VarError>,
+) -> Option<(SoakConfig, BoundConfig)> {
+    let seconds = number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|&seconds| seconds > 0)?;
+    let seed = number(read("KESTRIKE_SOAK_SEED"), 1)?;
+    let allow_no_iommu = allows_no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU"));
+    Some(configs(seconds, seed, allow_no_iommu))
 }
 
 fn allow_no_iommu() -> bool {
@@ -137,11 +146,10 @@ fn configs(seconds: u64, seed: u64, allow_no_iommu: bool) -> (SoakConfig, BoundC
 }
 
 fn soak() -> ExitCode {
-    let (Some(mappings), Some(receipt_path), Some(seconds), Some(seed)) = (
+    let (Some(mappings), Some(receipt_path), Some((config, bound))) = (
         std::env::var_os("KESTRIKE_MAPPINGS"),
         std::env::var_os("KESTRIKE_SOAK_RECEIPT"),
-        number("KESTRIKE_SOAK_SECONDS", 60).filter(|&seconds| seconds > 0),
-        number("KESTRIKE_SOAK_SEED", 1),
+        run_configs(std::env::var),
     ) else {
         complain(USAGE);
         return ExitCode::from(2);
@@ -150,7 +158,6 @@ fn soak() -> ExitCode {
         complain("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
         return ExitCode::from(2);
     }
-    let (config, bound) = configs(seconds, seed, allow_no_iommu());
     let file = |state: &Locked<'_>| {
         let mut file = state.open_receipt(Path::new(&receipt_path))?;
         let taken = InForce::soak(read);
@@ -204,6 +211,49 @@ mod tests {
                 (config.pressure, config.cut_every, config.patience),
                 (SMOKE.pressure, SMOKE.cut_every, SMOKE.patience)
             );
+        }
+    }
+
+    #[test]
+    fn a_run_takes_its_configuration_from_the_inputs_given_and_the_defaults_its_inputs_line_prints()
+    {
+        let absent = |_: &'static str| Err(VarError::NotPresent);
+        let (config, bound) = run_configs(absent).unwrap();
+        assert_eq!(
+            (bound.run, config.seed, bound.allow_no_iommu),
+            (Duration::from_secs(60), 1, false)
+        );
+        assert_eq!(
+            InForce::soak(|_| None).to_string(),
+            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=1 (default); \
+             KESTRIKE_ALLOW_NO_IOMMU=off (default)"
+        );
+        let given = |name: &'static str| match name {
+            "KESTRIKE_SOAK_SECONDS" => Ok("7".to_owned()),
+            "KESTRIKE_SOAK_SEED" => Ok("9".to_owned()),
+            "KESTRIKE_ALLOW_NO_IOMMU" => Ok("1".to_owned()),
+            _ => Err(VarError::NotPresent),
+        };
+        let (config, bound) = run_configs(given).unwrap();
+        assert_eq!(
+            (bound.run, config.seed, bound.allow_no_iommu),
+            (Duration::from_secs(7), 9, true)
+        );
+        assert_eq!(
+            InForce::soak(|name| given(name).ok()).to_string(),
+            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=9 (given); \
+             KESTRIKE_ALLOW_NO_IOMMU=on (given)"
+        );
+        for (name, value) in [
+            ("KESTRIKE_SOAK_SECONDS", "0"),
+            ("KESTRIKE_SOAK_SECONDS", "a minute"),
+            ("KESTRIKE_SOAK_SEED", "-1"),
+        ] {
+            let refused = |asked: &'static str| match asked == name {
+                true => Ok(value.to_owned()),
+                false => given(asked),
+            };
+            assert!(run_configs(refused).is_none(), "{name}={value}");
         }
     }
 

@@ -1767,6 +1767,34 @@ mod environment_name_tests {
     }
 
     #[test]
+    fn the_binary_s_head_comment_states_each_input_s_bound_the_defaults_and_the_starting_values() {
+        let source = include_str!("../bin/kestrike-soak.rs");
+        let head: Vec<&str> = source
+            .lines()
+            .take_while(|line| line.starts_with("//!"))
+            .collect();
+        for phrase in [
+            "KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2",
+            "[KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<n; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1]",
+            "`KESTRIKE_N_REG`: a count of registrants from 1 to 32,766, so the Extended Report of `64 + 64 * (N_REG + 1)`",
+            "bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.",
+            "`KESTRIKE_N_RESV`: a count of reservation commands, exactly 2.",
+            "`KESTRIKE_T_REPORT`: the Report's deadline, 1 or more microseconds.",
+            "`KESTRIKE_T_PA`: the deadline of a Register or an Acquire, 1 or more microseconds,",
+            "`KESTRIKE_N_RETRY`: the serving retry bound, at least 1.",
+            "`KESTRIKE_REPORT_PERIOD_US`: the period between Report submissions, 1 or more microseconds.",
+            "`KESTRIKE_CLOCK_ERROR_US`: the serving clock's error bound, 0 or more microseconds.",
+            "`KESTRIKE_SERVING_WINDOW_US`: the serving window after a Report's submission, in microseconds above the period",
+            "plus `T_REPORT` plus the clock error.",
+            "`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000,",
+            "`N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.",
+        ] {
+            let lines = head.iter().filter(|line| line.contains(phrase)).count();
+            assert_eq!(lines, 1, "{phrase}");
+        }
+    }
+
+    #[test]
     fn the_selector_beside_an_input_of_the_soak_run_is_refused_and_beside_its_own_inputs_passes() {
         let selector = "KESTRIKE_DEVICE_ACCEPTANCE";
         let own = [
@@ -1778,7 +1806,24 @@ mod environment_name_tests {
         assert_eq!(environment_refusal(own), None);
         let soak = INPUT_NAMES.iter().filter(|name| **name != selector);
         assert_eq!(environment_refusal(soak), None);
-        for input in SOAK_ONLY {
+        let soak_only = [
+            "KESTRIKE_SOAK_RECEIPT",
+            "KESTRIKE_N_REG",
+            "KESTRIKE_N_RESV",
+            "KESTRIKE_T_REPORT",
+            "KESTRIKE_T_PA",
+            "KESTRIKE_N_RETRY",
+            "KESTRIKE_SERVING_WINDOW_US",
+            "KESTRIKE_REPORT_PERIOD_US",
+            "KESTRIKE_CLOCK_ERROR_US",
+            "KESTRIKE_SOAK_SECONDS",
+            "KESTRIKE_SOAK_SEED",
+        ];
+        assert_eq!(
+            SOAK_ONLY, soak_only,
+            "the soak run's own inputs: the receipt, the eight bounds, the seconds and the seed"
+        );
+        for input in soak_only {
             assert_eq!(
                 environment_refusal(own.iter().chain(&[input])),
                 Some(format!(
@@ -1852,5 +1897,21 @@ mod environment_name_tests {
                 .to_string()
                 .starts_with("inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)")
         );
+        for (value, shown) in [("1", "on"), ("0", "off"), ("", "off"), ("true", "off")] {
+            let read =
+                |name: &'static str| (name == "KESTRIKE_ALLOW_NO_IOMMU").then(|| value.to_owned());
+            assert_eq!(
+                InForce::acceptance(read).to_string(),
+                format!(
+                    "inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU={shown} (given)"
+                ),
+                "{value:?}"
+            );
+            assert_eq!(
+                super::allows_no_iommu(Ok(value.to_owned())),
+                shown == "on",
+                "the line prints the switch as the run takes it: {value:?}"
+            );
+        }
     }
 }
