@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -283,7 +283,8 @@ checkpoint with a data unit ends `entries.metadata` `unloadable` with `entries.l
 the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
 slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`): a slot whose verdict refuses ends the load
 with that refusal, `stale-write` for an inconsistency among its decoded units or the label of its guard's
-refusal. Where the verdict refuses nothing, the load ends `unloadable` with `unreadable` ahead of the stage's two
+refusal, which reads `unreadable` in place of `entries` or `units` by a rule of the final set where a block of
+the suffix failed its read. Where the verdict refuses nothing, the load ends `unloadable` with `unreadable` ahead of the stage's two
 stale-write checks, with a data unit or without. `load-refused` fires for that label too, a failed device read
 gives it as well, and it stays this guide's observation: RB-blocker's step 3 sends an `unreadable` entry back to
 the `load-refused` row. A refusal the cold fallback covers, the `stale-write` of a checkpoint with a data unit and

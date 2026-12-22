@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-sealed-block-tear-is-answered-final-set-exception",
+  "kind": "contract-change",
+  "changed": "The order clause of sealed-block-tear-is-answered states the one exception the warm stage makes to the order slot's verdict, Unreadable, OtherEncoding, StaleWrite, Unrestorable: a slot's verdict of Entries or Units given by a rule of the final set, the slot's entries and its suffix's together, yields to Unreadable where a block of the suffix failed its read (SuffixReport::missed above 0), since the entries of an unread block can change the final set's counts. stage_warm in storage/volume/warm.rs makes that choice, the rows guard-refusal and attach-unreadable of the corruption table in storage/recovery/mod.rs state it, and the case a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable of storage::volume::warm::read_tests holds it. Every other clause keeps its wording.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "sealed-block-tear-is-answered"
+  }
+}
