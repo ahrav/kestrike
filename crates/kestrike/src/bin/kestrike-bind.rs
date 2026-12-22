@@ -3249,6 +3249,47 @@ mod tests {
         );
     }
 
+    fn refused_in_the_child() -> ! {
+        let arguments = release_request(&[]);
+        let error = BindError::Mappings(MappingsError::Boot);
+        let refusal = Refusal {
+            error: &error,
+            slip: bind_slip(&error, &arguments, None),
+        };
+        std::process::exit(i32::from(ended(Err::<String, _>(refusal), KEPT, one_pipe)))
+    }
+
+    #[test]
+    fn a_refused_release_prints_its_first_line_its_cause_and_its_remedy_behind_the_kept_lines() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            refused_in_the_child();
+        }
+        let id = "tests::a_refused_release_prints_its_first_line_its_cause_and_its_remedy_behind_the_kept_lines";
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, "slip", writer);
+        let mut printed = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut printed).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(status.code(), Some(1), "{status}: {printed}");
+        assert!(!stdout.contains("released"), "{stdout}");
+        assert_eq!(lines.len(), 5, "{printed}");
+        assert_eq!(
+            lines[..3].join("\n") + "\n",
+            format!("{KEPT_LINES}kestrike-bind: Mappings(Boot)\n"),
+            "{printed}"
+        );
+        assert!(
+            lines[3].starts_with(
+                "kestrike-bind: cause: the record /run/kb/mappings holds another boot ID"
+            ),
+            "{printed}"
+        );
+        assert!(
+            lines[4].starts_with("kestrike-bind: remedy: ") && printed.ends_with("in place\n"),
+            "{printed}"
+        );
+    }
+
     #[test]
     fn a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step() {
         if let Some(dir) = std::env::var_os(REPORT_CHILD) {
