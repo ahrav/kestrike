@@ -1456,8 +1456,11 @@ fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_re
     );
 }
 
+/// `Resume` clears the reopened gate's `StoreRegression` halt, and the kept wave admits its release's first
+/// restart. A copy of the wave's `Rollback` behind the `Resume` returns `Accepted`, admits nothing and leaves a
+/// `Takeover` halt that latched meanwhile.
 #[test]
-fn a_resume_ends_the_carried_authorization_and_the_same_rollback_installs_behind_it() {
+fn a_resume_restarts_the_kept_wave_and_a_copy_of_its_rollback_installs_nothing_behind_it() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
     let rows = [
         ("no halt behind the resume", false),
@@ -1475,23 +1478,28 @@ fn a_resume_ends_the_carried_authorization_and_the_same_rollback_installs_behind
         world.inputs.store_alarm = false;
         let mut reopened = Gate::succeeding(bounds(), &replaced);
         reopened.rebuild([], [], [], None, 0).unwrap();
+        assert_eq!(
+            reopened.unreleased().count(),
+            0,
+            "{name}: the rebuild drops the unreleased restart that its log leaves out"
+        );
         world.later(1);
         let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
         assert_eq!(
             (read(&copy), copy.decisions, copy.admitted.len()),
             (standing, vec![Decision::Accepted], 0),
-            "{name}: the copy installs nothing and leaves the carried halt"
+            "{name}: the copy installs nothing and leaves the kept halt"
         );
         world.later(1);
         let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
         assert_eq!(
-            (read(&resumed), resumed.decisions, resumed.admitted.len()),
+            (read(&resumed), admitted_pairs(&resumed), resumed.decisions),
             (
-                (State::Idle, Some(Reason::NoWave)),
-                vec![Decision::Accepted],
-                0
+                (State::Admitting, None),
+                vec![(1, 1)],
+                vec![Decision::Accepted]
             ),
-            "{name}: the resume ends the carried halt on a gate that holds no wave"
+            "{name}: the resume ends the kept halt and the kept wave admits its release's first restart"
         );
         assert_eq!(reopened.halt(), None, "{name}");
         if halted_again {
@@ -1505,16 +1513,15 @@ fn a_resume_ends_the_carried_authorization_and_the_same_rollback_installs_behind
             assert_eq!(read(&listed), TAKEOVER, "{name}");
         }
         world.later(1);
-        let installed = tick(&mut reopened, &mut world, vec![first_rollback()]);
-        assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
-        assert_eq!(reopened.halt(), None, "{name}: {installed:?}");
-        let releases: Vec<Option<u64>> = (installed.admitted.iter())
-            .map(|action| action.release())
-            .collect();
+        let again = tick(&mut reopened, &mut world, vec![first_rollback()]);
         assert_eq!(
-            (admitted_pairs(&installed), releases),
-            (vec![(1, 1)], vec![Some(1)]),
-            "{name}: the installed wave admits its release's first restart"
+            (again.decisions, again.admitted.len(), reopened.halt()),
+            (
+                vec![Decision::Accepted],
+                0,
+                halted_again.then_some(Reason::Takeover)
+            ),
+            "{name}: the copy of the kept wave's rollback installs nothing behind the resume"
         );
     }
 }
@@ -1535,8 +1542,7 @@ fn halted_on_the_first_rollback() -> (Gate, World) {
 }
 
 #[test]
-fn a_rollback_of_the_carried_release_id_under_another_descriptor_is_refused_on_the_gate_of_a_reopen()
- {
+fn a_rollback_of_the_kept_release_id_under_another_descriptor_is_refused_on_the_gate_of_a_reopen() {
     let (replaced, world) = halted_on_the_first_rollback();
     let repoliced = Release {
         policy: 2,
@@ -1552,8 +1558,8 @@ fn a_rollback_of_the_carried_release_id_under_another_descriptor_is_refused_on_t
         reopened.rebuild([], [], [], None, 0).unwrap();
         assert_eq!(
             (reopened.unreleased().count(), reopened.members()),
-            (0, None),
-            "{name}: the rebuild restores no row and no member of release 1"
+            (0, replaced.members()),
+            "{name}: the rebuild from an empty log drops the unreleased restart and keeps the wave's members"
         );
         let refused = tick(
             &mut reopened,
@@ -1610,16 +1616,22 @@ fn a_rollback_of_the_carried_release_id_under_another_descriptor_is_refused_on_t
             release: 1,
             digest: NEW,
         };
-        let installed = tick(&mut reopened, &mut world, vec![first_rollback()]);
-        let kinds: Vec<ActionKind> = (installed.admitted.iter())
-            .map(|action| action.kind)
-            .collect();
+        let kinds: Vec<ActionKind> = reopened.unreleased().map(|action| action.kind).collect();
         assert_eq!(
-            (admitted_pairs(&installed), kinds, installed.decisions),
-            (vec![(1, 1)], vec![restart], vec![Decision::Accepted]),
-            "{name}: behind the resume the rollback of the carried descriptor installs"
+            kinds,
+            [restart],
+            "{name}: the kept wave admitted its first restart behind the resume"
         );
-        assert_eq!(reopened.halt(), None, "{name}");
+        let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
+        assert_eq!(
+            (copy.decisions, copy.admitted.len(), reopened.halt()),
+            (
+                vec![Decision::Accepted],
+                0,
+                halted_again.then_some(Reason::Takeover)
+            ),
+            "{name}: behind the resume a copy of the kept wave's rollback installs nothing"
+        );
         world.later(1);
         let bound = tick(&mut reopened, &mut world, vec![rollback_of(rebound)]);
         assert_eq!(
@@ -1631,7 +1643,7 @@ fn a_rollback_of_the_carried_release_id_under_another_descriptor_is_refused_on_t
 }
 
 #[test]
-fn a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_rebuild_of_a_reopen() {
+fn a_logged_restart_of_the_kept_release_toward_another_digest_refuses_the_rebuild_of_a_reopen() {
     let (replaced, mut world) = halted_on_the_first_rollback();
     let toward = |release: u64, digest: [u8; 32]| Action {
         kind: ActionKind::Restart { release, digest },
@@ -1641,7 +1653,7 @@ fn a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_reb
     let aimed = toward(1, NEW);
     let other = toward(2, OLD);
     let refusal = Err(RebuildError::Release(1));
-    let beside = Err(RebuildError::Release(2));
+    let beside = Ok(());
     let rows = [
         ("release 1 toward another digest", retargeted, refusal),
         (
@@ -1662,7 +1674,7 @@ fn a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_reb
         let rebuilt = reopened.rebuild([row], [], [], None, world.now_us);
         let restored = match expected {
             Ok(()) => vec![row],
-            Err(_) => Vec::new(),
+            Err(_) => unreleased_rows(&replaced),
         };
         assert_eq!(
             (rebuilt, reopened.rebuilt(), unreleased_rows(&reopened)),
@@ -1692,8 +1704,8 @@ fn a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_reb
     let rebuilt = resumed.rebuild([retargeted], [], [], None, world.now_us);
     assert_eq!(
         (rebuilt, resumed.rebuilt(), unreleased_rows(&resumed)),
-        (refusal, false, Vec::new()),
-        "behind the resume the carried release's id stays bound to its target until a wave installs"
+        (refusal, false, unreleased_rows(&replaced)),
+        "behind the resume the kept wave holds its release's id to its target, and the refusal keeps the rows"
     );
     let rebuilt = resumed.rebuild([aimed], [], [], None, world.now_us);
     assert_eq!(
@@ -1716,8 +1728,8 @@ fn a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_reb
 }
 
 #[test]
-fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_carried_release_toward_another_digest()
- {
+fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_kept_release_toward_another_digest()
+{
     let (replaced, mut world) = halted_on_the_first_rollback();
     let kept = logged(&world, 7, 3);
     let carried = |digest: [u8; 32]| Action {
@@ -1751,7 +1763,12 @@ fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_carried_release_t
         (Ok(()), true, vec![kept]),
         "the first rebuild restores the row of the carried release toward its target"
     );
-    assert_eq!(reopened.members(), owed(A));
+    let own = replaced.members();
+    assert_eq!(
+        reopened.members(),
+        own,
+        "the rebuild reads no handed record"
+    );
     let second = reopened.rebuild([kept, carried(OLD)], [], [], None, world.now_us);
     assert_eq!(
         (second, reopened.rebuilt(), unreleased_rows(&reopened)),
@@ -1768,24 +1785,20 @@ fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_carried_release_t
     );
     assert_eq!(
         (reopened.members(), reopened.halt()),
-        (owed(A), Some(Reason::Takeover)),
-        "behind a success and a refusal the gate compares no record and keeps the first one and its halt"
+        (own, Some(Reason::Takeover)),
+        "behind a success and a refusal the gate reads no record and keeps its own members and its halt"
     );
     let fourth = reopened.rebuild([kept, carried(NEW), beside], [], [], None, world.now_us);
     assert_eq!(
         (fourth, reopened.rebuilt(), unreleased_rows(&reopened)),
-        (
-            Err(RebuildError::Release(2)),
-            false,
-            vec![kept, carried(NEW)]
-        ),
-        "a row of another release id beside the carried release's rows refuses the rebuild and keeps the rows"
+        (Ok(()), true, vec![kept, carried(NEW), beside]),
+        "a row of another release id is restored beside the kept wave's rows"
     );
     assert_eq!(reopened.halt(), Some(Reason::Takeover));
     let fifth = reopened.rebuild([kept, carried(NEW)], [], [], None, world.now_us);
     assert_eq!(
         (fifth, reopened.rebuilt(), unreleased_rows(&reopened)),
-        (Ok(()), true, vec![kept, carried(NEW)])
+        (Ok(()), true, vec![kept, carried(NEW), beside])
     );
     let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
     assert_eq!(
@@ -1795,213 +1808,54 @@ fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_carried_release_t
     );
 }
 
+/// The rebuild of a reopened gate returns `Ok(())` for a handed record of members under another target, with a
+/// member under a color outside the release's colors, and of another release id. `Gate::members` returns the
+/// kept wave's members behind each, and a copy of the kept wave's `Rollback` returns `Accepted`.
 #[test]
-fn a_record_of_the_carried_release_under_another_target_refuses_the_first_rebuild_of_a_reopen() {
-    let (replaced, mut world) = halted_on_the_first_rollback();
-    let record = |release: u64, target: [u8; 32]| {
+fn the_rebuild_of_a_reopen_reads_no_record_of_members_and_keeps_the_wave_s_own() {
+    let (replaced, world) = halted_on_the_first_rollback();
+    let record = |release: u64, target: [u8; 32], color: Color| {
         let member = Member {
-            shard: shard(1),
-            owner: host(1),
+            shard: shard(2),
+            owner: host(4),
             complete: false,
         };
         Some(Members {
             release,
             target,
-            colors: vec![(A, vec![member])],
+            colors: vec![(color, vec![member])],
             canary: None,
         })
     };
-    let mut reopened = Gate::succeeding(bounds(), &replaced);
-    let refused = reopened.rebuild([], [], [], record(1, OLD), world.now_us);
-    assert_eq!(
-        (refused, reopened.rebuilt(), reopened.members()),
-        (Err(RebuildError::Release(1)), false, None),
-        "the carried release's id stays bound to its target"
+    let own = replaced.members();
+    assert!(
+        own.as_ref().is_some_and(|owed| owed.release == 1),
+        "the replaced gate holds the members of release 1's unfinished color"
     );
-    let taken = reopened.rebuild([], [], [], record(1, NEW), world.now_us);
-    assert_eq!(
-        (taken, reopened.members()),
-        (Ok(()), record(1, NEW)),
-        "the record under the carried target is taken"
-    );
-    let later = reopened.rebuild([], [], [], record(1, OLD), world.now_us);
-    assert_eq!(
-        (later, reopened.members()),
-        (Ok(()), record(1, NEW)),
-        "a rebuilt gate takes no record, so a later one binds nothing"
-    );
-    let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
-    assert_eq!(
-        (read(&copy), copy.decisions, copy.admitted.len()),
-        (TAKEOVER, vec![Decision::Accepted], 0),
-        "the copy of the carried pair repeats over the restored record"
-    );
-    let mut other = Gate::succeeding(bounds(), &replaced);
-    let beside = other.rebuild([], [], [], record(2, OLD), world.now_us);
-    assert_eq!(
-        (beside, other.rebuilt(), other.members(), other.halt()),
+    let handed = [
+        ("under another target", record(1, OLD, A)),
         (
-            Err(RebuildError::Release(2)),
-            false,
-            None,
-            Some(Reason::Takeover)
+            "with a member outside the release's colors",
+            record(1, NEW, Color(3)),
         ),
-        "a record of another release id beside the carried release refuses the first rebuild, and the carried halt stands"
-    );
-    assert_eq!(other.rebuild([], [], [], None, world.now_us), Ok(()));
-    let copy = tick(&mut other, &mut world.clone(), vec![first_rollback()]);
-    assert_eq!(
-        (read(&copy), copy.decisions, copy.admitted.len()),
-        (TAKEOVER, vec![Decision::Accepted], 0),
-        "the copy of the carried pair repeats behind the refused record"
-    );
-    let mut resumed = Gate::succeeding(bounds(), &replaced);
-    let ahead = tick(&mut resumed, &mut world, vec![Command::Resume]);
-    assert_eq!(
-        (ahead.decisions, resumed.halt()),
-        (vec![Decision::Accepted], None)
-    );
-    let refused = resumed.rebuild([], [], [], record(1, OLD), world.now_us);
-    assert_eq!(
-        (refused, resumed.rebuilt(), resumed.members()),
-        (Err(RebuildError::Release(1)), false, None),
-        "behind the resume the carried release's id stays bound to its target until a wave installs"
-    );
-    let taken = resumed.rebuild([], [], [], record(1, NEW), world.now_us);
-    assert_eq!(
-        (taken, resumed.members()),
-        (Ok(()), record(1, NEW)),
-        "behind the resume the record under the carried target is taken"
-    );
-}
-
-#[test]
-fn a_record_of_the_carried_release_with_a_member_outside_its_colors_refuses_the_first_rebuild_of_a_reopen()
- {
-    let (replaced, mut world) = halted_on_the_first_rollback();
-    let member = Member {
-        shard: shard(1),
-        owner: host(1),
-        complete: false,
-    };
-    let record = |release: u64, colors: Vec<(Color, Vec<Member>)>| {
-        Some(Members {
-            release,
-            target: NEW,
-            colors,
-            canary: None,
-        })
-    };
-    let outside = Color(3);
-    assert!(!release(1, NEW).colors.contains(&outside));
-    let row = logged(&world, 7, 3);
-    let moved = (host(2), MoveId::new([1; 16]));
-    let held = &world.records[&shard(5)];
-    let baseline = Kept {
-        shard: held.shard,
-        owner: held.owner,
-        generation: held.generation,
-        attempts: held.attempts,
-        marked: false,
-    };
-    let committed = |gate: &Gate| {
-        let moves: Vec<Host> = gate.host_moves().map(|moving| moving.host).collect();
-        let kept: Vec<Kept> = gate.kept().collect();
-        (unreleased_rows(gate), moves, kept, gate.members())
-    };
-    let nothing = (Vec::new(), Vec::new(), Vec::new(), None);
-    let other_member = Member {
-        shard: shard(3),
-        owner: host(3),
-        complete: false,
-    };
-    let uncovered = record(1, vec![(outside, vec![member])]);
-    let mixed = record(1, vec![(A, vec![member]), (outside, vec![other_member])]);
-    let mut reopened = Gate::succeeding(bounds(), &replaced);
-    let refusals = [
-        ("a member under an uncovered color alone", uncovered.clone()),
-        ("a covered color beside an uncovered one", mixed),
+        ("of another release id", record(2, OLD, A)),
     ];
-    for (name, refused_record) in refusals {
-        let refused = reopened.rebuild([row], [moved], [baseline], refused_record, world.now_us);
+    for (name, handed) in handed {
+        let mut reopened = Gate::succeeding(bounds(), &replaced);
+        let log = unreleased_rows(&replaced);
+        let rebuilt = reopened.rebuild(log, [], [], handed, world.now_us);
         assert_eq!(
-            (refused, reopened.rebuilt()),
-            (Err(RebuildError::Release(1)), false),
-            "{name}: the carried release's id stays bound to its descriptor's colors"
+            (rebuilt, reopened.members(), reopened.halt()),
+            (Ok(()), own.clone(), Some(Reason::Takeover)),
+            "{name}"
         );
+        let copy = tick(&mut reopened, &mut world.clone(), vec![first_rollback()]);
         assert_eq!(
-            committed(&reopened),
-            nothing,
-            "{name}: the refusal commits no row, move, kept owner or record"
+            (read(&copy), copy.decisions, copy.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted], 0),
+            "{name}: the copy of the kept wave's rollback repeats"
         );
-        let flight = reopened.flight(&world.observation());
-        assert!(
-            !flight.hosts.contains(&row.host) && !flight.hosts.contains(&moved.0),
-            "{name}: the refused row and move hold no host in the gate's flight"
-        );
-        assert_eq!(reopened.halt(), Some(Reason::Takeover), "{name}");
     }
-    let corrected = record(1, vec![(A, vec![member])]);
-    let taken = reopened.rebuild([], [], [], corrected.clone(), world.now_us);
-    assert_eq!(
-        (taken, reopened.rebuilt(), reopened.members()),
-        (Ok(()), true, corrected.clone()),
-        "the refused rebuild seeded nothing, so the gate's first rebuild takes the corrected record"
-    );
-    let later = reopened.rebuild([], [], [], uncovered.clone(), world.now_us);
-    assert_eq!(
-        (later, reopened.rebuilt(), reopened.members()),
-        (Ok(()), true, corrected),
-        "a seeded gate takes no record, so the uncovered one binds nothing behind the first rebuild"
-    );
-    let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
-    assert_eq!(
-        (read(&copy), copy.decisions, copy.admitted.len()),
-        (TAKEOVER, vec![Decision::Accepted], 0),
-        "the copy of the carried pair repeats over the corrected record"
-    );
-    assert_eq!(reopened.halt(), Some(Reason::Takeover));
-    let mut emptied = Gate::succeeding(bounds(), &replaced);
-    let listed = record(1, vec![(A, vec![member]), (outside, Vec::new())]);
-    let taken = emptied.rebuild([], [], [], listed, world.now_us);
-    assert_eq!(
-        (taken, emptied.members()),
-        (Ok(()), record(1, vec![(A, vec![member])])),
-        "a color with no member binds nothing"
-    );
-    let mut other = Gate::succeeding(bounds(), &replaced);
-    let foreign = record(2, vec![(A, vec![member])]);
-    let beside = other.rebuild([], [], [], foreign, world.now_us);
-    assert_eq!(
-        (beside, other.rebuilt(), other.members(), other.halt()),
-        (
-            Err(RebuildError::Release(2)),
-            false,
-            None,
-            Some(Reason::Takeover)
-        ),
-        "a record of another release id is refused beside the carried release, under covered colors too"
-    );
-    let mut resumed = Gate::succeeding(bounds(), &replaced);
-    let ahead = tick(&mut resumed, &mut world, vec![Command::Resume]);
-    assert_eq!(
-        (ahead.decisions, resumed.halt()),
-        (vec![Decision::Accepted], None)
-    );
-    let refused = resumed.rebuild([], [], [], uncovered, world.now_us);
-    assert_eq!(
-        (refused, resumed.rebuilt(), resumed.members()),
-        (Err(RebuildError::Release(1)), false, None),
-        "behind the resume the carried release's id stays bound to its descriptor's colors until a wave installs"
-    );
-    let mut later_color = Gate::succeeding(bounds(), &replaced);
-    let covered = record(1, vec![(B, vec![other_member])]);
-    let taken = later_color.rebuild([], [], [], covered.clone(), world.now_us);
-    assert_eq!(
-        (taken, later_color.members()),
-        (Ok(()), covered),
-        "a member under a color of the carried release that is not the carried wave's own color is covered"
-    );
 }
 
 #[test]

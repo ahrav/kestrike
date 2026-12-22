@@ -132,8 +132,8 @@
 //!   toward a digest other than [`Members::target`].
 //!   [`Gate::start_head`] rejects a `Start` or `Rollback` with [`Reason::Authorization`] if it names the
 //!   restored release id with a target digest different from [`Members::target`].
-//!   While the halt that [`Gate::succeeding`] carried stands, the carried release's id names its descriptor on that
-//!   gate.
+//!   The gate of a reopen over a latched halt is the gate it replaces in its rebuild wait ([`Gate::succeeding`]):
+//!   it holds that gate's wave, rows and record, and takes no record from a rebuild.
 //!   [`Gate::members`] returns the canary under the admission time the controller's log holds for it.
 //!   [`Gate::standing`] names the release of that canary for a gate that holds neither a wave nor a record.
 //!   A logged row with a verified canary's identity and logged time takes the canary's place, unverified.
@@ -327,9 +327,6 @@ pub enum Command {
     /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
     /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
     /// release, return `Accepted` without an install and leave the halt.
-    /// A halted, rebuilt gate with no active wave returns `Accepted` and preserves the halt when a current `Rollback`
-    /// repeats the release and authorization [`Gate::succeeding`] carried, or names an earlier color of that release.
-    /// While the halt stands, the carried release's id names its descriptor on that gate.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -474,8 +471,6 @@ pub enum Reason {
     /// A `Start` or `Rollback` of a restored record's release whose color order omits a restored color reads so too.
     /// `Authorization` also applies when a `Start` or `Rollback` names a restored record's release id with a
     /// target digest different from [`Members::target`].
-    /// While the halt carried by [`Gate::succeeding`] remains active, a `Rollback` naming the carried release's id
-    /// with a different descriptor yields `Authorization`.
     Authorization,
     /// An earlier color of the release lacks full evidence.
     Order,
@@ -569,7 +564,8 @@ pub enum Reason {
     ResumedTwice,
     /// The gate is halted.
     Halted,
-    /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a rebuilt gate.
+    /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a new gate.
+    /// The gate of a reopen over a latched halt holds the receipts of the gate it replaces ([`Gate::succeeding`]).
     Receipts,
     /// A `Handoff`'s target is under a move outside the gate ([`Command::HostMove`]), or a `HostMove` names a host
     /// that stands under a move of another identity.
@@ -1174,9 +1170,6 @@ pub enum RebuildError {
     /// Two rows of one release name different target digests.
     /// A rebuild also returns `Release` if a logged row for the restored release restarts toward a digest other
     /// than [`Members::target`].
-    /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns `Release` if a logged row restarts
-    /// the carried release with a different target digest, or if the [`Members`] record a first rebuild
-    /// takes names that release under another target or holds a member under a color outside that release's colors.
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
@@ -1338,36 +1331,14 @@ pub struct Gate {
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart, transfer and removal [`Reason::Inventory`] from that tick on.
     unkept: bool,
-    /// The release and authorization that [`Gate::succeeding`] carries from the replaced gate.
-    /// On a rebuilt gate, `start` returns `Accepted` and keeps `halt` for a current `Rollback` that repeats this pair.
-    /// A current `Rollback` of an earlier color of this release also returns `Accepted` and keeps `halt`.
-    /// Until this gate installs a wave, this release's id names its descriptor on this gate.
-    /// A `Resume` clears `halt` and the carried authorization. An install clears this field.
-    carried_wave: Option<Carried>,
-    /// [`Gate::succeeding`] carries forward the admission time and action id of each host's newest admission.
-    /// One entry per host suffices: the newest admission passed the spacing of each older one.
-    /// [`Gate::check_in_place`] uses the carried admission time as a spacing baseline for same-host actions with
-    /// a different id.
-    spaced: BTreeMap<Host, (u64, ExitOperation)>,
-    replaced_order: Vec<ExitOperation>,
-}
-
-/// [`Gate::succeeding`] carries the descriptor of the release that the replaced gate held, with that gate's
-/// authorization. A `Resume` clears `authorization`.
-#[derive(Debug, Clone)]
-struct Carried {
-    release: Release,
-    authorization: Option<Authorization>,
-    done: Vec<Color>,
-    /// The hosts the replaced gate recorded as finished under `release` ([`Started::finished_hosts`]).
-    finished_hosts: BTreeSet<Host>,
+    /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and keeps an unverified row only
+    /// where its log holds that row's identity.
+    unsupplied: bool,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
 /// which is `Accepted` for a copy of the installed command and for an earlier color of the installed release, or
 /// a refusal; or the color's position in the release's order, for the install to go on from.
-/// When a halted gate has no active wave, `start_head` returns `Head::Decided(Decision::Accepted)` for a `Rollback`
-/// that repeats the release and authorization [`Gate::succeeding`] carried or targets an earlier color of that release.
 enum Head {
     Decided(Decision),
     Install(usize),
@@ -1503,44 +1474,25 @@ impl Gate {
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
             unkept: false,
-            carried_wave: None,
-            spaced: BTreeMap::new(),
-            replaced_order: Vec::new(),
+            unsupplied: false,
         }
     }
 
-    /// On a reopened deploy phase, the replacement gate inherits `earlier`'s halt.
-    /// With a halt, the replacement gate carries `earlier.wave`'s release and authorization if `earlier.wave` is
-    /// `Some`, or `earlier.carried_wave` if `earlier.wave` is `None`.
+    /// The gate of a reopened deploy phase. Over a gate with no halt it is a new gate. Over a latched halt it is
+    /// `earlier` under `bounds` in its rebuild wait (WAIT): it keeps the halt, the wave, every row, the recorded
+    /// owners, the members, the names and each move with lapsed evidence, and it takes no record of owners or
+    /// members from a rebuild. Its next successful rebuild keeps an unverified row only where the log holds it.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
-        let mut gate = Self::new(bounds);
         if earlier.halt.is_none() {
-            return gate;
+            return Self::new(bounds);
         }
-        let installed = earlier.wave.as_ref().map(|started| Carried {
-            release: started.release.clone(),
-            authorization: Some(started.authorization),
-            done: started.done.clone(),
-            finished_hosts: started.finished_hosts.clone(),
-        });
-        gate.halt = earlier.halt;
-        gate.carried_wave = installed.or_else(|| earlier.carried_wave.clone());
-        gate.spaced = earlier.spaced.clone();
-        gate.replaced_order = earlier.replaced_order.clone();
-        for admitted in &earlier.actions {
-            let newest = (admitted.action.admitted_us, admitted.action.id);
-            let last = gate.spaced.entry(admitted.action.host).or_insert(newest);
-            if last.0 <= newest.0 {
-                *last = newest;
-            }
-            let settled = admitted.progress != Progress::Unverified;
-            if settled && admitted.action.release().is_some() {
-                gate.actions.push(admitted.clone());
-            }
-            if !gate.replaced_order.contains(&admitted.action.id) {
-                gate.replaced_order.push(admitted.action.id);
-            }
-        }
+        let mut gate = earlier.clone();
+        gate.bounds = bounds;
+        gate.rebuilt = false;
+        gate.unsupplied = true;
+        gate.held_us = None;
+        gate.began = Began::default();
+        gate.moves.values_mut().for_each(Move::lapse);
         gate
     }
 
@@ -1612,9 +1564,6 @@ impl Gate {
     /// than [`Members::target`], or if a logged row of that release does at a first rebuild.
     /// A later rebuild returns [`RebuildError::Release`] if a logged row of the gate's restored release restarts
     /// toward a digest other than [`Members::target`].
-    /// While the halt that [`Gate::succeeding`] carried stands, a rebuild returns [`RebuildError::Release`] if a
-    /// logged row restarts the carried release toward a digest other than its target, or if the `members` that a
-    /// first rebuild takes name that release under another target or hold a member under a color outside its colors.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
@@ -1623,6 +1572,9 @@ impl Gate {
         members: Option<Members>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
+        // The log is read up to one row past `MAX_HOSTS`, the row at which `staged` returns `Length`.
+        let log: Vec<Action> = log.into_iter().take(MAX_HOSTS + 1).collect();
+        let logged: BTreeSet<[u8; 16]> = log.iter().map(|action| action.id.bytes()).collect();
         match self.stage(log, moves, kept, members, now_us) {
             Ok(((actions, restored), moves, kept, members)) => {
                 if !restored.is_empty() || !moves.is_empty() {
@@ -1643,14 +1595,15 @@ impl Gate {
                     }
                 }
                 self.actions = actions;
-                // Sorting restores the replaced gate's row order after the rebuild appends new rows.
-                let order = std::mem::take(&mut self.replaced_order);
-                if !order.is_empty() {
-                    let place = |admitted: &Admitted| {
-                        let named = order.iter().position(|id| *id == admitted.action.id);
-                        named.unwrap_or(order.len())
-                    };
-                    self.actions.sort_by_cached_key(place);
+                if std::mem::take(&mut self.unsupplied) {
+                    self.actions.retain(|admitted| {
+                        admitted.progress != Progress::Unverified
+                            || logged.contains(&admitted.action.id.bytes())
+                    });
+                    let held: BTreeSet<[u8; 16]> = (self.actions.iter())
+                        .map(|admitted| admitted.action.id.bytes())
+                        .collect();
+                    self.dispatched.retain(|id| held.contains(id));
                 }
                 if !self.seeded {
                     self.recovered = members;
@@ -1677,17 +1630,10 @@ impl Gate {
         let mut members = staged_members(members)?;
         let canary = (members.as_mut()).and_then(|members| members.canary.take());
         let rows = self.staged(canary.filter(|_| !self.seeded), log, now_us)?;
-        // The record a first rebuild takes binds its release id to its target, as a row of the release does. A
-        // member outside the held release's colors returns `RebuildError::Release`: only an unseeded gate takes
-        // `members`, and `start_head` refuses that release while its restored record holds such a member.
+        // The record a first rebuild takes binds its release id to its target, as a row of the release does.
+        // An unseeded gate alone takes `members`, and such a gate holds no wave.
         let taken = members.as_ref().filter(|_| !self.seeded);
-        let rebound = |owed: &&Members| {
-            let held = self.bound().filter(|held| held.id == owed.release);
-            retargeted(&rows.0, owed.release, owed.target)
-                || self.rebinds(owed.release, owed.target)
-                || held.is_some_and(|held| uncovered_by(owed, &held.colors))
-                || self.beside(owed.release)
-        };
+        let rebound = |owed: &&Members| retargeted(&rows.0, owed.release, owed.target);
         if let Some(owed) = taken.filter(rebound) {
             return Err(RebuildError::Release(owed.release));
         }
@@ -1787,26 +1733,23 @@ impl Gate {
                 admitted_us: logged_us.min(now_us),
                 ..canary.action
             };
-            match index.get(&action.id.bytes()) {
-                Some(&at) if repeats(&actions[at], &action, logged_us) => {}
-                Some(_) => return Err(RebuildError::Conflict(action.id)),
-                None => {
-                    self.one_digest(&actions, &action)?;
-                    let progress = match canary.abandoned {
-                        true => Progress::Abandoned { past: false },
-                        false => Progress::Verified { full: false },
-                    };
-                    handed = Some(actions.len());
-                    index.insert(action.id.bytes(), actions.len());
-                    actions.push(Admitted {
-                        action,
-                        logged_us,
-                        progress,
-                        resumed_us: None,
-                        latched: Latched::Neither,
-                    });
-                }
+            if index.contains_key(&action.id.bytes()) {
+                return Err(RebuildError::Conflict(action.id));
             }
+            self.one_digest(&actions, &action)?;
+            let progress = match canary.abandoned {
+                true => Progress::Abandoned { past: false },
+                false => Progress::Verified { full: false },
+            };
+            handed = Some(actions.len());
+            index.insert(action.id.bytes(), actions.len());
+            actions.push(Admitted {
+                action,
+                logged_us,
+                progress,
+                resumed_us: None,
+                latched: Latched::Neither,
+            });
         }
         for (row, mut action) in log.into_iter().enumerate() {
             if row >= MAX_HOSTS {
@@ -1902,33 +1845,17 @@ impl Gate {
         };
         let restored = (self.recovered.as_ref())
             .is_some_and(|owed| owed.release == release && owed.target != digest);
-        let refused = retargeted(actions, release, digest)
-            || self.rebinds(release, digest)
-            || restored
-            || self.beside(release);
+        let refused =
+            retargeted(actions, release, digest) || self.rebinds(release, digest) || restored;
         match refused {
             true => Err(RebuildError::Release(release)),
             false => Ok(()),
         }
     }
 
-    /// While the carried halt stands and before the gate installs a wave, `carried` returns the release and
-    /// authorization [`Gate::succeeding`] carried.
-    fn carried(&self) -> Option<(&Release, &Authorization)> {
-        let held = self.halt.is_some() && self.wave.is_none();
-        let carried = self.carried_wave.as_ref().filter(|_| held)?;
-        Some((&carried.release, carried.authorization.as_ref()?))
-    }
-
-    fn beside(&self, release: u64) -> bool {
-        (self.carried()).is_some_and(|(held, _)| held.id != release)
-    }
-
-    /// The release whose id this gate holds to one descriptor: the installed release, or the release
-    /// [`Gate::succeeding`] carried until the gate installs a wave.
+    /// The installed release, whose id this gate holds to one descriptor.
     fn bound(&self) -> Option<&Release> {
-        let installed = self.wave.as_ref().map(|started| &started.release);
-        installed.or_else(|| self.carried_wave.as_ref().map(|carried| &carried.release))
+        self.wave.as_ref().map(|started| &started.release)
     }
 
     fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
@@ -1998,8 +1925,6 @@ impl Gate {
             return self.refuse(observation, commands);
         }
         let mut admitted = Vec::new();
-        let spacing_us = self.bounds.spacing_us;
-        (self.spaced).retain(|_, (last, _)| observation.now_us < last.saturating_add(spacing_us));
         self.grade_all(observation);
         let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
@@ -2756,9 +2681,6 @@ impl Gate {
             }
             Command::Resume => {
                 self.halt = None;
-                if let Some(carried) = self.carried_wave.as_mut() {
-                    carried.authorization = None;
-                }
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -3104,15 +3026,7 @@ impl Gate {
         if installed.is_some_and(|at| order < at) {
             return Head::Decided(Decision::Accepted);
         }
-        let repeats = (self.carried()).is_some_and(|(held, granted)| {
-            let color = granted.wave.color;
-            let at = held.colors.iter().position(|&each| each == color);
-            held == release && (granted == authorization || at.is_some_and(|at| order < at))
-        });
-        match repeats {
-            true => Head::Decided(Decision::Accepted),
-            false => Head::Install(order),
-        }
+        Head::Install(order)
     }
 
     fn start(
@@ -3154,11 +3068,9 @@ impl Gate {
         if !observation.inputs.store && (order > 0 || (!renewed && unknown())) {
             return Decision::Refused(Reason::Store);
         }
-        let carried = (self.carried_wave.as_ref()).filter(|held| held.release.id == release.id);
         let mut done: Vec<Color> = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .map(|started| started.done.clone())
-            .or_else(|| carried.map(|held| held.done.clone()))
             .unwrap_or_default();
         // An install that changes the release id on a gate that holds a wave ends every verified restart's evidence
         // ([`Gate::forget`]), so an earlier color reads done only where its hosts own no shard.
@@ -3194,7 +3106,6 @@ impl Gate {
         if rollback {
             self.halt = None;
         }
-        let carried = (self.carried_wave.take()).filter(|held| held.release.id == release.id);
         if let Some(owed) = self.recovered.as_mut() {
             owed.colors
                 .retain(|(color, _)| *color != wave.color && !done.contains(color));
@@ -3207,7 +3118,6 @@ impl Gate {
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
-            .or(carried.map(|held| held.finished_hosts))
             .unwrap_or_default();
         self.wave = Some(Started {
             release,
@@ -4009,13 +3919,9 @@ impl Gate {
         if self.busy(action, fact).is_some() {
             return Err(Reason::Busy);
         }
-        let carried = (self.spaced.get(&host))
-            .filter(|(_, id)| *id != action.id)
-            .map(|&(admitted_us, _)| admitted_us);
         let last = (self.actions.iter())
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
             .map(|admitted| admitted.action.admitted_us)
-            .chain(carried)
             .max();
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {
