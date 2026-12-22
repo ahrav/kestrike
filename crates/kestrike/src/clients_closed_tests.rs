@@ -329,6 +329,10 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
     findings
 }
 
+/// One `mod NAME;` of a source: the names of the inline modules that enclose it, NAME, and
+/// the FILE of its `path` attribute where it has one.
+type Declared<'s> = (Vec<&'s str>, &'s str, Option<String>);
+
 /// Each `mod NAME;` that `source` declares, as the names of the inline
 /// modules enclosing the declaration, NAME and the FILE of its `path`
 /// attribute where it has one, in file order. A declaration has one where
@@ -340,7 +344,7 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
 /// A finding for a `path` attribute of any other form, an `include!` call
 /// or an unterminated string literal, each of which can bring in source
 /// text that the module walk does not resolve.
-fn declared_modules(source: &str) -> Result<Vec<(Vec<&str>, &str, Option<String>)>, String> {
+fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
     let tokens = tokens(source);
     let mut found = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
