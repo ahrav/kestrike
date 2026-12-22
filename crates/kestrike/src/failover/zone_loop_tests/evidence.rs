@@ -1851,6 +1851,12 @@ fn the_memory_keeps_a_reading_for_a_standing_entry_that_leaves_beside_a_missing_
     assert_eq!(seal(&mut reports, serving(1), None), []);
     assert_eq!(seal(&mut reports, Vec::new(), Some(1)), [pair(1)]);
     reports.release(|_, _, _| false);
+    // The host-wide `producer_missing` count can still reflect shard 2 when the report also omits shard 1's entry.
+    let both = vec![entry(1, State::Serving), entry(2, State::Serving)];
+    assert_eq!(seal(&mut reports, both, Some(0)), []);
+    assert_eq!(seal(&mut reports, serving(1), Some(1)), [pair(2)]);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), [pair(2), pair(1)]);
+    reports.release(|_, _, _| false);
     let shards = u32::try_from(MAX_ENTRIES).unwrap();
     let first: Vec<VolumeEntry> = (1..=shards)
         .map(|shard| entry(shard, State::Serving))

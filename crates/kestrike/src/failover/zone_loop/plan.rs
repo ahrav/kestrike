@@ -54,8 +54,7 @@
 //!   and the host holds a live attach of the volume (`Zone::unreported`; UNREPORTED-KEPT in `zone_loop::evidence`):
 //!   the entry of a standing serving machine left the host's reports beside a missing producer, and the reading
 //!   stands until a report holds an entry of the shard and volume again. A reading starts beside a missing
-//!   producer alone, so a planned handoff's outgoing owner, whose agent has synced the record that names the new
-//!   owner, stays a candidate on the report that omits its entry.
+//!   producer alone.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its

@@ -29,7 +29,9 @@
 //!   held report whose entry for them shows a serving machine that stands (`plan::stands`)
 //!   ([`ReportMemory::unreported`]). A host agent seals entries for fresh statuses alone and counts an owned role
 //!   whose status went stale in the gauge while its last sync names the host the shard's owner, so such a report
-//!   shows a tenure whose process stopped sealing while its serving machine may stand. A report whose gauge reads
+//!   shows a tenure whose process stopped sealing while its serving machine may stand. The gauge is one count
+//!   over the host's owned roles, so one role's missing producer can start a reading for another role. A report
+//!   whose gauge reads
 //!   unavailable, as an agent seals ahead of its first accepted sync, leaves the decision to the report that
 //!   follows it: the standing entries ahead of it that it omits count for that report. The reading ends with the
 //!   first held report that holds an entry of the shard and volume again, and [`ReportMemory::release`] ends it
