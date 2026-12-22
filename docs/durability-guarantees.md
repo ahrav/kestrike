@@ -113,6 +113,25 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   ahead of the fence's first detach takes the fence's bound from its first survey, so each such restart postpones the
   alarm by at most one bound; behind that detach, whose mark the replacement receipt keeps, each wait ahead of the
   fence raises the alarm at once, in a restarted reconciler as well.
+  A third limit stands on the detach behind the barrier. The fence reads the receipt and then the shard record
+  again behind each barrier and ahead of each detach (`crates/kestrike/src/failover/reconcile.rs`,
+  `Reconciler::barred_stands`), and the provider's `DetachVolume` names the volume and the instance alone. A
+  same-volume takeover that commits behind that last shard read and ahead of the detach's effect makes the named
+  standby the owner on an instance the detach names, so the detach takes the new owner's device: inside that
+  window a delayed detach does detach a new tenure, and no wall-clock bound holds for the window. The new owner's
+  volume loses its device at its next refused submit and serves no byte from then on
+  (`crates/kestrike/src/net/owner.rs`, `Owner::lost`: "Admission ends for the rest of the attach"), and its rerun
+  holds under DEVICE-FAILURE-HOLD (`crates/kestrike/src/failover/restart.rs`). The deposed former owner neither
+  serves nor publishes, the shard record keeps the new owner's tenure, and the acknowledged invalidations stand in
+  the coverage pages. One of two costs follows. While the loss evidence still reads as the fence requires it,
+  confirmed and holding its run, the fence lists the volume clean twice and flips to the empty spare, and the
+  objects the new owner wrote to the displaced volume since its takeover go with that volume, as the cache
+  contents every loss flip drops, which the origin serves again; the new owner's next rerun reads the later tenure
+  and ends. Where the loss no longer reads, the fence waits under `Alarm(Fence)` behind its own detach, the new
+  owner holds, and the shard stays unavailable until the loss reads again or an operator, by the decision step of
+  `docs/runbooks/failover/RB-hold-device.md`, attaches the volume to the new owner's host again, whose rerun then
+  restarts warm from the volume. The gate that actuates the loss route stays closed outside tests and the lab until
+  a takeover refuses while a loss attempt's barrier stands on its shard.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"
