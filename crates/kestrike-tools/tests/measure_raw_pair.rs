@@ -6,11 +6,13 @@
 
 //! The built tool `measure-raw-pair`: each exit status of a run with what the run writes.
 //!
-//! Two cases run `lines` on a made pair of samples files in a child with SIGXFSZ unblocked at its default
-//! action and a soft file size limit. In the first, standard error is a file at the limit: the tool's entry
+//! Three cases run `lines` on a made pair of samples files in a child with SIGXFSZ unblocked at its default
+//! action. In the first, standard error is a file at a soft file size limit: the tool's entry
 //! has caught SIGXFSZ, so each note's write returns `EFBIG` and is passed over, and the command exits 0 with
 //! its seven lines. In the second the limit is fewer bytes than the record holds: the record's write returns
-//! `EFBIG`, and the command exits 3 with no line.
+//! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
+//! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
+//! for each stream the observations stand behind the lines.
 
 use std::fs;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -406,8 +408,9 @@ fn notes_past_the_file_size_limit_are_passed_over_and_the_seven_lines_are_writte
 
 /// Under a soft file size limit of `LIMIT` bytes in the child, fewer than the record holds, the record's
 /// write stops at the limit: the tool has caught SIGXFSZ, so the write returns `EFBIG`, and the binary exits
-/// 3 with standard output empty and, behind its twelve notes on standard error, the sentence that the record
-/// is not written whole with the system's text for `EFBIG`. The record stands in part, with no byte past the
+/// 3 with standard output empty and, behind its three notes on standard error, the sentence that the record
+/// is not written whole with the system's text for `EFBIG`, with the nine observations behind it. The record
+/// stands in part, with no byte past the
 /// limit. The child runs with SIGXFSZ unblocked at its default action and both streams on pipes, and the case
 /// fails and names the signal where one ends the run.
 #[test]
@@ -426,12 +429,78 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
         "{notes}"
     );
     let unwritten = format!(
-        "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)\n"
+        "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)"
     );
-    assert!(
-        notes.ends_with(&unwritten) && notes.lines().count() == 13,
+    assert_eq!(
+        (notes.lines().nth(3), notes.lines().count()),
+        (Some(unwritten.as_str()), 13),
         "{notes}"
     );
     let kept = fs::metadata(&record).expect("the record stands in part");
     assert!(kept.len() <= LIMIT, "{} bytes", kept.len());
+}
+
+/// With both streams on one file, one open file description for the two, and a soft file size limit of the
+/// bytes of the notes ahead of the lines and of the seven lines, the binary exits 0 and the file holds those
+/// notes and the seven lines whole: the observations, the arrival's form and the slot time, are written
+/// behind the lines, find no room and are passed over. The notes and the lines are those of a run of the
+/// same words with each stream on a pipe of its own, the notes being its sentences that are no observation.
+/// A command that writes an observation ahead of the lines fills the file with it, and the lines' write
+/// returns `EFBIG`: exit 3 with no line.
+///
+/// With one open of the file for each stream, each at an offset of its own, and no limit, the file holds the
+/// seven lines whole from its start, over the notes that stood there, and the observations behind them. A
+/// command that writes an observation at standard error's own offset writes it over the lines.
+#[test]
+fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
+    let scratch = planted();
+    let mut apart = lines(&scratch.0, None);
+    started(&mut apart, libc::SIG_DFL, None);
+    let apart = bounded(apart, WITHIN);
+    assert_eq!(apart.status.code(), Some(0), "{}", apart.status);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    let (out, err) = (text(apart.stdout), text(apart.stderr));
+    let observed = |line: &&str| {
+        let named = |word: &str| line.starts_with(&format!("measure-raw-pair: {word}: "));
+        named("arrival") || named("slots")
+    };
+    let (reading, notes): (Vec<&str>, Vec<&str>) = err.split_inclusive('\n').partition(observed);
+    let (notes, reading) = (notes.concat(), reading.concat());
+    let counts = [&out, &notes, &reading].map(|text| text.lines().count());
+    assert_eq!(counts, [7, 3, 9], "{err}");
+    let on = |name: &str, [out, err]: [fs::File; 2], limit: Option<u64>| {
+        let mut command = lines(&scratch.0, None);
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err);
+        started(&mut command, libc::SIG_DFL, limit);
+        waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+        let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+        let status = output.status;
+        assert_eq!(
+            (status.signal(), status.code()),
+            (None, Some(0)),
+            "{name}: {status}"
+        );
+        fs::read_to_string(scratch.0.join(name)).expect("the file reads")
+    };
+    let bounded_log = fs::File::options()
+        .append(true)
+        .create_new(true)
+        .open(scratch.0.join("bounded"))
+        .expect("the file is made");
+    let both = [
+        bounded_log.try_clone().expect("the descriptor is copied"),
+        bounded_log,
+    ];
+    let limit = u64::try_from(notes.len() + out.len()).expect("a length");
+    assert_eq!(on("bounded", both, Some(limit)), format!("{notes}{out}"));
+    let opened = || fs::File::create(scratch.0.join("apart")).expect("the file opens");
+    let over = notes.get(out.len()..).unwrap_or_default();
+    assert_eq!(
+        on("apart", [opened(), opened()], None),
+        format!("{out}{over}{reading}")
+    );
 }

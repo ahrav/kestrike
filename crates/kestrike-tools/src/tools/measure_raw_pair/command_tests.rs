@@ -241,8 +241,9 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, behind
-    /// that the slot time that the rows of each of the wire's four rate parts occupied, and, with
+    /// file's rows that count for no measure and, last of the notes ahead of the lines, the reference; behind
+    /// the lines stand its observations, the arrival's form of the volume's open part and, behind
+    /// that, the slot time that the rows of each of the wire's four rate parts occupied; and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
     /// no directory among the causes. The arrival's form is one sentence on what it is and one for each of the
@@ -250,31 +251,33 @@ mod on_files {
     /// of the tape, 472, 577, 690 and 472, none of which ended otherwise; the tape's first row is a read of the
     /// second class, which lasts 2,000 microseconds from its intended send and 1,998 from its start, and is the
     /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send. The
-    /// four sentences of the wire's rate parts stand in the file's order between the arrival's form and the
-    /// reference: each fixture part holds its rows at equal gaps over its second, each row for half its gap,
+    /// four sentences of the wire's rate parts stand in the file's order behind the arrival's form, last of
+    /// the observations: each fixture part holds its rows at equal gaps over its second, each row for half its gap,
     /// so each part's rows occupied 500,000 microseconds of its depth, 1 or 4, times 1,000,000.
     #[test]
     fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         let (scratch, paths) = planted("raw-pair-written");
         let mut plan = words(&["plan", "--workload"]);
         plan.push(paths[0].clone().into());
-        let (text, notes, record) = decided("linux", "x86_64", &plan).unwrap();
+        let (text, [notes, observed], record) = decided("linux", "x86_64", &plan).unwrap();
         assert!(
             text.starts_with("object_bytes 8192 15743 241011 8076\n")
                 && text.ends_with("raw_flush false\n")
         );
-        assert_eq!((text.lines().count(), notes.len(), record), (8, 0, None));
-        let (text, notes, record) = decided("linux", "aarch64", &lines(&paths, None)).unwrap();
+        let sentences = notes.len() + observed.len();
+        assert_eq!((text.lines().count(), sentences, record), (8, 0, None));
+        let (text, [notes, observed], record) =
+            decided("linux", "aarch64", &lines(&paths, None)).unwrap();
         assert_eq!(
             text,
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (12, None));
+        assert_eq!((notes.len(), observed.len(), record), (3, 9, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
-        assert!(notes[2].starts_with("arrival: the volume's open part by body size, "));
+        assert!(observed[0].starts_with("arrival: the volume's open part by body size, "));
         let sizes = [(8192, 472), (15743, 577), (241_011, 690), (8076, 472)];
-        for (note, (body, reads)) in notes[3..].iter().zip(sizes) {
+        for (note, (body, reads)) in observed[1..].iter().zip(sizes) {
             let figures = note.strip_prefix(&format!("arrival: {body} bytes: "));
             let figures = figures.unwrap_or_else(|| panic!("{note}"));
             let counted: usize = figures
@@ -291,20 +294,31 @@ mod on_files {
             assert!(figures.contains(first) && figures.ends_with(tail), "{note}");
         }
         let parts = [("hit-1", 1), ("hit", 4), ("fill-1", 1), ("fill", 4)];
-        for (note, (name, depth)) in notes[7..].iter().zip(parts) {
+        for (note, (name, depth)) in observed[5..].iter().zip(parts) {
             let opening = format!(
                 "slots: the wire's part {name}: 500000 of {depth} times 1000000 slot-microseconds occupied "
             );
             assert!(note.starts_with(&opening), "{note}");
         }
         let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
-        assert_eq!(notes[11], named, "the run states its reference last");
+        assert_eq!(
+            notes[2], named,
+            "the reference stands last of the notes ahead of the lines"
+        );
         let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
-        assert_eq!((&output.lines, &output.notes), (&text, &notes));
+        assert_eq!(
+            (&output.lines, &output.notes, &output.observed),
+            (&text, &notes, &observed)
+        );
         let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         assert_eq!(
-            (unasked.lines, unasked.notes, unasked.record),
-            (text, notes, None),
+            (
+                unasked.lines,
+                unasked.notes,
+                unasked.observed,
+                unasked.record
+            ),
+            (text, notes, observed, None),
             "the same lines and notes, and no record where the run asks for none"
         );
         let held = output.record.expect("the record the run asks for");
@@ -413,10 +427,13 @@ mod on_files {
     }
 
     /// What a run of `lines` writes on accepted files, in its order: the notes on standard error, the record at
-    /// its path, then the seven lines on standard output, at status 0. At a record path that holds an entry the
-    /// run ends at status 1 with the notes and its sentence on standard error, standard output unwritten and the
+    /// its path, then the seven lines on standard output and, behind them on standard error, the observations,
+    /// at status 0. At a record path that holds an entry the
+    /// run ends at status 1 with the notes, its sentence and the observations on standard error, standard
+    /// output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
-    /// whole. A usage fault ends at status 2 with the usage behind its sentence.
+    /// whole, and its sentence stands between the notes and the observations. A usage fault ends at status 2
+    /// with the usage behind its sentence.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -438,18 +455,25 @@ mod on_files {
         };
         let expected = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
         let held = expected.record.expect("the record the run asks for");
-        let notes: String = expected
-            .notes
-            .iter()
-            .map(|note| format!("measure-raw-pair: {note}\n"))
-            .collect();
+        let said = |sentences: &[String]| -> String {
+            let said = sentences.iter();
+            said.map(|note| format!("measure-raw-pair: {note}\n"))
+                .collect()
+        };
+        let (notes, observed) = (said(&expected.notes), said(&expected.observed));
         let fresh = scratch.0.join("record.json");
         let mut out = String::new();
-        assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
+        assert_eq!(
+            run(&fresh, &mut out, false),
+            (0, format!("{notes}{observed}"))
+        );
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 12);
-        assert!(!notes.contains("MEASURE"), "no line on standard error");
+        assert_eq!((notes.lines().count(), observed.lines().count()), (3, 9));
+        assert!(
+            !notes.contains("MEASURE") && !observed.contains("MEASURE"),
+            "no line on standard error"
+        );
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
         let mut out = String::new();
@@ -457,7 +481,9 @@ mod on_files {
         assert_eq!((status, out.as_str()), (1, ""));
         let sentence = format!("measure-raw-pair: {occupied:?}: the record is not created: ");
         assert!(
-            err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
+            err.starts_with(&notes)
+                && err[notes.len()..].starts_with(&sentence)
+                && err.ends_with(&observed),
             "{err}"
         );
         assert_eq!(err.lines().count(), 13);
@@ -466,9 +492,11 @@ mod on_files {
         let mut out = String::new();
         let (status, err) = run(&unwritten, &mut out, true);
         assert_eq!((status, out.as_str()), (3, ""));
-        assert!(
-            err.ends_with("measure-raw-pair: the output is not written whole: no write\n"),
-            "{err}"
+        assert_eq!(
+            err,
+            format!(
+                "{notes}measure-raw-pair: the output is not written whole: no write\n{observed}"
+            )
         );
         assert_eq!(
             fs::read_to_string(&unwritten).unwrap(),
@@ -798,12 +826,14 @@ mod on_files {
         fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
         let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         // The held run's first note names its arm, ahead of the two notes on the files' rows.
-        assert_eq!((plain.notes.len(), held.notes.len()), (12, 13));
-        assert!(!plain.notes[2].contains("held"));
+        assert_eq!((plain.notes.len(), held.notes.len()), (3, 4));
+        assert_eq!(held.notes[1..], plain.notes[..]);
+        assert_eq!((plain.observed.len(), held.observed.len()), (9, 9));
+        assert!(!plain.observed[0].contains("held"));
         let clause = "; the run held one read in flight through the part, which is no row and stands in no \
                       form, so each form is of the rows alone and none says that the volume was idle";
-        assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
-        assert_eq!(held.notes[4..], plain.notes[3..]);
+        assert_eq!(held.observed[0], format!("{}{clause}", plain.observed[0]));
+        assert_eq!(held.observed[1..], plain.observed[1..]);
     }
 
     /// The arrival's first sentence names the page lines that were not read. A volume's file whose failed
@@ -826,7 +856,7 @@ mod on_files {
     fn the_arrival_s_first_sentence_names_the_unread_page_lines_of_a_file_with_no_state() {
         let (scratch, mut paths) = planted("raw-pair-stateless-arrival");
         let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
-        let common = &plain.notes[2];
+        let common = &plain.observed[0];
         assert!(common.ends_with(
             ", and none in flight says that no sampled request, a row of the part, was in flight"
         ));
@@ -839,7 +869,7 @@ mod on_files {
         let first = |text: &str| {
             fs::write(&paths[1], text).unwrap();
             let output = judged(&workload(), &paths[1], &paths[2], &reference(), false);
-            output.unwrap().notes[2].clone()
+            output.unwrap().observed[0].clone()
         };
         let unread = "; the file's failed page lines hold no state and were not read, so a page command may \
                       have stood unanswered beside the part's rows, which is no row and stands in no form: \
@@ -866,8 +896,8 @@ mod on_files {
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
     /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
     /// not printed, and standard error names each with the class, the operations and both counts ahead of the
-    /// two sentences on the files' rows, the five of the arrival's form, the four of the wire's rate parts and
-    /// the reference.
+    /// two sentences on the files' rows and the reference, with the five of the arrival's form and the four of
+    /// the wire's rate parts last.
     #[test]
     fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
         let (scratch, mut paths) = planted("raw-pair-bare");
@@ -894,7 +924,7 @@ mod on_files {
         );
         assert_eq!(sentences.len(), 15);
         assert!(
-            sentences[5..10]
+            sentences[6..11]
                 .iter()
                 .all(|sentence| sentence.starts_with("measure-raw-pair: arrival: "))
         );
@@ -1203,7 +1233,8 @@ mod on_files {
     /// `lines` holds a pair of samples files to the run's reference, and agreement of the two files with each
     /// other is no fallback. The control: the fixture pair, whose files state the reference's commit and its
     /// patch set in both members, gives the seven lines as before, the record with the reference as its last
-    /// member, and the reference in the last sentence on standard error. The same pair with another digest
+    /// member, and the reference in the last sentence on standard error ahead of the observations. The same
+    /// pair with another digest
     /// in both members of both files, valid in every other respect, is refused with and without `--record`:
     /// status 1, the sentence with both paths, the commit and the digest the files state and the
     /// reference's commit and digest, no line and no record. So is a pair that states the reference's digest
@@ -1224,8 +1255,9 @@ mod on_files {
             (0, printed()),
             "the pair meets its reference"
         );
-        assert!(
-            err.ends_with(&format!("measure-raw-pair: {named}\n")),
+        assert_eq!(
+            err.lines().nth(2),
+            Some(format!("measure-raw-pair: {named}").as_str()),
             "{err}"
         );
         let member =

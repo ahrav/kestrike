@@ -25,6 +25,12 @@
 //! another commit or states another patch set, also where the two files agree with each other: agreement of
 //! the two headers is no reference. A run that derives lines states the reference's commit and digest in one
 //! sentence on standard error and, with `--record`, in the record's last member.
+//!
+//! `lines` writes in this order: on standard error the derivation's sentences and the reference; the record;
+//! the lines on standard output; and last, on standard error, its observations, the arrival's form of the
+//! volume's open part and the slot time of the wire's rate parts. An observation so takes no room ahead of a
+//! line where both streams share one bounded file, and where the two are one regular file under an offset
+//! each, [`Behind`] writes it behind what standard output holds.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -33,6 +39,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use super::behind::Behind;
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
 use super::{NAME, arrival, derive, plan, record};
@@ -142,7 +149,8 @@ slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
-Behind those sentences lines states on standard error the arrival's form of the volume's open part, one
+Behind those sentences, the record and the lines on standard output, lines states on standard error the
+arrival's form of the volume's open part, one
 sentence that says what the figures are and one for each body size of the workload, the classes of one
 body size taken together. The part's rows are walked in the order they started, each against the greatest
 end of the rows before it: a read arrived beside a request in flight where it starts below that end, behind
@@ -176,6 +184,11 @@ microseconds each row was in flight inside the part's first saturation_s, a row 
 and the part's slot time there as its depth times the span's microseconds. On the wire the depth is a target
 and an upper bound, and the figure shows how far a part held it. It is an observation: it enters no line and
 no record, and no bound and no refusal reads it.
+The arrival's form and the slot time are the run's observations, and they stand last on standard error,
+behind the record and the lines: where both streams share one bounded file they take no room that a line
+needs, and where the two streams are one regular file under an offset each they are written behind what
+standard output holds there. The sentences ahead of the lines are those on a line with no value, on each
+file's rows and arm, and the reference.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -392,12 +405,14 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     }
 }
 
-/// What `lines` writes: the lines' text, the sentences for standard error and, where the run asks for it, the
-/// record's text.
+/// What `lines` writes: the lines' text, the sentences for standard error ahead of the record and the lines,
+/// `notes`, which end with the reference, the observations for standard error behind the lines, `observed`,
+/// and, where the run asks for it, the record's text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
     pub lines: String,
     pub notes: Vec<String>,
+    pub observed: Vec<String>,
     pub record: Option<String>,
 }
 
@@ -424,10 +439,10 @@ fn samples(path: &Path) -> io::Result<File> {
 }
 
 /// Reads the volume's and the wire's samples files against `workload` and against `reference`, and derives
-/// the output, with the record where `record` asks for it. The sentences of the two files end with the
+/// the output, with the record where `record` asks for it. The output's notes are the derivation's sentences
+/// and, last, the reference, which the record's last member states as well. Its observations are the
 /// arrival's form of the volume's open part and, behind it, the slot time that the rows of each of the wire's
-/// rate parts occupied, which stand in no line and no record. The output's last note
-/// states the reference, and so does the record's last member.
+/// rate parts occupied, which stand in no line and no record.
 ///
 /// # Errors
 ///
@@ -488,26 +503,27 @@ pub fn judged(
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport);
     let mut notes = verdict.notes().to_vec();
-    notes.extend(arrival::notes(
+    notes.push(format!(
+        "reference: the commit {commit} with the patch set {patches}"
+    ));
+    let mut observed = arrival::notes(
         workload.object_bytes(),
         device.open(),
         device.held_read().is_some(),
         device.open_unread(),
-    ));
-    notes.extend(derive::occupancy(workload, &transport));
-    notes.push(format!(
-        "reference: the commit {commit} with the patch set {patches}"
-    ));
+    );
+    observed.extend(derive::occupancy(workload, &transport));
     Ok(Output {
         lines: verdict.text(),
         notes,
+        observed,
         record: record.then(|| record::text(workload, &device, &transport, (commit, patches))),
     })
 }
 
-/// What a run writes: the text for standard output, the sentences for standard error and, for `lines` with
-/// `--record`, the record's path and text.
-pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
+/// What a run writes: the text for standard output, the sentences for standard error, those ahead of the
+/// record and the text and those behind them, and, for `lines` with `--record`, the record's path and text.
+pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 
 /// Reads the arguments and the inputs for the target `os` and `arch` and derives what the run writes.
 ///
@@ -520,7 +536,7 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
     match word {
-        Word::Plan => Ok((plan::text(&workload), Vec::new(), None)),
+        Word::Plan => Ok((plan::text(&workload), [Vec::new(), Vec::new()], None)),
         Word::Lines {
             volume,
             wire,
@@ -533,7 +549,8 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
             let asked = record.is_some();
             let output = judged(&workload, &volume, &wire, &stated, asked);
             let output = output.map_err(|reason| (1, reason))?;
-            Ok((output.lines, output.notes, record.zip(output.record)))
+            let sentences = [output.notes, output.observed];
+            Ok((output.lines, sentences, record.zip(output.record)))
         }
     }
 }
@@ -598,29 +615,22 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         File::from(out).write_all(text.as_bytes())
     };
-    ran(decided(os, arch, args), out, &mut err)
+    ran(decided(os, arch, args), out, &mut Behind::new(err))
 }
 
-/// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
-/// created where the run names one, and the text goes through `out` last. A record that is not created ends
-/// the run at status 1, and one that is not written whole or not synced at status 3, each ahead of `out`, so
-/// standard output stays empty.
+/// Writes what a run decided and returns its exit status: the sentences ahead go to `err`, then the record
+/// is created where the run names one, then the text goes through `out`, and the sentences behind, a run's
+/// observations, go to `err` last, so none of them takes room ahead of the text where both streams share one
+/// bounded file. A record that is not created ends the run at status 1, and one that is not written whole
+/// or not synced at status 3, each ahead of `out`, so standard output stays empty; the observations then
+/// stand behind that failure's sentence, as they stand behind the sentence of a text not written whole.
 fn ran(
     decided: Result<Written, (u8, String)>,
     out: impl FnOnce(&str) -> io::Result<()>,
     err: &mut impl Write,
 ) -> u8 {
-    let written = decided.and_then(|(text, notes, record)| {
-        for note in &notes {
-            let _ = writeln!(err, "{NAME}: {note}");
-        }
-        match &record {
-            Some((path, record)) => recorded(path, record).map(|()| text),
-            None => Ok(text),
-        }
-    });
-    let text = match written {
-        Ok(text) => text,
+    let (text, [notes, observed], record) = match decided {
+        Ok(written) => written,
         Err((status, reason)) => {
             let _ = writeln!(err, "{NAME}: {reason}");
             if status == 2 {
@@ -629,13 +639,25 @@ fn ran(
             return status;
         }
     };
-    match out(&text) {
-        Ok(()) => 0,
-        Err(error) => {
-            let _ = writeln!(err, "{NAME}: the output is not written whole: {error}");
-            3
-        }
+    for note in &notes {
+        let _ = writeln!(err, "{NAME}: {note}");
     }
+    let recorded = match &record {
+        Some((path, record)) => recorded(path, record),
+        None => Ok(()),
+    };
+    let unwritten = |error| (3, format!("the output is not written whole: {error}"));
+    let status = match recorded.and_then(|()| out(&text).map_err(unwritten)) {
+        Ok(()) => 0,
+        Err((status, reason)) => {
+            let _ = writeln!(err, "{NAME}: {reason}");
+            status
+        }
+    };
+    for note in &observed {
+        let _ = writeln!(err, "{NAME}: {note}");
+    }
+    status
 }
 
 #[cfg(test)]
