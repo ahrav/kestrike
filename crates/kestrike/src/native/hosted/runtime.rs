@@ -275,7 +275,7 @@ impl Drop for Unwound<'_> {
 
 /// Spawns the polling thread over `polling`, which gets the shell and its word to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal has run its release by then, and is joined here. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
 ///
-/// THE START'S WORD: the wait is the word's own, a condition under a lock, so the start leaves nothing on its calling thread, whichever runtime started that thread. The thread's closure holds the word's ending frame from its first line, so a closure that ends with no word wakes the starter too.
+/// THE START'S WORD: the wait is the word's own, a condition under a lock, so the start's wait leaves nothing on its calling thread, whichever runtime started that thread. The thread's closure owns the word's ending, so a closure that ends with no word wakes the starter too, and an unwinding thread closes admission, in a frame of the closure's body, ahead of that wake.
 ///
 /// # Panics
 ///
@@ -286,14 +286,13 @@ pub(crate) fn spawn(
 ) -> Result<Runtime, StartError> {
     let tell = Arc::new(Tell::new());
     let spawned = {
-        let (shell, tell) = (Arc::clone(&shell), Arc::clone(&tell));
+        let (shell, ending) = (Arc::clone(&shell), tell.ending());
         thread::Builder::new()
             .name("kestrike-client".to_owned())
             .spawn(move || {
-                // The ending frame is made first and so dropped last: a thread that unwinds closes admission ahead of waking its starter.
-                let _ending = tell.ending();
+                // `ending` stays the closure's own and is borrowed here, so it is dropped behind this body's frames, and with a closure that never runs.
                 let _unwound = Unwound(&shell);
-                polling(&shell, &tell)
+                polling(&shell, ending.tell())
             })
     };
     let thread = spawned.map_err(|error| {
@@ -498,11 +497,10 @@ where
     S: Stages<P>,
     P: Platform,
 {
-    let tell = |told: Told| tell.send(told);
     let mut rig = match rig(&charged.config) {
         Ok(rig) => rig,
         Err(error) => {
-            tell(Err(error));
+            tell.send(Err(error));
             return Ok(ReleaseReport::default());
         }
     };
@@ -543,7 +541,7 @@ where
             let mut burst = transport;
             let served = match &releases {
                 Ok(releases) => {
-                    let lent = || tell(Ok(timed.times.clone()));
+                    let lent = || tell.send(Ok(timed.times.clone()));
                     let parts = Parts {
                         view,
                         releases,
@@ -603,13 +601,13 @@ where
         Ok(Ok(())) => None,
         Ok(Err(failed)) => Some(failed),
         Err(bringup::StartError::Second) => {
-            tell(Err(StartError::Started));
+            tell.send(Err(StartError::Started));
             None
         }
         // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
             let refusal = format!("{:?}: {error:?}", charged.config.mappings);
-            tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
+            tell.send(Err(StartError::Config(ConfigError::Mappings(refusal))));
             None
         }
         Err(error) => {
@@ -619,7 +617,7 @@ where
     };
     if let Some((stage, cause)) = failed {
         let refused = StartError::stage(stage, cause, release.clone(), timed.times);
-        tell(Err(refused));
+        tell.send(Err(refused));
     }
     if release.is_ok() {
         drop(ManuallyDrop::into_inner(guard));

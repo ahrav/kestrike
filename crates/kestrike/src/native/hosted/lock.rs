@@ -7,10 +7,10 @@
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
-//! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes and the starter's reads alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the last frame of its closure the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. So a starter returns where the thread told and where the closure ended with no word, by a return or by an unwind. The wait is a condition's: on Linux it parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
+//! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes and the starter's reads alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: on Linux it parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, PoisonError};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -128,7 +128,7 @@ struct Said<W> {
     ended: bool,
 }
 
-/// A started thread's one word to its starter, and the starter's wait for it: THE START'S WORD. The thread and its starter share one, and the thread's closure holds its [`Ending`] from its first line.
+/// A started thread's one word to its starter, and the starter's wait for it: THE START'S WORD. The thread and its starter share one, and the thread's closure owns its [`Ending`].
 pub(crate) struct Tell<W> {
     said: Mutex<Said<W>>,
     /// Signalled behind the word's write and behind the end's.
@@ -158,9 +158,9 @@ impl<W> Tell<W> {
         self.wake.notify_one();
     }
 
-    /// The frame the thread's closure holds from its first line to its end.
-    pub(crate) fn ending(&self) -> Ending<'_, W> {
-        Ending(self)
+    /// The thread's hold on this word, for the thread's closure to own.
+    pub(crate) fn ending(self: &Arc<Self>) -> Ending<W> {
+        Ending(Arc::clone(self))
     }
 
     /// Blocks until the thread has told its word or its closure has ended, and returns the word; `None` for a closure that ended with no word, as one that unwound ahead of telling did. A word told ahead of the end is returned whether or not the closure has ended since.
@@ -173,10 +173,17 @@ impl<W> Tell<W> {
     }
 }
 
-/// The frame of a started thread's closure over its [`Tell`]: its drop, which runs where the closure ends by a return or by an unwind, marks the end and wakes the starter.
-pub(crate) struct Ending<'t, W>(&'t Tell<W>);
+/// A started thread's hold on its [`Tell`], which the thread's closure owns: its drop marks the closure's end and wakes the starter. A closure drops what it owns behind the frames of its body, where it ends by a return or by an unwind, and where it is dropped uncalled.
+pub(crate) struct Ending<W>(Arc<Tell<W>>);
 
-impl<W> Drop for Ending<'_, W> {
+impl<W> Ending<W> {
+    /// The word the thread tells through.
+    pub(crate) fn tell(&self) -> &Tell<W> {
+        &self.0
+    }
+}
+
+impl<W> Drop for Ending<W> {
     fn drop(&mut self) {
         self.0.locked().ended = true;
         self.0.wake.notify_one();
