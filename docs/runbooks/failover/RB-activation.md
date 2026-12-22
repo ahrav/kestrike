@@ -215,21 +215,21 @@ the deployment runs on AArch64.
 | Step 11's executables | Step 11 | 939 | the reads of the status schema an executable seals ahead of its start and of the evaluator's readers |
 | Step 11's descriptor reads | Step 11 | 1060 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 1141 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1278 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 12's time source | Step 12 | 1302 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
-| Step 12's clock contract | Step 12 | 1271 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1272 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1293 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1306 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1320 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1236 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1295 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1296 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1317 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1330 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1344 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1260 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1332 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1337 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1351 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1372 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1382 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1356 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1371 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1385 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1407 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1417 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1158,7 +1158,12 @@ the deployment runs on AArch64.
   objects written in it.
 
   - 12.1 The order of starts: the daemon starts before the cache's process constructs its reader
-    (`SegmentV2::open`). A segment (by default `DEFAULT_SEGMENT`) or a marker device (by default
+    (`SegmentV2::open`). The daemon is ClockBound's daemon, `clockbound`. The reader takes its protocol v2
+    segment, the layout that the daemon's 2.x releases write, at `/var/run/clockbound/shm0`, and compares the
+    segment's marker with the one the hypervisor clock device `/dev/vmclock0` gives; the two paths are the
+    reader's `DEFAULT_SEGMENT` and `DEFAULT_MARKER`. The reader opens each for reading alone, so the user the
+    cache's process runs under needs read access to the segment's file and to the device, search access to
+    the directories above them, and write access to neither. A segment (by default `DEFAULT_SEGMENT`) or a marker device (by default
     `DEFAULT_MARKER`) that the reader cannot open at its construction stays absent for the reader's life, and a
     path created behind the start of the cache's process but ahead of the reader's construction is read. The
     reader trusts only a snapshot whose `as_of` instant lies at or after its first clock bracket that succeeds,
@@ -1216,6 +1221,25 @@ the deployment runs on AArch64.
     marker's length and magic, that the reading is not in the future, its floor behind its own construction and
     a suspend, the generations that bracket the snapshot and the writer's order, and a probe that passes ahead of
     the start is another reader than the cache's.
+    The soak's receipt prints, in its last line, the reader's trust at the soak's end as `clock_trust`
+    (`Some(Trusted)`, `Some(Untrusted(<cause>))` with the cause below, or `None` where the volume took no
+    reading) and, as `absent_expiry`, the count of publications that held no portable expiry pair. A
+    reading names the first check that fails, in the reader's order (`Reader::read` and `Reader::verdict` in
+    `storage/portable/segment_v2.rs`). Ahead of the snapshot's checks: a header of another layout version
+    (`Unsupported`) or of a size below the segment's (`Missing`), a body with a field outside its domain
+    (`Malformed`), no snapshot behind every attempt (`Missing` where a read fell short, `NoSnapshot`
+    otherwise), and no clock bracket inside the limit (`UnboundedBracket`). Then, on the snapshot: a status
+    that reads disrupted (`Disrupted`) or anything but synchronized and free-running (`Unknown`), an `as_of`
+    later than the reader's monotonic sample (`Malformed`), a monotonic sample past `void_after` (`Stale`),
+    disruption support off (`DisruptionSupportOff`), a marker device that gives no marker
+    (`MarkerUnavailable`) or another marker than the snapshot's (`MarkerMismatch`), an `as_of` earlier than
+    the reader's floor (`Suspended` behind a detected suspend, `NoWriterUpdate` otherwise), and last the
+    writer's order of stores (`UnorderedWriter`). The snapshot's `as_of` and `void_after` are instants of
+    `CLOCK_MONOTONIC_COARSE` that the daemon writes, and the reader holds them to its own `CLOCK_MONOTONIC`
+    sample: it trusts a snapshot up to its `void_after` and reads `Stale` past it. Each 2.x release of the daemon
+    sets `void_after` 1,000 s behind the whole second of `as_of` (`write_clock_error_bound` in the daemon's
+    `clock_bound_runner.rs`), so the last snapshot of a daemon that stopped passes the `void_after` check for
+    up to 1,000 s and reads `Stale` behind them.
     - Pass: each of the three reads passes on each host for each distinct set of reader inputs, contract and
       time namespace.
     - Blocked: a run whose printed `time-ns` link is not shown equal to the two compared links, a link or an
@@ -1332,8 +1356,18 @@ the deployment runs on AArch64.
       `TBD - BLOCKS EXECUTION`.
   - 12.11 The segment and the marker device: no read shows that the file at the segment's path is the one the
     daemon executable of this step writes, or that the marker device is the host's hypervisor clock device.
+    The segment's file also has to outlive each stop of the daemon. The reader opens the path once and reads
+    through that descriptor for its life, so the daemon's rewrite in place (check 12.13) reaches the reader
+    only while the file stands across the stop. Under systemd a unit that names the segment's directory in
+    `RuntimeDirectory=` removes that directory when the unit stops, unless it sets
+    `RuntimeDirectoryPreserve=yes`, as the unit of the daemon's own guide does. Where the directory goes at
+    the stop, the daemon's next start makes another file at the path, and the reader's descriptor stays on
+    the removed file, which the daemon no longer writes: its readings rest on that file's last snapshot,
+    read `Stale` once the monotonic clock passes that snapshot's `void_after`, and show no update of the new
+    daemon for the life of the cache's process.
     - Pass: the deployment's evidence binds each owner reader's paths to the daemon's segment and the
-      hypervisor's device.
+      hypervisor's device, and shows that the segment's file outlives each stop of the daemon: the daemon
+      unit's `RuntimeDirectory=` beside `RuntimeDirectoryPreserve=yes`, or what else keeps the file.
     - Blocked: the deployment's evidence of both, bound to the paths the owner opens: `TBD - BLOCKS EXECUTION`.
 
   Checks 12.12 to 12.14 cover every host a reader exists on, since the reader's constructor refuses every
@@ -1357,7 +1391,8 @@ the deployment runs on AArch64.
     either: among them, that each header read takes the generation from one daemon store, that the daemon's
     update rate times the longest stall between one attempt's two header reads stays below 32,767 updates, and
     that every suspend lasts longer than twice the bracket limit. Beside them stands a gap in the reader that
-    the repository does not check: a daemon that restarts rewrites the file in place and starts its
+    the repository does not check: a daemon that restarts rewrites the file in place, where the file outlived
+    its stop (check 12.11), and starts its
     generations again, an attempt compares the two header generations alone, and the header holds no field that
     names the daemon's start (the marker the reader compares later is the hypervisor's), so behind a restart two
     equal generations can belong to two lifetimes of the daemon and bracket a body that was not written whole,
@@ -1396,7 +1431,8 @@ the deployment runs on AArch64.
   supervisor would start there, with its source revision and, on x86-64, the commit of the reader's repair that
   the revision holds, no owner process runs, and no supervisor can start one, on a host outside this step's
   record, as a read independent of the deployment's configuration and the zones' directories shows, the
-  deployment's evidence binds each owner reader's paths to the daemon's segment and the hypervisor's device, the
+  deployment's evidence binds each owner reader's paths to the daemon's segment and the hypervisor's device and
+  shows that the segment's file outlives each stop of the daemon, the
   scale each owner process passes to its reader equals its own contract's scale, and every owner process that
   writes or can recover a shard's saved state configures one clock contract, the one the shard's retained
   checkpoints and suffixes were written under and its retained expiry pairs were first formed under, whose scale
@@ -1444,7 +1480,8 @@ the deployment runs on AArch64.
   that a zone's directory lists as `retired` or that neither a directory nor the deployment's configuration
   lists, or the read that would show such a host cannot be made, until this step covers the host or its owner
   process and its supervisor are stopped; the deployment's evidence that binds an owner reader's paths to the
-  daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner process
+  daemon's segment and the hypervisor's device is missing or does not bind them, or does not show that the
+  segment's file outlives each stop of the daemon; the scale an owner process
   passes to its reader differs from its own contract's scale or cannot be read; two owner processes that write or
   can recover one shard configure different clock contracts, the contract a retained checkpoint or suffix was
   written under cannot be shown or differs from the recovering owner process's, the contract a retained expiry
@@ -1568,7 +1605,8 @@ the deployment runs on AArch64.
     run or can start an owner process, with each host it shows outside this step's record, or the words that the
     read cannot be made, in which case the line reads blocked.
   - 12.11: the deployment's evidence, or a reference to it, that binds each owner reader's paths to the daemon's
-    segment and the hypervisor's device.
+    segment and the hypervisor's device, with the daemon unit's `RuntimeDirectory=` and
+    `RuntimeDirectoryPreserve=` settings or what else keeps the segment's file across a stop of the daemon.
   - 12.12: for each host its architecture.
   - 12.13: the daemon's package, version and build, or the words that no package is deployed; for an executable
     built from source its source revision, lock, profile and toolchain; the running executable's digest; the
