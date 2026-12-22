@@ -27,12 +27,17 @@
 //!   Every other pair of reads counts the unit as unread: two reads that open it with different checksums, a second
 //!   read that fails a different check or fails with another unit checksum, and a second read that returns fewer
 //!   than `UNIT_LEN` bytes for the unit.
-//!   A contradiction between decoded units counts as the slot's damage when each unit opened on its first read.
-//!   After a unit opened on its second read alone, the units of the contradiction count as unread.
+//!   A contradiction between decoded units, or a refusal of the guard over the units' rows, counts as the slot's
+//!   damage when each unit opened on its first read. Otherwise each unit that opened on its second read alone counts
+//!   as unread, and the load ends `Unreadable`.
+//!   A row or an insert with a malformed expiry pair is the content of one image that passed its checks. It
+//!   contradicts no other unit, so it keeps its class whichever read opened it.
 //!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
 //!   under the other block-write encoding, and it runs over each read's latest bytes.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
-//!   A block that two reads opened with different bytes counts as unread.
+//!   The device is taken to hold one image of a block, and a read that passes both of the block's checksums is taken
+//!   to have returned it. Two such reads with different bytes contradict that, and the block counts as unread.
+//!   A block that any issue of its read left without bytes is unread for this load.
 //!   The bytes of a block that was never written fail the magic check.
 //!   A failure of a suffix's records counts as damage when each block that the failed check read has returned its
 //!   latest bytes twice, and so has each other block of that suffix that was read more than once.
@@ -41,7 +46,11 @@
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
 //!   Replay requests a third read for each block that still requires confirmation. A block that the third read
 //!   leaves unsettled counts as unread.
-//!   A block loads when its latest read opens it and all reads that opened it returned identical bytes.
+//!   A block loads when its latest read opens it. A block whose latest read does not open it has its class where
+//!   another read returned the same bytes, or where the latest and another read both fail the magic check. Where an
+//!   earlier read passed both checksums with other bytes, the block counts as unread.
+//!   A block that was read again stays unread where the check of its suffix's records needs its latest bytes a
+//!   second time and does not get them.
 //!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a block that needs a
 //!   further read counts as unread.
 //!   One read of each later block decides whether a first hole at or above its suffix's certified end is damage or
@@ -2024,13 +2033,8 @@ pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
 /// How the replay counts a block or requests another read, from the bytes its read's issues returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Settled {
-    /// The latest issue opens the block, and every issue that opened it returned the same bytes.
     Loads,
-    /// Either the latest issue fails the content check and another issue returned the same bytes, or every issue
-    /// fails the header or chunk check and two issues returned the same bytes or the second and third issues both
-    /// fail the header's magic check.
     Classed,
-    /// Two issues passed the header and chunk checks but returned different bytes.
     Unread,
     /// The replay needs another issue of the read to decide how to count the block.
     Open,

@@ -787,23 +787,31 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   in both. Every other pair of reads leaves the unit unread and holds: two reads that open it with different
   checksums, a second read that fails another check or fails with another checksum of the unit, and a second read
   that returns fewer bytes. A contradiction between decoded units (a short unit ahead of the last one, a broken
-  entry, two forms, unit 0's counts) counts as the slot's damage only where no unit of the slot needed its second
-  read to open; where one did, those units count as unread and hold. For a suffix, the read that held a first
-  hole, each read that held a block that verifies under the other block-write encoding, and each read issued once
-  that holds a block a failed record check read are issued once more; a failed block behind its suffix's first
-  hole is read once. The medium holds one image of a block, and a read that passes both of a block's checksums returned that image; a
-  read opens a block where the block's header, its chunk and the decoding of its parts pass. A block that two reads
-  opened with different bytes counts as unread and holds. A block whose latest read does not open takes its class
-  when no read opened it, and two of its reads returned the same bytes or its second and third reads both fail the
-  header's magic check, as reads of a block that was never written do. A failure of a suffix's records counts as
-  damage when each block that the failed check read has returned its latest bytes twice, and so has each other
-  block of that suffix that was read more than once. The failed check read the blocks from the one that holds the
-  record's first part, or from the one ahead where the sequence does not continue, up to the block where it fails.
+  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard over the units' rows
+  count as the slot's damage only where no unit of the slot needed its second read to open; where one did, each
+  unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
+  and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
+  checks. It contradicts no other unit, so it keeps its class whichever read opened it. For a suffix, these reads
+  are asked for again: the read that held a first hole, each read that held a block that verifies under the other
+  block-write encoding, and the read of each block that the failed check of the first hole's records read. Each
+  block of such a read is judged by all its issues. A block behind the first hole in a read that is not asked for
+  again is read once. The device is taken to hold one image of a block, and a read that passes both of the
+  block's checksums is taken to have returned it. Two such reads with different bytes contradict that, and the
+  block counts as unread and holds; the checksums count under either block-write encoding. A block that any issue
+  of its read left without bytes is unread for this load. A read opens a block where the block's header, its
+  chunk and the decoding of its parts pass, and a block whose latest read opens it loads. The latest read's image
+  has its class where another read returned the same bytes, or where the latest and another read both fail the
+  header's magic check, as reads of a block that was never written do; where an earlier read passed both
+  checksums with other bytes, the block counts as unread and holds. A block that was read again stays unread
+  where the check of its suffix's records needs its latest bytes a second time and does not get them: a failure
+  of a suffix's records counts as damage when each block that the failed check read has returned its latest bytes
+  twice, and so has each other block of that suffix that was read more than once. The failed check read the
+  blocks from the one that holds the open record's first part, or from the one ahead where no record is open, up
+  to the block where it fails.
   A record still open at the suffix's end is such a failure, up to the last block. In every other case the
   block's read is issued a third time, and a block that is then still not settled counts as unread and holds, as
   does a block that needs a further read where no round of `CONFIRM_ROUNDS` is left; a first hole in a read
-  issued once behind the last round counts as unread as well. A block whose latest read opens, and that no read
-  opened with other bytes, loads
+  issued once behind the last round counts as unread as well
   (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). The class of a first hole at or above its
   suffix's certified end, damage or tail, rests on one read of each block behind it. The tenure's recovery line
   carries the counts of a load that went on behind such reads:
@@ -1284,7 +1292,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   suffix longer than this build's delta region of `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`),
   the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
   slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
-  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal. Where
+  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal, where
+  each unit opened on its first read, and `Unreadable` with no cause for either where a unit opened on its second
+  read alone. Where
   the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
   with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
   the entry to the recovery guide's `load-refused` row. The load records the cause `Saved` for the suffix past its
