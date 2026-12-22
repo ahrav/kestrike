@@ -15,7 +15,7 @@ use super::observe::volume;
 use super::reclaim::{detaches, gone, kinds, reclaims_of};
 
 /// The fixture models a stray by adding `instance(99)` only to `world.instances`.
-fn run_stray(cell: &mut Cell) -> InstanceId {
+pub(super) fn run_stray(cell: &mut Cell) -> InstanceId {
     let stray = instance(99);
     cell.fixture.world.instances.push(Instance {
         instance: stray,
@@ -26,19 +26,19 @@ fn run_stray(cell: &mut Cell) -> InstanceId {
     stray
 }
 
-fn name(cell: &mut Cell, host: Host, named: InstanceId) {
+pub(super) fn name(cell: &mut Cell, host: Host, named: InstanceId) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     let row = listing.hosts.iter_mut().find(|entry| entry.host == host);
     row.unwrap().instance = named;
     cell.fixture.listing = Some(listing);
 }
 
-fn bound(cell: &Cell, number: u32, host: Host) -> Option<InstanceId> {
+pub(super) fn bound(cell: &Cell, number: u32, host: Host) -> Option<InstanceId> {
     let held = cell.volume(number);
     held.event(held.live(host).unwrap()).unwrap().instance
 }
 
-fn records_of(outcomes: &[Outcome], number: u32) -> Vec<Verdict> {
+pub(super) fn records_of(outcomes: &[Outcome], number: u32) -> Vec<Verdict> {
     let of = shard(number);
     let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { shard, .. } if shard == of);
     (outcomes.iter().filter(recording))
@@ -75,7 +75,7 @@ fn successor_poll(cell: &Cell, successor: Host) -> (Option<Result<(), Mismatch>>
     (owner_listing(&holder, &reads), verdict)
 }
 
-fn slot(cell: &Cell, number: u32) -> Option<Entry> {
+pub(super) fn slot(cell: &Cell, number: u32) -> Option<Entry> {
     census_of(cell.store()).and_then(|census| census.slot(shard(number)))
 }
 
@@ -84,7 +84,7 @@ fn recording(step: &Step, number: u32) -> bool {
 }
 
 /// Whether `survey` plans shard `number` as `Reserved` with no blocker, no in-flight unit and no `RecordAttach`.
-fn parked(survey: &Survey, number: u32) -> bool {
+pub(super) fn parked(survey: &Survey, number: u32) -> bool {
     let plan = survey.plan();
     let row = plan.shards.iter().find(|row| row.shard == shard(number));
     let reserved = row.is_some_and(|row| {

@@ -376,8 +376,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let gate = StandbyGate::qualified();
                             let ended = match bound {
                                 None => reconciler.end_attach(&gate, sid(), volume, target, seq),
-                                Some(_) => reconciler
-                                    .end_attach_bound(&gate, sid(), volume, target, seq, bound),
+                                Some(_) => reconciler.end_attach_bound(
+                                    &gate,
+                                    sid(),
+                                    volume,
+                                    target,
+                                    seq,
+                                    &super::row(target, bound),
+                                    &[],
+                                ),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);
                             let named = format!(

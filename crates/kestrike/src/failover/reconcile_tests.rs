@@ -9770,6 +9770,14 @@ fn binding_of<'a>(
     }
 }
 
+fn row(
+    of: Host,
+    lookup: Option<crate::failover::attachments::InstanceId>,
+) -> Vec<crate::failover::attachments::Peer> {
+    let peer = |instance| crate::failover::attachments::Peer { host: of, instance };
+    lookup.map(peer).into_iter().collect()
+}
+
 fn owner_peer() -> [crate::failover::attachments::Peer; 1] {
     [crate::failover::attachments::Peer {
         host: host(OWNER),
@@ -11537,7 +11545,15 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
         let lookup = lookup.map(|of| instance_of_host(host(of)));
         let seq = latest_seq(&store, h);
         reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(h), seq, lookup)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(h),
+                seq,
+                &row(host(h), lookup),
+                &[],
+            )
             .map(drop)
     };
     let stands = |what: &str| {
@@ -11585,6 +11601,94 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
     assert_eq!(commits(&store, Key::Volume(active)), before + 1);
 }
 
+/// For an unbound third-host entry, `end_attach_bound` binds the ended entry to the instance in the third host's
+/// row when the listing includes every row's instance or the record already binds every listed instance. It
+/// returns `RowUnlisted` and leaves the stored volume record unchanged when the listing omits a row's instance
+/// and holds an instance outside the record's bindings. When both entries are unbound and the sole row pairs the
+/// third host with the owner's listed instance, `end_attach_bound` ends the third host's entry with that
+/// instance. A bound entry ends with its own instance.
+#[test]
+fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_rows() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let (owner, standby, own) = (
+        instance_of_host(host(OWNER)),
+        instance_of_host(host(named)),
+        instance_of_host(host(third)),
+    );
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let stranger = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let ids = |listed: &[InstanceId]| -> Vec<String> {
+        listed.iter().map(|id| id.as_str().to_owned()).collect()
+    };
+    let attempt = |unbound: &[u64], rows: &[Peer], listing: &[InstanceId]| {
+        let mut held = stored_volume(&standby_world(&[named, third], &[named]), active);
+        for &h in unbound {
+            let seq = held.live(host(h)).unwrap();
+            let event = held.events.iter_mut().find(|event| event.seq == seq);
+            event.unwrap().instance = None;
+        }
+        let entry = held.live(host(third)).unwrap();
+        let store = seeded_with(held.clone());
+        let before = commits(&store, Key::Volume(active));
+        let ended = reconciler(&store)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                rows,
+                &ids(listing),
+            )
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        let event = *stored.event(entry).unwrap();
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        assert_eq!(wrote == 0, stored == held);
+        (ended, event.kind, event.instance, wrote)
+    };
+    let ends = |bound: InstanceId| (Ok(()), EventKind::Ended, Some(bound), 1);
+    let refused = (Err(ReconcileError::RowUnlisted), EventKind::Attach, None, 0);
+    let third_alone: &[u64] = &[third];
+    let both: &[u64] = &[OWNER, third];
+
+    let listed = [owner, standby, own];
+    assert_eq!(
+        attempt(third_alone, &[peer(third, own)], &listed),
+        ends(own)
+    );
+    assert_eq!(attempt(third_alone, &[peer(third, own)], &[]), ends(own));
+    let gone = [owner, standby];
+    assert_eq!(attempt(third_alone, &[peer(third, own)], &gone), ends(own));
+    assert_eq!(
+        attempt(third_alone, &[peer(third, wrong)], &gone),
+        ends(wrong)
+    );
+
+    assert_eq!(
+        attempt(third_alone, &[peer(third, wrong)], &listed),
+        refused
+    );
+    let beside = [owner, standby, stranger];
+    assert_eq!(attempt(third_alone, &[peer(third, own)], &beside), refused);
+
+    let rows = [peer(OWNER, wrong), peer(third, owner)];
+    assert_eq!(attempt(both, &rows, &[owner, standby, own]), refused);
+    let unnamed = [peer(third, owner)];
+    assert_eq!(attempt(both, &unnamed, &[owner, standby, own]), ends(owner));
+
+    let bound = (Ok(()), EventKind::Ended, Some(own), 1);
+    assert_eq!(attempt(&[], &[peer(third, wrong)], &[stranger]), bound);
+}
+
 /// A stored record can hold an ended entry that names no instance, though no end leaves one. Its readers refuse it
 /// what an instance is needed for and leave it as it is: `detachable` gives no witness, `release_attach` marks
 /// nothing gone under a witness made for the host's instance, an end over it returns its witness and binds
@@ -11621,8 +11725,16 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         reconciler(&store).release_attach(&gate, &shard_held(&store), &forged, &two, timing);
     assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
     for lookup in [None, Some(own)] {
-        let ended =
-            reconciler(&store).end_attach_bound(&gate, sid(), active, host(third), entry, lookup);
+        let rows = row(host(third), lookup);
+        let ended = reconciler(&store).end_attach_bound(
+            &gate,
+            sid(),
+            active,
+            host(third),
+            entry,
+            &rows,
+            &[],
+        );
         assert_eq!(ended.map(drop), Ok(()));
     }
     assert_eq!(commits(&store, Key::Volume(active)), before);
@@ -11811,7 +11923,8 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             active,
             host(of),
             entry,
-            Some(lookup),
+            &row(host(of), Some(lookup)),
+            &[],
         );
         let wrote = commits(&store, Key::Volume(active)) - before;
         assert_eq!(wrote, usize::from(admitted), "{what}: {ended:?}");

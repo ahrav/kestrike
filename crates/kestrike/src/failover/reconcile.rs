@@ -41,6 +41,9 @@
 //!   stored record can still hold, takes no detach witness and no gone mark and never takes an instance: its
 //!   host's own entry closes every later attach of it, and the owner's judges admit its host's listed instance
 //!   through the owner's own lookup alone (`VolumeRecord::bound_by_lookup`).
+//!   [`Reconciler::end_attach_bound`] returns [`ReconcileError::RowUnlisted`] before its write for an entry that
+//!   binds no instance when the listing omits an instance that `rows` gives a live entry and includes an instance
+//!   outside the record's attach and ended bindings.
 //! - DETACH-AFTER-DROP: the control-plane detach of an enrolled attach follows the owner's drop of its pair: the
 //!   caller detaches an ended entry only with a [`Detachable`], which a read showing the entry ended with no pair
 //!   makes. The caller detaches an instance that lists again after its entry's gone mark only with a [`Relisted`],
@@ -883,6 +886,9 @@ pub enum ReconcileError {
     /// BIND-LISTED: [`Reconciler::record_standby`] refuses, before any write, a binding whose listing omits an
     /// instance that [`Binding::unbound`] gives a live entry and shows an instance that no attach or ended entry
     /// of the record binds. The volume record stays as the step read it, the entry unbound.
+    /// [`Reconciler::end_attach_bound`] returns `RowUnlisted` before its write for an entry that binds no instance
+    /// when the listing omits an instance that `rows` gives a live entry and includes an instance outside the
+    /// record's attach and ended bindings.
     RowUnlisted,
 }
 
@@ -1347,18 +1353,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// poll through the owner's own instance lookup alone (`VolumeRecord::bound_by_lookup`): a lookup that names
     /// no instance leaves it outside the owner's admitted set, and the poll retires the active volume.
     ///
-    /// Where the host's live entry binds no instance and `lookup`, the instance the caller's directory lists for
-    /// `host`, is one [`end_binds`] admits, the step's one exact-version replace moves the entry to ended and binds
-    /// `lookup` to it. The condition of that replace is the volume record this call read, so the binding and the
-    /// end commit together or not at all, and a record that moved since the read fails the write. An entry that
-    /// binds an instance ends as it stands whatever `lookup` holds, and with `None` the step is
-    /// [`Reconciler::end_attach`]. Either way the end is one read of the shard record, one of the volume record,
-    /// one write and the shard reread.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Reconciler::end_attach`], which refuses an entry that binds no instance only where `lookup` is
-    /// `None` or an attach or ended entry of the record binds it.
+    /// `end_attach_bound` returns [`ReconcileError::RowUnlisted`] before its write for an entry that binds no
+    /// instance when `listing` omits an instance that `rows` gives a live entry and includes an instance outside
+    /// the record's attach and ended bindings.
+    #[expect(clippy::too_many_arguments)]
     pub fn end_attach_bound(
         &mut self,
         _gate: &StandbyGate,
@@ -1366,9 +1364,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         seq: u32,
-        lookup: Option<InstanceId>,
+        rows: &[Peer],
+        listing: &[String],
     ) -> Result<AttachEnded, ReconcileError> {
-        self.end(shard, volume, host, seq, lookup)
+        self.end(shard, volume, host, seq, Some((rows, listing)))
     }
 
     /// The end step of [`Reconciler::end_attach`] and [`Reconciler::end_attach_bound`].
@@ -1381,7 +1380,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         seq: u32,
-        lookup: Option<InstanceId>,
+        unbound: Option<(&[Peer], &[String])>,
     ) -> Result<AttachEnded, ReconcileError> {
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let tenure = record.value();
@@ -1409,8 +1408,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     ended.is_some_and(|ended| ended.instance.is_some())
                 };
                 if end_ready(held, host).is_none() {
-                    let lookup = lookup.ok_or(ReconcileError::Conflict)?;
+                    let (rows, listing) = unbound.ok_or(ReconcileError::Conflict)?;
+                    let lookup = row_of(rows, host).ok_or(ReconcileError::Conflict)?;
                     let next = ended_bound(held, host, lookup).ok_or(ReconcileError::Conflict)?;
+                    if let Err(ReconcileError::RowUnlisted) = bind_listed(held, rows, Some(listing))
+                    {
+                        return Err(ReconcileError::RowUnlisted);
+                    }
                     debug_assert!(
                         names_instance(&next),
                         "END-BINDS: an end binds its instance"
