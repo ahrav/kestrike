@@ -394,8 +394,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
-///   with `as` counts as the name it was brought from. `<Command>::new` is the same
-///   start, and so is one with a generic list behind `new` or in the constant's path;
+///   with `as` counts as the name it was brought from. The path may open with `::` or with a
+///   type in angle brackets, as `<Runner as Tool>::PROGRAM`, and hold a generic list behind
+///   any word: its last word names the constant. `<Command>::new` is the same
+///   start, and so is one with a generic list behind `new`;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -546,6 +548,35 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // Whether a start that names a constant by `name` names the interpreter, whatever path
     // leads to `name`.
     let resolved = |name: &[u8]| names.binary_search(&name).is_ok();
+    // The index of the last word of the qualified path that opens at `from`: `::` or none,
+    // then words and groups in angle brackets with `::` between them, the last of them a word.
+    // A group runs to the `>` that closes its `<`: a `>` inside parentheses, brackets or
+    // braces closes nothing, and neither does the `>` of an arrow.
+    let last = |from: usize| {
+        let colons = |index: usize| mark(index, b':') && mark(index + 1, b':');
+        let mut piece = from + 2 * usize::from(colons(from));
+        loop {
+            let mut behind = piece + 1;
+            let (mut angles, mut others) = (usize::from(mark(piece, b'<')), 0_usize);
+            if angles == 0 && !matches!(at(piece)?, Piece::Word(_)) {
+                return None;
+            }
+            while angles > 0 {
+                match at(behind)? {
+                    Piece::Mark(b'(' | b'[' | b'{') => others += 1,
+                    Piece::Mark(b')' | b']' | b'}') => others = others.checked_sub(1)?,
+                    Piece::Mark(b'<') if others == 0 => angles += 1,
+                    Piece::Mark(b'>') if others == 0 && !mark(behind - 1, b'-') => angles -= 1,
+                    _ => {}
+                }
+                behind += 1;
+            }
+            if !colons(behind) {
+                return matches!(at(piece)?, Piece::Word(_)).then_some(piece);
+            }
+            piece = behind + 2;
+        }
+    };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -564,8 +595,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         while mark(given, b'&') {
             given += 1;
         }
+        let whole = last(given);
         // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
-        // word names the constant, whatever words stand ahead of it.
+        // word names the constant, whatever words stand ahead of it. This walk takes each `>`
+        // for the end of a list, an arrow's among them, and so may end at an earlier word than
+        // the whole path's last: a start by either word is a finding.
         while let Some(Piece::Word(_)) = at(given) {
             let behind = generics(given + 1);
             if !(mark(behind, b':') && mark(behind + 1, b':')) {
@@ -573,14 +607,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             }
             given = behind + 2;
         }
-        let started = match at(given) {
-            Some(Piece::Word(constant)) => resolved(constant),
-            _ => text(given).is_some_and(program),
-        };
-        // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
-        let closes = given + 1 + usize::from(mark(given + 1, b','));
-        if started && mark(closes, b')') {
-            named.insert(pieces[given].0);
+        for given in [Some(given), whole].into_iter().flatten() {
+            let started = match at(given) {
+                Some(Piece::Word(constant)) => resolved(constant),
+                _ => text(given).is_some_and(program),
+            };
+            // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
+            let closes = given + 1 + usize::from(mark(given + 1, b','));
+            if started && mark(closes, b')') {
+                named.insert(pieces[given].0);
+            }
         }
     }
     let mut lines = BTreeSet::new();

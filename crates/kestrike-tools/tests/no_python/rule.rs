@@ -1293,6 +1293,63 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
     assert_eq!(launched(quoted), [] as [&str; 0]);
 }
 
+/// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
+/// of it may hold an arrow, parentheses or braces: the last word of the whole qualified path
+/// names the constant. The first six sources start the interpreter, and each line is written
+/// by hand. A reader that asks a word for the argument's first piece passes the first four and
+/// the sixth, and one that takes the `>` of an arrow for the end of a list passes the fifth.
+/// The last two are controls: the path's last word is another constant's, whatever word its
+/// angle brackets hold, and a reader that takes any word of the path refuses them.
+#[test]
+fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
+    let held = "impl Tool for Runner {\n    const PROGRAM: &'static str = \"python3\";\n}\n";
+    let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n";
+    let cases: [(&str, &str, &[&str]); 8] = [
+        (
+            held,
+            "    Command::new(<Runner as Tool>::PROGRAM);",
+            &["    Command::new(<Runner as Tool>::PROGRAM);"],
+        ),
+        (
+            default,
+            "    Command::new(<Runner>::NAME);",
+            &["    Command::new(<Runner>::NAME);"],
+        ),
+        (
+            default,
+            "    Command::new(&<Runner as Tool>::NAME, );",
+            &["    Command::new(&<Runner as Tool>::NAME, );"],
+        ),
+        (
+            "extern crate self as tools;\n\npub const NAME: &str = \"python3\";\n",
+            "    Command::new(::tools::NAME);",
+            &["    Command::new(::tools::NAME);"],
+        ),
+        (
+            "impl<T> Runner<T> {\n    const PROGRAM: &'static str = \"python3\";\n}\n",
+            "    Command::new(Runner::<fn() -> u8>::PROGRAM);",
+            &["    Command::new(Runner::<fn() -> u8>::PROGRAM);"],
+        ),
+        (
+            held,
+            "    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);",
+            &["    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);"],
+        ),
+        (held, "    Command::new(<Runner as Tool>::GIT);", &[]),
+        (held, "    Command::new(<PROGRAM as Tool>::GIT);", &[]),
+    ];
+    // The case names every start whose source reads otherwise.
+    let reads = |(declared, start, lines): &(&str, &str, &[&str])| {
+        launched(&format!("{declared}\nfn run() {{\n{start}\n}}\n")) == *lines
+    };
+    let lost: Vec<&str> = cases
+        .iter()
+        .filter(|case| !reads(case))
+        .map(|case| case.1)
+        .collect();
+    assert_eq!(lost, [] as [&str; 0]);
+}
+
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
 /// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
 /// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four
