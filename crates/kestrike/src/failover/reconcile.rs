@@ -1543,7 +1543,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 };
                 if let Some(fenced) = fenced {
                     // The fence witness remains valid only while `held` retains the standby's enrollment.
-                    if held.enrolled(fenced.witness.standby).is_none() {
+                    let standby = fenced.witness.standby;
+                    if held.enrolled(standby).is_none()
+                        || !standby_listed(held, standby, fenced.peers, fenced.listing)
+                    {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
@@ -3793,6 +3796,18 @@ pub(crate) fn mark_room(
     };
     let numbered = held.next < u32::MAX;
     numbered && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, listings).any(free))
+}
+
+pub(crate) fn standby_listed(
+    held: &VolumeRecord,
+    standby: Host,
+    peers: &[Peer],
+    listing: &[String],
+) -> bool {
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    let row = || peers.iter().find(|peer| peer.host == standby).map(|peer| peer.instance);
+    let instance = bound.or_else(row);
+    instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every

@@ -1822,10 +1822,9 @@ impl<'a> Zone<'a> {
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
-        let full = || {
-            let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
-            !reconcile::mark_room(volume, owner, own, peers, &[listing])
-        };
+        let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
+        let full = || !reconcile::mark_room(volume, owner, own, peers, &[listing]);
+        let attached = || reconcile::standby_listed(volume, standby, peers, listing);
         match event.kind {
             EventKind::Attach if deposes && shared() => {
                 self.refused.push(Step::End { shard, host: owner });
@@ -1835,6 +1834,7 @@ impl<'a> Zone<'a> {
                 self.capped.push(Step::End { shard, host: owner });
                 None
             }
+            EventKind::Attach if deposes && !attached() => None,
             EventKind::Attach if deposes && binds => Some(Step::End { shard, host: owner }),
             EventKind::Attach if deposes => {
                 self.refused.push(Step::End { shard, host: owner });

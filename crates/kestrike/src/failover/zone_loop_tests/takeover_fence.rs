@@ -204,6 +204,42 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     cell.clean();
 }
 
+/// Planning the owner's End requires the active volume's survey listing to include the nominated standby's
+/// instance. Until then, the owner stays attached whether live or lost; the End and the mark follow once the listing
+/// shows it.
+#[test]
+fn a_survey_listing_that_omits_the_standby_s_instance_plans_no_end_until_it_shows_it() {
+    for lost in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let row = format!("the owner lost {lost}");
+        if lost {
+            cell.lose(owner.get());
+        }
+        let seq = cell.volume(1).live(owner).unwrap();
+        let own = instance(standby.get()).as_str().to_owned();
+        attachments(&mut cell).retain(|id| *id != own);
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let (survey, seen) = nominated_tick(&mut cell, standby, FRESH_US);
+            assert!(!plans_end(&survey, owner), "{row}");
+            outcomes.extend(seen);
+            attachments(&mut cell).retain(|id| *id != own);
+        }
+        assert!(!outcomes.iter().any(owner_step(owner)), "{row}: {outcomes:?}");
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+        attachments(&mut cell).push(own);
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let ended = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        assert!(ended.clone().any(advanced_end(owner)), "{row}: no End");
+        assert!(marked(&cell.volume(1), owner), "{row}: no mark");
+        cell.clean();
+    }
+}
+
 #[test]
 fn a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings() {
     let (mut cell, owner) = fenced_cell();
@@ -1077,7 +1113,7 @@ fn an_end_whose_record_fills_behind_a_survey_that_lists_the_only_shed_s_instance
 }
 
 /// The directory mapping binds the standby to X when its live entry lacks an instance binding, and the fence
-/// retains the gone entry on X even when the survey listing omits X. A full record at planning time caps the End;
+/// retains the gone entry on X. A full record at planning time blocks the End;
 /// if the record fills after planning, the owner stays live. A gone entry on an unmapped instance lets the fence
 /// reach its mark.
 #[test]
@@ -1110,7 +1146,6 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
             false => MAX_EVENTS,
         };
         fill_to(&cell, filler, before);
-        attachments(&mut cell).retain(|id| id != own.as_str());
         let entry = nomination(&cell, FRESH_US);
         let survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
@@ -1119,7 +1154,6 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
         fill(&cell, filler);
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
-        attachments(&mut cell).push(own.as_str().to_owned());
         let ended = outcomes.iter().any(advanced_end(owner));
         assert_eq!(ended, !looked_up, "{row}: {outcomes:?}");
         if looked_up {
@@ -1224,7 +1258,7 @@ fn an_unread_survey_listing_gives_the_fence_no_room_at_the_cap_until_it_reads_ag
             true => vec![entry],
             false => Vec::new(),
         });
-        assert_eq!(plans_end(&survey, owner), behind, "{row}");
+        assert!(!plans_end(&survey, owner), "{row}");
         fill(&cell, filler);
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
