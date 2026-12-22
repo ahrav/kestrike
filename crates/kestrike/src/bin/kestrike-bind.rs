@@ -518,6 +518,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bind_of_a_volume_and_an_eni_takes_a_stated_kind_a_stated_serial_and_both() {
+        const ENI: &str = "eni-0123456789abcdef0";
+        let cases: [(&[&str], DeviceKind, Option<&str>); 3] = [
+            (&["--kind", "nvme"], DeviceKind::Nvme, None),
+            (&["--serial", "AWS1"], DeviceKind::Ebs, Some("AWS1")),
+            (
+                &["--kind", "hdd", "--serial", "AWS1"],
+                DeviceKind::Hdd,
+                Some("AWS1"),
+            ),
+        ];
+        for (stated, kind, serial) in cases {
+            let args = [
+                "--wc-manifest",
+                "m",
+                "--volume",
+                VOLUME,
+                "--eni",
+                ENI,
+                "--peer",
+                "10.0.0.2",
+            ]
+            .iter()
+            .chain(stated);
+            let parsed = arguments(args.map(OsString::from))
+                .expect("a bind of a volume and an ENI takes the statement");
+            let device = DeviceRequest {
+                kind,
+                volume: VOLUME,
+                serial,
+            };
+            assert_eq!(parsed.device(), Some(device), "{stated:?}");
+            assert_eq!(parsed.eni.as_deref(), Some(ENI), "{stated:?}");
+            assert_eq!(parsed.peers, [Ipv4Addr::new(10, 0, 0, 2)], "{stated:?}");
+        }
+    }
+
     const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
     const KEPT: [&str; 2] = ["a kept entry", "another kept entry"];
     const KEPT_LINES: &str =
