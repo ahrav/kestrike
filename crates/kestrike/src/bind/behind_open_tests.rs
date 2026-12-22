@@ -492,16 +492,23 @@ fn the_overflow_user_id_read_reports_a_not_found_behind_its_pin_as_an_error_of_t
     let behind = kind(super::lock::overflow_uid_at(&file));
     let asked = stand_in.asked_of(&shown);
     drop(stand_in);
+    let stand_in = StandIn::not_found("read", &shown, 0);
+    let behind_read = kind(super::lock::overflow_uid_at(&file));
+    let asked_read = stand_in.asked_of(&shown);
+    drop(stand_in);
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(
-        (control, absent, behind, asked),
+        (control, absent, behind, asked, behind_read, asked_read),
         (
             Ok(65534),
             Err(io::ErrorKind::NotFound),
             Err(io::ErrorKind::Other),
-            vec![("fstat", true)]
+            vec![("fstat", true)],
+            Err(io::ErrorKind::Other),
+            vec![("fstat", false), ("read", true)]
         ),
         "(the read of a regular file, of an absent path, of the file where the pin's `fstat` answers `ENOENT`, \
-         the reads the stand-in was asked for the file)"
+         the reads the stand-in was asked for the file, the read of the file where the data read answers \
+         `ENOENT`, the reads the stand-in was asked for the file)"
     );
 }

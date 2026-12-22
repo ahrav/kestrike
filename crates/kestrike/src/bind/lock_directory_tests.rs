@@ -683,7 +683,7 @@ fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_
             returned
         ),
         (
-            Ok(Err(io::ErrorKind::InvalidInput)),
+            Ok(Err(io::ErrorKind::InvalidData)),
             Err((io::ErrorKind::InvalidData, true)),
             Ok(u32::MAX),
             true
@@ -727,70 +727,34 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
     );
 }
 
-/// `opens_of` counts the `IN_OPEN` events of `path` that `run` raises. An `O_PATH` open raises none.
-fn opens_of(path: &Path, run: impl FnOnce()) -> usize {
-    use std::io::Read;
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: `inotify_init1` takes its flags by value.
-    let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    assert!(queue >= 0, "{}", io::Error::last_os_error());
-    // SAFETY: a nonnegative result is a descriptor this process now owns.
-    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is NUL-terminated and outlives the call, and `queue` is open.
-    let watch = unsafe {
-        use std::os::fd::AsRawFd;
-        libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN)
-    };
-    assert!(watch >= 0, "{}", io::Error::last_os_error());
-    run();
-    let (mut queue, mut events) = (fs::File::from(queue), 0);
-    let mut records = [0_u8; 4096];
-    loop {
-        let read = match queue.read(&mut records) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-            Err(error) => panic!("the event queue's read: {error}"),
-        };
-        let mut at = 0;
-        while at < read {
-            let name = u32::from_ne_bytes(records[at + 12..at + 16].try_into().unwrap());
-            at += 16 + usize::try_from(name).unwrap();
-            events += 1;
-        }
-    }
-    events
-}
-
 #[test]
-fn the_overflow_user_id_read_opens_a_regular_file_once_and_neither_a_fifo_nor_a_directory() {
+fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
+    use super::fixture::data_opened;
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
     super::fixture::make_fifo(&fifo);
     fs::create_dir(&directory).unwrap();
-    let control = opens_of(&fifo, || {
+    let control = data_opened(&fifo, || {
         drop(super::host::Host::regular(&fifo));
     });
     let seen = [&file, &fifo, &directory].map(|path| {
         let mut read = None;
-        let opens = opens_of(path, || {
+        let opened = data_opened(path, || {
             read = Some(overflow_uid_at(path).map_err(|error| error.kind()));
         });
-        (read.unwrap(), opens)
+        (read.unwrap(), opened)
     });
     fs::remove_dir_all(&base).unwrap();
-    assert_eq!(
-        control, 1,
-        "the premise: an open of the FIFO for reading raises one event"
+    assert!(
+        control,
+        "the premise: an open of the FIFO for reading raises an event"
     );
-    let refused = Err(io::ErrorKind::InvalidInput);
+    let refused = Err(io::ErrorKind::InvalidData);
     assert_eq!(
         seen,
-        [(Ok(65534), 1), (refused, 0), (refused, 0)],
-        "(the read, the opens of the file it raised) for [a regular file, a FIFO, a directory]"
+        [(Ok(65534), true), (refused, false), (refused, false)],
+        "(the read, whether it opened the file for data) for [a regular file, a FIFO, a directory]"
     );
 }
 

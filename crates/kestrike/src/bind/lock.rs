@@ -98,6 +98,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::behind_open::Opened;
 use super::held_directory::HeldDirectory;
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
@@ -572,8 +573,6 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
-    /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
-    ///   kind and names the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -678,9 +677,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
-/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
-/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
@@ -696,8 +692,11 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
             format!("{} reads {shown}", path.display()),
         )
     };
-    let bytes = super::host::Host::pinned_regular(path)
-        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+    let bytes = HeldDirectory::regular_at(path, false)
+        .and_then(|file| {
+            let read = || super::host::Host::bytes_within(file, OVERFLOW_BYTES);
+            Opened::Named(path.as_os_str()).read("read", read)
+        })
         .map_err(unread)?
         .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
     let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;

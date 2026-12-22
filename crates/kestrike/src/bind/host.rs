@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::behind_open::Opened;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
@@ -744,27 +743,6 @@ impl Host {
         } else {
             Err(io::Error::from(io::ErrorKind::InvalidInput))
         }
-    }
-
-    /// `O_PATH` pins the file named by `path` for the type check. `held_directory::reopened` uses the same pin
-    /// for the read open, so the open targets the checked file even if `path` is replaced.
-    ///
-    /// # Errors
-    ///
-    /// `pinned_regular` propagates errors from both opens and from `metadata`. It returns `InvalidInput` for a
-    /// FIFO, a directory or a device node.
-    /// If `fstat` on the pin reports `NotFound`, [`Opened::read`] returns `ErrorKind::Other` with the operation
-    /// and `path`.
-    pub(crate) fn pinned_regular(path: &Path) -> io::Result<File> {
-        let pin = File::options()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)?;
-        let opened = Opened::Named(path.as_os_str());
-        if !opened.read("fstat", || pin.metadata())?.is_file() {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        super::held_directory::reopened(&pin, false)
     }
 
     /// `read_within` returns `None` when the file at `path` holds more than `limit` bytes.
