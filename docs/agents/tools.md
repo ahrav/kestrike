@@ -585,12 +585,22 @@ lists directly ahead of it, the outcome the registry states for it and its shard
 declares a case adds its row there and leaves the recorded documents as they are. The name order
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
-registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
+registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
 outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` removes
 the added cases from the registry and the roster that each start of the judge's replay reads.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
+
+A recorded run keeps its outcome, since its row is recorded. Where a check asks more of such a
+run's last state, an added run of the same recipe carries it:
+`watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
+`watermark-run-drop-refused-behind-another-writers-fifth-version`, and
+`crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
+outcome and the terms on the floor, the log's floor and the observation. A change of what the
+refused drop leaves behind goes to the added run. The family's test file holds each added
+watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
+model's digest while the model's blob differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -624,7 +634,13 @@ header names them beside `over.command`, the recorder's command for them, and th
 their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
 the two family CLI recordings, `over.properties` names the models whose property rows
 `view_recorded.json` took again, and `over.controls` names the control rows that
-`registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
+`registry_recorded.json` took again. The header of `registry_recorded.json` names the registry in
+`blobs` at the blob of the header's `commit`, where its recorder ran, and
+`the_head_names_its_commit_and_that_commit_s_blob_of_the_registry` of
+`crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
+`over.controls` and of `written` restate entries of the checkout's registry, which
+`each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
+registry leaves that blob as it is. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files

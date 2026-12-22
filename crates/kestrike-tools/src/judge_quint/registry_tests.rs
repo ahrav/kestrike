@@ -490,8 +490,9 @@ fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
 /// rows that the recorded document's member `written` lists were written by hand: for each of
 /// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
 /// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
-/// For added controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
-/// runner's case of that name.
+/// For each row of `added_cases.json`, the registry outcome matches both the row's `outcome` and
+/// [`outcome`] for the runner's case of that name, and [`shard_cases`] selects the case in the row's
+/// `shard`.
 ///
 /// The comparison covers cited controls of recorded families. For each family listed in
 /// `tests/quint_starts/born_in_rust.json`, `tests/quint_<family>_cli.rs` checks registry entries against
@@ -522,11 +523,9 @@ fn each_cited_control_entry_is_its_control_text() {
     assert_eq!(controls.len(), recorded.len());
     let added = json::parse_unique(include_str!("../quint_check/added_cases.json"))
         .expect("the added cases are JSON");
-    let added: Vec<&Value> = array(get(&added, "cases"))
-        .iter()
-        .filter(|case| cited.contains(text(get(case, "name"))))
-        .collect();
-    let stated: BTreeSet<&str> = added.iter().map(|case| text(get(case, "name"))).collect();
+    let added = array(get(&added, "cases"));
+    let stated = added.iter().map(|case| text(get(case, "name")));
+    let stated: BTreeSet<&str> = stated.filter(|name| cited.contains(name)).collect();
     assert!(recorded.is_disjoint(&stated), "{stated:?}");
     assert_eq!(
         cited,
@@ -572,6 +571,19 @@ fn each_cited_control_entry_is_its_control_text() {
         assert_eq!(outcome(&built.as_slice()[0]), text(stated), "{name}");
         sharded(name, &built, get(control, "shard"));
     }
+}
+
+const COMMIT: &str = "5ee15d89641a60ba4d06359939ff56cf217aa71d";
+
+/// The blob ID that `git rev-parse <commit>:verification/quint/expected.json` prints for [`COMMIT`].
+const REGISTRY_BLOB: &str = "5d56e023f22b525c5c9aa3431396ff7d945d72cd";
+
+#[test]
+fn the_head_names_its_commit_and_that_commit_s_blob_of_the_registry() {
+    let head = get(&RECORDED, "recorded");
+    assert_eq!(text(get(head, "commit")), COMMIT);
+    let registry = get(get(head, "blobs"), "verification/quint/expected.json");
+    assert_eq!(text(registry), REGISTRY_BLOB);
 }
 
 #[test]

@@ -3824,15 +3824,24 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
             .insert("tree", word(&other))),
         "the head's over holds other members than its six"
     );
-    let mut moved = Object::new();
-    for (key, value) in sweep.iter() {
-        moved.insert(key.clone(), value.clone());
-    }
+    let mut moved = sweep.clone();
     nested(&mut moved, "blobs").insert(joins, word(&other));
     assert_eq!(
         refused(&moved, &|_| ()),
         "over.blobs is not the sweep recording's"
     );
+    for (key, value) in [
+        ("commit", word(&other)),
+        ("paths", Value::Array(vec![word(model)])),
+        ("changed", Value::Array(vec![word(model)])),
+    ] {
+        let mut moved = sweep.clone();
+        moved.insert(key, value);
+        assert_eq!(
+            refused(&moved, &|_| ()),
+            format!("over.{key} is not the sweep recording's")
+        );
+    }
     let wired = document(&text.replace(STEP, "step 4 of command"))
         .expect_err("the document's reader holds the head to its overlay");
     assert!(wired.starts_with("over.step reads "), "{wired}");
