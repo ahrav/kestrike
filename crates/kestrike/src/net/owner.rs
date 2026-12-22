@@ -28,6 +28,8 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
 use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
@@ -46,7 +48,7 @@ use crate::storage::{
     InvalidateError, Invalidation, Maintained, Quiesced, ReadShape, ReceiveError, WritableFill,
     WriteProgress,
 };
-use crate::storage::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
+use crate::storage::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused, contain};
 
 use super::auth::{
     AuthError, Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
@@ -1340,6 +1342,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// An unformatted volume requires an explicit [`format`](Self::format)
     /// before replay can reach Live; see [`begin_replay`](Self::begin_replay).
     ///
+    /// The ring read of the `Batch` check and the nonce fill run the caller's code with `bundle` in this frame. An
+    /// unwind of either leaves `start` with its own payload, behind the drop of `bundle` inside an unwind boundary:
+    /// the volume holds the serving authority, whose clock runs the caller's code as it drops, so it drops while no
+    /// unwind passes it. `transport` drops in the frame that unwound.
+    ///
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
@@ -1477,15 +1484,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
-        if config.batch < 2
-            || u64::from(config.batch) + u64::from(transport.rx_ring())
-                > u64::from(receive.control_reserve())
-        {
-            return refuse(OwnerError::Batch, bundle, transport);
-        }
-        let nonce = match nonce_from(nonce) {
-            Ok(nonce) => nonce,
-            Err(error) => return refuse(OwnerError::Entropy(error), bundle, transport),
+        // The Batch check reads the transport's ring and the nonce fill runs behind it: both are the caller's code,
+        // called with the bundle in this frame, whose volume holds the serving authority. An unwind of either is
+        // caught with its payload kept, the bundle drops inside an unwind boundary, and the same payload resumes.
+        let filled = catch_unwind(AssertUnwindSafe(|| {
+            if config.batch < 2
+                || u64::from(config.batch) + u64::from(transport.rx_ring())
+                    > u64::from(receive.control_reserve())
+            {
+                return Err(OwnerError::Batch);
+            }
+            nonce_from(nonce).map_err(OwnerError::Entropy)
+        }));
+        let nonce = match filled {
+            Ok(Ok(nonce)) => nonce,
+            Ok(Err(error)) => return refuse(error, bundle, transport),
+            Err(payload) => {
+                let _ = contain(move || drop(bundle));
+                resume_unwind(payload)
+            }
         };
         let mut staged = *budget;
         let ring = match KeyRing::load(keys.principals, keys.entries, keys.epoch, &mut staged) {
