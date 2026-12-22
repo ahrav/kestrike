@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 87 |
 | Status | DRAFT |
-| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
+| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
 | Entry conditions | One of the entry points below, or a shard that a step or a section of this runbook or of another guide sent to step 1. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
@@ -623,10 +623,10 @@ It ends in one of three ways (`withdrawn` in `host/serve.rs`):
 - **Target proof:** the host, shard and volume of that entry.
 - **Action:** read `entries.withdrawal`, `entries.flip`, `entries.registrants`, `entries.serving` and
   `entries.ended` of the entry on each report ([reading a host report](README.md#reading-a-host-report)), and the
-  shard record's `(g, owner, E)` across reads ([reading a store record](README.md#reading-a-store-record)). The
-  command that decodes the record reads `TBD - BLOCKS EXECUTION`; until it exists, a later tenure shows as
-  `entries.ended` `deposed`, or as an entry of the shard in a fresh report, this host's own included, that reads
-  `serving` at a later `entries.tenure`.
+  shard record's `(g, owner, E)` across reads ([reading a store record](README.md#reading-a-store-record)):
+  `kestrike-record 'shard#<shard>'` prints them in its `generation:`, `owner:` and `attempts:` lines. A later
+  tenure in those lines also shows as `entries.ended` `deposed`, or as an entry of the shard in a fresh report,
+  this host's own included, that reads `serving` at a later `entries.tenure`.
 - **Expected invariant:** the entry requests no flip and serves nothing until one of the three ends above; the
   volume stays, and no step of an operator changes the registrants.
 - **Timeout:** 30 reports of `unverified`, the window of `withdrawn-unverified` (an assumed number of the alarm
@@ -761,8 +761,8 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
   route). The need reads fresh, and `need-fresh` fires, once the owner's host reads lost or its attach of the
   active volume ends. The standby took the shard over and its own entry reads
   `entries.metadata` `foreign-format` or `unsupported`, or `entries.metadata` `unloadable` with
-  `entries.load_refusal` `stale-write`: return to step 2 for the successor's entry, which the shard record now
-  names owner, and route it through step 3 by its own labels.
+  `entries.load_refusal` `stale-write` or `unreadable`: return to step 2 for the successor's entry, which the shard
+  record now names owner, and route it through step 3 by its own labels.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the health bit, the record before and after.
@@ -797,7 +797,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   in both. Every other pair of reads leaves the unit unread and holds: two reads that open it with different
   checksums, a second read that fails another check or fails with another checksum of the unit, and a second read
   that returns fewer bytes. A contradiction between decoded units (a short unit ahead of the last one, a broken
-  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard over the units' rows
+  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard
   count as the slot's damage only where no unit of the slot needed its second read to open; where one did, each
   unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
   and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
@@ -810,10 +810,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   block counts as unread and holds; the checksums count under either block-write encoding. A block that any issue
   of its read left without bytes is unread for this load. A read opens a block where the block's header, its
   chunk and the decoding of its parts pass, and a block whose latest read opens it loads. The latest read's image
-  has its class where another read returned the same bytes, or where the latest and another read both fail the
-  header's magic check, as reads of a block that was never written do; where an earlier read passed both
+  has its class where another read returned the same bytes; where an earlier read passed both
   checksums with other bytes, the block counts as unread and holds. A block that was read again stays unread
-  where the check of its suffix's records needs its latest bytes a second time and does not get them: a failure
+  where the check of its suffix's records, or the entries that its suffix's replay withholds, need its latest
+  bytes a second time and do not get them: a failure
   of a suffix's records counts as damage when each block that the failed check read has returned its latest bytes
   twice, and so has each other block of that suffix that was read more than once. The failed check read the
   blocks from the one that holds the open record's first part, or from the one ahead where no record is open, up
@@ -1386,8 +1386,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
   slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
   load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal, where
-  each unit opened on its first read, and `Unreadable` with no cause for either where a unit opened on its second
-  read alone. Where
+  no unit opened on its second read alone, and `Unreadable` with no cause for either where one did. Where
   the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
   with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
   the entry to [step K1](#step-k1-read-the-hold-and-escalate), which reads the suffix's length against the region
@@ -2073,8 +2072,9 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   atomic area the refusal can rest on a root at another layout's position, so retain the whole root area, the
   device's first 32,768 bytes, with the record. Escalate to
   `{escalation_owner}` with the owner entry, which carries the open's reason in `entries.metadata`, and the shard
-  record item, which carries the record's label. Decoding the label and reading a root's format ID wait for their
-  commands (`TBD - BLOCKS EXECUTION`, [reading a store record](README.md#reading-a-store-record)). Where the
+  record item, which carries the record's label. `kestrike-record 'shard#<shard>'` prints the label in its
+  `label:` line, by its state and its format ID in hexadecimal ([reading a store record](README.md#reading-a-store-record));
+  reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`). Where the
   root at the other position carries a pending or committed label's own ID the entry reads `format-mismatch`:
   that root is the recorded enrollment's under another unit or layout, the change is refused, and the roots and
   the record are retained. `format-mismatch` on such a record also ends an open whose nominal slot records
@@ -2109,8 +2109,8 @@ A replacement, handoff, fresh-host, wait-for-enrollment or exit B step of a fail
 shared reach and stops on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`): such a
 shard has no standby, spare or replacement, the zone loop plans no replacement step for it, and its device is bound
 by the record's label. Escalate to `{escalation_owner}` with the shard row and the shard record's reach and label,
-read from the shard record (the command that decodes a record reads `TBD - BLOCKS EXECUTION`,
-[reading a store record](README.md#reading-a-store-record)).
+read from the shard record: `kestrike-record 'shard#<shard>'` prints them in its `reach:` and `label:` lines
+([reading a store record](README.md#reading-a-store-record)).
 
 A pending label write that the store refused or left unanswered ends the bring-up held before any device write,
 and the entry reads `entries.metadata` `unformatted`. A commit that the store refused or left unanswered ends it
@@ -2399,10 +2399,9 @@ record since.
   names the row, the series, the time and the severity (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`). A pair is a host entry
   that reads `entries.serving` `serving` with an `entries.tenure` `(g, a)` below the `(g, 2E)` of the shard record
   of its `entries.shard` ([reading a store record](README.md#reading-a-store-record)): a lower `g`, or the same `g`
-  and a lower `a`. The command that decodes the record reads `TBD - BLOCKS EXECUTION`. Until it exists, the
-  reports show a pair only where fresh reports, one or two, hold `serving` entries of one shard at different
-  tenures: the lower one is stale. One host's report holds both entries when a flip named that host's spare. A
-  pair with no such second entry stays unfound, and the Deviation's escalation applies.
+  and a lower `a`. `kestrike-record 'shard#<shard>'` prints `g` in its `generation:` line and `E` in its
+  `attempts:` line. An entry whose shard record cannot be read or decoded stays unjudged, and the Deviation's
+  escalation applies.
 - **Action:** take the hosts the directory lists for the zone, a retired host included (the command that lists
   them under the read role: `TBD - BLOCKS EXECUTION`; the directory file is unreadable to it), and keep those
   whose report advanced within the fresh window ([reading a host report](README.md#reading-a-host-report)). On
@@ -2547,9 +2546,9 @@ suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a sh
 - **Action:** read `detector.peers`. Read the shard rows whose `blocker` is `SelfSuspect`, and keep those whose
   shard record names the alarm's host as standby ([reading a store record](README.md#reading-a-store-record)):
   the plan sets the blocker for the standby the record names (`host_side` in `zone_loop/plan.rs`), and the row
-  does not name that host, so the shards of another standby that suspects itself read the same. The command that
-  decodes the record reads `TBD - BLOCKS EXECUTION`: until it exists, keep every `SelfSuspect` row as possibly
-  this host's, and say in the escalation that the reach is the unfiltered rows.
+  does not name that host, so the shards of another standby that suspects itself read the same.
+  `kestrike-record 'shard#<shard>'` prints the record's standby in its `standby:` line, a host number or `none`.
+  Keep a row whose record cannot be read or decoded as possibly this host's, and say so in the escalation.
 - **Expected invariant:** no takeover from the host while the dwell lasts.
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** a shard with a failed owner reads `SelfSuspect` past the dwell: escalate to `{escalation_network}`

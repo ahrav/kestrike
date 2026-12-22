@@ -768,3 +768,61 @@ fn a_compact_slot_past_its_charge_whose_unit_0_never_decoded_names_the_unit_that
         );
     }
 }
+
+#[test]
+fn a_slot_past_its_entry_cap_holds_the_load_where_a_unit_opened_on_its_second_read_alone() {
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let entries = one_tenure(least + 2, sized);
+        let slot = Slot::whole(write, &entries, &[(0, least), (0, 2)]);
+        assert_eq!(slot.units.len(), 3, "{write:?}");
+        let read = |first: &Unit| {
+            let prefix = Layout {
+                slot_units: units_of_rows(&slot.entries),
+                ..no_suffix()
+            };
+            let limits = super::super::LoadLimits {
+                n_max: entries.len() - 1,
+                ..limits()
+            };
+            let mut decode = SlotDecode::new(
+                (Crc32c::detect(), write),
+                checkpoint(CAPTURE),
+                slot.units.len() as u32,
+                READER,
+                limits,
+                routing(4),
+                (prefix, 0, &[]),
+            )
+            .unwrap();
+            land(&mut decode, 0, &slot.units[..1]);
+            land(&mut decode, 1, std::slice::from_ref(first));
+            if let Some(again) = decode.take_reread(|_, _| true) {
+                assert_eq!(again, Reread::Units { first: 1, count: 1 }, "{write:?}");
+                land(&mut decode, 1, &slot.units[1..2]);
+            }
+            land(&mut decode, 2, &slot.units[2..]);
+            finish(decode)
+        };
+        let once = read(&slot.units[1]);
+        assert_eq!(
+            (once.verdict, once.cause, once.reread_units),
+            (Err(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
+            "{write:?}, control: each unit opens on its first read"
+        );
+
+        let twice = read(&chunk_torn(&slot.units[1]));
+        assert_eq!(
+            (twice.verdict, twice.cause, twice.reread_units),
+            (Err(LoadRefusal::Unreadable), None, 1),
+            "{write:?}: unit 1 opens on its second read alone"
+        );
+        assert!(held_by(&twice), "{write:?}: the load is held");
+        let (damage, _) = damaged(twice);
+        assert_eq!(
+            (damage.first, &damage.failed[..], &damage.unread[..]),
+            (UnitDamage::Unread { unit: 1 }, &[][..], &[1][..]),
+            "{write:?}"
+        );
+    }
+}

@@ -16,9 +16,10 @@ enum Image {
     Lap,
     Zero,
     Torn,
+    Noise,
 }
 
-const IMAGES: [Image; 7] = [
+const IMAGES: [Image; 8] = [
     Image::Right,
     Image::Another,
     Image::Malformed,
@@ -26,6 +27,7 @@ const IMAGES: [Image; 7] = [
     Image::Lap,
     Image::Zero,
     Image::Torn,
+    Image::Noise,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +58,7 @@ impl Image {
             Self::Malformed => Kind::Content,
             Self::Crossed => Kind::Key,
             Self::Lap => Kind::Allocation,
-            Self::Zero => Kind::Magic,
+            Self::Zero | Self::Noise => Kind::Magic,
             _ => Kind::Chunk,
         }
     }
@@ -91,7 +93,6 @@ fn ruled(images: &[Option<Image>]) -> Ruled {
     let pairs = || (0..images.len()).flat_map(|a| (a + 1..images.len()).map(move |b| (a, b)));
     let differ =
         |(a, b): (usize, usize)| images[a].sealed() && images[b].sealed() && images[a] != images[b];
-    let magic = |image: &Image| *image == Image::Zero;
     if pairs().any(differ) {
         Ruled::Unread
     } else if latest.opens() {
@@ -101,7 +102,7 @@ fn ruled(images: &[Option<Image>]) -> Ruled {
         .any(|image| image.sealed() && image != latest)
     {
         Ruled::Further
-    } else if earlier.contains(latest) || (magic(latest) && earlier.iter().any(magic)) {
+    } else if earlier.contains(latest) {
         Ruled::Classed(*latest)
     } else {
         Ruled::Further
@@ -217,7 +218,7 @@ fn malformed(lsn: u64) -> Unit {
     unit
 }
 
-fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 7]> {
+fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 8]> {
     let images = |lsn: u64| {
         let right = removal(entries, lsn, lsn, lsn as usize);
         let torn = chunk_torn(&right);
@@ -229,12 +230,13 @@ fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 7]> {
             removal(entries, lsn + LAP, lsn, lsn as usize),
             Box::new([0; UNIT_LEN]),
             torn,
+            Box::new([0x11; UNIT_LEN]),
         ]
     };
     (0..blocks).map(images).collect()
 }
 
-fn issue_of(bank: &[[Unit; 7]], issue: &Issue) -> Vec<u8> {
+fn issue_of(bank: &[[Unit; 8]], issue: &Issue) -> Vec<u8> {
     let Some(issue) = issue else {
         return Vec::new();
     };
@@ -243,7 +245,7 @@ fn issue_of(bank: &[[Unit; 7]], issue: &Issue) -> Vec<u8> {
     units.flat_map(|unit| unit.iter().copied()).collect()
 }
 
-fn run(units: &[Unit], bank: &[[Unit; 7]], order: &[Issue], certified: u64) -> (SlotLoad, usize) {
+fn run(units: &[Unit], bank: &[[Unit; 8]], order: &[Issue], certified: u64) -> (SlotLoad, usize) {
     let blocks = bank.len() as u64;
     let mut decode = suffix_decode(units, (certified, blocks));
     decode.blocks(0, blocks, issue_of(bank, &order[0]));
@@ -349,11 +351,19 @@ fn issues_of(images: &[&[Image]]) -> Vec<Issue> {
 }
 
 fn two_blocks(part: usize) {
-    let mut values = issues_of(&[&IMAGES[..]; 2]);
+    let behind = IMAGES.into_iter().filter(|image| *image != Image::Lap);
+    let behind: Vec<Image> = behind.collect();
+    let mut values = issues_of(&[&IMAGES[..], &behind[..]]);
     values.push(None);
-    assert_eq!(values.len(), 50);
-    let firsts = &values[part * 10..][..10];
-    assert_eq!(held_to_the_rule(firsts, &values, 2), 10 * 2_500 * 3);
+    assert_eq!(values.len(), 57);
+    let firsts = values
+        .chunks(12)
+        .nth(part)
+        .expect("the table has five parts");
+    assert_eq!(
+        held_to_the_rule(firsts, &values, 2),
+        firsts.len() * 57 * 57 * 3
+    );
 }
 
 #[test]
@@ -970,4 +980,99 @@ fn a_failed_record_check_asks_again_for_a_block_behind_it_whose_latest_bytes_one
             "{what}, control"
         );
     }
+}
+
+#[test]
+fn two_inserts_that_claim_one_unit_ask_again_for_the_block_that_opened_on_its_second_read_alone() {
+    let (_, units) = small();
+    let insert = |lsn: u64, slot: usize| {
+        let packed = packed_at(block(lsn), [(lsn, &Record::Insert(wide(slot, 8, 1)))]);
+        assert_eq!(packed.len(), 1, "one block a record");
+        packed[0].clone()
+    };
+    let (first, other, behind) = (insert(0, 1), insert(0, 3), insert(1, 2));
+    let torn = chunk_torn(&first);
+    let once: [&[u8]; 1] = [&behind[..]];
+    let ahead: [&[u8]; 3] = [&torn[..], &first[..], &other[..]];
+    let load = issued_by_read(&units, (0, 2), &[(0, &ahead), (1, &once)]);
+    unread_and_held(&load, &[0], "the third issue returns another insert");
+    no_hole_at(&load, 0, "the third issue returns another insert");
+
+    let ahead: [&[u8]; 3] = [&torn[..], &first[..], &first[..]];
+    let control = issued_by_read(&units, (0, 2), &[(0, &ahead), (1, &once)]);
+    assert_eq!(
+        (control.suffix.withheld.len(), &control.suffix.unread[..]),
+        (2, &[][..]),
+        "control: the third issue returns the second issue's bytes, and the two inserts are withheld"
+    );
+}
+
+#[test]
+fn a_final_set_past_its_entry_cap_holds_the_load_where_a_unit_opened_on_its_second_read_alone() {
+    use super::checkpoint_tests::{limits, no_suffix, routing};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    use crate::storage::device::BlockWrite;
+    let (entries, units) = small();
+    let insert = packed_at(block(0), [(0, &Record::Insert(wide(40, 5000, 1)))]);
+    assert_eq!(insert.len(), 1, "one block a record");
+    let read = |first: &Unit| {
+        let prefix = Layout {
+            units: FIRST_SLOT_UNIT + 1,
+            ..no_suffix()
+        };
+        let ancestry = [Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 1,
+        }];
+        let limits = super::LoadLimits {
+            n_max: entries.len(),
+            ..limits()
+        };
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            checkpoint(5),
+            units.len() as u32,
+            SESSION,
+            limits,
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        super::confirm_read_tests::land(&mut decode, 0, &units[..1]);
+        super::confirm_read_tests::land(&mut decode, 1, std::slice::from_ref(first));
+        if let Some(again) = decode.take_reread(|_, _| true) {
+            assert_eq!(again, Reread::Units { first: 1, count: 1 });
+            super::confirm_read_tests::land(&mut decode, 1, &units[1..2]);
+        }
+        for at in 2..units.len() {
+            super::confirm_read_tests::land(&mut decode, at, &units[at..at + 1]);
+        }
+        decode.blocks(0, 1, insert[0].to_vec());
+        settle(&mut decode, None);
+        assert_eq!(decode.take_reread(|_, _| true), None);
+        assert!(decode.done());
+        decode.finish().expect("no helper failed")
+    };
+    let once = read(&units[1]);
+    assert_eq!(
+        (once.verdict, once.cause, once.refused_by_final_set()),
+        (
+            Err(super::LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            true
+        ),
+        "control: the slot's entries and the suffix's insert pass the cap of the final set"
+    );
+    assert_eq!(once.reread_units, 0, "control");
+
+    let twice = read(&chunk_torn(&units[1]));
+    assert_eq!(
+        (twice.verdict, twice.cause, twice.reread_units),
+        (Err(super::LoadRefusal::Unreadable), None, 1),
+        "unit 1 opens on its second read alone"
+    );
+    let damage = twice.damage.expect("the load names its unread unit");
+    assert_eq!((damage.failed, damage.unread), (vec![], vec![1]));
 }

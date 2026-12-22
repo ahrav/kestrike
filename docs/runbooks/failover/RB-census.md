@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -85,8 +85,10 @@
 - **Precondition:** step 1.
 - **Target proof:** the shards with `CensusFull`.
 - **Action:** for each row read the shard record `shard#<shard>` and the record of its active volume
-  ([reading a store record](README.md#reading-a-store-record); the decoder of a record reads
-  `TBD - BLOCKS EXECUTION` there). The shard record names the owner; the row does not. A `NoCandidate` row prints
+  ([reading a store record](README.md#reading-a-store-record)): `kestrike-record 'shard#<shard>'` prints the
+  owner in its `owner:` line and the active volume in its `active:` line, and
+  `kestrike-record 'volume#<volume id>'` of that volume prints its attachment events in its `event:` lines. The
+  shard record names the owner; the row does not. A `NoCandidate` row prints
   a null `target` and no `need`: the plan names `CensusFull` there only for a shard with no census entry, and
   `target` is the entry's (`Zone::assess`, `Zone::enroll` and `Zone::admit` in `failover/zone_loop/plan.rs`). An
   `Enrolling` row with `CensusFull` prints `need` `Standby`, and its `target` is the entry the tick releases, which
@@ -184,12 +186,22 @@
 - **Timeout:** none for the first reads. The Action bounds the number of later reads of a pending owner entry,
   not the time they take; if the shard is still pending after those reads, the pass closes for it as pending.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
-  row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
-  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. An
+  row the records leave undecided between the two needs is recorded undecided, as that guide's row states, and so
+  is a row whose volume record alone cannot be read or decoded, with the lines its read printed and the
+  decoder's message; it
+  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
+  whose shard record cannot be read names no owner: where the commands print `read failed`, follow
+  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `key refused`
+  or `no decoder`, the record is unread: correct the key or the decoder's build, and read again; where they print `no item` or
+  `item unreadable`, or the decoder ends with another status than 0, record the printed lines, the `ver:` and
+  `val:` lines among them where the decoder refused the value, and the decoder's message, take no owner from it, and
+  follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
   owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
   whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
   opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
-- **Retry or reconcile:** none, but the later reads that the Action states for an owner entry pending on the
+- **Retry or reconcile:** a read made again after its fault is corrected, as the Deviation states, twice at
+  most for one record; where the third read leaves the record unread, whatever it prints, record the row undecided and escalate to
+  `{escalation_owner}` with the printed lines; and the later reads that the Action states for an owner entry pending on the
   serving check, within their bound; record each readable report's `writer.boot` and `sequence` and the entry
   and the two fields as read, where present. Record where the reads showed no advance or a report could not be read.
 - **Rollback or roll-forward:** none.
