@@ -17,8 +17,11 @@
 //!
 //! The document was recorded from the script of [`BASE`], exported with `tla/`, `verification/` and
 //! `scripts/` of that commit and run under `python3 -B` with `PYTHONDONTWRITEBYTECODE=1`; its head
-//! names the interpreter's release. No code of the tree records the document again: a case that must
-//! change takes an expectation worked by hand, and that change states the difference.
+//! names the interpreter's release. No code of the tree records the document again, and no change
+//! writes a new expectation into a case's recorded output fields. A case's stated `difference`
+//! names the output fields that [`replay`] leaves uncompared for that case and holds no value in
+//! their place, so an output that the replay must hold beyond the recorded ones stands in a case
+//! of its own.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -50,6 +53,16 @@ const DIGESTED: [&str; 3] = [
     "verification/obligations.json",
 ];
 const WITHIN: Duration = Duration::from_secs(120);
+/// The names of the six commands the launcher replays, in the document's order: a starter's call
+/// and a generated refusal of `identity` and of `judge`, and the self-test's two calls of `pins`.
+const COMMANDS: [&str; 6] = [
+    "command: lane: identity with the pinned JDK's java and the jar",
+    "command: generated: identity with a jar that is no zip",
+    "command: lane: judge --profile pr with no --revision, as the lane starts it",
+    "command: generated: judge on an empty evidence directory",
+    "command: JudgeTlc.test_pins_prints_the_committed_entry_of_each_case_of_the_run#0",
+    "command: JudgeTlc.test_pins_prints_no_entry_for_a_run_the_judge_refuses#0",
+];
 /// `BUILD_WITHIN` bounds a launcher run that builds the tools binary first.
 const BUILD_WITHIN: Duration = Duration::from_secs(1800);
 
@@ -441,8 +454,8 @@ struct Document {
 }
 
 /// `admitted` reads a document and refuses one whose provenance names another commit or blob, whose
-/// count differs from its cases, that holds no case, that repeats a name, or whose case lacks a field
-/// or a chunk.
+/// count differs from its cases, that holds no case, whose commands are not the six of
+/// [`COMMANDS`] by name, that repeats a name, or whose case lacks a field or a chunk.
 fn admitted(document: &Value) -> Result<Document, String> {
     let Value::Object(document) = document else {
         return Err("the document is no object".to_owned());
@@ -504,6 +517,9 @@ fn admitted(document: &Value) -> Result<Document, String> {
         if held == 0 {
             return Err(format!("the document holds no row for {key}"));
         }
+    }
+    if !commands.iter().map(|case| case.name.as_str()).eq(COMMANDS) {
+        return Err("the commands are not the six the launcher replays".to_owned());
     }
     let mut names = std::collections::BTreeSet::new();
     if let Some(case) = cases
@@ -771,6 +787,9 @@ fn a_changed_verdict_or_a_removed_refusal_fails_the_replay() {
     }
 }
 
+/// The last row drops both commands of `pins` and lowers the recorded count of commands from six
+/// to four, a document whose counts agree and whose names do not repeat: the check of the
+/// commands' names alone refuses it.
 #[test]
 fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
     let document = &shared().parsed;
@@ -790,7 +809,7 @@ fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
         }
     };
     type Edit<'a> = &'a dyn Fn(&mut Object);
-    let rows: [(&str, Edit<'_>, &str); 5] = [
+    let rows: [(&str, Edit<'_>, &str); 6] = [
         (
             "a missing row",
             &|object| {
@@ -838,6 +857,32 @@ fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
                 }
             },
             "no row",
+        ),
+        (
+            "no command of pins",
+            &|object| {
+                let Some(Value::Array(commands)) = object.get("commands") else {
+                    panic!("the commands are a list");
+                };
+                let pins = Value::String(Text::from("pins"));
+                let kept: Vec<Value> = commands
+                    .iter()
+                    .filter(|command| match command {
+                        Value::Object(command) => match command.get("words") {
+                            Some(Value::Array(words)) => words.first() != Some(&pins),
+                            _ => panic!("a command holds its words"),
+                        },
+                        _ => panic!("a command is an object"),
+                    })
+                    .cloned()
+                    .collect();
+                assert_eq!(kept.len(), 4, "two of the six commands are of pins");
+                object.insert("commands", Value::Array(kept));
+                if let Some(Value::Object(recorded)) = object.get_mut("recorded") {
+                    recorded.insert("commands_count", Value::Integer(4u64.into()));
+                }
+            },
+            "the commands are not the six the launcher replays",
         ),
     ];
     for (label, edit, words) in rows {
