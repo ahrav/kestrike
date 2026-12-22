@@ -7,9 +7,7 @@
 //! Each text has an `edge`, the run of tokens at its top level that leads down to the sealed file.
 //! `shadows` compares an `edge` token by token and a group by the tokens inside it. It treats
 //! groups as equal when they differ only in inter-token spacing or non-doc comments. `shadows`
-//! rejects a text whose top level lacks its `edge`. When `optional` is set, `shadows` rejects such
-//! a text if its top level matches the nonempty prefix consisting of every `edge` token but the
-//! last, and skips it otherwise.
+//! rejects a text whose top level lacks its `edge`.
 //!
 //! `shadows` checks the item boundary because an `edge` can also match a token sequence inside
 //! another item. Walking back from the `edge` over the top-level tokens, `shadows` stops at a `;`,
@@ -41,20 +39,20 @@
 //! `paths` and `listed` return the strings of `path` attributes, with CRLF normalized to LF to
 //! match rustc's input. `paths` returns an error for `#![path = ...]`.
 //!
-//! `shadows` and `macro_use` read each text as written, before macro calls and `include!` expand.
+//! `loads` rejects input containing the identifier `mod` or `include` at any nesting depth.
+//!
+//! `shadows`, `macro_use` and `loads` read each text as written, before macro calls and
+//! `include!` expand.
 
 use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
 /// `path` names the text in a refusal. `edge` holds the spelling of each token of the run, where a
-/// group's spelling is its whole text. When `optional` is set and the top level of `text` lacks
-/// the `edge`, `shadows` rejects the text if the top level matches a nonempty prefix consisting of
-/// every `edge` token but the last, and skips the text otherwise.
+/// group's spelling is its whole text.
 pub(crate) struct Above<'a> {
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
     pub(crate) edge: Vec<String>,
     pub(crate) whole: bool,
-    pub(crate) optional: bool,
 }
 
 /// `path` and `line` locate the `macro_rules!` definition.
@@ -65,6 +63,8 @@ pub(crate) struct Shadow<'a> {
 }
 
 pub(crate) const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
+
+const LOADS: [&str; 2] = ["mod", "include"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attribute {
@@ -223,7 +223,6 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         text,
         edge,
         whole,
-        optional,
     } in above
     {
         let (path, text) = (*path, *text);
@@ -240,28 +239,17 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         let spellings: Vec<&str> = spellings.collect();
         let calls = spellings.windows(2).filter(|pair| pair[1] == "!");
         let calls: Vec<&str> = calls.map(|pair| pair[0]).collect();
-        let holds = |count: usize, place: &usize| {
-            let found = wanted[..count].iter().enumerate().all(|(by, wanted)| {
+        let holds = |place: &usize| {
+            let found = wanted.iter().enumerate().all(|(by, wanted)| {
                 tops.get(place + by).is_some_and(|at| {
                     run(text, inside(entries, *at), *at).eq(wanted.iter().copied())
                 })
             });
-            found && count > 0
+            found && !wanted.is_empty()
         };
-        let whole_edge = |place: &usize| holds(wanted.len(), place);
-        let places: Vec<usize> = (0..tops.len()).filter(whole_edge).collect();
+        let places: Vec<usize> = (0..tops.len()).filter(holds).collect();
         let Some(last) = places.last().map(|place| tops[*place]) else {
-            if !*optional {
-                return Err(format!("{path}: the top level holds no {named}"));
-            }
-            let opened = |place: &usize| holds(wanted.len().saturating_sub(1), place);
-            match (0..tops.len()).find(opened) {
-                Some(place) => {
-                    let line = entries[tops[place]].line();
-                    return Err(format!("{path}: line {line} holds {named} in another form"));
-                }
-                None => continue,
-            }
+            return Err(format!("{path}: the top level holds no {named}"));
         };
         let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
         for place in &places {
@@ -302,10 +290,12 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
     Ok(found)
 }
 
-pub(crate) fn macro_use(text: &str) -> Result<(), String> {
+/// `held` rejects `text` when an identifier at any nesting depth is spelled as one of `words`, and
+/// reports the line of the first match.
+fn held(text: &str, words: &[&str]) -> Result<(), String> {
     let tokens = lexed(text)?;
-    let held = |entry: &&Entry| IMPORTS.contains(&spelled(text, entry));
-    match tokens.entries().iter().find(held) {
+    let named = |entry: &&Entry| words.contains(&spelled(text, entry));
+    match tokens.entries().iter().find(named) {
         Some(entry) => Err(format!(
             "line {} holds {}",
             entry.line(),
@@ -313,6 +303,14 @@ pub(crate) fn macro_use(text: &str) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+pub(crate) fn macro_use(text: &str) -> Result<(), String> {
+    held(text, &IMPORTS)
+}
+
+pub(crate) fn loads(text: &str) -> Result<(), String> {
+    held(text, &LOADS)
 }
 
 /// `quoted` returns the text between the quotes of a string literal, with CRLF normalized to LF

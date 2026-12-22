@@ -1069,8 +1069,6 @@ fn listed_path(root: &str) -> String {
     format!("[path = {path:?}]")
 }
 
-/// `Tree` holds the source texts above the sealed files: `src/lib.rs`, `src/main.rs`,
-/// `src/measure/mod.rs`, `src/tools/mod.rs` and the generated list `OUT_DIR/tools.rs`.
 #[derive(Clone, Copy, Default)]
 struct Tree<'a> {
     lib: &'a str,
@@ -1215,32 +1213,20 @@ fn discovered(src: &Path) -> Result<(), String> {
 /// `modules_above` returns an error unless `path` names a tool root or
 /// `crates/kestrike-tools/src/measure/<stem>.rs` with a nonempty `<stem>` free of `/`.
 fn modules_above<'a>(path: &str, tree: &Tree<'a>) -> Result<Vec<Above<'a>>, String> {
-    let above = |path, text, edge: &[&str], whole, optional| Above {
+    above::loads(tree.main).map_err(|refusal| format!("{MAIN}: {refusal}"))?;
+    let above = |path, text, edge: &[&str], whole| Above {
         path,
         text,
         edge: edge.iter().map(|token| (*token).to_owned()).collect(),
         whole,
-        optional,
     };
     let child = |name| ["mod", name, ";"];
-    let roots = |name| {
-        vec![
-            above(LIB, tree.lib, &child(name), false, false),
-            above(MAIN, tree.main, &child(name), false, true),
-        ]
-    };
     if let Some(root) = tool_root(path) {
         let (attribute, stem) = (listed_path(root), root.trim_end_matches(".rs"));
         let declared = ["#", attribute.as_str(), "pub", "mod", stem, ";"];
-        let mut texts = roots("tools");
-        texts.push(above(
-            TOOLS,
-            tree.tools,
-            &["include", "!", INCLUDED],
-            true,
-            false,
-        ));
-        texts.push(above(LIST, tree.list, &declared, true, false));
+        let mut texts = vec![above(LIB, tree.lib, &child("tools"), false)];
+        texts.push(above(TOOLS, tree.tools, &["include", "!", INCLUDED], true));
+        texts.push(above(LIST, tree.list, &declared, true));
         return Ok(texts);
     }
     let stem = path
@@ -1248,9 +1234,9 @@ fn modules_above<'a>(path: &str, tree: &Tree<'a>) -> Result<Vec<Above<'a>>, Stri
         .and_then(|name| name.strip_suffix(".rs"))
         .filter(|stem| !stem.is_empty() && !stem.contains('/'))
         .ok_or_else(|| format!("{path} is no sealed file's path"))?;
-    let mut texts = roots("measure");
+    let mut texts = vec![above(LIB, tree.lib, &child("measure"), false)];
     if stem != "mod" {
-        texts.push(above(MODULE, tree.module, &child(stem), false, false));
+        texts.push(above(MODULE, tree.module, &child(stem), false));
     }
     Ok(texts)
 }
@@ -2318,7 +2304,6 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             text,
             edge: ["mod", child, ";"].map(str::to_owned).to_vec(),
             whole: false,
-            optional: false,
         };
         let above = [
             above(LIB, "pub mod outer;", "outer"),
@@ -2335,7 +2320,6 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             text: "pub mod measure;",
             edge,
             whole: false,
-            optional: false,
         }];
         scan(call, TAPE, &[], &above)
     };
@@ -2488,13 +2472,13 @@ fn a_path_that_names_no_sealed_file_gets_no_texts_above() {
         let refusal = Err(format!("{path} is no sealed file's path"));
         assert_eq!(texts(path), refusal, "{path}");
     }
-    assert_eq!(texts(MODULE), Ok(2));
-    assert_eq!(texts(TAPE), Ok(3));
+    assert_eq!(texts(MODULE), Ok(1));
+    assert_eq!(texts(TAPE), Ok(2));
     for name in ROOTS {
         let path = format!("crates/kestrike-tools/src/tools/{name}");
-        assert_eq!(texts(&path), Ok(4), "{path}");
-        let path = format!("crates/kestrike-tools/src/measure/{name}");
         assert_eq!(texts(&path), Ok(3), "{path}");
+        let path = format!("crates/kestrike-tools/src/measure/{name}");
+        assert_eq!(texts(&path), Ok(2), "{path}");
     }
 }
 
@@ -2760,7 +2744,7 @@ fn a_root_that_cargo_infers_under_src_is_refused_on_each_road() {
 }
 
 #[test]
-fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
+fn a_binary_root_that_holds_mod_or_include_is_refused_by_its_line() {
     let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let under = |main: &str| {
@@ -2772,42 +2756,86 @@ fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
         };
         scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
     };
-    let defined = Err(format!(
-        "tape.rs: line 1 calls format, which line 1 of {MAIN} defines"
-    ));
+    let held = |line: usize, word: &str| Err(format!("{MAIN}: line {line} holds {word}"));
+    let defining = format!("{format}\nfn main() {{}}\n");
     for main in [
-        format!("{format}\nmod measure;\nfn main() {{}}"),
-        format!("{format}\n/// The module.\npub(crate) mod measure;"),
+        "use kestrike_tools::tools;\nfn main() {}",
+        defining.as_str(),
+        "fn module() {}\nfn main() {\n    module()\n}",
+        "// mod measure;\nconst NOTE: &str = \"mod measure; include!\";\nfn main() {}",
+        "const OWN: &str = include_str!(\"main.rs\");\nfn main() {}",
+    ] {
+        assert!(rust_tokens::read(main).is_ok(), "{main} lexes");
+        assert_eq!(under(main), Ok(()), "{main}");
+    }
+    let loading = format!("{format}\n#[path = \"measure/mod.rs\"]\nmod alt;\nfn main() {{}}\n");
+    let including = format!("{format}\nfn main() {{\n    include!(\"measure/tape.rs\");\n}}\n");
+    for (main, line, word) in [
+        (format!("{format}\nmod measure;\nfn main() {{}}"), 2, "mod"),
+        (
+            format!("{format}\n/// The module.\npub(crate) mod measure;"),
+            3,
+            "mod",
+        ),
+        ("mod measure;\nfn main() {}".to_owned(), 1, "mod"),
+        (format!("mod measure;\n{format}"), 1, "mod"),
+        (
+            format!("{format}\nmod wrap {{\n    mod measure;\n}}"),
+            2,
+            "mod",
+        ),
+        ("#[cfg(any())]\nmod measure;".to_owned(), 2, "mod"),
+        ("#![cfg(any())]\nmod measure;".to_owned(), 2, "mod"),
+        (
+            format!("{format}\nmod measure {{\n    pub mod tape;\n}}"),
+            2,
+            "mod",
+        ),
+        (
+            format!(
+                "fn main() {{}}\npub(crate) mod measure {{\n    {format}\n    pub mod tape;\n}}"
+            ),
+            2,
+            "mod",
+        ),
+        (loading.clone(), 3, "mod"),
+        (
+            format!("{format}\n#[path = \"measure/tape.rs\"] mod alt;"),
+            2,
+            "mod",
+        ),
+        (
+            format!("{format}\nfn main() {{\n    #[path = \"measure/tape.rs\"]\n    mod alt;\n}}"),
+            4,
+            "mod",
+        ),
+        (
+            format!("{format}\nmacro_rules! load {{ ($k:ident) => {{ $k alt; }} }}\nload!(mod);"),
+            3,
+            "mod",
+        ),
+        (
+            format!("{format}\ninclude!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
+        (including.clone(), 3, "include"),
+        (
+            format!("{format}\nuse std::include as load;\nload!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
+        (
+            format!("{format}\nr#include!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
     ] {
         assert!(rust_tokens::read(&main).is_ok(), "{main} lexes");
-        assert_eq!(under(&main), defined, "{main}");
+        assert_eq!(under(&main), held(line, word), "{main}");
     }
-    for main in [
-        "use kestrike_tools::tools;\nfn main() {}".to_owned(),
-        "mod measure;\nfn main() {}".to_owned(),
-        format!("mod measure;\n{format}"),
-        format!("{format}\nfn main() {{}}"),
-        format!("{format}\nmod wrap {{\n    mod measure;\n}}"),
-    ] {
-        assert!(rust_tokens::read(&main).is_ok(), "{main} lexes");
-        assert_eq!(under(&main), Ok(()), "{main}");
-    }
-    let gated = under("#[cfg(any())]\nmod measure;");
-    let refusal = format!("{MAIN}: line 1 holds an attribute on mod measure ;");
-    assert_eq!(gated, Err(refusal));
-    let inner = under("#![cfg(any())]\nmod measure;");
-    let refusal = format!("{MAIN}: line 1 holds an inner cfg attribute");
-    assert_eq!(inner, Err(refusal));
     let unread = under("mod measure; )").expect_err("the binary's root lexes no further");
     assert!(unread.starts_with(&format!("{MAIN}: line 1: ")), "{unread}");
-    for main in [
-        format!("{format}\nmod measure {{\n    pub mod tape;\n}}"),
-        format!("fn main() {{}}\npub(crate) mod measure {{\n    {format}\n    pub mod tape;\n}}"),
-    ] {
-        assert!(rust_tokens::read(&main).is_ok(), "{main} lexes");
-        let refusal = format!("{MAIN}: line 2 holds mod measure ; in another form");
-        assert_eq!(under(&main), Err(refusal), "{main}");
-    }
     let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
     for name in ROOTS {
         let path = format!("crates/kestrike-tools/src/tools/{name}");
@@ -2824,20 +2852,24 @@ fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
             scan(call, &path, &[], &modules_above(&path, &tree)?)
         };
         assert_eq!(root("fn main() {}"), Ok(()), "{name}");
-        assert_eq!(root(&format!("mod tools;\n{format}")), Ok(()), "{name}");
-        let refusal = format!("{name}: line 1 calls format, which line 1 of {MAIN} defines");
-        assert_eq!(
-            root(&format!("{format}\nmod tools;")),
-            Err(refusal),
-            "{name}"
-        );
+        assert_eq!(root(&defining), Ok(()), "{name}");
+        assert_eq!(root(&format!("mod tools;\n{format}")), held(1, "mod"));
+        assert_eq!(root(&format!("{format}\nmod tools;")), held(2, "mod"));
         let env = "macro_rules! env { ($($t:tt)*) => {} }\nmod tools;";
-        let refusal =
-            format!("{TOOLS}: include ! {INCLUDED} calls env, which line 1 of {MAIN} defines");
-        assert_eq!(root(env), Err(refusal), "{name}");
+        assert_eq!(root(env), held(2, "mod"), "{name}");
         let inline = format!("{format}\nmod tools {{\n    pub mod {stem};\n}}");
-        let refusal = format!("{MAIN}: line 2 holds mod tools ; in another form");
-        assert_eq!(root(&inline), Err(refusal), "{name}");
+        assert_eq!(root(&inline), held(2, "mod"), "{name}");
+    }
+    for (main, refusal) in [
+        (&defining, Ok(())),
+        (&loading, held(3, "mod")),
+        (&including, held(3, "include")),
+    ] {
+        assert_eq!(
+            planted_scan(&[("src/main.rs", main)], call),
+            refusal,
+            "{main}"
+        );
     }
 }
 
