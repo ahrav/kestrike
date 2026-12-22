@@ -5444,9 +5444,10 @@ fn a_shard_read_failure_beside_a_read_census_keeps_the_census_and_its_in_flight_
     let read = surveyed(&mut fixture, START + 20 * S).status().clone();
     assert_eq!(read.shards[0].target, Some(slot.target()));
     assert_eq!((read.census, read.inflight), (Some(1), Some(1)));
+    surveyed(&mut fixture, START + 30 * S);
     fixture.store.schedule(Arm::Pass);
     fixture.store.schedule(Arm::Unavailable);
-    let survey = surveyed(&mut fixture, START + 30 * S);
+    let survey = surveyed(&mut fixture, START + 40 * S);
     let zone = survey.observation().zone.as_ref().unwrap();
     assert!(zone.census.is_ok() && zone.shards[0].records.is_err());
     let status = survey.status();

@@ -70,6 +70,7 @@ pub fn name(state: &ShardState) -> &'static str {
 /// Writes the fields `state`'s variant carries into `row`: `need`, `phase` and `host` for `Enrolling`, `phase` and
 /// `volume` for `Replacing`, `source` and `error` for `Unobserved`. The `error` of an `Unobserved` shard names the
 /// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`.
+/// [`document`] adds an `Unobserved` row's `ticks` from its context.
 fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
     match *state {
         ShardState::Enrolling { need, phase, host } => {
@@ -151,17 +152,49 @@ pub struct Context<'a> {
     /// One class for each row of the tick's `ZoneStatus`, in the rows' order: the class the status builder counted
     /// for the row's shard on the tick ([`Tick::classes`]).
     pub classes: &'a [Class],
+    /// `unread` maps each `Unobserved` shard number in the tick's `ZoneStatus` to the count [`Unread::count`]
+    /// returns for that shard.
+    pub unread: &'a BTreeMap<u32, u64>,
+}
+
+/// The runs of consecutive ticks on which each shard has read `Unobserved`.
+#[derive(Debug, Default)]
+pub struct Unread {
+    tick: u64,
+    runs: BTreeMap<u32, u64>,
+}
+
+impl Unread {
+    /// `count` maps each `Unobserved` shard number in `status` to its run length in ticks, including
+    /// `status.tick`. Successive statuses with the same `tick` preserve the count for each shard that remains
+    /// `Unobserved`.
+    pub fn count(&mut self, status: &ZoneStatus) -> &BTreeMap<u32, u64> {
+        let step = u64::from(status.tick != self.tick);
+        let unobserved = (status.shards.iter())
+            .filter(|row| matches!(row.state, ShardState::Unobserved(_)))
+            .map(|row| row.shard.get());
+        let runs = unobserved
+            .map(|shard| {
+                let held = self.runs.get(&shard).copied();
+                (shard, held.map_or(1, |run| run.saturating_add(step)))
+            })
+            .collect();
+        (self.tick, self.runs) = (status.tick, runs);
+        &self.runs
+    }
 }
 
 impl<'a> Context<'a> {
     /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
-    /// the tick period `tick_us`, and started at `wall_us` on the wall clock.
+    /// the tick period `tick_us`, and started at `wall_us` on the wall clock. `unread` holds the counts
+    /// [`Unread::count`] returned for the tick's status.
     pub fn of(
         tick: &'a Tick,
         zone: u16,
         (now_us, ended_us): (u64, u64),
         tick_us: u64,
         wall_us: u64,
+        unread: &'a BTreeMap<u32, u64>,
     ) -> Self {
         let view = tick.survey.observation().zone.as_ref().ok();
         Self {
@@ -173,6 +206,7 @@ impl<'a> Context<'a> {
             tick_us,
             wall_us,
             classes: &tick.classes,
+            unread,
         }
     }
 
@@ -197,7 +231,8 @@ impl<'a> Context<'a> {
 /// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
 /// holds one class for each row of its tick's own survey status.
 ///
-/// `document` also panics if `part` names another zone than `context` or another tick than `status`.
+/// `document` also panics if `part` names another zone than `context` or another tick than `status`, or if
+/// `context.unread` holds no count for an `Unobserved` row.
 pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Value {
     let alarm = context.alarm;
     let complete = status.complete;
@@ -213,6 +248,10 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
     );
     let rows = (status.shards.iter().zip(context.classes)).map(|(status, class)| {
         let mut row = shard(status);
+        if matches!(status.state, ShardState::Unobserved(_)) {
+            let ticks = context.unread.get(&status.shard.get());
+            row["ticks"] = json!(ticks.expect("the context holds a count for each Unobserved row"));
+        }
         row["class"] = json!(format!("{class:?}"));
         row
     });

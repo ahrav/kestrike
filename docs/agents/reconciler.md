@@ -189,6 +189,59 @@ loop's thread. A reader that stops draining either stream stalls the loop
 until the stream drains or systemd ends the process at `TimeoutStopSec`;
 under the unit the streams go to the journal.
 
+### Store reads
+
+A tick reads the census record once. Then, for each shard the directory
+lists, it reads the shard record, the record of the shard's active volume
+and the shard's replacement receipt: one read and three for each shard,
+3,001 for 1,000 shards. A shard that names a spare adds the spare's volume
+record, and a receipt of a later generation that names another volume adds
+that volume's record. The restart read and the lookups of
+[Tick timing](#tick-timing) come on top. Every read is one strongly
+consistent `GetItem` with a deadline of 1 s
+(`crates/kestrike-aws/src/config.rs`), sent once.
+
+A tick reads its shards once round the directory's list and starts one
+shard on from the start of the tick before it: the first tick of a run
+starts at the list's first shard, the second at its second, and a tick
+whose start passes the list's end starts at the first shard again
+(READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
+The document's rows stay in the directory's order.
+
+A read that fails leaves its shard `Unobserved` with source `Store` on that
+tick and clears `complete.store`. The tick skips the shard's remaining reads
+and the next tick reads the shard again. A failed census read leaves every
+shard of the zone `Unobserved` on that tick. An `Unobserved` row's `ticks`
+counts the consecutive ticks of the run, this one included, on which the
+shard has read `Unobserved`, under any source.
+
+Two readings wait on a tick that leaves a shard unread:
+
+- The loop decides a lone volume loss only once `loss_ticks` consecutive
+  ticks have each read every shard and a complete volume listing
+  (`Zone::assess` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+  Until then the lost volume's shard reads `LossUnconfirmed`.
+- The sealed status counts a lost volume under `zones.volumes.lost` for a
+  shard the tick read. A lost volume of an unread shard is counted on the
+  first tick that reads the shard, and `volume-lost` fires on that status.
+  A lost volume of a shard the tick read is counted while other shards are
+  unread, and `volume-lost` fires on that status too: the row's guard on
+  `zones.flags.store` holds only a status that counts no lost volume.
+
+The share of ticks that leave a shard unread grows with the zone. Where one
+read in 1,000 fails, a zone of 100 shards reads every shard on three ticks
+in four, and a zone of 1,000 shards on one tick in twenty.
+
+The store table has to give a tick's reads inside each tick period: for
+1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
+A table in provisioned mode with a lower read capacity throttles the last
+reads of each tick once its unused capacity is spent. Each tick starts its
+reads one shard on, so the shards those last reads reach move through the
+list: a shard stays `Unobserved` for about as many ticks in a row as the
+table leaves shards unread on a tick, and its row's `ticks` counts them.
+`store-unread` fires on the sixth consecutive status that counts an unread
+shard.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -209,7 +262,7 @@ so is a `null` in place of any field's value.
 | --- | --- |
 | `state` | The state directory, an absolute path. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
-| `table` | The store's DynamoDB table name. |
+| `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. |
 | `status_key` | The absolute path of the status key file. |
@@ -397,8 +450,8 @@ The files:
   `null` while the loop's deploy phase is not open, which this service never
   opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
-  `Enrolling`; `phase` and `volume` for `Replacing`; `source` and `error`
-  for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
+  `Enrolling`; `phase` and `volume` for `Replacing`; `source`, `error` and
+  `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
@@ -411,7 +464,11 @@ The files:
   `error` is the store error for source `Store`, the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and
-  `null` for source `Directory`. A tick that overran is published and
+  `null` for source `Directory`. Its `ticks` is the count of consecutive
+  ticks, this one included, on which the row has read `Unobserved`, under
+  any source; a tick that reads the shard in another state ends the count,
+  and each run of the service counts from 1. A document carries `ticks`
+  from format 5 on. A tick that overran is published and
   sealed like any other; a reader that must discard one reads `overran`. The
   states and blockers are the names of `ShardState` and `Blocker` in
   `crates/kestrike/src/failover/zone_loop/status.rs`, whose module

@@ -1608,11 +1608,12 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         "the volume read follows its shard record's"
     );
     assert!(!reads.contains(&Key::Shard(Shard::new(3).unwrap())));
+    tick(&mut fixture, START + 220 * S);
     for _ in 0..companion {
         fixture.store.schedule(Arm::Pass);
     }
     fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 220 * S);
+    let failed = tick(&mut fixture, START + 230 * S);
     let row = failed.survey.status().shards[1];
     assert_eq!(
         (row.state, row.blocker),
@@ -1633,7 +1634,7 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         (listed.budgets.generation, listed.budgets.lsn),
         "the other two budgets stay known beside it"
     );
-    let again = tick(&mut fixture, START + 230 * S).part;
+    let again = tick(&mut fixture, START + 240 * S).part;
     assert!(again.flags.store);
     assert_eq!(
         again.budgets.attempts,
@@ -1710,11 +1711,12 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
     assert_eq!(fired(std::slice::from_ref(&listed)), 1, "at the edge");
     let reads = super::loss::reads(&fixture.world)[before..].to_vec();
     let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
+    tick(&mut fixture, START + 220 * S);
     for _ in 0..companion.expect("the tick read shard 2's volume record") {
         fixture.store.schedule(Arm::Pass);
     }
     fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 220 * S).part;
+    let failed = tick(&mut fixture, START + 230 * S).part;
     assert!(!failed.flags.store, "shard 2's volume read failed");
     assert_eq!(
         failed.budgets.lsn,
@@ -1722,7 +1724,7 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         "the shard whose companion read failed is left out: shard 1's end stands"
     );
     assert_eq!(fired(std::slice::from_ref(&failed)), 0, "one LSN below");
-    let again = tick(&mut fixture, START + 230 * S).part;
+    let again = tick(&mut fixture, START + 240 * S).part;
     assert!(again.flags.store);
     assert_eq!(again.budgets.lsn, known(edge), "a complete tick");
     assert_eq!(

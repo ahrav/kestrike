@@ -14,6 +14,8 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
+//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, starting at index
+//!   `tick.saturating_sub(1) % count` and wrapping at the end. `count` is the shard count.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
 //!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
@@ -63,7 +65,7 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, SuccessionRefusal,
+    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ViewRun, VolumeCondition, VolumeJudgement,
@@ -446,6 +448,13 @@ pub fn volume_read(
     listed
 }
 
+fn first_read(tick: u64, shards: usize) -> usize {
+    match u64::try_from(shards) {
+        Ok(count) if count > 0 => usize::try_from(tick.saturating_sub(1) % count).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The caller supplies its fleet directory snapshot for the tick as `directory`.
     ///
@@ -538,16 +547,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|view| view.verdict == HostEvidence::Live)
             .map(|view| view.entry.host)
             .collect();
-        let mut shards: Vec<ShardView> = (directory.shards().iter())
-            .map(|entry| {
-                let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
-                ShardView {
-                    shard: entry.shard,
-                    records: (census.as_ref().map_err(|&source| source))
-                        .and_then(|_| self.shard_records(entry.shard, held, &live)),
-                }
-            })
-            .collect();
+        let listed = directory.shards();
+        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
+        let mut read = |entry: &ShardEntry| {
+            let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
+            ShardView {
+                shard: entry.shard,
+                records: (census.as_ref().map_err(|&source| source))
+                    .and_then(|_| self.shard_records(entry.shard, held, &live)),
+            }
+        };
+        let mut behind: Vec<ShardView> = from.iter().map(&mut read).collect();
+        let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
+        shards.append(&mut behind);
         let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
         let answered = |shard: &ShardView| {
             let records = &shard.records;

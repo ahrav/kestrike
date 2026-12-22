@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
@@ -17,7 +19,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, document, line, name, publish};
+use super::{Context, JSON, SEALED, Unread, document, line, name, publish};
 use crate::fixture::Scratch;
 use crate::part::view;
 
@@ -65,6 +67,12 @@ fn part() -> ZonePart {
     }
 }
 
+static RUNS: LazyLock<BTreeMap<u32, u64>> = LazyLock::new(|| {
+    (1..=64)
+        .map(|shard| (shard, u64::from(shard) + 10))
+        .collect()
+});
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
@@ -76,6 +84,7 @@ fn context(alarm: StoreAlarm) -> Context<'static> {
         tick_us: 50,
         wall_us: 1_000,
         classes: &ROWS,
+        unread: &RUNS,
     }
 }
 
@@ -170,12 +179,15 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let mut directory = empty(4, "Unobserved", "Silent");
     directory["source"] = json!("Directory");
     directory["error"] = Value::Null;
+    directory["ticks"] = json!(14);
     let mut store = empty(5, "Unobserved", "Silent");
     store["source"] = json!("Store");
     store["error"] = json!("Unavailable");
+    store["ticks"] = json!(15);
     let mut succession = empty(6, "Unobserved", "Silent");
     succession["source"] = json!("Succession");
     succession["error"] = json!("Departed(Host(13))");
+    succession["ticks"] = json!(16);
     assert_eq!(
         rendered,
         json!({
@@ -351,6 +363,70 @@ fn a_context_with_another_count_of_classes_than_rows_is_refused() {
             message.contains("the context holds one class for each row of the status"),
             "{count} classes for six rows: {message}"
         );
+    }
+}
+
+#[test]
+fn an_unobserved_row_counts_its_consecutive_ticks_whatever_its_source_and_a_read_ends_the_run() {
+    let unread = |source| ShardState::Unobserved(source);
+    let store = Source::Store(StoreError::Unavailable);
+    let refused = Source::Succession(SuccessionRefusal::Version);
+    let ticks: [(u64, [ShardState; 2]); 7] = [
+        (1, [unread(store), ShardState::Protected]),
+        (2, [unread(refused), unread(store)]),
+        (3, [unread(Source::Directory), unread(store)]),
+        (3, [unread(store), unread(store)]),
+        (4, [ShardState::Protected, unread(store)]),
+        (5, [unread(store), unread(store)]),
+        (1, [unread(store), unread(store)]),
+    ];
+    let expected: [&[(u32, u64)]; 7] = [
+        &[(1, 1)],
+        &[(1, 2), (2, 1)],
+        &[(1, 3), (2, 2)],
+        &[(1, 3), (2, 2)],
+        &[(2, 3)],
+        &[(1, 1), (2, 4)],
+        &[(1, 2), (2, 5)],
+    ];
+    let mut runs = Unread::default();
+    for (step, ((tick, states), expected)) in ticks.into_iter().zip(expected).enumerate() {
+        let mut status = status();
+        status.tick = tick;
+        status.shards = vec![row(1, states[0], None), row(2, states[1], None)];
+        let counted: Vec<(u32, u64)> = (runs.count(&status).iter())
+            .map(|(shard, run)| (*shard, *run))
+            .collect();
+        assert_eq!(counted, expected, "step {step}");
+    }
+}
+
+#[test]
+fn a_row_in_another_state_prints_no_ticks_and_an_unobserved_row_with_no_count_is_refused() {
+    let mut status = status();
+    status.shards.truncate(4);
+    let none = BTreeMap::new();
+    let context = Context {
+        classes: &ROWS[..4],
+        unread: &none,
+        ..context(StoreAlarm::Clear)
+    };
+    let refused = std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
+    let message = (refused.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| refused.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("the context holds a count for each Unobserved row"),
+        "{message}"
+    );
+    status.shards.truncate(3);
+    let context = Context {
+        classes: &ROWS[..3],
+        ..context
+    };
+    let rendered = document(&status, &part(), &context);
+    for row in rendered["shards"].as_array().unwrap() {
+        assert_eq!(row.get("ticks"), None, "{row}");
     }
 }
 

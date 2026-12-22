@@ -1363,10 +1363,10 @@ fn an_unread_shard_leaves_every_volume_judgement_incomplete() {
     fixture.store.schedule(Arm::Unavailable);
     let observation = fixture.observe(START + 10 * S);
     let shards = &zone(&observation).shards;
-    assert!(shards[0].records.is_err());
-    let second = records(&observation, 1);
-    assert_eq!(second.judgement.health, Some(Health::Lost));
-    assert!(!second.judgement.complete);
+    assert!(shards[1].records.is_err());
+    let read = records(&observation, 0);
+    assert_eq!(read.judgement.health, Some(Health::Lost));
+    assert!(!read.judgement.complete);
 }
 
 #[test]
@@ -1942,4 +1942,45 @@ fn a_refused_succession_counts_as_an_unanswered_read() {
     }
     let observation = fixture.tick(Ok(newer), START + 150 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Lost);
+}
+
+#[test]
+fn each_tick_starts_its_shard_reads_one_shard_on_and_a_short_store_leaves_another_shard_unread() {
+    let mut fixture = Fixture::new(4, 3);
+    let shard_reads = |fixture: &Fixture| -> Vec<u32> {
+        let read = |seen: &Event| match seen {
+            Event::Read(Key::Shard(shard)) => Some(shard.get()),
+            _ => None,
+        };
+        fixture.world.events().iter().filter_map(read).collect()
+    };
+    let mut starts = Vec::new();
+    for step in 0..4 {
+        fixture.world.log.borrow_mut().clear();
+        let observation = fixture.observe(START + step * 10 * S);
+        starts.push(shard_reads(&fixture));
+        let listed: Vec<u32> = (zone(&observation).shards.iter())
+            .map(|view| view.shard.get())
+            .collect();
+        assert_eq!(listed, [1, 2, 3], "step {step}: the view stays ascending");
+    }
+    assert_eq!(starts, [[1, 2, 3], [2, 3, 1], [3, 1, 2], [1, 2, 3]]);
+    fixture.world.log.borrow_mut().clear();
+    fixture.observe(START + 30 * S);
+    assert_eq!(shard_reads(&fixture), [1, 2, 3], "a repeat inside the tick");
+    let mut unread = Vec::new();
+    for step in 4..8 {
+        for _ in 0..7 {
+            fixture.store.schedule(Arm::Pass);
+        }
+        fixture.store.schedule(Arm::Unavailable);
+        let observation = fixture.observe(START + step * 10 * S);
+        fixture.store.0.borrow_mut().unschedule();
+        let failed: Vec<u32> = (zone(&observation).shards.iter())
+            .filter(|view| view.records.is_err())
+            .map(|view| view.shard.get())
+            .collect();
+        unread.push(failed);
+    }
+    assert_eq!(unread, [[1], [2], [3], [1]]);
 }

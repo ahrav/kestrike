@@ -843,6 +843,8 @@ mod runs {
                 ),
                 "{document}"
             );
+            assert_eq!(shards[0]["ticks"], json!(tick), "{document}");
+            assert_eq!(shards[1].get("ticks"), None, "{document}");
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
             assert_eq!(
                 (&shards[0]["class"], &shards[1]["class"]),
