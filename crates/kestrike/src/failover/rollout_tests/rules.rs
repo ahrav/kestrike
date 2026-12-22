@@ -2550,7 +2550,7 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
     );
 }
 
-/// The exemption of a fresh refusal is the untenured entry's alone. A restart of host 1 on shard 1 completes: the
+/// A fresh refusal is exempt on no entry that names a tenure. A restart of host 1 on shard 1 completes: the
 /// record stands one attempt above the admitted count and names a checkpoint of its tenure, and host 1's entry
 /// stands at the record's tenure, serving, with a served count of 10, so the tick grades `Healthy` and would release
 /// the restart. The same entry with the kind `fresh` and the outcome `refused` states a refused recovery at the

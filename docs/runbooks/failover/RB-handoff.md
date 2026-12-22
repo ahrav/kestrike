@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -547,10 +547,10 @@
   `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
   `E` (the Deviation below); `entries.recovery.outcome` `refused`, but under the `entries.recovery.kind` `fresh`
-  on an entry that names no `entries.tenure`, or `entries.hold` `held`, halts `restart-refused` (a refusal of
-  kind `fresh` on an entry with no tenure is a fresh first acquisition's, of the volume the record names now, and
-  grades nothing of the admitted action; the same refusal on an entry that names a tenure halts as every other
-  refusal does); an
+  on an entry that names no `entries.tenure` and reads `entries.phase` `starting`, or `entries.hold` `held`, halts
+  `restart-refused` (a refusal of kind `fresh` on an entry with no tenure in phase `starting` is a fresh first
+  acquisition's, of the volume the record names now, and grades nothing of the admitted action; the same refusal
+  on an entry that names a tenure, or that reads another phase or none, halts as every other refusal does); an
   `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, halts
