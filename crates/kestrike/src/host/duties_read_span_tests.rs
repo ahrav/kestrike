@@ -312,3 +312,53 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice(
     assert_eq!(twice, [base.unwritten], "{reads:?}");
     assert_eq!(reads.len(), 18, "{reads:?}");
 }
+
+#[test]
+fn damaged_blocks_ahead_of_a_last_block_misread_once_drop_the_checkpoint_as_a_right_read_of_it_does()
+ {
+    let plan = Plan {
+        one: Some(One::Remove),
+        ..Plan::of(3_000, 16)
+    };
+    for seed in SEEDS {
+        let base = built(seed, plan);
+        let removed = base.closed.expect("the building tenure's last removal");
+        assert_eq!(base.later.len(), 3, "seed {seed}: blocks ahead of the last");
+        for damaged in 1..=base.later.len() {
+            let ahead = &base.later[base.later.len() - damaged..];
+            let lies = [Bad::Lying, Bad::Other(base.slot[0])].map(Form::Once);
+            for form in [Form::Rest(Rest::Zero), lies[0], lies[1]] {
+                let what = format!("seed {seed}, {damaged} damaged blocks, {form:?}");
+                let mut world = base.world.fork();
+                for unit in ahead {
+                    damage(&world.volume.1, *unit, Rest::Xor);
+                }
+                let (unit, applied) = match form {
+                    Form::Rest(_) => (ahead[0], 0),
+                    _ => (base.last, 1),
+                };
+                let incs = with_reads(1, || recover(&mut world, (unit, form), [2, 0]));
+                let first = &incs[0];
+                assert!(
+                    first.held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
+                    "{what}"
+                );
+                assert_eq!(first.applied, applied, "{what}");
+                let warm = first
+                    .end()
+                    .warm
+                    .as_ref()
+                    .expect("the refused load's report");
+                let warm = &warm.warm;
+                assert_eq!(
+                    (warm.suffix_damage, warm.suffix_tails, warm.suffix_unread),
+                    (1, 0, 0),
+                    "{what}"
+                );
+                let served = tally(incs.last().unwrap().ran(), &base.world.held, &base.ever);
+                assert!(!served.back.contains(&removed), "{what}: {served:?}");
+                assert_eq!(served, cold(&base.world.held), "{what}");
+            }
+        }
+    }
+}

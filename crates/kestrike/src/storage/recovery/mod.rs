@@ -153,6 +153,8 @@ mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
+mod tail_confirm_tests;
+#[cfg(test)]
 mod unreadable_tail_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{

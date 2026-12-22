@@ -53,9 +53,6 @@
 //!   second time and does not get them.
 //!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a block that needs a
 //!   further read counts as unread.
-//!   One read of each later block decides whether a first hole at or above its suffix's certified end is damage or
-//!   the tail. Damage at rest in the hole's block, combined with a misread of every later block that passes its
-//!   checks, classes the hole as the tail.
 //! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
@@ -97,7 +94,7 @@ use crate::failover::records::{
 use crate::index::{Key, KeyHasher, LANES, reduce};
 use crate::net::ownership::Shard;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::super::IO_UNIT;
@@ -2406,9 +2403,7 @@ impl ReplayJob {
     fn once(&self, checked: &[(u64, u64)]) -> Vec<(u64, (u64, u64))> {
         let mut once = Vec::new();
         for &(from, at) in checked {
-            let suffixes = self.ancestry.iter();
-            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
-            let Some(lsns) = suffixes.find(|lsns| lsns.contains(&at)) else {
+            let Some(lsns) = self.suffix_of(at) else {
                 continue;
             };
             for (&read, &(count, ..)) in self.blocks.range(..lsns.end) {
@@ -2430,6 +2425,17 @@ impl ReplayJob {
         once
     }
 
+    fn suffix_of(&self, lsn: u64) -> Option<std::ops::Range<u64>> {
+        let suffixes = self.ancestry.iter();
+        let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+        suffixes.find(|lsns| lsns.contains(&lsn))
+    }
+
+    /// Each entry pairs an LSN with the `(first LSN, block count)` of the once-issued read that holds it. The LSN is a
+    /// first hole, a block of the other encoding, or the read's first block behind a tail in the tail's suffix. The
+    /// replay uses the suffix's recorded end as the exclusive bound on blocks that can hold an acknowledged record
+    /// behind the tail. When `report.unread` is empty, the list covers each read that overlaps a tail's suffix after
+    /// the tail and whose first LSN is absent from `self.earlier`.
     fn unconfirmed_holes(&self, report: &SuffixReport) -> Vec<(u64, (u64, u64))> {
         let read = |hole: &&Hole| hole.cause != BlockHole::Unread;
         let holes = report.damage.iter().chain(&report.tails).filter(read);
@@ -2441,7 +2447,24 @@ impl ReplayJob {
             (lsn - first < count && !self.earlier.contains_key(&first))
                 .then_some((lsn, (first, count)))
         });
-        held.collect()
+        let mut held: Vec<_> = held.collect();
+        if !report.unread.is_empty() {
+            return held;
+        }
+        let mut asked: BTreeSet<u64> = held.iter().map(|(_, read)| read.0).collect();
+        asked.extend(self.earlier.keys());
+        for tail in &report.tails {
+            let Some(lsns) = self.suffix_of(tail.lsn) else {
+                continue;
+            };
+            for (&first, &(count, ..)) in self.blocks.range(..lsns.end) {
+                let later = first.max(tail.lsn + 1)..lsns.end.min(first.saturating_add(count));
+                if !later.is_empty() && asked.insert(first) {
+                    held.push((later.start, (first, count)));
+                }
+            }
+        }
+        held
     }
 }
 

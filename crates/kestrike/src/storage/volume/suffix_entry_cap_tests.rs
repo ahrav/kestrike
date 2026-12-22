@@ -888,11 +888,8 @@ fn warm_tenure_on(
     let issues = |unit: u32| faulted.iter().filter(|held| **held == unit).count();
     assert_eq!(
         misread.iter().map(|unit| issues(*unit)).collect::<Vec<_>>(),
-        (0..plan.misread)
-            .map(|at| 2 - at.min(1) as usize)
-            .collect::<Vec<_>>(),
-        "premise: the warm load read the first misread block twice, each time with the fault, and each later \
-         one once"
+        vec![2; misread.len()],
+        "premise: the warm load read each misread block twice, each time with the fault"
     );
     let outcome = volume.metadata_outcome();
     let report = volume.recovery_report().warm;

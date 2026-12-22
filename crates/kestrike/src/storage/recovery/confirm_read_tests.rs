@@ -323,11 +323,13 @@ fn a_first_hole_takes_its_class_from_the_reads_of_its_block_that_agree() {
             "the replay waits for the block's second read"
         );
         for issue in later {
-            assert_eq!(
-                decode.take_reread(|_, _| true),
-                Some(again),
-                "certified {certified}"
-            );
+            let mut next = decode.take_reread(|_, _| true);
+            if next == Some(Reread::Blocks { lsn: 1, count: 1 }) {
+                assert_eq!(certified, 0, "block 1 stands behind a tail");
+                feed(&mut decode, 1, &medium[1]);
+                next = decode.take_reread(|_, _| true);
+            }
+            assert_eq!(next, Some(again), "certified {certified}");
             feed(&mut decode, 0, issue);
         }
         while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
@@ -958,7 +960,7 @@ fn a_replay_requests_second_reads_for_a_bounded_count_of_rounds_and_then_reads_t
     let count = CONFIRM_ROUNDS as usize + 2;
     let (_, units, written) = removals(count);
     let medium: Vec<Vec<u8>> = written.iter().map(|block| block.to_vec()).collect();
-    let mut decode = suffix_decode(&units, (0, count as u64));
+    let mut decode = suffix_decode(&units, (count as u64, count as u64));
     for (lsn, block) in written.iter().enumerate() {
         feed(&mut decode, lsn as u64, &chunk_torn(block)[..]);
     }
@@ -994,7 +996,7 @@ fn a_block_of_the_other_encoding_is_confirmed_in_the_first_round_and_each_hole_c
             cause: Cause::Evict,
         };
         let sealed = packed_sectored_at(block(crossed), crossed, std::slice::from_ref(&record));
-        let mut decode = suffix_decode(&units, (0, end));
+        let mut decode = suffix_decode(&units, (crossed, end));
         for (lsn, block) in written[..crossed as usize].iter().enumerate() {
             feed(&mut decode, lsn as u64, &chunk_torn(block)[..]);
         }

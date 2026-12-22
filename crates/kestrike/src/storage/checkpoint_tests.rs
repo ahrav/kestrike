@@ -5330,6 +5330,87 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
     assert!(!slot.installable());
 }
 
+#[test]
+fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_damage_ahead() {
+    let count = 300;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let levels = dense_levels(0, count, &limits);
+    let (_, _, probe, _) = suffix_image(&entries, &levels, (&[], true));
+    let blocks = probe[0].end;
+    let (region, hole) = (blocks + 2, blocks / 4);
+    let from = region - blocks / 2;
+    assert!(blocks >= 8 && from + hole + 1 < region, "{blocks} blocks");
+    for last_whole in [false, true] {
+        let torn: Vec<u64> = (hole..blocks - u64::from(last_whole)).collect();
+        let (layout, ck, ancestry, bytes) =
+            suffix_image_at(&entries, &levels, (&torn, true), (from, false));
+        let first = layout.units - region;
+        let unit_of = |place: u64| first + (from + place) % region;
+        let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+        let mut issues = vec![0; blocks as usize];
+        loop {
+            let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+            let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
+            if reads.is_empty() && jobs.is_empty() {
+                break;
+            }
+            for range in reads {
+                let (start, end) = (range.start() as usize, range.end() as usize);
+                let mut read = bytes[start..end].to_vec();
+                for place in 0..blocks {
+                    let at = unit_of(place) as usize * IO_UNIT;
+                    if !(start..end).contains(&at) {
+                        continue;
+                    }
+                    issues[place as usize] += 1;
+                    if last_whole && place == blocks - 1 && issues[place as usize] == 1 {
+                        read[at - start..][..IO_UNIT].fill(0x11);
+                    }
+                }
+                if let Some(job) = reader.completed(range, read) {
+                    reader.decode().landed(run(job));
+                }
+            }
+            for job in jobs {
+                reader.decode().landed(run(job));
+            }
+        }
+        assert!(reader.done());
+        let load = reader.finish().expect("no helper failed");
+        let what = format!("last block whole {last_whole}: {issues:?}");
+        let twice = issues.iter().position(|count| *count == 2);
+        let twice = twice.expect("the tail's read is issued twice") as u64;
+        assert!(
+            twice <= hole && hole - twice < READ_LEN / IO_UNIT as u64,
+            "{what}"
+        );
+        assert!(
+            issues[..twice as usize].iter().all(|count| *count == 1),
+            "{what}"
+        );
+        assert!(
+            issues[twice as usize..].iter().all(|count| *count == 2),
+            "{what}"
+        );
+        let holes = |holes: &[crate::storage::recovery::delta_replay::Hole]| -> Vec<u64> {
+            holes.iter().map(|hole| hole.lsn - from).collect()
+        };
+        let (damage, tails) = match last_whole {
+            true => (vec![hole], vec![]),
+            false => (vec![], vec![hole]),
+        };
+        assert_eq!(
+            (holes(&load.suffix.damage), holes(&load.suffix.tails)),
+            (damage, tails),
+            "{what}"
+        );
+        assert_eq!(load.suffix.installable(), !last_whole, "{what}");
+    }
+}
+
 /// After `split`, each one-unit read has its own device range. A one-unit read whose range a pending suffix read
 /// holds waits for that read's terminal, so each terminal lands on the LSNs of its own read.
 #[test]

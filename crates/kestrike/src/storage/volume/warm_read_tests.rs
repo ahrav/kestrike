@@ -1560,15 +1560,16 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
             );
             assert_eq!(
                 reads.len(),
-                4 + named.units as usize,
-                "three suffix blocks, each slot unit, and the block of the first hole once more: {reads:?}"
+                5 + named.units as usize,
+                "three suffix blocks, each slot unit, and the tail's block and the block behind it once more: {reads:?}"
             );
+            let issues = |lsn: u64| {
+                let at = region_start + lsn * IO_UNIT as u64;
+                reads.iter().filter(|read| read.0 == at).count()
+            };
             assert_eq!(
-                reads
-                    .iter()
-                    .filter(|read| read.0 == region_start + IO_UNIT as u64)
-                    .count(),
-                2,
+                [0, 1, 2].map(issues),
+                [1, 2, 2],
                 "block 1 holds the suffix's first hole: {reads:?}"
             );
             assert_eq!(resident(storage), 2);

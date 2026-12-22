@@ -1,0 +1,306 @@
+//! A suffix's first hole at or above the certified end is the tail only when two reads of each later block of the
+//! suffix return the same failing bytes.
+
+use super::checkpoint::*;
+use super::checkpoint_tests::{SESSION, canonical, settle, whole};
+use super::confirm_read_tests::{Unit, chain_decode, chunk_torn, misread, removals, suffix_decode};
+use super::delta_replay::Hole;
+use super::{CaptureEntry, GuardedLoad};
+use crate::failover::records::Suffix;
+
+/// The device's content of one block at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    Whole,
+    Damaged,
+    Unwritten,
+}
+
+use Rest::{Damaged, Unwritten, Whole};
+
+/// A suffix from LSN 0. Each written block holds the REMOVE of the entry its LSN indexes.
+struct Journal {
+    entries: Vec<CaptureEntry>,
+    units: Vec<Unit>,
+    rest: Vec<Vec<u8>>,
+}
+
+impl Journal {
+    fn of(blocks: &[Rest]) -> Self {
+        let (entries, units, written) = removals(blocks.len());
+        let rest = blocks.iter().zip(&written).map(|(rest, unit)| match rest {
+            Whole => unit.to_vec(),
+            Damaged => chunk_torn(unit).to_vec(),
+            Unwritten => vec![0; UNIT_LEN],
+        });
+        let rest = rest.collect();
+        Self {
+            entries,
+            units,
+            rest,
+        }
+    }
+
+    /// `load` supplies all initial `(first LSN, block count)` reads before handling rereads and returns the load with
+    /// issue counts in `reads` order. A block returns wrong bytes on each zero-based issue where `wrong(lsn, issue)`
+    /// holds.
+    fn load(
+        &self,
+        mut decode: SlotDecode,
+        reads: &[(u64, u64)],
+        wrong: impl Fn(u64, usize) -> bool,
+    ) -> (SlotLoad, Vec<usize>) {
+        let bytes = |(lsn, count): (u64, u64), issue: usize| -> Vec<u8> {
+            let blocks = (lsn..lsn + count).map(|lsn| match wrong(lsn, issue) {
+                true => misread(&self.rest[lsn as usize]),
+                false => self.rest[lsn as usize].clone(),
+            });
+            blocks.flatten().collect()
+        };
+        for &(lsn, count) in reads {
+            decode.blocks(lsn, count, bytes((lsn, count), 0));
+        }
+        settle(&mut decode, None);
+        let mut issues = vec![1; reads.len()];
+        while let Some(again) = decode.take_reread(|_, _| true) {
+            let Reread::Blocks { lsn, count } = again else {
+                panic!("the slot's units all open on their first read: {again:?}");
+            };
+            let at = reads.iter().position(|read| *read == (lsn, count));
+            let at = at.unwrap_or_else(|| panic!("{again:?} is no read of the case"));
+            decode.blocks(lsn, count, bytes((lsn, count), issues[at]));
+            issues[at] += 1;
+            settle(&mut decode, None);
+        }
+        assert!(decode.done());
+        (decode.finish().expect("no helper failed"), issues)
+    }
+
+    fn decode(&self, certified: u64) -> SlotDecode {
+        suffix_decode(&self.units, (certified, self.rest.len() as u64))
+    }
+}
+
+fn holes(holes: &[Hole]) -> Vec<u64> {
+    holes.iter().map(|hole| hole.lsn).collect()
+}
+
+/// Each block of `once` returns wrong bytes on its first issue alone. The load reports damage at `hole` and issues
+/// every read twice.
+fn shows_damage(blocks: &[Rest], certified: u64, reads: &[(u64, u64)], once: &[u64], hole: u64) {
+    let what = format!("{blocks:?} in {reads:?}, certified {certified}");
+    let journal = Journal::of(blocks);
+    let wrong = |lsn: u64, issue: usize| issue == 0 && once.contains(&lsn);
+    let (load, issues) = journal.load(journal.decode(certified), reads, wrong);
+    let report = &load.suffix;
+    let tails = holes(&report.tails);
+    assert!(
+        !load.installable(),
+        "{what}: the load installs without a later whole block's REMOVE: tails {tails:?}, issues {issues:?}"
+    );
+    assert_eq!(
+        (holes(&report.damage), tails),
+        (vec![hole], vec![]),
+        "{what}"
+    );
+    assert_eq!((&report.unread[..], report.missed), (&[][..], 0), "{what}");
+    assert_eq!(issues, vec![2; reads.len()], "{what}");
+}
+
+#[test]
+fn a_damaged_last_block_of_a_read_is_damage_where_the_next_read_misreads_its_whole_block_once() {
+    let blocks = [Whole, Damaged, Whole, Unwritten];
+    for certified in [0, 1] {
+        shows_damage(&blocks, certified, &[(0, 2), (2, 2)], &[2], 1);
+    }
+}
+
+#[test]
+fn two_damaged_blocks_at_a_read_s_end_are_damage_where_the_next_read_misreads_its_whole_block_once()
+{
+    let blocks = [Whole, Damaged, Damaged, Whole, Unwritten];
+    for certified in [0, 1] {
+        shows_damage(&blocks, certified, &[(0, 3), (3, 2)], &[3], 1);
+    }
+}
+
+#[test]
+fn a_damaged_block_ahead_of_a_wholly_damaged_read_is_damage_where_the_read_behind_misreads_once() {
+    let blocks = [Whole, Damaged, Damaged, Damaged, Whole, Unwritten];
+    for certified in [0, 1] {
+        shows_damage(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[4], 1);
+    }
+}
+
+/// Block 0 lies below the certified end. Its second read opens it, and block 1 becomes the first hole.
+#[test]
+fn a_first_hole_that_a_second_read_uncovers_is_damage_where_the_read_behind_it_misread_once() {
+    let blocks = [Whole, Damaged, Whole];
+    shows_damage(&blocks, 1, &[(0, 2), (2, 1)], &[0, 2], 1);
+}
+
+#[test]
+fn an_acknowledged_block_at_the_suffix_s_recorded_end_shows_the_damage_ahead_of_it() {
+    let blocks = [Whole, Damaged, Damaged, Damaged, Damaged, Whole];
+    for certified in [0, 1] {
+        shows_damage(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[5], 1);
+    }
+}
+
+#[test]
+fn a_tail_first_seen_in_the_last_round_leaves_a_later_block_unread_and_holds() {
+    let rounds = u64::from(CONFIRM_ROUNDS);
+    let mut blocks = vec![Whole; CONFIRM_ROUNDS as usize];
+    blocks.extend([Damaged, Whole]);
+    let mut reads: Vec<(u64, u64)> = (0..rounds - 1).map(|lsn| (lsn, 1)).collect();
+    reads.extend([(rounds - 1, 2), (rounds + 1, 1)]);
+    let journal = Journal::of(&blocks);
+    let wrong = |lsn: u64, issue: usize| issue == 0 && lsn != rounds;
+    let (load, issues) = journal.load(journal.decode(rounds), &reads, wrong);
+    let report = &load.suffix;
+    assert!(!load.installable(), "{report:?}");
+    assert_eq!(
+        (holes(&report.damage), holes(&report.tails)),
+        (vec![], vec![rounds])
+    );
+    assert_eq!((&report.unread[..], report.missed), (&[rounds + 1][..], 1));
+    let mut expected = vec![2; reads.len()];
+    expected[reads.len() - 1] = 1;
+    assert_eq!(issues, expected, "no round is left for the last read");
+}
+
+fn installs(journal: &Journal, load: SlotLoad, tails: &[u64], gone: &[u64], what: &str) {
+    let report = &load.suffix;
+    assert_eq!(
+        (holes(&report.damage), holes(&report.tails)),
+        (vec![], tails.to_vec()),
+        "{what}"
+    );
+    assert!(load.installable(), "{what}: {report:?}");
+    let entries = journal.entries.iter().enumerate();
+    let kept = entries.filter(|(at, _)| !gone.contains(&(*at as u64)));
+    let kept = kept.map(|(_, entry)| entry.clone()).collect();
+    assert_eq!(
+        whole(load),
+        GuardedLoad::Warm(canonical(kept)),
+        "{what}: each written block's REMOVE applies"
+    );
+}
+
+#[test]
+fn an_undamaged_journal_reads_the_tail_s_read_and_each_later_read_twice_over_one_replay() {
+    let reads = [(0, 4), (4, 4), (8, 4)];
+    for (what, written, expected) in [
+        ("the tail in the middle of a read", 6, [1, 2, 2]),
+        ("the tail on the last block of a read", 7, [1, 2, 2]),
+        ("the tail on the first block of a read", 4, [1, 2, 2]),
+        ("the tail in the suffix's last read", 9, [1, 1, 2]),
+        ("the tail on the suffix's last block", 11, [1, 1, 2]),
+        ("no tail", 12, [1, 1, 1]),
+    ] {
+        let blocks: Vec<Rest> = (0..12)
+            .map(|lsn| if lsn < written { Whole } else { Unwritten })
+            .collect();
+        let journal = Journal::of(&blocks);
+        REPLAYS.with(|replays| replays.set(0));
+        let (load, issues) = journal.load(journal.decode(0), &reads, |_, _| false);
+        assert_eq!(issues, expected, "{what}");
+        assert_eq!(REPLAYS.with(std::cell::Cell::get), 1, "{what}");
+        let tail: Vec<u64> = (written < 12).then_some(written).into_iter().collect();
+        let gone: Vec<u64> = (0..written).collect();
+        installs(&journal, load, &tail, &gone, what);
+    }
+}
+
+#[test]
+fn each_suffix_s_tail_asks_for_the_later_reads_of_its_own_suffix() {
+    let suffix = |start: u64, certified: u64, end: u64| Suffix {
+        session: SESSION,
+        start,
+        certified,
+        end,
+    };
+    let ancestry = [suffix(0, 2, 4), suffix(4, 4, 10)];
+    let reads = [(0, 2), (2, 2), (4, 2), (6, 2), (8, 2)];
+    for (what, unwritten, expected, tails) in [
+        (
+            "the first suffix whole",
+            vec![5, 6, 7, 8, 9],
+            [1, 1, 2, 2, 2],
+            vec![5],
+        ),
+        (
+            "a tail in each suffix",
+            vec![2, 3, 7, 8, 9],
+            [1, 2, 1, 2, 2],
+            vec![2, 7],
+        ),
+        (
+            "a tail in the first suffix alone",
+            vec![2, 3],
+            [1, 2, 1, 1, 1],
+            vec![2],
+        ),
+    ] {
+        let rest = |lsn| {
+            if unwritten.contains(&lsn) {
+                Unwritten
+            } else {
+                Whole
+            }
+        };
+        let journal = Journal::of(&(0..10).map(rest).collect::<Vec<_>>());
+        let decode = chain_decode(&journal.units, &ancestry);
+        let (load, issues) = journal.load(decode, &reads, |_, _| false);
+        assert_eq!(issues, expected, "{what}");
+        let gone: Vec<u64> = (0..10).filter(|lsn| !unwritten.contains(lsn)).collect();
+        installs(&journal, load, &tails, &gone, what);
+    }
+}
+
+fn choices<T: Copy>(values: &[T]) -> Vec<[T; 3]> {
+    let pairs = values.iter().flat_map(|a| values.iter().map(|b| [*a, *b]));
+    pairs
+        .flat_map(|[a, b]| values.iter().map(move |c| [a, b, *c]))
+        .collect()
+}
+
+/// Each block returns wrong bytes on at most one issue, and the load's report equals the report of the bytes at rest.
+#[test]
+fn one_misread_a_block_leaves_the_report_of_the_bytes_at_rest_over_every_split_of_three_blocks() {
+    let splits: [&[(u64, u64)]; 4] = [
+        &[(0, 3)],
+        &[(0, 1), (1, 2)],
+        &[(0, 2), (2, 1)],
+        &[(0, 1), (1, 1), (2, 1)],
+    ];
+    let mut rows = 0;
+    for blocks in choices(&[Whole, Damaged, Unwritten]) {
+        let journal = Journal::of(&blocks);
+        let first = blocks.iter().position(|rest| *rest != Whole);
+        for wrong in choices(&[None, Some(0), Some(1)]) {
+            for (certified, reads) in (0..=3).flat_map(|at| splits.map(|reads| (at, reads))) {
+                let what =
+                    format!("{blocks:?} in {reads:?}, wrong {wrong:?}, certified {certified}");
+                let lie = |lsn: u64, issue: usize| wrong[lsn as usize] == Some(issue);
+                let (load, _) = journal.load(journal.decode(certified), reads, lie);
+                let damaged = first
+                    .is_some_and(|at| (at as u64) < certified || blocks[at..].contains(&Whole));
+                let hole: Vec<u64> = first.map(|at| at as u64).into_iter().collect();
+                let (damage, tails) = match damaged {
+                    true => (hole, vec![]),
+                    false => (vec![], hole),
+                };
+                let report = &load.suffix;
+                assert_eq!(
+                    (holes(&report.damage), holes(&report.tails), &report.unread),
+                    (damage, tails, &vec![]),
+                    "{what}"
+                );
+                assert_eq!(load.installable(), !damaged, "{what}");
+                rows += 1;
+            }
+        }
+    }
+    assert_eq!(rows, 27 * 27 * 16);
+}

@@ -802,10 +802,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
   and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
   checks. It contradicts no other unit, so it keeps its class whichever read opened it. For a suffix, these reads
-  are asked for again: the read that held a first hole, each read that held a block that verifies under the other
-  block-write encoding, and the read of each block that the failed check of the first hole's records read. Each
-  block of such a read is judged by all its issues. A block behind the first hole in a read that is not asked for
-  again is read once. The device is taken to hold one image of a block, and a read that passes both of the
+  are asked for again: the read that held a first hole, each read that held a later block of a suffix whose first
+  hole is the tail, each read that held a block that verifies under the other block-write encoding, and the read
+  of each block that the failed check of the first hole's records read. Each block of such a read is judged by all
+  its issues. A block in a read that is not asked for again is read once. The device is taken to hold one image of a block, and a read that passes both of the
   block's checksums is taken to have returned it. Two such reads with different bytes contradict that, and the
   block counts as unread and holds; the checksums count under either block-write encoding. A block that any issue
   of its read left without bytes is unread for this load. A read opens a block where the block's header, its
@@ -822,8 +822,9 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   block's read is issued a third time, and a block that is then still not settled counts as unread and holds, as
   does a block that needs a further read where no round of `CONFIRM_ROUNDS` is left; a first hole in a read
   issued once behind the last round counts as unread as well
-  (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). The class of a first hole at or above its
-  suffix's certified end, damage or tail, rests on one read of each block behind it. The tenure's recovery line
+  (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). A load installs over a suffix's tail only where
+  each block behind it, up to the suffix's recorded end, failed its checks with the same bytes in two reads; a
+  damaged last block that no later block shows as damage reads as the tail. The tenure's recovery line
   carries the counts of a load that went on behind such reads:
   `reread-units` counts the slot units that failed a check on their first read and verified on their second,
   `reread-tails` the suffix tails of the load's last replay that the replay over the first reads did not give, by
