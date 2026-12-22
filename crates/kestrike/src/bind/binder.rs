@@ -1756,13 +1756,19 @@ pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
 /// another address, unless that device was given the ENI's.
 ///
 /// The parser recognizes `link/ether` only in the line's link-type field,
-/// the first word that starts with `link/`, with the MAC as the next word.
+/// which `ip -o` prints after the backslash that separates the link
+/// header from the address fields, with the MAC as the next word.
 /// `ip` prints a link's alias after the link-layer address information.
 pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
     listing.lines().any(|line| {
         let mut words = line.split_ascii_whitespace();
+        let mut separated = false;
         words.next().and_then(link_index) == Some(index)
-            && words.find(|word| word.starts_with("link/")) == Some("link/ether")
+            && words.find(|word| {
+                let field = separated && word.starts_with("link/");
+                separated = word.ends_with('\\');
+                field
+            }) == Some("link/ether")
             && words.next().and_then(parse_mac) == Some(mac)
     })
 }
