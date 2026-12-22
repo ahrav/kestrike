@@ -261,7 +261,9 @@ fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Pas
 
 /// The exit code with which `quint-check cases` refuses a listing of its own accord, by one
 /// line on its standard error: the cases cannot load, or the inputs of a named case cannot be
-/// read.
+/// read. A listing that the runner ends because its own read of a model's text found no room
+/// has another status, the listing's `NO_ROOM`, and is no refusal: [`Ended::output`] makes
+/// its crash of it.
 const DECLINED: u8 = 2;
 
 /// `refusal` returns the runner's own sentence where `ended` is the end of a start by which

@@ -421,7 +421,8 @@ fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a
 ///
 /// `input_models` returns the crash of the walk, and the fault of the runner's listing where
 /// the runner does not refuse it by its own sentence: a listing whose read found no room ends
-/// the run with that fault.
+/// the run with that fault, and so does a listing that the runner ended with a status of its
+/// own because its read of a model's text found no room.
 fn input_models(
     head: &Head,
     cited: &[&str],

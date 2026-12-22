@@ -7,7 +7,9 @@
 //! each with its input texts and its module. Behind the members of [`FIELDS`] the `--fields` form
 //! alone holds the member [`STEPPED`]: what the case's site states of the step the runner passes
 //! for it ([`Stepped`]), and `null` for a case of which no site states anything. Every form
-//! refuses a listing that holds a case whose family the run table leaves out.
+//! refuses a listing that holds a case whose family the run table leaves out. A listing whose
+//! read of a model's text is refused a reservation of its buffer is no refusal: it ends with
+//! [`NO_ROOM`], a status of its own.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -15,7 +17,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::command::unknown;
-use super::dispatch::named;
+use super::dispatch::{named, unreserved};
 use super::stepped::Stepped;
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -52,10 +54,19 @@ const FIELDS: [&str; 18] = [
 /// The member that the `--fields` form holds behind those of [`FIELDS`].
 const STEPPED: &str = "stepped";
 
+/// The exit status of a listing that a read of a model's text ended, where the allocator
+/// refused a reservation of the read's buffer. It is neither success nor 2, the status of a
+/// refusal: such a read says nothing of the model, so a caller that takes exit 2 as the
+/// runner's answer about its cases takes this end as a failed start.
+pub(crate) const NO_ROOM: u8 = 3;
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Unlisted {
     /// The text of the library's `Refusal`.
     Refused(String),
+    /// The text of the library's `Refusal` of a read of a model's text whose buffer found no
+    /// room.
+    NoRoom(String),
     Failed(String),
 }
 
@@ -100,9 +111,12 @@ fn chosen(operands: &[OsString]) -> Result<Listing<'_>, Unlisted> {
 /// `run` writes the listing that `operands` select to standard output and returns 0. For
 /// `Unlisted::Refused` it writes the text on standard error; for `Unlisted::Failed`, which
 /// includes operands of another form, a name given twice and a name that no case holds, it
-/// prefixes the reason with `quint-check: error:` there; both return 2. A failed write returns
-/// 120.
+/// prefixes the reason with `quint-check: error:` there; both return 2. For
+/// `Unlisted::NoRoom` it writes the text on standard error and returns [`NO_ROOM`]. A failed
+/// write returns 120. A note that an earlier read left on this thread says nothing of this
+/// listing, so `run` takes it first.
 pub fn run(top: &Path, operands: &[OsString]) -> u8 {
+    unreserved();
     let listed = chosen(operands).and_then(|listing| gathered(top, RUN_TABLE, &listing));
     let (line, code) = match listed {
         Ok(cases) => {
@@ -110,6 +124,7 @@ pub fn run(top: &Path, operands: &[OsString]) -> u8 {
             return emit(io::stdout().as_fd(), &text).map_or(120, |()| 0);
         }
         Err(Unlisted::Refused(sentence)) => (format!("{sentence}\n"), 2),
+        Err(Unlisted::NoRoom(sentence)) => (format!("{sentence}\n"), NO_ROOM),
         Err(Unlisted::Failed(reason)) => (format!("quint-check: error: {reason}\n"), 2),
     };
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
@@ -133,12 +148,17 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
 /// # Errors
 ///
 /// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
-/// and for input texts it refuses, and `Unlisted::Failed` for a name of `Listing::Named` that no
+/// and for input texts it refuses, `Unlisted::NoRoom` with that sentence where the thread's
+/// note says that a read of a model's text found no room for its buffer, which `gathered`
+/// takes at that one place, and `Unlisted::Failed` for a name of `Listing::Named` that no
 /// case holds, for a family the run table leaves out and for a case that [`case_value`] or
 /// [`case_fields`] rejects.
 fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
     let source = top.join("quint");
-    let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
+    let refused = |refusal: super::Refusal| match unreserved() {
+        true => Unlisted::NoRoom(refusal.to_string()),
+        false => Unlisted::Refused(refusal.to_string()),
+    };
     let cases = DISPATCH.cases(&source).map_err(refused)?;
     if let Listing::Named(names) = listing
         && let Some(sentence) = unknown(names, &cases)

@@ -1392,9 +1392,11 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
 /// ends the run as the crash of that read, on one refused request, where the same reply read
 /// with room passes the link. A start by which the runner refuses the listing, at exit 2 with
 /// no output and one line on its standard error, refuses the property's link with the runner's
-/// line. An end that is no such refusal is the start's crash: another exit code, an output
+/// line. An end that is no such refusal is the start's crash: the listing's own status for a
+/// read of a model that found no room, an output
 /// beside the line, two lines, a line no line feed closes, no line, an empty line, a line that
-/// is no UTF-8. A reading that takes an empty line as a sentence, or that reads the standard
+/// is no UTF-8. A listing that gave that read the refusal's status would refuse the link for
+/// it. A reading that takes an empty line as a sentence, or that reads the standard
 /// error with a replacement for what is no UTF-8, refuses the link for the last two. Each row
 /// makes one start with `--case` pairs behind the fields listing: no second start is asked
 /// which answer the first one gave. The fields listing holds the wide member of the reply and
@@ -1405,6 +1407,7 @@ fn the_named_listing_is_judged_by_the_end_of_its_one_start() {
     use super::quint_cases_tests::{case, start, starts};
     use super::test_support::no_room;
     use crate::heap::{limited, refusals};
+    use crate::quint_check::listing::NO_ROOM;
     const STAND_IN: &str = r#"echo "$*" >> "$0.starts"
 case "$*" in *--case*) . "$0.named" ;; *) cat "$0.cases" ;; esac
 "#;
@@ -1502,7 +1505,10 @@ case "$*" in *--case*) . "$0.named" ;; *) cat "$0.cases" ;; esac
     };
     let line_fed = format!(r"'{line}\n'");
     let others = [
-        (format!("echo '{line}' >&2; exit 3\n"), ended(3, &line_fed)),
+        (
+            format!("echo '{line}' >&2; exit {NO_ROOM}\n"),
+            ended(NO_ROOM, &line_fed),
+        ),
         (
             format!("echo '[]'; echo '{line}' >&2; exit 2\n"),
             ended(2, &line_fed),
