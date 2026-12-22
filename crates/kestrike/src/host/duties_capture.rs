@@ -1057,11 +1057,7 @@ pub(super) fn walk_turn<P: Platform>(
         // The walk reads `capture_side_overflowed` to distinguish side-list overflow from other causes of
         // abandonment. When `capture_side_overflowed` returns `CaptureError::Unavailable`, the walk retains `cut`
         // for a retry.
-        Err(CaptureError::Abandoned) => match storage.capture_side_overflowed(counter) {
-            Ok(bound) => Walked::Abandoned(cut, bound),
-            Err(CaptureError::Unavailable) => Walked::More(cut),
-            Err(_) => Walked::Abandoned(cut, false),
-        },
+        Err(CaptureError::Abandoned) => marked(cut, storage.capture_side_overflowed(counter)),
         Err(_) => Walked::Abandoned(cut, false),
     }
 }
@@ -1069,4 +1065,12 @@ pub(super) fn walk_turn<P: Platform>(
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
+}
+
+pub(super) fn marked(cut: Cut, mark: Result<bool, CaptureError>) -> Walked {
+    match mark {
+        Ok(bound) => Walked::Abandoned(cut, bound),
+        Err(CaptureError::Unavailable) => Walked::More(cut),
+        Err(_) => Walked::Abandoned(cut, false),
+    }
 }
