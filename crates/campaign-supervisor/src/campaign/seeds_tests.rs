@@ -3496,6 +3496,32 @@ fn a_count_the_listing_refuses_binds_no_root() {
     assert!(matches!(stored(&plan, &pins.build), Ok(Some(_))));
 }
 
+/// A sweep requires listed held bounds for every requested profile and
+/// names the profile that fails this check. The check precedes the write
+/// of `sweep.json`.
+#[test]
+fn a_profile_outside_the_listing_is_named_and_binds_no_root() {
+    let case = Case::new();
+    let (pins, listing) = (pins('b'), Listing::parse(LISTING).unwrap());
+    std::fs::create_dir(case.root.join("manifests")).unwrap();
+    let plan = Plan {
+        root: case.root.clone(),
+        profiles: vec![word("upload"), word("uploads")],
+        ..plan(&case, 1)
+    };
+    let refused = bound(&plan, &pins, &listing, (&[], &[]), None);
+    assert!(
+        matches!(
+            refused.as_ref().err(),
+            Some(Error::Rejected(reason))
+                if reason == "profile uploads has no listed held bounds"
+        ),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert!(!case.root.join("sweep.json").exists());
+}
+
 /// A sweep judges a profile as a control when [`controls::named`]
 /// declares its failure, and counts its runs as a control's when the
 /// worker lists it with the control class. A declared control the worker

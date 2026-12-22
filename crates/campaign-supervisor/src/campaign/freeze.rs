@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{Error, text};
-use crate::protocol::{Form, Listing};
+use crate::protocol::{Form, Listing, Profile};
 use crate::record::{Experiment, Job, Pins, Purpose, Text};
 
 /// The attempt limit of a job admitted without `--attempts`. The limit is
@@ -43,6 +43,27 @@ pub(super) fn freeze(
     freeze_scoped(listing, pins, request, None)
 }
 
+/// A sweep may freeze the profile named by `name` when the listing states
+/// its held bounds, its support is `implemented` and its campaign is
+/// `unqualified`.
+///
+/// # Errors
+///
+/// [`Error::Rejected`] names the requested profile and reports either
+/// missing listed bounds or the joint `implemented` and `unqualified`
+/// requirement.
+pub(crate) fn assignable<'a>(listing: &'a Listing, name: &str) -> Result<&'a Profile, Error> {
+    let profile = listing
+        .profile(name)
+        .ok_or_else(|| Error::Rejected(format!("profile {name} has no listed held bounds")))?;
+    if profile.support != "implemented" || profile.campaign != "unqualified" {
+        return Err(Error::Rejected(format!(
+            "profile {name} must be implemented and unqualified"
+        )));
+    }
+    Ok(profile)
+}
+
 pub(super) fn freeze_scoped(
     listing: &Listing,
     pins: Pins,
@@ -54,14 +75,7 @@ pub(super) fn freeze_scoped(
             "unsupported manifest or recorder constraints".into(),
         ));
     }
-    let profile = listing
-        .profile(request.profile.as_str())
-        .ok_or_else(|| Error::Rejected("profile has no listed held bounds".into()))?;
-    if profile.support != "implemented" || profile.campaign != "unqualified" {
-        return Err(Error::Rejected(
-            "profile must be implemented and unqualified".into(),
-        ));
-    }
+    let profile = assignable(listing, request.profile.as_str())?;
     let counts = resolved_counts(listing, &profile.held, &request.counts)?;
     let cluster = listing.cluster(&profile.name);
     let field = |key: &str| -> Result<Option<Text>, Error> {
