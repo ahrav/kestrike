@@ -2977,6 +2977,7 @@
             "host::serve::tests::a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_and_writes_nothing",
             "host::serve::tests::a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement",
             "host::serve::tests::a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished",
+            "host::serve::tests::a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state",
             "host::serve::tests::a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b",
             "host::serve::tests::a_warm_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement",
             "host::serve::tests::a_withdrawn_authority_holds_over_a_volume_another_build_formatted",
