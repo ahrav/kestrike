@@ -3850,7 +3850,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const SCRIPT: &str = "crates/kestrike/build.rs";
     const CONFIGURED: &str = ".cargo/config.toml";
     const QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(Held::Fixture)\n";
-    const LAB_BODY: &str = "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n";
+    const LAB_BODY: &str = "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Serving,\n        )\n";
     const VERIFIED_DECLARED: &str = "pub struct AuthenticatedAssignment(Assignment);";
     const STANDBY_QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(())\n";
     const OPENED: &str = "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in HostGate::opened, which is no listed constructor";
@@ -3901,7 +3901,7 @@ fn each_planted_opening_fails_its_own_clause() {
     // behind the first three hold the name behind `&` as a field's value, as a list's last element with no
     // comma behind it, `Self` as a field's value and the name behind `&` as a list's one element; the
     // function of each holds no other place the reader counts.
-    const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n    }\n";
+    const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Serving,\n        )\n    }\n";
     const MADE: &str = "struct Made<F> {\n    make: F,\n}\n\n";
     let borrowed = format!(
         "{HOST}    pub fn opened() -> Self {{\n        let open = &HostGate;\n        open{CALLED}"
