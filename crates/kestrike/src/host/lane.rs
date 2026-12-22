@@ -410,7 +410,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A [`Job::Publish`]'s inputs: every value [`checkpoint::publish`] takes, moved to the lane thread.
+/// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
 #[derive(Debug)]
 pub struct Publish {
     pub possible: PossiblyNamed,

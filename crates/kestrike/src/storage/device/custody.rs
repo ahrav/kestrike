@@ -19,7 +19,6 @@ pub enum Admission {
     Open,
     /// [`CommandTable::close`](super::CommandTable::close) or a quiesce ran; outstanding commands still finish.
     Closed,
-    /// Admission enters `Lost` when a submit returns `DeviceGone`, a submit call unwinds, or the driver reports device loss after accepting a submit or returning a completion from a pick. `Lost` is sticky.
     Lost,
     /// The driver proved a stop. `Stopped` is final; the table's later driver calls are limited to [`attach_facts`](super::CommandTable::attach_facts), [`reservation_limits`](super::CommandTable::reservation_limits) and [`loss_word`](super::CommandTable::loss_word), which read data the driver owns.
     Stopped,

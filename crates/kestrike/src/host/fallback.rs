@@ -172,9 +172,6 @@ where
     fallen
 }
 
-/// The verdict of [`decide`] over the [`Account`] of the owner in `unbrought`'s custody. `None` for no owner in
-/// custody, an exit other than [`Exit::Held`] at the owner's tenure, or no stored read naming a checkpoint under
-/// that tenure: the inputs on which [`fall_back`] returns [`Fallback::Kept`].
 pub(crate) fn verdict<'a, P, D, T>(
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
 ) -> Option<Decided>

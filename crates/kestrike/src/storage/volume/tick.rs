@@ -196,7 +196,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.observe_loss(|_| armed)
     }
 
-    /// A `call` that unwinds leaves the arm set and the readiness withdrawn, so the volume reads lost from then on.
+    /// If `call` unwinds inside `with_arm`, the volume reads lost from then on.
     /// When `call` returns normally, `with_arm` disarms the withdrawal and restores the arm's prior value.
     pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
     where

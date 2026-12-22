@@ -313,7 +313,7 @@ pub enum DropReason {
     Body,
     /// A handler exit or the PUT core refused it. The CONFIRM token check and the PROBE queue and shard checks run
     /// before session admission, so they name this reason even when the session table would also refuse the frame;
-    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. The exits, by kind:
+    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. Among the exits, by kind:
     /// - HELLO: the session table took it and its peer has no reply slot.
     /// - CONFIRM: no serving token, or one that admits no reply; after session admission, a repeat CONFIRM under
     ///   another tenure, or a peer with no reply slot.
@@ -1933,10 +1933,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
-    /// The requests the owner answered over its life: the GETs whose COMPLETE or ERROR frame the transport took,
-    /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
-    /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
-    /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {
         let (serve, put) = (self.serve.report(), self.put.report());
         serve.completed

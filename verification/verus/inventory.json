@@ -19,7 +19,7 @@
     "crates/kestrike/src/storage/record/layout.rs": "21e5752de08c8bfd0da07b0a41c3ced796ce433d7cce0613335554e8a6d3271e",
     "crates/kestrike/src/storage/geometry_tests.rs": "4f04d190f6e6e628a8a15278b09dccd166732110ad58c48f5ff9ede7987fb569",
     "crates/kestrike/src/storage/extent/summary.rs": "3f87bc1f996789c7553a0e6b925543bd43ca10caeca99df750268ac01dae3a00",
-    "crates/kestrike/src/storage/device/custody.rs": "24afbe6a3cd6dfd08e8a2c133fbf675120660aa2599e612bd3a1c3650358aa10",
+    "crates/kestrike/src/storage/device/custody.rs": "aa4329f4c2a1b1a595800e0bfb569215d7dfc2af15be8e10ae956a762aae03e2",
     "verification/verus/src/proof.rs": "ddfd151415f7a81862194ef9ff9e21f53fa73c86b21fa585dad32c8ae67bb6c2",
     "verification/verus/src/model.rs": "1931939760b1a76698f39fe0be8420e8c84eab7e11df4ff8daebfe858db8142b",
     "verification/verus/expected.json": "d0a1f0dd0d155fcae76cb6a35fcc5bf53efc727561763a7573df9a568376b220",
