@@ -4446,6 +4446,76 @@ fn a_window_over_the_receive_data_cap_refuses_start() {
 }
 
 #[test]
+fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
+    let segment_len = 16_384;
+    let base = PutConfig {
+        commands: 1,
+        command_bytes: segment_len,
+        window: 4,
+        copy_bytes: 2 * MAX_DATAGRAM,
+        ..OWNER.put
+    };
+    let (peers, slots) = (2u16, base.puts);
+    let fits = |put: PutConfig, data_cap: u32| put.fits((peers, slots), (data_cap, 2, segment_len));
+    let data_cap = base.puts * base.window;
+    assert!(
+        fits(base, data_cap),
+        "premise: the base sits on every bound"
+    );
+    let with = |edit: fn(&mut PutConfig)| {
+        let mut put = base;
+        edit(&mut put);
+        put
+    };
+    for (what, put, cap, expected) in [
+        (
+            "no write command",
+            with(|put| put.commands = 0),
+            data_cap,
+            false,
+        ),
+        (
+            "command bytes one below a segment",
+            with(|put| put.command_bytes -= 1),
+            data_cap,
+            false,
+        ),
+        (
+            "the windows one above the data cap",
+            base,
+            data_cap - 1,
+            false,
+        ),
+        (
+            "a window of zero",
+            with(|put| put.window = 0),
+            data_cap,
+            false,
+        ),
+        (
+            "the largest window",
+            with(|put| put.window = super::frame::MAX_WINDOW),
+            base.puts * super::frame::MAX_WINDOW,
+            true,
+        ),
+        (
+            "a window one above the largest",
+            with(|put| put.window = super::frame::MAX_WINDOW + 1),
+            u32::MAX,
+            false,
+        ),
+        (
+            "copy bytes one below two datagrams",
+            with(|put| put.copy_bytes -= 1),
+            data_cap,
+            false,
+        ),
+    ] {
+        assert_eq!(fits(put, cap), expected, "{what}");
+    }
+}
+
+#[test]
 fn a_full_window_burst_acknowledges_only_the_window() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(6 * FRAGMENT_LEN as usize, 11);
