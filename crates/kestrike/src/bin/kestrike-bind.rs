@@ -636,9 +636,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     let peers_fit = eni.is_some() != peers.is_empty();
     if release == binding
         || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty() || stated))
-        || (binding && !peers_fit)
     {
         return Err(usage("choose one action"));
+    }
+    if !peers_fit {
+        return Err(usage("--eni needs a --peer, and --peer needs --eni"));
     }
     if stated && volume.is_none() {
         return Err(usage("--kind and --serial need --volume"));

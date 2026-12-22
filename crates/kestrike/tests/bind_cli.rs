@@ -219,6 +219,40 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A bind that names an ENI and no peer, or a peer and no ENI, chose its
+/// action, so the usage names the pair it lacks. `choose one action` there
+/// would send the caller to the words it already gave.
+#[test]
+fn an_eni_without_a_peer_and_a_peer_without_an_eni_are_refused_by_the_pair() {
+    let dir = scratch("pair");
+    let (state, manifest) = (dir.join("state"), dir.join("manifest"));
+    let common: [&OsStr; 4] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        manifest.as_os_str(),
+    ];
+    let cases: [&[&str]; 2] = [
+        &["--eni", "eni-0123456789abcdef0"],
+        &["--volume", "vol-0123456789abcdef0", "--peer", "10.0.0.2"],
+    ];
+    for case in cases {
+        let args: Vec<&OsStr> = (common.iter().copied())
+            .chain(case.iter().map(OsStr::new))
+            .collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert!(
+            stderr
+                .starts_with("kestrike-bind: --eni needs a --peer, and --peer needs --eni; give "),
+            "{case:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{case:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
