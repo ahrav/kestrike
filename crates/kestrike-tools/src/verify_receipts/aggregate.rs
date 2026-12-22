@@ -285,9 +285,14 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// first refused artifact or the first receiptless artifact whose name opens with the lane's
 /// prefix; more than one receipt; a receipt that fails [`identity_gap`]; a completion other
 /// than `completed`; a refusal, of the artifact's own or of the lane's second judgment; and a
-/// receipt that leaves the domain uncovered. `blocks` returns the Quint records withheld at an
-/// external gate, which the Quint lane's entry lists. A pending job with no receipt gets one
-/// more entry.
+/// receipt that leaves the domain uncovered. The artifact's own refusals are the list its read
+/// gave and the `identity` its name earned. Where it has either, they are the lane's judgment
+/// and no second judgment starts; where it has neither, the second judgment starts. An empty
+/// list with no `identity` is a judgment for the barrier lane alone, whose scan the read
+/// judges: for every other lane it is the lane's own `unbound-input`, the code of a second
+/// judgment that returned no list, and no second judgment starts. `blocks` returns the Quint
+/// records withheld at an external gate, which the Quint lane's entry lists. A pending job
+/// with no receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
@@ -479,6 +484,9 @@ pub fn aggregate(
                     Some(text!("completion ", said(completion)))
                 } else {
                     let codes = match codes {
+                        // A lane other than the barrier lane is complete only behind a
+                        // judgment, and the read judges the barrier lane's scan alone.
+                        Some(codes) if codes.is_empty() && *key != barriers => unbound(),
                         Some(codes) => codes.clone(),
                         None => rejudged(children, ends, receipt, evidence),
                     };
@@ -538,6 +546,12 @@ pub fn aggregate(
     Ok(verdict)
 }
 
+/// `unbound` is the codes of a lane for which the aggregate takes no judgment's list of
+/// refusals: the lane's own `unbound-input`, alone.
+fn unbound() -> Vec<Text> {
+    vec![Text::from("unbound-input")]
+}
+
 /// `rejudged` returns the codes of the refusals the lane's second judgment gives, from a child
 /// bounded by the aggregate's time left. A judgment that returns no list of refusals, and one
 /// reached with no time left, gives the lane's own `unbound-input`.
@@ -547,7 +561,6 @@ fn rejudged(
     receipt: &Object,
     evidence: &Path,
 ) -> Vec<Text> {
-    let unbound = || vec![Text::from("unbound-input")];
     let Some(share) = Share::of(children, ends) else {
         return unbound();
     };
