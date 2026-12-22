@@ -5,8 +5,8 @@
 //! file's, one for each first line that names a Python interpreter, one for each line of a Rust
 //! source that names one as a program to start, and one for each difference
 //! between the lines that start one and the port list. A line starts one by [`starts`] in a file
-//! [`scanned`] takes, and by [`invokes`] in a Rust source outside the rule's own two
-//! directories. A tree passes where [`faults`] returns no
+//! [`scanned`] takes that is no Rust source, and by [`invokes`] in a Rust source outside the
+//! rule's own two directories. A tree passes where [`faults`] returns no
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
@@ -26,7 +26,8 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes, or a line that
+    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and [`source`] does
+    /// not, or a line that
     /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
     /// directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
@@ -68,9 +69,11 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
 }
 
 /// `scanned` tells whether the rule reads the lines of the file at `path` whose first line is
-/// `first`: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
+/// `first` by [`starts`]: a file whose name ends in `.sh`, a script, a `.yml` or `.yaml` file under
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
-/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`.
+/// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
+/// that [`source`] takes is read by [`launches`] and [`invokes`] alone, whatever this function
+/// says of it.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
     let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
     let ends = |ending: &[u8]| name.ends_with(ending);
@@ -1013,7 +1016,9 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         found.push(class(place, text));
         Ok(())
     };
-    if scanned(path, first) {
+    // The word stands in a Rust source's module names, recorded arguments and comments, which
+    // start nothing, so a Rust source is read by its own two readings alone.
+    if !source(path) && scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
                 lined(&mut found, line, Finding::Starts)?;
