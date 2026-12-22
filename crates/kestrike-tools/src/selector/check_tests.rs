@@ -8026,7 +8026,9 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
 
 /// Cargo's `--tests` and `--all-targets` select the library's target and every test target of
 /// the package, so a name on such a command is placed where one of them builds it: a test of
-/// `host`, which `failover_unit` alone builds, passes on both, and a keeper's test passes by the
+/// `host`, which `failover_unit` alone builds, passes on both, a test that `storage_unit` alone
+/// builds and one that `cell_unit` alone builds pass as well, so the selection is every test
+/// target and not one beside the library's, and a keeper's test passes by the
 /// library's target. `--lib` selects the library's target alone, and so does a command that
 /// names no target, since the reader lists no default targets of a package: the test of `host`
 /// is refused on each. A test of a keeper that the Loom build alone compiles builds in no target
@@ -8034,8 +8036,11 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
 #[test]
 fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
     const LOOM_CASE: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
+    const MOVED_CASE: &str =
+        "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
     defined("kestrike/src/host/exit_tests.rs", HOST_CASE);
     defined("kestrike/src/storage/gate.rs", GATE_CASE);
+    defined("kestrike/src/storage/hit_tests.rs", MOVED_CASE);
     let in_library = vec![format!(
         "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
     )];
@@ -8046,6 +8051,14 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
         ),
         (
             format!("-p kestrike --all-targets -- --exact {HOST_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --tests -- --exact {MOVED_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --all-targets -- --exact {MOVED_CELL}"),
             vec![],
         ),
         (

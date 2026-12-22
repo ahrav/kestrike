@@ -4205,7 +4205,9 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
 struct Word {
     /// The word's bytes in the code, its quotes and backslashes among them.
     range: Range<usize>,
-    /// The word as Bash hands it on, with its quotes and backslashes taken off. Inside double
+    /// The word's text with its quotes and backslashes taken off, which is the word that Bash
+    /// hands on where it holds no expansion; an expansion stays in the text as it is written,
+    /// and `shell` marks it. Inside double
     /// quotes a backslash stays where it stands ahead of another character than `$`, a backquote,
     /// `"` and `\`, as Bash keeps it there.
     text: String,
@@ -4447,7 +4449,8 @@ const VALUED: [&str; 7] = [
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
 /// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
 /// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
-/// into other words, leaves the command unread as `$`, a backquote and an operator do. One `-p` or
+/// into other words, leaves the command unread as `$`, a backquote, an operator and a quote or a
+/// backslash that the line leaves open do: the reader joins no lines. One `-p` or
 /// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
 /// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
 /// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a
@@ -4784,9 +4787,9 @@ struct Placed {
 /// where the target builds one, nothing shows that the line's command selects the target, and the
 /// name is a problem of `shapes`.
 ///
-/// A name that ends in `::` where its command takes a test's whole name is a problem of `shapes`
-/// ahead of every other judgment: no test's name ends so, and the trees' lists would read it by
-/// its module's prefix.
+/// A name of the kernel package that ends in `::` where its command takes a test's whole name is
+/// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
+/// and the trees' lists would read it by its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let searched = matches!(script.reach, Reach::Searched);
     let (selected, tests, every, read) = match script.reach {
