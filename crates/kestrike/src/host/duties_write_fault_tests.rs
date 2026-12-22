@@ -1308,7 +1308,6 @@ struct Risen {
     writes: BTreeMap<Class, u64>,
     failed: u64,
     held: Option<(State, Option<Exit>, Fallback)>,
-    before: ShardRecord,
     after: ShardRecord,
 }
 
@@ -1362,7 +1361,6 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
             slot.replace(Some((state, named, fell)));
         })));
     });
-    let before = shard_record(&volume.0);
     let over = (volume.0.clone(), volume.1.clone());
     let short = staged_reading_on(over, registry.clone(), TRUSTED, |staged| staged.err());
     let (writes, failed) = seen.take();
@@ -1371,7 +1369,6 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
         writes,
         failed,
         held: held.take(),
-        before,
         after: shard_record(&volume.0),
     }
 }
