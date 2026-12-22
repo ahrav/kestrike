@@ -251,6 +251,22 @@ pub struct Patch {
     /// entries and the 64-unit blocks their spans touch, each setting three bits of one filter word: an entry that
     /// meets the patch by its key or a unit finds every bit of its key or of a block of its extents set.
     filter: Vec<u64>,
+    /// One bit for each payload unit below the last span's end, set where a span covers the unit. [`Patch::new`] fills it while [`SPAN_CHECK`] reads 1.
+    units: Vec<u64>,
+}
+
+/// [`Patch::fate`] finds a shared unit through the block filter and the span search at 0, through the unit bits at 1, and reports none at 2.
+#[cfg(test)]
+pub(crate) static SPAN_CHECK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn span_check() -> u8 {
+    SPAN_CHECK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn span_check() -> u8 {
+    0
 }
 
 /// The count of spans from one sampled span to the next.
@@ -302,6 +318,7 @@ impl Patch {
                 .collect(),
             ends: Vec::new(),
             filter: Vec::new(),
+            units: Vec::new(),
         };
         patch.slots.sort_unstable();
         patch.spans.sort_unstable();
@@ -313,6 +330,13 @@ impl Patch {
             joins
         });
         patch.ends = (patch.spans.iter().step_by(STRIDE).map(|span| span.1)).collect();
+        if span_check() == 1 {
+            let end = patch.spans.last().map_or(0, |span| span.1);
+            patch.units = vec![0; (end as usize).div_ceil(64)];
+            for unit in patch.spans.iter().flat_map(|&(start, end)| start..end) {
+                patch.units[(unit / 64) as usize] |= 1 << (unit % 64);
+            }
+        }
         // The filter over the keys of the excluded identities and of the entries, and over the spans.
         let keys = patch.excluded.items.iter().map(|fields| &fields.0);
         let keys = keys.chain(&patch.keys.items);
@@ -354,6 +378,13 @@ impl Patch {
     /// extent of the entry of identity `entry` and extents `extents`.
     pub fn request(&self, entry: &Identity, extents: &[u64]) {
         let block = extents.first().map_or(0, |&bits| span(bits).0 >> 6);
+        if span_check() == 1 {
+            hint_read((&raw const self.filter[self.probe(key_word(&entry.key)).0]).cast());
+            if let Some(word) = self.units.get(block as usize) {
+                hint_read((&raw const *word).cast());
+            }
+            return;
+        }
         for word in [key_word(&entry.key), block ^ 0xA5A5_0000_0000_0000] {
             hint_read((&raw const self.filter[self.probe(word).0]).cast());
         }
@@ -395,6 +426,17 @@ impl Patch {
             #[cfg(test)]
             if planted(Plant::SpanBlind) {
                 return false;
+            }
+            match span_check() {
+                1 => {
+                    let set = |unit: u64| {
+                        let word = self.units.get((unit / 64) as usize);
+                        word.is_some_and(|word| word >> (unit % 64) & 1 == 1)
+                    };
+                    return (start..end).any(set);
+                }
+                2 => return false,
+                _ => {}
             }
             // A span past `DIRECT_UNITS` units fails the guard's bounds; it skips the filter, whose probes grow with it.
             (end - start > u64::from(DIRECT_UNITS)

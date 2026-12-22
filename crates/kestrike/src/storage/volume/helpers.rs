@@ -167,9 +167,24 @@ pub(crate) fn contain<T>(run: impl FnOnce() -> T) -> Result<T, Panicked> {
 /// What a helper frees after it sent a job's terminal: the buffers a slot job is done with.
 type Spent = Vec<Vec<u64>>;
 
+/// `RAN` totals the helpers' jobs, in index order: the nanoseconds of the slot windows' decodes, of the destinations' guards, of the suffix's replay and of the restores' conversions, then the count of each.
+#[cfg(test)]
+pub(crate) static RAN: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
 /// `ran` runs on the caller's thread and reads only data owned by `job`.
 fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
-    match job {
+    #[cfg(test)]
+    let timed = match &job {
+        Job::Slot(Work::Window(_)) => Some(0),
+        Job::Slot(Work::Dest(_)) => Some(1),
+        Job::Slot(Work::Replay(_)) => Some(2),
+        Job::Restore(_) => Some(3),
+        _ => None,
+    };
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let ended = match job {
         Job::Slot(work) => {
             let mut spent = Vec::new();
             let output = contain(|| {
@@ -213,7 +228,14 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             contain(|| panic!("a planted helper panic")),
             Spent::default(),
         ),
+    };
+    #[cfg(test)]
+    if let Some(kind) = timed {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        RAN[kind].fetch_add(started.elapsed().as_nanos() as u64, order);
+        RAN[kind + 4].fetch_add(1, order);
     }
+    ended
 }
 
 /// `Helpers` is one attempt's pool: `limits.helpers` threads taking jobs from one queue and returning each terminal to the owner.

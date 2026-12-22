@@ -1407,3 +1407,5 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
         assert_eq!(sent(&mut ops, &[held]), [Outcome::Acked]);
     });
 }
+
+mod outside_crash_restart_tests;

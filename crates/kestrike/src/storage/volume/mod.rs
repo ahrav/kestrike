@@ -233,6 +233,8 @@ mod volume_tests;
 #[cfg(test)]
 mod waiting_cursor_tests;
 mod warm;
+#[cfg(test)]
+pub(crate) use helpers::RAN;
 pub use warm::WarmSource;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;

@@ -1389,7 +1389,7 @@ pub use volume::{
     ServingAuthority, ServingClock,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{CONVERTED, LATE_ORDER};
+pub(crate) use volume::{CONVERTED, LATE_ORDER, RAN};
 #[cfg(all(
     any(test, feature = "measure"),
     target_os = "linux",

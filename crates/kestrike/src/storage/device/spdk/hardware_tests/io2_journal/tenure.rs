@@ -152,6 +152,19 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     pub(super) fn parts(&mut self) -> (&mut RigVolume<'s, 'a, D>, &[Class]) {
         (&mut self.volume, &self.classes)
     }
+
+    #[cfg(test)]
+    pub(super) fn over(volume: RigVolume<'s, 'a, D>, plan: &Planned, dir: &Path) -> Self {
+        Self {
+            volume,
+            layout: plan.layout,
+            bounds: plan.bounds,
+            classes: plan.shape.classes.clone(),
+            record: None,
+            dir: dir.to_owned(),
+            _lock: None,
+        }
+    }
 }
 
 fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {

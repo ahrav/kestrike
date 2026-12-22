@@ -75,6 +75,12 @@ pub(crate) struct Planned {
     pub(crate) bounds: SuffixBounds,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While `WARM_LIMITS` is true, [`Planned::configs`] raises the recovery limits to the cell's warm plan: `warm_reads` read windows and two destination guards.
+    pub(super) static WARM_LIMITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Planned {
     /// The plan of `shape` with `blocks` journal blocks: the cell's layout of the shape with its prefix set to its floor, `blocks` and the rounding to a root block, and the cold storage plan admitted over it. At the cell's own count of delta units the layout is the cell's.
     ///
@@ -152,6 +158,14 @@ impl Planned {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
+        #[cfg(test)]
+        if WARM_LIMITS.with(std::cell::Cell::get) {
+            let guard = (slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64)).saturating_mul(8);
+            let reads = values.warm_reads() as usize;
+            let input = (window.saturating_mul(reads)).saturating_add(guard.saturating_mul(2));
+            recovery.input_bytes = recovery.input_bytes.max(input);
+            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
+        }
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
