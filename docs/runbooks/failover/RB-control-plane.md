@@ -384,7 +384,8 @@
   its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. `{config}` is held to
   have changed after the run where the later of those changes reads at or above a reading of `date -u +%s`
-  taken on `{reconciler_host}` ahead of that run, and where no such reading was taken. A file that its group
+  taken on `{reconciler_host}` ahead of that run, where no such reading was taken, and where a step of the
+  wall clock between that reading and the `stat` cannot be ruled out. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
