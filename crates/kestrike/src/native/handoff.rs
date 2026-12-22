@@ -4,9 +4,9 @@
 //! An incarnation offers its open line, its recovery line and its clock line to writers its caller passes, on
 //! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A
 //! descriptor of the process is no such writer: a full pipe holds a blocking write, and a write at the file
-//! size limit, to a closed pipe or to the terminal from a background job is answered with a signal whose
-//! default action ends or stops the process with its custody held. [`Handoff`] is the writer in front of
-//! such a descriptor, and [`ignore_write_signals`] sets the three signals' dispositions.
+//! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
+//! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is
+//! the writer in front of such a descriptor, and [`ignore_write_signals`] sets the three signals' dispositions.
 //!
 //! Invariants owned by this module:
 //!
@@ -19,7 +19,11 @@
 //!   one whose flush failed, it writes no later line: each is counted as failed, so a reader of lines finds
 //!   no line joined to a part.
 //! - NO-DETACH: a drain thread's handle is joined once its thread has ended and is never dropped unjoined. A
-//!   handoff that ends while its thread is still inside a write leaves the handle to a list a static holds.
+//!   handoff that ends while its thread is still inside a write leaves the handle to a list a static holds,
+//!   and each later handoff joins the list's ended threads where it is built and where it ends behind its
+//!   bound. A write that never returns keeps its thread, its descriptor and its queued lines until the
+//!   descriptor's reader or the process's end releases it, so the list grows by the handoffs a process builds:
+//!   one for each descriptor it writes lines to, and none for each line.
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -34,9 +38,7 @@ use kept_threads::{Kept, forget_payload};
 static UNFINISHED: Kept<()> = Kept::new();
 
 /// What a handoff counted since it was built. A line is counted once it is offered, as taken or as refused, and
-/// a taken line once more when the drain thread's write of it returned, as written or as failed. A tally read
-/// on another thread than the one that offers can count a line as taken while its offer is under way, which
-/// that offer then counts as refused.
+/// a taken line once more by the drain thread, as written or as failed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
     /// Lines the handoff took whole.
@@ -44,16 +46,20 @@ pub struct Tally {
     /// Lines the handoff refused: the queue was full, the line was empty or longer than the handoff's bound,
     /// or the drain thread had ended.
     pub refused: u64,
-    /// Taken lines the descriptor took whole.
+    /// Taken lines whose write and flush the sink answered `Ok`. The count is the sink's own answer, and no
+    /// proof of a reader.
     pub written: u64,
     /// Taken lines that were not written whole: one whose write or flush the sink answered with an error,
     /// and one taken behind a line the sink may hold a part of, which the drain thread does not write
-    /// (ONE-WRITER). A sink that took a part of a failed line holds that part without its line feed.
+    /// (ONE-WRITER). A failed line
+    /// is not proven absent: a sink that took a part of it holds that part without its line feed, and one
+    /// whose flush failed may hold it whole.
     pub failed: u64,
 }
 
 impl Tally {
-    /// Whether every line offered was taken whole and written whole.
+    /// Whether every line offered was taken whole and counted written. It reads false while a taken line
+    /// waits for its write.
     pub fn whole(&self) -> bool {
         self.refused == 0 && self.failed == 0 && self.written == self.taken
     }
@@ -88,8 +94,11 @@ impl Counts {
 /// descriptor that a thread of the handoff's own writes to (ONE-WRITER). A shared borrow of it is a writer as
 /// well, so one handoff serves several of its caller's writers.
 ///
-/// A taken line is not a delivered one: the drain thread writes it once the descriptor takes it, and
-/// [`Handoff::finish`] says how many it wrote.
+/// A taken line is not a delivered one: the drain thread writes it once the descriptor takes it, or counts it
+/// as failed behind a line the descriptor may hold a part of, and [`Handoff::finish`] says how many it wrote.
+/// One `write` call carries one line with its line feed: the
+/// handoff reads no framing, so `write!` and `writeln!`, which hand a writer a line in parts, offer each part
+/// as a line of its own.
 pub struct Handoff {
     /// The queue's sending end; `None` once the handoff has ended.
     lines: Option<SyncSender<Box<[u8]>>>,
@@ -102,8 +111,14 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    /// A handoff over `sink` that holds at most `lines` taken lines at a time, each of at most `line_bytes`
-    /// bytes, and starts its drain thread under `name`. The thread owns `sink` and drops it.
+    /// A handoff over `sink` whose queue holds at most `lines` taken lines, each of at most `line_bytes` bytes,
+    /// beside the one line the drain thread holds while it writes: `lines + 1` unwritten lines and
+    /// `(lines + 1) * line_bytes` bytes at most. With `lines` of 0 a line is taken only while the drain thread
+    /// waits for one. The handoff starts its drain thread under `name`; the thread owns `sink` and drops it.
+    ///
+    /// [`Tally::written`] counts the sink's own answers, so a caller passes a descriptor it owns, as a
+    /// duplicate in a `File`: the standard library's `stdout()` and `stderr()` answer `Ok` for a write to a
+    /// closed descriptor.
     ///
     /// # Errors
     ///
@@ -124,6 +139,8 @@ impl Handoff {
             let refused = "a drain thread's name holds no NUL byte";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
         }
+        // NO-DETACH: the drain threads of earlier handoffs that ended behind their handoff's end are joined.
+        UNFINISHED.join_finished(forget_payload);
         let (sender, queued) = mpsc::sync_channel::<Box<[u8]>>(lines);
         let (ending, ended) = mpsc::sync_channel::<()>(0);
         let counts = Arc::new(Counts::default());
@@ -131,7 +148,8 @@ impl Handoff {
         let drain = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
-                // Dropped as the loop ends, which disconnects `ended`.
+                // Dropped as the loop ends, which disconnects `ended`. It is declared ahead of `sink`, so the
+                // sink drops first: a handoff that reads the disconnect joins a thread that holds no sink.
                 let _ending = ending;
                 let mut sink = sink;
                 // ONE-WRITER: set by a line the sink may hold a part of, behind which no line is written.
@@ -181,21 +199,25 @@ impl Handoff {
         };
         // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
         self.counts.taken.fetch_add(1, Ordering::AcqRel);
-        let sent = lines.try_send(line.into());
-        if sent.is_ok() {
-            return Ok(line.len());
-        }
+        let kind = match lines.try_send(line.into()) {
+            Ok(()) => return Ok(line.len()),
+            Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
+            Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
+        };
         self.counts.taken.fetch_sub(1, Ordering::AcqRel);
-        match sent {
-            Err(TrySendError::Full(_)) => refused(io::ErrorKind::WouldBlock),
-            _ => refused(io::ErrorKind::BrokenPipe),
-        }
+        refused(kind)
     }
 
     /// Ends the handoff: takes no further line, waits at most `bound` for the drain thread to write the lines
-    /// the queue holds, and returns the counts. The thread is joined where its loop ended inside `bound`; a
-    /// thread still inside a write keeps the descriptor and the queued lines, and its handle goes to the
-    /// process's list (NO-DETACH), so the counts then show fewer lines written and failed than taken.
+    /// the queue holds, and returns the counts as they stand at the return. Where the thread's loop ended and
+    /// its sink dropped inside `bound`, the thread is joined, which waits for its exit alone, its thread-local
+    /// destructors among them. A thread still inside a write keeps the descriptor and the queued lines, and
+    /// its handle goes to the process's list (NO-DETACH): it goes on writing behind the return, with no later
+    /// count, so the lines such a tally shows taken and neither written nor failed are a report of that moment.
+    /// A drain thread that a panic of its sink ended leaves the line it held and the queued lines counted the
+    /// same way. Behind a line the sink may hold a part of, every later taken line is counted as failed
+    /// (ONE-WRITER). A whole tally says that each line's write returned `Ok`; it says nothing of a join.
+    #[must_use = "the tally says whether every taken line was written"]
     pub fn finish(mut self, bound: Duration) -> Tally {
         self.end(bound);
         self.counts.tally()
@@ -233,7 +255,8 @@ fn put(sink: &mut impl Write, line: &[u8]) -> Result<(), bool> {
 }
 
 impl Drop for Handoff {
-    /// A handoff dropped without [`Handoff::finish`] ends with no wait for its drain thread.
+    /// A handoff dropped without [`Handoff::finish`] ends with no wait for a write of its drain thread. Where
+    /// the thread's loop has already ended, it joins the thread, which waits for that thread's exit alone.
     fn drop(&mut self) {
         self.end(Duration::ZERO);
     }
@@ -251,27 +274,40 @@ impl Write for &Handoff {
         self.offer(line)
     }
 
-    /// Returns at once: the drain thread flushes behind each line it writes.
+    /// Returns at once: the drain thread flushes behind each line it writes. A returned `Ok` proves no
+    /// delivery; [`Handoff::finish`] and the tally state what was written.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
 
 impl Write for Handoff {
+    /// Takes `line`, one line with its line feed, whole, or refuses it (WHOLE-OR-NOTHING, NO-WAIT).
+    ///
+    /// # Errors
+    ///
+    /// `WouldBlock` for a line that found the queue full, `InvalidInput` for an empty line and for one
+    /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
+    /// refused line was taken.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         self.offer(line)
     }
 
+    /// Returns at once: the drain thread flushes behind each line it writes. A returned `Ok` proves no
+    /// delivery; [`Handoff::finish`] and the tally state what was written.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
 
-/// Sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process. Behind it a write that starts at or past
-/// the file size limit fails with `EFBIG`, a write to a pipe or a socket whose reader closed fails with
-/// `EPIPE`, and a write to the controlling terminal from a background job goes to the terminal, on every
-/// thread of the process. A caller whose writers reach a descriptor calls it ahead of its first custody: the
-/// default action of the first two ends the process, and of the third stops it, with that custody held.
+/// Sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, on every thread of it. Behind it a write
+/// that one of them would answer no longer ends or stops the process: a write that starts at or past the file
+/// size limit fails with `EFBIG`, a write that would raise `SIGPIPE`, as one to a pipe whose reader closed,
+/// fails with `EPIPE`, and a write to the controlling terminal from a background job, which raises `SIGTTOU`
+/// under the terminal's `TOSTOP`, goes to the terminal. A caller whose writers reach a descriptor calls it
+/// ahead of its first custody: the default action of the first two ends the process, and of the third stops
+/// it, with that custody held. A program the process starts inherits each of the three dispositions that its
+/// starter does not set back across the `exec`.
 ///
 /// # Errors
 ///
