@@ -598,6 +598,13 @@ uint32_t kestrike_version(void);
  *                               return, or the report of its stop, says
  *                               it, and a start still under way has said
  *                               nothing yet
+ *     KESTRIKE_START_CONFIG_ENTRIES
+ *                               the same, under both of its readings: a
+ *                               count of entries the client's checks
+ *                               refuse, and a count the process could not
+ *                               reserve the library's places for. A caller
+ *                               cannot tell the two apart, and the
+ *                               process's start is unspent in both
  *     KESTRIKE_START_STAGE_*    may end: where a refused stage's release
  *                               keeps the process alive, the call does not
  *                               return
