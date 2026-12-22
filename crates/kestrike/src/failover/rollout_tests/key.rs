@@ -715,3 +715,103 @@ fn alarmed() -> Standing {
     let state = spoiled(gate(), |world| world.inputs.store_alarm = true);
     at(name, State::Halted, Reason::StoreRegression, state)
 }
+
+fn case(name: &str) -> Standing {
+    let found = cases().into_iter().find(|standing| standing.name == name);
+    found.unwrap_or_else(|| panic!("no case named {name}"))
+}
+
+fn answer(standing: &Standing, commands: Vec<Command>) -> (Vec<Decision>, Pair) {
+    let mut gate = standing.gate.clone();
+    let mut world = standing.world.clone();
+    let outcome = tick(&mut gate, &mut world, commands);
+    (outcome.decisions, (outcome.state, outcome.reason))
+}
+
+fn back_to(listed: &[[u8; 32]]) -> Command {
+    let mut release = release(3, OLD);
+    let current = FormatSet::current();
+    release
+        .formats
+        .extend(listed.iter().map(|&digest| (digest, current)));
+    let (_, granted) = parts(&start(A, release.clone()));
+    Command::Rollback {
+        release,
+        authorization: granted,
+    }
+}
+
+#[test]
+fn a_halt_on_a_build_or_a_load_stands_through_a_resume_and_refuses_the_rollback() {
+    let builds = [
+        "a host reports a digest the release lists no format set for",
+        "a host reports a build that cannot read the target's formats",
+    ];
+    for name in builds {
+        let standing = case(name);
+        let canary = standing.gate.unreleased().next().unwrap().id;
+        let abandon = Command::Abandon { id: canary };
+        let (resumed, pair) = answer(&standing, vec![Command::Resume]);
+        assert_eq!(resumed, [Decision::Accepted], "{name}");
+        assert_eq!(pair, standing.pair, "{name}");
+        let (unlisted, pair) = answer(&standing, vec![abandon.clone(), back_to(&[])]);
+        let refused = Decision::Refused(Reason::Digest);
+        assert_eq!(unlisted, [Decision::Accepted, refused], "{name}");
+        assert_eq!(pair, standing.pair, "{name}");
+    }
+    let foreign = case(builds[0]);
+    let canary = foreign.gate.unreleased().next().unwrap().id;
+    let abandon = Command::Abandon { id: canary };
+    let (listed, pair) = answer(&foreign, vec![abandon, back_to(&[[0x77; 32]])]);
+    assert_eq!(listed, [Decision::Accepted, Decision::Accepted]);
+    assert_ne!(pair.0, State::Halted);
+    let loads = [
+        "a host at the target digest reports an unplanned withdrawal",
+        "the canary's renewed tenure reports a damaged load",
+    ];
+    for name in loads {
+        let standing = case(name);
+        let (resumed, pair) = answer(&standing, vec![Command::Resume]);
+        assert_eq!(resumed, [Decision::Accepted], "{name}");
+        assert_eq!(pair, standing.pair, "{name}");
+        let (back, pair) = answer(&standing, vec![back_to(&[])]);
+        assert_eq!(back, [Decision::Refused(Reason::Busy)], "{name}");
+        assert_eq!(pair, standing.pair, "{name}");
+    }
+}
+
+#[test]
+fn one_published_pair_answers_one_command_two_ways() {
+    let spare = host(5);
+    let id = MoveId::new([1; 16]);
+    let ended = Command::HostMoved { host: spare, id };
+    let accepted = [Decision::Accepted];
+    let rows: [(&str, &str, Command, Reason); 3] = [
+        (
+            "the gate has taken no rebuild",
+            "the loop is in its warm-up",
+            installed(),
+            Reason::Rebuilding,
+        ),
+        (
+            "the store reads failed",
+            "a move outside the gate stands and the view holds no verified inventory",
+            ended,
+            Reason::Unknown,
+        ),
+        (
+            "the store client raised a regression alarm",
+            "the store client raised a regression alarm, no action unreleased",
+            back_to(&[]),
+            Reason::Busy,
+        ),
+    ];
+    for (refusing, accepting, command, reason) in rows {
+        let (first, second) = (case(refusing), case(accepting));
+        assert_eq!(first.pair, second.pair, "{refusing}");
+        let (refused, _) = answer(&first, vec![command.clone()]);
+        assert_eq!(refused, [Decision::Refused(reason)], "{refusing}");
+        let (taken, _) = answer(&second, vec![command]);
+        assert_eq!(taken, accepted, "{accepting}");
+    }
+}
