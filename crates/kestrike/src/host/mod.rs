@@ -9,7 +9,8 @@
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
 //! it, and [`serve::bring_up`] takes the tenure that sequence acquired to a `Live` owner endpoint, or hands over the
-//! final status of a bring-up that holds on a refused warm load. [`serve::serve`]
+//! final status of a bring-up that holds on a refused warm load, that ends on a setup fault or that holds over a
+//! root of an unsupported version. [`serve::serve`]
 //! polls that owner until one exit ends the tenure and tears it down, and [`serve::wait`] holds a parked process,
 //! which leaves when its role changed. [`recover::stand_by`] is the wait of a standby or unnamed host: it publishes
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
