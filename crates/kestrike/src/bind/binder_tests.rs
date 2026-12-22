@@ -7042,3 +7042,40 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(!mappings_path(&fixture.state_dir()).exists());
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
+
+#[test]
+fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_any_driver_write() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let parsed = super::wc::WcManifest::parse("kernel=k\nconfig_sha256=c\npatch=wc-1\r");
+    let patch = parsed
+        .expect("premise: the parser takes the manifest")
+        .patch;
+    assert_eq!(
+        patch, "wc-1\r",
+        "premise: the value keeps its carriage return"
+    );
+    let manifest = super::wc::WcManifest {
+        patch,
+        ..Fixture::manifest_of(&binder.host)
+    };
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let refused = binder.bind(&request).unwrap_err();
+    let BindError::Step {
+        step: "mappings",
+        error: Some(error),
+        ..
+    } = &refused
+    else {
+        panic!("the bind refuses at its record: {refused}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+}

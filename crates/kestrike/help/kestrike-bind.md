@@ -83,7 +83,10 @@ lines, and a manifest that differs in `patch` alone gets the same answer
 from each of them. The tool gives `patch` no meaning: it takes any text
 of that form and compares it with nothing on the host, so a deployment
 whose kernel carries no patch revision still writes the line, with a
-label of its own. One `module=` line stands for each approved module:
+label of its own. A `patch` that ends in a carriage return, which a last
+line with no line feed behind it can hold, passes the parser and fails
+the bind at its `mappings` step, before any driver write: the record
+would not read back as written. One `module=` line stands for each approved module:
 its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
 its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
@@ -113,7 +116,9 @@ whose file cannot be read or does not.
 Run as root in the host's PID namespace. The state directory and every
 directory above it, the manifest and each approved module file must be
 root-owned and writable by root only.
-The state directory must reside on a local file system type. The running
+The state directory, and every entry on the way to it, must reside on a
+local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS,
+bcachefs or overlayfs. The running
 kernel's configuration leaves `CONFIG_IOMMUFD` and
 `CONFIG_VFIO_DEVICE_CDEV` unassigned, and holds `CONFIG_VFIO_IOMMU_TYPE1`
 at `y` or `m` on a host with a guest IOMMU and `CONFIG_VFIO_NOIOMMU` at `y`
@@ -527,7 +532,7 @@ through unchanged; option names and the `--volume`, `--kind`, `--serial`,
 `vol-` or `vol` volume ID (with `--serial`, followed by 1 to 17
 lowercase hexadecimal digits), `ebs`, `nvme` or `hdd`, 1 to 20 characters
 from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
-and `--serial` come with `--volume` alone. Where no `--help` or `-h`
+and `--serial` each need `--volume`. Where no `--help` or `-h`
 takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
 given twice, or a bind without `--wc-manifest`, exits 2 with the
