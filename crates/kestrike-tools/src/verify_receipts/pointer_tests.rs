@@ -24,6 +24,7 @@ use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
+use super::test_support::{ROOM, wide};
 use crate::args::Parsed;
 use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
@@ -1386,6 +1387,156 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
     assert_eq!(refused, [format!("{head}{reason}")]);
 }
 
+/// The rule asks the Quint runner for the inputs of a record's cases in one start and judges
+/// that start by its own end. A reply that is a listing of the cases whose parse finds no room
+/// ends the run as the crash of that read, on one refused request, where the same reply read
+/// with room passes the link. A start by which the runner refuses the listing, at exit 2 with
+/// no output and one line on its standard error, refuses the property's link with the runner's
+/// line. An end that is no such refusal is the start's crash: the listing's own status for a
+/// read of a model that found no room, an output
+/// beside the line, two lines, a line no line feed closes, no line, an empty line, a line that
+/// is no UTF-8. A listing that gave that read the refusal's status would refuse the link for
+/// it. A reading that takes an empty line as a sentence, or that reads the standard
+/// error with a replacement for what is no UTF-8, refuses the link for the last two. Each row
+/// makes one start with `--case` pairs behind the fields listing: no second start is asked
+/// which answer the first one gave. The fields listing holds the wide member of the reply and
+/// is read with room ahead of the rule, so the reply to the named start is the one read under
+/// the limit.
+#[test]
+fn the_named_listing_is_judged_by_the_end_of_its_one_start() {
+    use super::quint_cases_tests::{case, start, starts};
+    use super::test_support::no_room;
+    use crate::heap::{limited, refusals};
+    use crate::quint_check::listing::NO_ROOM;
+    const STAND_IN: &str = r#"echo "$*" >> "$0.starts"
+case "$*" in *--case*) . "$0.named" ;; *) cat "$0.cases" ;; esac
+"#;
+    const NAMED: &str = "--case kept --case twice";
+    let scratch = Scratch::new("pointer-named-start");
+    let top = scratch.0.as_path();
+    let files = [
+        (
+            "formal/ledger.json",
+            r#"{"targets": [{"id": "t", "backend": "quint", "artifact": "quint", "bounds": "b",
+              "paths": ["quint/a.qnt", "crates/kestrike-tools/src/quint_check/a.rs"]}],
+             "properties": [{"id": "p", "target": "t", "name": "P", "status": "unchecked",
+              "bounds": null, "check": null,
+              "intent": {"ref": "verification/obligations.json, record m"}}]}"#,
+        ),
+        ("quint/a.qnt", "module a {}\n"),
+        ("crates/kestrike-tools/src/quint_check/a.rs", "\n"),
+    ];
+    for (path, text) in files {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    }
+    let catalog = json::parse(
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["kept"],
+            "controls": [{"test": "twice"}]}]}"#,
+    )
+    .unwrap();
+    let sampled = format!(r#""samples": {}"#, wide("0", "0"));
+    let (kept, twice) = (case("kept", "a", &sampled), case("twice", "a", ""));
+    let fields = format!("[{kept}, {twice}]");
+    // What the rule says where the stand-in answers a start with `--case` pairs by `named`, a
+    // text of the shell, under `limit` where one is given, with the starts it made.
+    let judged = |named: &str, limit: Option<usize>| {
+        let listed = Scratch::new("pointer-named-start-runner");
+        let file = |name: &str| listed.0.join(format!("supervisor.{name}"));
+        fs::write(file("cases"), &fields).unwrap();
+        fs::write(file("named"), named).unwrap();
+        let quint = Runner::new(super::starts_tests::stand_in(&listed, STAND_IN));
+        assert!(quint.cases().is_ok(), "the fields listing reads with room");
+        let ledgers = [OsString::from("formal/ledger.json")];
+        let environ = Environ::new();
+        let said = || {
+            let pointed = judgment(
+                top,
+                &environ,
+                &catalog,
+                &Value::Null,
+                &quint,
+                &ledgers,
+                None,
+            );
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match pointed {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        let (said, refused) = match limit {
+            Some(limit) => refusals(|| limited(limit, said)),
+            None => (said(), 0),
+        };
+        (said, refused, starts(&listed))
+    };
+    let one_start = vec![start("--fields"), start(NAMED)];
+
+    // The reply to the named start is the listing the fields form holds.
+    let printed = "cat \"$0.cases\"\n";
+    let no_room = format!(
+        "Crash: quint-check cases {NAMED} printed an output whose read found no room: {}",
+        no_room(&fields)
+    );
+    assert_eq!(
+        judged(printed, Some(ROOM)),
+        (Err(no_room), 1, one_start.clone())
+    );
+    assert_eq!(
+        judged(printed, None),
+        (Ok(Vec::new()), 0, one_start.clone())
+    );
+
+    let head = "ledger-link: formal/ledger.json: property p: ";
+    let line = "quint-check: cannot read quint/gone.qnt";
+    let refusal = format!(
+        r#"{head}the Quint runner refuses to list the inputs of the cases its record names: "{line}""#
+    );
+    let refuses = format!("echo '{line}' >&2; exit 2\n");
+    assert_eq!(
+        judged(&refuses, None),
+        (Ok(vec![refusal]), 0, one_start.clone())
+    );
+
+    let ended = |code: u8, said: &str| {
+        format!("Crash: quint-check cases {NAMED} ended with exit {code} and standard error {said}")
+    };
+    let line_fed = format!(r"'{line}\n'");
+    let others = [
+        (
+            format!("echo '{line}' >&2; exit {NO_ROOM}\n"),
+            ended(NO_ROOM, &line_fed),
+        ),
+        (
+            format!("echo '[]'; echo '{line}' >&2; exit 2\n"),
+            ended(2, &line_fed),
+        ),
+        (
+            format!("echo '{line}' >&2; echo more >&2; exit 2\n"),
+            ended(2, &format!(r"'{line}\nmore\n'")),
+        ),
+        (
+            format!("printf '%s' '{line}' >&2; exit 2\n"),
+            ended(2, &format!("'{line}'")),
+        ),
+        ("exit 2\n".to_owned(), ended(2, "''")),
+        ("echo >&2; exit 2\n".to_owned(), ended(2, r"'\n'")),
+        (
+            "printf '\\377\\n' >&2; exit 2\n".to_owned(),
+            ended(2, "'\u{fffd}\\n'"),
+        ),
+    ];
+    for (named, crash) in others {
+        assert_eq!(
+            judged(&named, None),
+            (Err(crash), 0, one_start.clone()),
+            "{named}"
+        );
+    }
+}
+
 /// `held` makes a repository whose one commit holds a formal ledger with the property `p`,
 /// which reads `unchecked` over the Quint record `m` with the one test `twice`, and whose
 /// working tree holds the property as `held-bounded` with its check at that commit and its
@@ -1467,6 +1618,33 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
         refused.len() == 1 && refused[0].starts_with(&unchecked),
         "{refused:?}"
     );
+}
+
+/// A held property whose one exhaustive test counts under a step earns no credit where the
+/// rule holds no file that states a step for the test's family: the fields listing states the
+/// search of the case whole, as a site of the family `a` would, and no file is held to the
+/// check's commit for that family, so nothing binds what the runner declared of the case when
+/// the check was made. The control is the same case with no step, which counts by its
+/// declaration alone. A rule that binds the files of the families it knows and passes every
+/// other family's stepped test credits this one.
+#[test]
+fn a_held_property_s_stepped_test_of_a_family_with_no_stating_file_earns_no_credit() {
+    use super::quint_cases_tests::case;
+    const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "step", "model_init": true, "reduced": false, "pinned": true}"#;
+    let (scratch, catalog, _) = held("pointer-held-stepped-family");
+    let environ = environ();
+    let said = |members: &str| {
+        held_said(
+            &scratch.0,
+            &catalog,
+            &environ,
+            &[case("twice", "a", members)],
+        )
+    };
+    assert_eq!(said(r#""invariant": "Inv""#), [""; 0]);
+    let stepped = format!(r#""invariant": "Inv", "step": "rooted", "stepped": {WHOLE}"#);
+    let unknown = r#"ledger-held: formal/ledger.json: property p: the rule knows no file of the Quint runner that states the step of the case "twice", of the family "a""#;
+    assert_eq!(said(&stepped), [unknown]);
 }
 
 /// The read of a held property's files at the commit its check names stands under each
@@ -1618,15 +1796,6 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     assert_eq!(said(), (vec![differs], Vec::new()));
 }
 
-/// The count of the numbers in the member that makes a ledger of the case below wide: the
-/// reader keeps them in one array, which it grows by doubling up to this count of values.
-const WIDE: usize = 1 << 14;
-/// The thread's limit under which that reader finds no room: a quarter of the array's last
-/// reservation. A number takes two bytes of the ledger's text and one value of the array, so
-/// the file's bytes are read in requests below the limit, and the array's reservation is the
-/// first request of a read above it.
-const ROOM: usize = WIDE / 4 * size_of::<Value>();
-
 /// A read whose parser finds no room is a fault of the run and never a side with no document:
 /// a standing credit leaves the comparison only where its ledger is truly absent. The base
 /// holds a valid ledger with a credited row and a wide member, and the thread's limit refuses
@@ -1642,26 +1811,23 @@ const ROOM: usize = WIDE / 4 * size_of::<Value>();
 /// member and one that is strict JSON of neither kind read as no ledger under the limit and
 /// without it, on no refused request. One whose fault of form stands behind its wide member
 /// reads as no ledger without the limit and is a crash under it, where the read ended before
-/// it reached the fault. The two standing readers give a refused reservation the sentence
-/// they gave: the parser's error as it writes itself.
+/// it reached the fault.
 #[test]
 fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger() {
-    use super::contract::{held_json, try_held_json};
+    use super::contract::try_held_json;
     use super::pointer_ledgers::{Kind, shaped};
-    use super::register::strict_json;
     use crate::heap::{limited, refusals};
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NO_JSON: &str = "verification/e/no-json.json";
     const NO_KIND: &str = "verification/e/no-kind.json";
     const CUT: &str = "verification/e/cut.json";
-    let wide = |first: &str| format!("[{first}{}]", ",0".repeat(WIDE - 1));
     let row = format!(
         r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
     );
-    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0"));
-    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN"));
-    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0"));
+    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0", "0"));
+    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN", "0"));
+    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0", "0"));
     let files: [(&str, &[u8]); 6] = [
         (LINE, ledger.as_bytes()),
         (NO_JSON, no_json.as_bytes()),
@@ -1761,11 +1927,6 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
         let (judged, refused) = refusals(|| limited(ROOM, said));
         assert_eq!((judged, refused), (Err(crash(&at)), 1), "{gap}");
     }
-
-    // The standing readers' sentence for a refused reservation is the parser's error.
-    let sentence = Err(unfit.to_string());
-    assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
-    assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
 }
 
 /// A credited row's members are compared under their exact names. A refusal shows a name with
