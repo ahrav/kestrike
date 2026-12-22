@@ -57,9 +57,9 @@ hold.
   the runbook that sets or clears the hold through this step. For a hold read under the lock, use the admitted
   set from `false`. If the runs' Evidence links that admitted set to this file without a later admitted clear
   and records no flag change above this `version`, name the run that made the set as setter, with its reason;
-  otherwise record the reason as unknown. Where a restore kept the hold set over an attempted set of unknown
-  admission, name no setter and record the reason as unknown, even if the restore by the run that attempted
-  the set was admitted. A run changes the flag only
+  otherwise name no setter and record the reason as unknown. Where a restore kept the hold set over an
+  attempted set of unknown admission, name no setter and record the reason as unknown, even if the restore by
+  the run that attempted the set was admitted. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
@@ -69,8 +69,8 @@ hold.
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
   the `version` it read and that it relies on the hold from that read on. Before releasing the lock, the run
   reads its own claim back from `{evidence_store}` by the zone and directory `version` at that read; if it
-  cannot read back that claim, it leaves the hold set and stops. The same run records its end there
-  only at its completion or its rollback, not when step 1 ends and the run continues.
+  cannot read back that claim, it leaves the hold set, releases the lock and stops. The same run records its
+  end there only at its completion or its rollback, not when step 1 ends and the run continues.
   A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
   and the two persons of this step agree to clear it. The reason is accounted for where the evidence of the run
@@ -79,12 +79,12 @@ hold.
   under step 2's reviews.
   Ahead of any clear, of a run's own hold or of an inherited one, and under the same lock, the two persons of
   this step search `{evidence_store}` for this zone starting at the directory `version` of the change that set
-  the hold, and read the Evidence of every other run that recorded this hold as relied on.
+  the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on.
   A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
-  rollback, nor the abandonment that this Action states. Where a restore kept the hold set over an attempted
-  set of unknown admission, every later read of relying runs starts at the attempted set's `version`,
-  inclusive, not the restore's. This read stands beside the condition for an inherited
-  hold and replaces none of it. Three recorded dispositions end a relying run's claim: its completion, its
+  rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
+  hold and replaces none of it. Where a restore kept the hold set over an attempted set of unknown admission,
+  every later read of relying runs starts at the attempted set's `version` (inclusive), not the restore's.
+  Three recorded dispositions end a relying run's claim: its completion, its
   rollback, and its abandonment, a record of its own in that run's Evidence,
   made by the persons who hold the roles that that run's runbook names for its decisions.
   The abandonment record precedes the clearing run's read; no note in the clearing run stands in its place.
@@ -102,8 +102,9 @@ hold.
   A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
   records end a claim. Where the starting `version` is unknown, that search in `{evidence_store}` cannot be
-  completed, any Evidence for this zone from that `version` on cannot be read, or a record leaves it
-  unknown whether a run relies on the hold or has recorded one of the three, the hold stays set. A review's
+  completed, any Evidence for this zone from that `version` (inclusive) onward cannot be read, or a record
+  leaves it unknown whether a run relies on the hold or has recorded one of the three, the hold stays set.
+  A review's
   timeout alone shows neither an end nor a pause: where the review interval of step 2 passes with no further
   record of the relying run, the hold stays set and the question goes to the escalation owner that this runbook
   names, who decides nothing new by this text.
@@ -118,7 +119,9 @@ hold.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
-  before the refused attempt leaves nothing to return; no other restore does. A run
+  before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
+  of unknown admission, the run that made the restore leaves the hold set at this rollback and writes nothing
+  more. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
@@ -141,7 +144,7 @@ hold.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with the
   `version` it read, and later its end: its completion or its rollback. Before it releases the lock, that run
   reads its own claim back from `{evidence_store}` for the zone and directory `version` at its read; without
-  that read-back it leaves the hold set and stops. An abandonment of that run is recorded
+  that read-back it leaves the hold set, releases the lock and stops. An abandonment of that run is recorded
   here as well, as the Action states it.
 
 ### Step 2: Watch what waits

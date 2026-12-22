@@ -69,10 +69,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the three things that runbook's step 1 asks: the hold's value as read, the reason recorded for it, and whether
   this run changes it. A hold that already reads true is an inherited hold, which another run set: this run
   writes nothing, records the hold as inherited with its reason, and goes on under it. On the first or any
-  repeated read under the directory lock, if this run goes on under an inherited hold, record beside the three
-  things in this step's Evidence the `version` just read and that this run relies on the hold from that read
-  on, before releasing the lock. The run that set an inherited hold can clear it only if the read of other
-  runs' Evidence under the lock in step 1 of RB-zone-hold shows none of their claims still stands. That step
+  repeated read under the directory lock, if this run goes on under an inherited hold, record the claim as
+  step 1 of RB-zone-hold records it, before releasing the lock: beside the three things in this step's
+  Evidence, the `version` just read and that this run relies on the hold from that read on. The run that set
+  an inherited hold can clear it only if the read of other runs' Evidence under the lock in step 1 of
+  RB-zone-hold shows none of their claims still stands. That step
   reads a hold that another run changed since as an inherited one, whatever this run recorded.
   So read `holds.operator` wherever the return relies on the hold,
   whoever set it: in the document of each repetition of step 2, right before each start of step 3, with each
@@ -95,9 +96,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
   RB-zone-hold states.
   Ahead of either clear, and under that lock, the two persons of this step read the Evidence of every other run
-  that recorded this hold as relied on, using the search in `{evidence_store}` and the starting `version` that
-  step 1 of RB-zone-hold names, and the hold stays set at this
-  rollback while one of those runs has recorded neither completion nor rollback, nor its abandonment. Where this
+  that recorded this hold as relied on, as step 1 of RB-zone-hold states, using the search in
+  `{evidence_store}` and the starting `version` it names. The hold stays set at this
+  rollback while one of those runs has recorded neither completion nor rollback, nor its abandonment. The hold
+  also stays set if the read fails or cannot rule out such a run. Where this
   run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
   hold, also that it relies on the hold from that read on, recorded before this run releases the directory
@@ -655,10 +657,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   original reason is accounted for, as step 1 of RB-zone-hold states, and the two persons of this step agree
   to clear it; a hold whose setting run cannot be found has no reason accounted for.
   Ahead of any clear, of this run's own hold or of an inherited one, and under that lock, the two persons of
-  this step read the Evidence of every other run that recorded this hold as relied on, using the search in
-  `{evidence_store}` and the starting `version` that step 1 of RB-zone-hold names: this step leaves the hold
+  this step read the Evidence of every other run that recorded this hold as relied on, as step 1 of RB-zone-hold
+  states, using the search in `{evidence_store}` and the starting `version` it names: this step leaves the hold
   set while one of those runs has recorded neither completion nor rollback,
-  nor its abandonment. At completion, if this run recorded a hold as relied on, record the return's completion
+  nor its abandonment. The hold also stays set if the read fails or cannot rule out such a run. At completion,
+  if this run recorded a hold as relied on, record the return's completion
   as this run's end, as step 1 of RB-zone-hold records it.
   Where this step does not
   clear the hold, it writes nothing.
