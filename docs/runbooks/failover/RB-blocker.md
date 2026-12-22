@@ -1979,9 +1979,10 @@ record and the roots with no operator act.
 
 `Check::Records`, `Check::Fresh` and an unreadable host-local record end the process `Rerun::Records`; the other
 host-local refusals (`Local::Absent`, `Invalid`, `Binding`, `Unenrolled`, `Altered`, `Ended`) park it. None asks
-for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). If a complete, unjoined `open` line kept from this owner and boot
-reads `refused restart::Check::Local local=Unreadable` after the volume and incarnation of this shared-reach restart,
-go to the `Local::Unreadable` paragraph below. For a failed store read (`Check::Records`), follow
+for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). Use a kept `open` line to choose a cause only if it passes the
+line check below. If a complete, unjoined `open` line kept from this owner and boot reads
+`refused restart::Check::Local local=Unreadable` after the volume and incarnation of this shared-reach restart, go to
+the `Local::Unreadable` paragraph below. For a failed store read (`Check::Records`), follow
 [RB-store-degraded](RB-store-degraded.md) under its entry conditions and exclusions. If no store route applies to that
 failed read, escalate to `{escalation_owner}` with the evidence already read. If you have only `Rerun::Records`, do
 not choose a cause from the exit alone; use step 2 and, for a silent owner, its Deviation. For `Check::Fresh`, let the
