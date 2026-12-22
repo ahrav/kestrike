@@ -1950,6 +1950,7 @@ pub struct Window {
     rest: Option<usize>,
     /// `confirms` supplies first-read unit numbers and `Seen` records for comparison on the second read.
     confirms: Option<Arc<[(u32, Seen)]>>,
+    undecoded: Vec<u32>,
 }
 
 /// `Failed` pairs a unit's failed check with the checksum of the full unit.
@@ -2423,7 +2424,7 @@ impl Window {
             let keep = start..start + fits;
             let (mut counted, before) = (Tally::default(), tally);
             let decoded = match self.bytes.get(at..at + UNIT_LEN) {
-                Some(bytes) => {
+                Some(bytes) if !self.undecoded.contains(&unit) => {
                     let tally = if self.rest.is_some() {
                         &mut counted
                     } else {
@@ -2459,7 +2460,7 @@ impl Window {
                         },
                     }
                 }
-                None => Err(None),
+                _ => Err(None),
             };
             if rest.is_none() {
                 units.push(decoded.as_ref().ok().map(|_| from..rows.len()));
@@ -2662,6 +2663,7 @@ struct Rest {
     room: usize,
     bytes: Vec<u8>,
     after: usize,
+    undecoded: Vec<u32>,
 }
 
 impl SlotDecode {
@@ -2878,6 +2880,7 @@ impl SlotDecode {
             room: count as usize * ROWS,
             rest: None,
             confirms: self.confirming.get(&first).cloned(),
+            undecoded: Vec::new(),
         }))
     }
 
@@ -3011,6 +3014,7 @@ impl SlotDecode {
                         room: rest.room,
                         rest: Some(rest.skip),
                         confirms: None,
+                        undecoded: rest.undecoded,
                     }
                     .held();
                     self.helper_failed |= out.refused;
@@ -3036,6 +3040,7 @@ impl SlotDecode {
         self.regroup.append(out.regroup);
         self.tally.add(out.tally);
         let clears = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
+        let undecoded: Vec<u32> = out.damage.iter().map(|held| held.0).collect();
         for (unit, damage) in out.damage {
             if let Some((damage, _)) = damage {
                 self.failed.push(unit);
@@ -3071,6 +3076,7 @@ impl SlotDecode {
                 room: out.room,
                 bytes,
                 after: self.stitched,
+                undecoded,
             });
         }
     }

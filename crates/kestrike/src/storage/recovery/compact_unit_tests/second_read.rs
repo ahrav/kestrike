@@ -586,3 +586,50 @@ fn a_window_that_waits_for_its_second_read_beside_a_window_that_holds_its_rest_p
         );
     }
 }
+
+#[test]
+fn a_unit_behind_the_rows_past_its_window_s_room_that_is_unread_adds_no_row_in_the_pass_over_the_rest()
+ {
+    for write in BOTH {
+        let full = capacity(write, ALL);
+        let room = 3 * CHARGED;
+        let entries = one_tenure(2 * full + 1, |_| 2048);
+        let plan = [(ALL, full), (ALL, full), (ALL, 1)];
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                set(payload, 0, room as u64);
+                set(payload, 8, room as u64);
+            }
+        });
+        let clash = rows_of(&entries[..1]);
+        let another = sealed(write, CAPTURE, 3, &data_payload(&clash, ALL));
+        let misread = [
+            chunk_torn(&slot.units[1]),
+            slot.units[2].clone(),
+            slot.units[3].clone(),
+        ];
+        for (what, last, rows, unread) in [
+            ("opens with other bytes", &another, 0, vec![0, 3]),
+            ("opens alike", &slot.units[3], 1, vec![0]),
+        ] {
+            let case = format!("{write:?}, unit 3 {what} on the second read");
+            let settled = [slot.units[1].clone(), slot.units[2].clone(), last.clone()];
+            HELD.set(Some(Vec::new()));
+            let mut decode = decode_in(write, 4, 4);
+            land(&mut decode, 0, &slot.units[..1]);
+            land_twice(&mut decode, 1, &misread, &settled);
+            let load = finish(decode);
+            let held = HELD.take().unwrap();
+            let rest = (2, room - full, 2 * full - room + rows);
+            assert_eq!(held[3], rest, "{case}: the rows of the pass over the rest");
+            assert_eq!(load.slot_found as usize, 2 * full + rows, "{case}");
+            assert_eq!(
+                (load.verdict, load.cause, load.reread_units),
+                (Err(LoadRefusal::Unreadable), None, 1),
+                "{case}: unit 1 opened on its second read alone, and the slot passes its charge"
+            );
+            let (damage, _) = damaged(load);
+            assert_eq!((damage.failed, damage.unread), (vec![], unread), "{case}");
+        }
+    }
+}
