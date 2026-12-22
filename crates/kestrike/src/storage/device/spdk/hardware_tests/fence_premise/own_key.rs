@@ -17,8 +17,8 @@ use super::writer::Writer;
 use crate::host::fencer::Release;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, Classification, CommandTable, DeviceStatus, Disk, EngineBudget, Fenced,
-    ReservationCommand, Terminal,
+    BufferArena, Classification, CommandTable, CommandToken, DeviceStatus, Disk, EngineBudget,
+    Fenced, ReservationCommand, Terminal,
 };
 
 /// The writing of one trial up to its meeting. The side opens its medium behind a Report that shows its own
@@ -70,22 +70,29 @@ fn met<'a, D: Disk>(
 /// fence's end and its status, and every other goes to the writer. The trial keeps the fence with its start,
 /// its end and how it ended.
 ///
+/// Returns how the fence ended and, where it passed its deadline, its token: the command then still stands
+/// in the table, and [`collected`] takes its terminal apart from the writes'.
+///
 /// # Errors
 ///
 /// In words: a submit the table refused, with no fence in the trial; a terminal that is no write's of the
 /// trial, behind the fence's own; a fence that ended with a status other than success; or no terminal of the
-/// fence within [`STEP`], which closes the table's admission with the command outstanding.
+/// fence within [`STEP`], which closes the table's admission with the command outstanding. [`STEP`] bounds
+/// how long the side polls for the fence and not the result: a terminal that a poll returns is taken.
 fn sent<D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'_, D>,
     trial: &mut Trial,
     writer: &mut Writer,
     (fence, start): (ReservationCommand, u64),
-) -> Result<(), String> {
+) -> (Result<(), String>, Option<CommandToken>) {
     let (limits, pace) = (side.steps.limits, side.steps.pace);
-    let token = side.steps.send(table, fence)?;
+    let token = match side.steps.send(table, fence) {
+        Ok(token) => token,
+        Err(refusal) => return (Err(refusal), None),
+    };
     let mut out = Vec::with_capacity(usize::from(table.report().depth));
-    let mut stray = None;
+    let (mut stray, mut overdue) = (None, None);
     // A live table's terminal of a reservation command holds its status; a stopped table's holds none.
     let read = |status: Option<DeviceStatus>| match status {
         Some(status) if status.classify(fence.len(limits)) == Classification::Success => Ok(()),
@@ -102,13 +109,18 @@ fn sent<D: Disk>(
                 Terminal::Reservation {
                     token: of, status, ..
                 } if of == token => ended = Some(read(status)),
-                other => stray = stray.or(writer.take(other, seen).err()),
+                other => {
+                    // Every terminal of the poll is taken, behind a stray one as well.
+                    let taken = writer.take(other, seen);
+                    stray = stray.or(taken.err());
+                }
             }
         }
         match ended {
             Some(ended) => break (seen, ended),
             None if seen - start > STEP => {
                 table.close();
+                overdue = Some(token);
                 break (seen, Err(format!("{fence:?} passed its deadline")));
             }
             None => pace.turn(),
@@ -120,7 +132,67 @@ fn sent<D: Disk>(
         ended: ended.clone(),
         sole_registrant: None,
     });
-    ended.and(stray.map_or(Ok(()), Err))
+    (ended.and(stray.map_or(Ok(()), Err)), overdue)
+}
+
+/// Collects the terminals the trial's writes still owe, within [`STEP`], and sets up no write. `overdue` is
+/// the token of a fence that passed its deadline and so still stands in the table. A poll of the collection
+/// that returns that fence's terminal puts its status into a note of the trial, at the poll's reading, and
+/// the collection goes on: the trial holds the end of every write the device answers within the bound,
+/// whatever became of the fence. The deadline stays the fence's end and the trial's fault, so the late
+/// terminal ends no wait and confirms nothing. [`STEP`] bounds how long the side polls and not the result: a
+/// terminal of a poll that began inside the bound is taken.
+///
+/// # Errors
+///
+/// In words: the errors of [`write_until`]; a terminal that is neither a write's of the trial nor the overdue
+/// fence's, behind every terminal of its poll; or a write still owed its terminal behind the bound.
+fn collected<'a, D: Disk>(
+    side: &mut Side<'_>,
+    (table, arena): (&mut CommandTable<'a, D>, &'a BufferArena<TestPlatform>),
+    trial: &mut Trial,
+    writer: &mut Writer,
+    overdue: Option<CommandToken>,
+) -> Result<(), String> {
+    let idle = |writer: &Writer| writer.tokens().is_empty();
+    let Some(overdue) = overdue else {
+        return write_until(side, writer, (table, arena), idle, STEP);
+    };
+    let pace = side.steps.pace;
+    let deadline = pace.now() + STEP;
+    let mut out = Vec::with_capacity(usize::from(table.report().depth));
+    // As `write_until` does, the device moves only behind a poll that returned no terminal.
+    let mut took = 1;
+    while !idle(writer) {
+        if pace.now() > deadline {
+            return Err("the writer passed its deadline".to_owned());
+        }
+        if took == 0 {
+            pace.turn();
+        }
+        table.poll(&mut out);
+        writer.polled();
+        let (seen, mut stray) = (pace.now(), None);
+        took = out.len();
+        for terminal in out.drain(..) {
+            match terminal {
+                Terminal::Reservation {
+                    token: of, status, ..
+                } if of == overdue => {
+                    let note = format!("the fence ended behind its deadline: {status:?}");
+                    trial.notes.push((seen, note));
+                }
+                other => {
+                    let taken = writer.take(other, seen);
+                    stray = stray.or(taken.err());
+                }
+            }
+        }
+        if let Some(stray) = stray {
+            return Err(stray);
+        }
+    }
+    Ok(())
 }
 
 /// One trial's steps on `table`: the writing up to the meeting, the fence, the collection of every terminal
@@ -146,12 +218,13 @@ fn fenced<'a, D: Disk>(
     writer: &mut Writer,
 ) -> Result<Fenced, String> {
     let (own, bounds, pace) = (side.steps.own, side.steps.bounds, side.steps.pace);
-    let met = met(side, (&mut *table, arena), trial, writer);
-    let ended = met.and_then(|fence| sent(side, table, trial, writer, fence));
+    let (ended, overdue) = match met(side, (&mut *table, arena), trial, writer) {
+        Ok(fence) => sent(side, table, trial, writer, fence),
+        Err(fault) => (Err(fault), None),
+    };
     writer.close();
     pace.turn();
-    let idle = |writer: &Writer| writer.tokens().is_empty();
-    let collected = write_until(side, writer, (&mut *table, arena), idle, STEP);
+    let collected = collected(side, (&mut *table, arena), trial, writer, overdue);
     if let Some(Fence {
         end, ended: Ok(()), ..
     }) = &trial.fence
@@ -185,9 +258,9 @@ pub(super) unsafe fn trial<'a, D: Disk>(
     (number, writes): (u32, usize),
 ) -> (Release<'a, D>, Trial) {
     let mut trial = Trial::new(number, side.inputs.region_of(number));
-    // The sum is made in 64 bits and narrowed once, so a count that does not fit fails the trial by value
-    // with the driver handed back.
-    let depth = writes as u64 + u64::from(side.steps.limits.commands());
+    // The sum saturates in 64 bits and is narrowed once, so a count that does not fit fails the trial by value
+    // with the driver handed back, whatever the count.
+    let depth = (writes as u64).saturating_add(u64::from(side.steps.limits.commands()));
     let Ok(depth) = u16::try_from(depth) else {
         trial.fault = Some("the own key's table would pass a depth of 16 bits".to_owned());
         return (Release::Driver(disk), trial);

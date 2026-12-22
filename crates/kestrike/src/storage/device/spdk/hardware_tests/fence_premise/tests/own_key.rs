@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::cases::own_key;
 use super::super::issue::Fence;
-use super::super::own_key::{fencing, recorded};
+use super::super::own_key::{fencing, recorded, trial};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::reserve::{STEP, Steps};
@@ -692,6 +692,162 @@ fn a_write_with_no_terminal_behind_the_own_fence_reads_failure_and_takes_no_scan
     );
     let reports: Vec<bool> = log.iter().map(|command| command.is_report()).collect();
     assert_eq!(reports, [true, false], "no confirming Report");
+}
+
+/// A fence that ends behind its deadline ends no collection. The fence aborts one of two writes in flight, and
+/// the device withholds the fence's own completion past the fence's thirty seconds and keeps the other write.
+/// The side gives the fence up with the command still in its table, and collects. Ten turns into the
+/// collection the fence's terminal comes, and two turns later the kept write's. The trial reads `failure` with
+/// the fence's deadline as its fault, takes no confirming Report and no scan, and names no veto. Its record
+/// holds the late terminal's status in a note, the kept write's end behind that note, and no write of the
+/// meeting without an end; and the idle table hands the driver back.
+#[test]
+fn a_fence_that_ends_behind_its_deadline_ends_no_collection() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let mut side = side(&rig, 9, 1);
+    // The fence's wait takes a turn for each millisecond of its thirty seconds and one more.
+    let (mut kept, late) = (None, STEP / MS + 10);
+    scripted(&rig, move |turn, device, registry| {
+        if turn == 0 {
+            let other = abort_the_first(device);
+            device.hold(other);
+            kept = Some(other);
+        } else if turn == late {
+            registry.budget = None;
+        } else if turn == late + 2 {
+            device.release(kept.expect("the write kept at turn 0"));
+        }
+    });
+    let released = fenced(&rig, &mut side, own);
+    assert!(
+        matches!(released, Release::Driver(_)),
+        "every command of the trial has its terminal, the late fence among them"
+    );
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let (text, lines) = rig.record("own-key");
+    let [_, line, _] = lines.as_slice() else {
+        panic!("a header, one trial and an end: {text}");
+    };
+    let fence = &line["fence"];
+    let fault = fence["status"].as_str().expect("how the fence ended");
+    assert!(fault.ends_with(" passed its deadline"), "{fault}");
+    assert_eq!(
+        (&line["word"], &line["fault"], &line["scans"]),
+        (&json!("failure"), &json!(fault), &Value::Null)
+    );
+    assert_eq!(fence["issuer_is_the_one_holder"], json!(false));
+    let (start, end) = (fence["start"].as_u64(), fence["end"].as_u64());
+    let (start, end) = (start.unwrap(), end.unwrap());
+    assert_eq!(
+        end - start,
+        STEP + MS,
+        "the first reading past thirty seconds"
+    );
+    let endings =
+        json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
+    assert_eq!(
+        line["writes"]["fence_met"]["endings"], endings,
+        "the collection went on behind the late fence"
+    );
+    assert_eq!(line["writes"]["veto"], json!([]));
+    let said = "the fence ended behind its deadline: ";
+    let notes = line["notes"].as_array().expect("the trial's notes");
+    let of_the_fence = |note: &&Value| note[1].as_str().is_some_and(|note| note.starts_with(said));
+    let [note] = notes.iter().filter(of_the_fence).collect::<Vec<_>>()[..] else {
+        panic!("one note of the late fence: {notes:?}");
+    };
+    // The double completes the preempt with success once the script lets it go.
+    assert_eq!(note[1], json!(format!("{said}Some(Nvme(0))")));
+    let noted = note[0].as_u64().unwrap();
+    let [_, served] = in_flight(line)[..] else {
+        panic!("two writes in flight: {line}");
+    };
+    let taken = served[6].as_u64().expect("the kept write's end");
+    assert!(
+        end < noted && noted < taken && taken - end < STEP,
+        "the fence's end at {end}, its late terminal at {noted}, the kept write's at {taken}"
+    );
+    let reports: Vec<bool> = rig
+        .registry
+        .borrow()
+        .log
+        .iter()
+        .map(|command| command.is_report())
+        .collect();
+    assert_eq!(reports, [true, false], "no confirming Report");
+}
+
+/// A count of writes that passes the table's depth fails the trial by value, whatever the count. With the
+/// first count whose sum with the reservation commands passes 16 bits, and with the greatest count a host
+/// holds, the trial holds the depth's fault and nothing else, hands the driver back, and no command reaches
+/// the double.
+#[test]
+fn a_count_of_writes_past_the_tables_depth_fails_the_trial_and_hands_the_driver_back() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let mut side = side(&rig, 9, 1);
+    let commands = side.steps.limits.commands() as usize;
+    let mut held = own;
+    for writes in [usize::from(u16::MAX) - commands + 1, usize::MAX] {
+        // SAFETY: the double holds no command, and a trial that fails by its depth builds no table and runs none.
+        let (released, tried) = unsafe { trial(&mut side, held, &rig.arenas[0], (0, writes)) };
+        let Release::Driver(disk) = released else {
+            panic!("{writes} writes: the driver is handed back");
+        };
+        held = disk;
+        let fault = "the own key's table would pass a depth of 16 bits";
+        assert_eq!(tried.fault.as_deref(), Some(fault), "{writes} writes");
+        assert!(
+            tried.writes.is_none() && tried.fence.is_none() && tried.reports.is_empty(),
+            "{writes} writes: no step of the trial ran"
+        );
+    }
+    let registry = rig.registry.borrow();
+    assert!(registry.log.is_empty(), "{:?}", registry.log);
+}
+
+/// A run whose regions do not lie whole on the volume takes no step. The volume holds 1,048,576 bytes and
+/// the trial's region starts at its end: the trial reads `failure` with that as its fault, sets up no write,
+/// and hands the driver back, and the double took no Report, no admission of the medium and no medium
+/// command.
+#[test]
+fn regions_past_the_volume_fail_the_own_keys_trial_ahead_of_its_first_report() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let past = Inputs {
+        region: 1 << 20,
+        ..inputs(&rig, 9, 1)
+    };
+    let mut side = side_of(&rig, (Form::OwnKey, "own-key"), past);
+    let released = fenced(&rig, &mut side, own);
+    assert!(
+        matches!(released, Release::Driver(_)),
+        "the idle table released its driver"
+    );
+    assert!(
+        !side.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let (text, lines) = rig.record("own-key");
+    let [_, line, _] = lines.as_slice() else {
+        panic!("a header, one trial and an end: {text}");
+    };
+    let fault = "the trials' regions do not lie whole on the volume";
+    assert_eq!(
+        (&line["word"], &line["fault"], &line["writes"]["rows"]),
+        (&json!("failure"), &json!(fault), &json!([]))
+    );
+    let registry = rig.registry.borrow();
+    assert!(registry.log.is_empty(), "{:?}", registry.log);
+    assert_eq!(
+        (registry.admissions.len(), registry.medium),
+        (0, 0),
+        "neither the reservation nor the medium was touched"
+    );
 }
 
 /// A fence that did not end with success, and one that no Report confirmed, each fail the trial. Where the
