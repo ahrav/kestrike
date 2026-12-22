@@ -3288,6 +3288,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
     let left = format!("stop left the unit {stays} running: it states no KESTRIKE_CELL_STATE_ID");
     let held = launched_at(STATE);
     let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let (list, pause) = (|| list.clone(), || pause.clone());
     let read_of = |unit: &String| format!("read {unit}");
     let stop_of = |unit: &String| format!("stop {unit}");
     type Row<'r> = (
@@ -3306,7 +3307,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&gone, "")],
             3,
             Ok(false),
-            vec![read_of(&gone)],
+            vec![list(), read_of(&gone), pause(), list()],
         ),
         (
             "the same unit read ahead of its end",
@@ -3314,7 +3315,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&gone, held.as_str())],
             3,
             Ok(true),
-            vec![read_of(&gone), stop_of(&gone)],
+            vec![list(), read_of(&gone), stop_of(&gone), pause(), list()],
         ),
         (
             "beside a unit it stops",
@@ -3322,7 +3323,14 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&own, held.as_str()), (&gone, "")],
             3,
             Ok(true),
-            vec![read_of(&own), stop_of(&own), read_of(&gone)],
+            vec![
+                list(),
+                read_of(&own),
+                stop_of(&own),
+                read_of(&gone),
+                pause(),
+                list(),
+            ],
         ),
         (
             "a refused unit still listed",
@@ -3330,7 +3338,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&stays, "")],
             3,
             Err(left.clone()),
-            vec![read_of(&stays)],
+            vec![list(), read_of(&stays), pause(), list()],
         ),
         (
             "beside a refused unit still listed",
@@ -3338,7 +3346,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&gone, ""), (&stays, "")],
             3,
             Err(left.clone()),
-            vec![read_of(&gone), read_of(&stays)],
+            vec![list(), read_of(&gone), read_of(&stays), pause(), list()],
         ),
         (
             "a refused unit still listed at the limit",
@@ -3346,7 +3354,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&stays, "")],
             2,
             Err(listed_late),
-            vec![read_of(&stays)],
+            vec![list(), read_of(&stays), pause(), list()],
         ),
         (
             "a refused unit that the listing at the limit first omits",
@@ -3354,7 +3362,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[(&gone, "")],
             2,
             Err("the cycle's units were listed at or past the limit".to_owned()),
-            vec![read_of(&gone)],
+            vec![list(), read_of(&gone), pause(), list()],
         ),
         (
             "a gone unit at the limit",
@@ -3363,25 +3371,25 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             3,
             Err("a unit of the cycle stayed active past the limit".to_owned()),
             vec![
+                list(),
                 read_of(&own),
                 stop_of(&own),
                 read_of(&gone),
-                pause.clone(),
-                list.clone(),
+                pause(),
+                list(),
+                pause(),
+                list(),
             ],
         ),
     ];
-    for (what, listings, launches, limit_us, outcome, first) in rows {
+    for (what, listings, launches, limit_us, outcome, log) in rows {
         let mut units = Scripted::of(listings, launches);
         assert_eq!(units.ended_within(&base, limit_us), outcome, "{what}");
-        let log: Vec<String> = std::iter::once(list.clone())
-            .chain(first)
-            .chain([pause.clone(), list.clone()])
-            .collect();
         assert_eq!(*units.log.borrow(), log, "{what}");
         assert!(units.listings.is_empty(), "{what}: each scripted listing");
         assert!(units.launches.is_empty(), "{what}: each scripted read");
     }
+    let (list, pause) = (list(), pause());
     let read = format!("read {stays}");
     let mut unnamed = Scripted::of(&[&[&stays]], &[(&stays, "")]);
     let row = Live {
@@ -3444,6 +3452,7 @@ struct Scripted {
     failing: Vec<String>,
     absent: Vec<String>,
     log: Rc<RefCell<Vec<String>>>,
+    listed: Rc<Cell<u64>>,
 }
 
 impl Scripted {
@@ -3468,15 +3477,17 @@ impl Scripted {
     }
 
     fn ended_within(&mut self, base: &super::inputs::Base, limit_us: u64) -> Result<bool, String> {
-        let log = Rc::clone(&self.log);
+        let (log, listed) = (Rc::clone(&self.log), Rc::clone(&self.listed));
         let mut pause = |pause: Duration| log.borrow_mut().push(format!("pause {pause:?}"));
-        ended_by(base, STATE, self, (&mut clock(), limit_us), &mut pause)
+        let mut listings = || Some(listed.get());
+        ended_by(base, STATE, self, (&mut listings, limit_us), &mut pause)
     }
 }
 
 impl Units for Scripted {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.log.borrow_mut().push("list".to_owned());
+        self.listed.set(self.listed.get() + 1);
         let next = self.listings.pop_front();
         next.unwrap_or_else(|| Err(UNSCRIPTED.to_owned()))
     }
@@ -3630,12 +3641,18 @@ fn ended_sleeps_one_poll_between_two_listings() {
     let base = base(scratch.path());
     let own = unit_name(&base, 1);
     let mut units = Placed::of(vec![(own.clone(), Ok(launched_at(STATE)))]);
-    let began = Instant::now();
-    let ended_now = ended(&base, STATE, &mut units, (&mut clock(), 3));
-    let took = began.elapsed();
+    let (mut read_at, mut readings) = (Vec::new(), 0_u64);
+    let mut stamped = || {
+        read_at.push(Instant::now());
+        readings += 1;
+        Some(readings)
+    };
+    let ended_now = ended(&base, STATE, &mut units, (&mut stamped, u64::MAX));
     assert_eq!(ended_now, Ok(true));
     assert_eq!((units.stopped.clone(), units.listings), (vec![own], 2));
-    assert!(took >= POLL, "two listings {took:?} apart");
+    assert_eq!(read_at.len(), 2, "one reading behind each listing");
+    let apart = read_at[1].duration_since(read_at[0]);
+    assert!(apart >= POLL, "two listings {apart:?} apart");
 }
 
 #[test]
