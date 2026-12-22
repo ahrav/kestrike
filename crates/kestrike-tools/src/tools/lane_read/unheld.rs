@@ -1,5 +1,5 @@
 //! `unheld` checks the workspace lane's `unheld.txt` against the lane script's `MOUNT_CASE` list.
-//! Its exit 0 tells the lane that seven listed tests each passed with their bodies run.
+//! Its exit 0 tells the lane that ten listed tests each passed with their bodies run.
 //! `kept` checks that a regular file's bytes have a given SHA-256.
 
 use std::ffi::OsStr;
@@ -18,7 +18,7 @@ pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
 use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
-const CASES: usize = 7;
+const CASES: usize = 10;
 
 /// The start of the line a case that mounts prints once its body ran, ahead of the case's name.
 const BODY: &str = "body ran ";
@@ -32,9 +32,9 @@ fn exact(name: &str) -> bool {
 }
 
 /// `gap` returns the lane's failure line for the first broken rule, or `None`. The rules, in order:
-/// `script` declares `MOUNT_CASE`; the list holds seven names; each is a test's path; each stands
+/// `script` declares `MOUNT_CASE`; the list holds ten names; each is a test's path; each stands
 /// once; `output` holds each name's `test <name> ... ok` and `body ran <name>` lines once each;
-/// `output` holds fourteen lines that are a case's line in any outcome, as the credit's [`case_lines`]
+/// `output` holds twenty lines that are a case's line in any outcome, as the credit's [`case_lines`]
 /// reads one, or start with `body ran `, so no such line of another case stands.
 pub fn gap(script: &str, output: &str) -> Option<String> {
     let Some(cases) = mount_cases(script) else {
@@ -47,7 +47,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
         } else {
             "cases that mount"
         };
-        return Some(format!("MOUNT_CASE lists {count} {mount}, not seven"));
+        return Some(format!("MOUNT_CASE lists {count} {mount}, not ten"));
     }
     if let Some(name) = cases.iter().find(|name| !exact(name)) {
         return Some(format!(
