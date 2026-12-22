@@ -20,6 +20,7 @@ use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
+use super::gap::GAP_CAP_US;
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
@@ -2645,6 +2646,45 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
         gate.open();
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     }
+}
+
+/// A DUE ANSWER IS TURNED FOR, through the polling side's own turn, at an idle sleep of 5,000 microseconds and under an owner that takes no turn. The turn that starts two invalidates sends both and leaves the driver nothing to do before their deadlines, so the thread's own time is the one it returns: with two requests awaited the window opens at that turn, whatever gap the session's opening taught, and the returned time is at or before the clock the hook reads next, where the period alone names a time 100 microseconds on. Nothing answers, and the window is at most twice the gap's cap long: once the case has slept that long and a millisecond, the next turn returns a time at least the period past the clock the case read ahead of it. Both bounds hold for a thread the host schedules late.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sleeping_polling_thread_turns_with_no_wait_behind_two_started_invalidates_and_by_its_period_behind_their_window()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = settled(5_000, &gate);
+    let handle = runtime.handle();
+    let _shut = gate.stall();
+    gate.silent.store(true, Ordering::SeqCst);
+    let held = [KEY, [0xEE; 32]].map(|key| {
+        let submitted = handle.invalidate(key, 5, 5, 0, handle.now_us() + FAR_US);
+        submitted.expect("the table takes the invalidate").ticket
+    });
+    gate.step();
+    let (now_us, until_us) = gate.asked();
+    assert!(
+        until_us <= now_us,
+        "the turn that started two invalidates, read at {now_us}, asks to wait to {until_us}"
+    );
+    thread::sleep(Duration::from_micros(2 * GAP_CAP_US + 1_000));
+    let before_us = handle.now_us();
+    gate.step();
+    let (_, until_us) = gate.asked();
+    assert!(
+        until_us >= before_us + HELD_PERIOD_US,
+        "a turn behind the window, at or after {before_us}, asks to wait to {until_us}"
+    );
+    assert!(
+        (held.iter()).all(|&ticket| matches!(handle.take(ticket), Taken::Pending)),
+        "the premise: the thread held both invalidates through both turns"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.

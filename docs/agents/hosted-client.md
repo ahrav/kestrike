@@ -275,7 +275,7 @@ One client's uploads share `N` source slots, with no reservation for a submitter
 Between two turns the polling thread waits on the table's lock. A submit, a cancel and a stop wake it at once. Otherwise it wakes no later than the earliest of three times:
 
 1. the time the driver's turn returned;
-2. while a request is outstanding, the turn's time plus the smaller of `OUTSTANDING_PERIOD_US`, 100 microseconds, and `idle_sleep_us`;
+2. while a request is outstanding, the turn's time plus the smaller of `OUTSTANDING_PERIOD_US`, 100 microseconds, and `idle_sleep_us`, or the turn's own time inside the reply gap's window ([below](#the-reply-gap));
 3. while it holds no request, the turn's time plus `idle_sleep_us`.
 
 The driver's returned time is a hint and no bound on the sleep. A request that waits for local buffer capacity, a receive box or a source slot the device has yet to return, is offered again by a later turn, and nothing wakes the driver for it. So the thread never sleeps to the returned time alone.
@@ -286,7 +286,19 @@ The engine expires gets ahead of reading a turn's receive batch. So a get whose 
 
 An idle runtime still services its device. Every turn of the client calls the transport's reclaim, which services the port. The port's periodic check, its timers and its reset-cause counters, runs on the first service and on every 64th after it (`CAUSE_TURNS`). An idle driver may return no time, so with no request live the wait is bound by `idle_sleep_us` alone. For a wanted spacing `T` of the check, budget the gap `G` between turns so that `64 × G` is at most `T`: gaps of 5 ms space the check 320 ms apart, and gaps of 20 ms space it 1.28 s apart. A sleep's argument promises no cadence.
 
-Zero is the product's value of `idle_sleep_us`, and no default: the service writes the field. At zero the polling thread holds one core and never sleeps, and the product's latency is measured in that form. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of `OUTSTANDING_PERIOD_US` and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack. It is a limit on the sleep and no bound on a reply's latency: a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add to it. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
+Zero is the product's value of `idle_sleep_us`, and no default: the service writes the field. At zero the polling thread holds one core and never sleeps, and the product's latency is measured in that form. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of `OUTSTANDING_PERIOD_US` and the value, and for none inside the reply gap's window, so a reply that comes outside that window waits up to that sleep to be read, beside the kernel's timer slack. It is a limit on the sleep and no bound on a reply's latency: a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add to it. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
+
+### The reply gap
+
+A polling thread whose `idle_sleep_us` is above zero does not sleep through the time in which it expects an answer. It keeps one figure, the reply gap (`crates/kestrike/src/native/hosted/gap.rs`): the time from an event, the turn that started a request or the turn that last accepted a datagram of an owner, to the next turn that accepts one, taken while the thread awaits the answer to one request. The first such time is the gap, each later one moves it an eighth of the way, and a time above `GAP_CAP_US`, 1,000 microseconds, teaches nothing.
+
+With the gap `g` and the last event at `e`, the window runs from `e + g / 2` to `e + max(2 g, g / 2 + 100)` microseconds. From 100 microseconds ahead of the window's start to its end the thread turns again with no wait, as a thread at an `idle_sleep_us` of zero does; ahead of that and behind the window's end it waits by its period. With nothing learned the window is the 100 microseconds behind the event. While more than one request has no terminal, the one figure places no answer, so the thread turns with no wait from the event itself to the window's end.
+
+- The gap only brings a turn forward. The three times above bound each wait as before.
+- An answer that comes inside the window is read by the turn that follows its arrival. One that comes ahead of the thread's entry to the window or behind the window's end waits for the period's wake as before.
+- The thread holds its core through the window. An event with no answer costs at most the window's length, 2,000 microseconds at the cap, and a runtime whose requests follow each other inside their windows holds its core as one at zero does. An owner whose answers take longer than the cap leaves the gap as it stood, and its requests are polled by the period.
+- The gap is learned from the turns' own times, so it holds what the thread's sleeps added to an answer read outside the window. It is one figure for every request of the runtime, a hit and a miss alike.
+- No run on a device stands behind the window. Its cases work the window's times by hand, and the runtime's cases over the simulated link hold each wait to its period.
 
 ### The polling thread's CPU
 

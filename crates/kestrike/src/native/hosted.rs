@@ -258,6 +258,9 @@ pub mod boundary;
 mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
+mod gap;
+#[cfg(all(test, not(loom)))]
+mod gap_tests;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;

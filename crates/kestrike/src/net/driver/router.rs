@@ -106,6 +106,11 @@ impl Router {
         self.peers[endpoint].accepted += u64::from(accepted);
     }
 
+    /// The datagrams the polls of every endpoint's client accepted so far: the endpoints' counts, summed.
+    pub(super) fn accepted(&self) -> u64 {
+        self.peers.iter().map(|peer| peer.accepted).sum()
+    }
+
     /// The turn at `now_us` as `endpoint`'s operations read it: under its session generation and its count of accepted datagrams.
     pub(super) fn turn(&self, endpoint: usize, now_us: u64) -> Turn {
         let peer = &self.peers[endpoint];

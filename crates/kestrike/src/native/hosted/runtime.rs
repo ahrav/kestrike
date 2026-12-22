@@ -20,7 +20,8 @@
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
-//! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
+//! - A DUE ANSWER IS TURNED FOR: a thread that holds a request turns again with no wait inside the window its [`ReplyGap`] gives: the stretch, behind the turn that started a request or last heard an owner, in which the turns so far learned to expect the owner's next datagram. Outside the window it waits by its period as above. The gap brings a turn forward and puts none off, so the period bounds each wait as before, and a thread whose idle sleep is zero, which never waits, turns as it did.
+//! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, and for none inside the reply gap's window, so a reply that comes outside that window waits up to that sleep to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
@@ -42,6 +43,7 @@ use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError};
+use super::gap::ReplyGap;
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
@@ -1041,6 +1043,8 @@ pub(crate) struct Polling {
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
+    /// What the turns learned of the owner's answer times, which brings a held request's next turn forward.
+    gap: ReplyGap,
 }
 
 impl Polling {
@@ -1077,6 +1081,7 @@ impl Polling {
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
+            gap: ReplyGap::new(),
         })
     }
 
@@ -1090,7 +1095,7 @@ impl Polling {
 
     /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
-    /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
+    /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned. A DUE ANSWER IS TURNED FOR: inside the reply gap's window the thread's own time is this turn's time, with no period added.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
         &mut self,
         driver: &mut Driver<'m, D>,
@@ -1105,6 +1110,7 @@ impl Polling {
             return None;
         }
         let mut unreturned = 0;
+        let mut started_any = false;
         for work in self.work.drain(..) {
             match work {
                 Work::Start { started, submit } => {
@@ -1140,6 +1146,7 @@ impl Polling {
                             continue;
                         }
                     };
+                    started_any = true;
                     self.driven[started.entry as usize] = Some(Driven {
                         started,
                         id,
@@ -1165,6 +1172,7 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
+        let mut awaited = 0;
         for slot in &mut self.driven {
             let Some(driven) = slot else { continue };
             let started = driven.started;
@@ -1187,6 +1195,7 @@ impl Polling {
                     self.reports.push(Report::Ended { started, terminal });
                 }
             }
+            awaited += usize::from(!driven.ended);
             if driven.ended && driver.retired(driven.id) {
                 self.reports.push(Report::Retired { started });
                 *slot = None;
@@ -1208,7 +1217,9 @@ impl Polling {
         } else {
             self.idle_sleep_us
         };
-        let within = now_us.saturating_add(period);
+        // A DUE ANSWER IS TURNED FOR: the gap reads this turn's events and brings the wait forward inside its window, and never puts it past the period's end.
+        (self.gap).turned(now_us, started_any, driver.accepted(), awaited);
+        let within = self.gap.within(now_us, period);
         Some(due_us.map_or(within, |due_us| due_us.min(within)))
     }
 

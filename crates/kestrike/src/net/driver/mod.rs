@@ -500,6 +500,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
     }
 
+    /// The datagrams the driver's polls accepted so far, over every endpoint: the count the session policy reads of each peer as the owner's voice, summed. A caller that reads it behind each turn sees in which turns an owner was heard.
+    pub fn accepted(&self) -> u64 {
+        self.router.accepted()
+    }
+
     /// One row for each endpoint, in endpoint order: its slot, whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and its client's session as the observer reads it at this call.
     pub fn peers(&self) -> impl ExactSizeIterator<Item = PeerRow> + '_ {
         (self.clients.iter().enumerate()).map(|(at, client)| self.router.row(at, client.observe()))
