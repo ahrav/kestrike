@@ -501,6 +501,10 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod adjoining;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod adjoining_tests;
 mod block_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;

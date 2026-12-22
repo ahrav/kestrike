@@ -33,6 +33,14 @@
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
 //! and some detached extent waits for readers.
 //!
+//! Window. Where the owner set a window ([`Storage::set_headroom_window`])
+//! and the headroom step before this one did not pass the hand's candidate
+//! over, the step weighs the hand's candidate against the candidates among
+//! the next members the hand would reach and takes the one whose extent's
+//! return adds the most placeable units; the `adjoining` module states the
+//! rule. The hand then names its own candidate still, and the walk past it
+//! clears no visited bit.
+//!
 //! Commit. After the pool gate is released, exact removal of the copied
 //! identity under the shard gate, routed from the copied fingerprint without
 //! a hash pass, refusing a victim whose fingerprint has a current,
@@ -92,6 +100,7 @@
 
 use std::sync::atomic::Ordering;
 
+use super::adjoining;
 use super::allocation::{AllocationId, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
@@ -220,6 +229,9 @@ pub(crate) struct EvictReport {
     /// Units the chosen candidate's extents hold, read under the selection
     /// hold; zero when selection chose none.
     pub units: usize,
+    /// The adjoining choice took another candidate than the hand's, which
+    /// the hand still names.
+    pub adjoined: bool,
 }
 
 /// What one visit decided.
@@ -293,16 +305,41 @@ impl<P: Platform> Storage<P> {
             }
             let visits = funded_visits(budget, reserve);
             let chosen = select(tables, live, visits, &mut report, &mut ahead);
-            pay_visits(budget, report.visited);
+            // With a window, the hand's candidate stands against the
+            // candidates the hand would reach next (the `adjoining` module);
+            // the allocator's searches are paid as visits beside the members
+            // walked, inside the visits the allowance funds.
+            let window = self.adjoining_window();
+            let mut searches = 0;
+            let chosen = chosen.map(|first| {
+                let left = visits - report.visited;
+                if window == 0 || left == 0 {
+                    return first;
+                }
+                let (victim, counted) = adjoining::adjoining(
+                    tables,
+                    live,
+                    first,
+                    &mut ahead,
+                    (window, left),
+                    &mut report,
+                );
+                searches = counted;
+                victim
+            });
+            pay_visits(budget, (report.visited + searches).min(visits));
             // A discretionary victim's whole charge must fit the retired
             // allowance beside the charge already retired; a victim that
             // does not, a member when selected, takes the hand, so the next
-            // step examines it first.
+            // step examines it first. Behind an adjoining choice the hand
+            // already holds its own candidate and keeps it.
             chosen.filter(|victim| {
                 report.units = tables.held_units(victim.id.slot().0) as usize;
                 let fits = fits_allowance(tables, live, report.units as u64);
                 if !fits {
                     report.beyond_allowance = true;
+                }
+                if !fits && !report.adjoined {
                     let slot = victim.id.slot().0 as u32;
                     tables.queue().set_hand(slot);
                     ahead = slot;
@@ -834,7 +871,7 @@ fn clearable(current: u64) -> bool {
 }
 
 #[inline(always)]
-fn candidate(current: u64) -> bool {
+pub(super) fn candidate(current: u64) -> bool {
     current & (ABANDONED | VISITED | RESERVED | STATE) == SlotState::Resident.bits()
         && word::refs(current) == 1
 }

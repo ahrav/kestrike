@@ -109,6 +109,17 @@
 //! flight beyond that bound. Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
+//! Window. [`Storage::set_headroom_window`] sets a window of `W` members,
+//! zero until it is called. With `W` positive, a headroom step whose hand
+//! named a candidate reads the next `W` members the hand would reach and
+//! takes the candidate among them and the hand's whose extent's return adds
+//! the most placeable units, among equals the one with the most free units
+//! beside its extent, and among those the hand's order; the `adjoining`
+//! module states the rule and its work. A step that takes another candidate
+//! than the hand's leaves the hand on its own candidate, and the step after
+//! it reads no window, so the hand's candidate is passed over at most once
+//! in a row. With `W` zero every victim is the hand's.
+//!
 //! Removal identities use two inline entries. The stage loop runs each
 //! stage at most once; Expiry and Headroom each select at most one victim.
 //! Successful commits append the copied fingerprint and allocation identity
@@ -233,6 +244,24 @@ pub(super) struct MaintainCursor {
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
+    /// The words of the adjoining choice.
+    adjoining: Adjoining,
+}
+
+/// The words of the adjoining choice (the `adjoining` module), a struct of
+/// their own beside the cursor: the owner writes the window without the root
+/// gate, and the headroom stage writes the other two under it.
+struct Adjoining {
+    /// Members past the hand that an eviction step may read for a candidate
+    /// to take in place of the hand's, zero for none. The owner sets it
+    /// through [`Storage::set_headroom_window`]; a step loads it once.
+    window: AtomicUsize,
+    /// Whether the last headroom step that committed a victim passed the
+    /// hand's candidate over; the step after it gets no window.
+    passed: std::sync::atomic::AtomicBool,
+    /// Victims the headroom stage evicted in place of the hand's candidate,
+    /// saturating; it decides nothing.
+    victims: AtomicU64,
 }
 
 impl MaintainCursor {
@@ -248,6 +277,11 @@ impl MaintainCursor {
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
+            adjoining: Adjoining {
+                window: AtomicUsize::new(0),
+                passed: std::sync::atomic::AtomicBool::new(false),
+                victims: AtomicU64::new(0),
+            },
         }
     }
 }
@@ -702,6 +736,34 @@ impl<P: Platform> Storage<P> {
             .expect("validation bounds every stage minimum below usize::MAX")
     }
 
+    /// Sets the adjoining choice's window to `members` members past the
+    /// hand; zero, the value every storage starts with, leaves every victim
+    /// to the hand. See the module documentation's window rule.
+    pub fn set_headroom_window(&self, members: usize) {
+        self.maintain
+            .adjoining
+            .window
+            .store(members, Ordering::Relaxed);
+    }
+
+    /// The window the next eviction step reads: the owner's, or none behind
+    /// a headroom step that passed the hand's candidate over.
+    #[inline]
+    pub(super) fn adjoining_window(&self) -> usize {
+        let adjoining = &self.maintain.adjoining;
+        if adjoining.passed.load(Ordering::Relaxed) {
+            0
+        } else {
+            adjoining.window.load(Ordering::Relaxed)
+        }
+    }
+
+    /// Victims the headroom stage evicted in place of the hand's candidate,
+    /// saturating.
+    pub fn adjoined_victims(&self) -> u64 {
+        self.maintain.adjoining.victims.load(Ordering::Relaxed)
+    }
+
     /// Victims evicted, residents expired, short headroom stages and the
     /// evicted victims' units over every call, saturating.
     pub fn maintain_totals(&self) -> MaintainTotals {
@@ -1019,6 +1081,18 @@ impl<P: Platform> Storage<P> {
         }
         if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
             saturating_add(&self.maintain.evicted_units, evicted.units);
+            saturating_add(
+                &self.maintain.adjoining.victims,
+                usize::from(evicted.adjoined),
+            );
+        }
+        // A step that chose a victim settles whether the next one gets a
+        // window: none behind a choice that passed the hand's candidate over.
+        if evicted.commit.is_some() {
+            self.maintain
+                .adjoining
+                .passed
+                .store(evicted.adjoined, Ordering::Relaxed);
         }
         let domain = report
             .domain

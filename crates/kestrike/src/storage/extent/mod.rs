@@ -30,6 +30,7 @@ mod bitmap_tests;
 mod chunk_split_tests;
 #[cfg(test)]
 mod free_runs;
+mod gain;
 mod index;
 #[cfg(test)]
 mod index_drop_tests;
@@ -44,6 +45,8 @@ mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod return_gain_tests;
 #[cfg(test)]
 mod return_refusal_tests;
 #[cfg(test)]
