@@ -225,12 +225,13 @@ fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
 
 /// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
 /// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
-/// order, the repeated pair twice.
+/// order, the repeated pair twice. The gateway's MAC, `00:00:00:00:01:00`, names one station under a first
+/// byte of zero: it differs from the refused all-zero MAC in one byte.
 #[test]
 fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order() {
-    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:00;10.0.1.9@0a:00:00:00:01:00";
+    let hops = "10.0.1.9@00:00:00:00:01:00;10.0.1.10@00:00:00:00:01:00;10.0.1.9@00:00:00:00:01:00";
     let read = read_with_next_hops("admitted-hops", hops).unwrap();
-    let gateway = [0x0a, 0, 0, 0, 1, 0];
+    let gateway = [0, 0, 0, 0, 1, 0];
     assert_eq!(
         read,
         [
@@ -868,8 +869,10 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
 /// never holds a field it later refuses: a record `write` admits reads back
 /// as itself, and any other record refuses as `InvalidInput`. The cases are
 /// a PCI domain above `0xffff`, which Linux prints in five digits, a driver
-/// name outside the reader's token, and a value ending in a carriage
-/// return, which the reader's line split drops.
+/// name outside the reader's token, a value ending in a carriage
+/// return, which the reader's line split drops, and a next hop under a group
+/// MAC and a peer address under two MACs, which the reader's decode of the
+/// next hops refuses.
 #[test]
 fn a_record_the_writer_admits_reads_back_as_itself() {
     let dir = scratch("writer-admits");
@@ -898,6 +901,19 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
         (
             "an instance ending in a carriage return",
             change(|m| m.instance.push('\r')),
+        ),
+        (
+            "a next hop under a group MAC",
+            change(|m| m.eni.as_mut().unwrap().next_hops[0].1[0] |= 1),
+        ),
+        (
+            "a peer address under two MACs",
+            change(|m| {
+                let hops = &mut m.eni.as_mut().unwrap().next_hops;
+                let (peer, mut mac) = hops[0];
+                mac[5] ^= 1;
+                hops.push((peer, mac));
+            }),
         ),
     ];
     assert!(owner.write(&path).is_ok(), "the sample is admitted");

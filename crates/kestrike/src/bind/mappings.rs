@@ -1391,14 +1391,14 @@ impl Mappings {
             let cidr = parse_cidr(given(cidr)?).ok_or(MappingsError::Format(cidr.0))?;
             // The start's stations send to the first MAC recorded for a peer's address, so a second MAC for
             // that address is refused here: there it would be dropped with no line said.
-            let mut stations = BTreeMap::new();
+            let mut first_mac = BTreeMap::new();
             let next_hops = split(given(next_hops)?)
                 .iter()
                 .map(|hop| {
                     let (ip, mac) = hop.split_once('@')?;
                     let ip: Ipv4Addr = ip.parse().ok()?;
                     let mac = parse_mac(mac).filter(|&mac| unicast(mac))?;
-                    (*stations.entry(ip).or_insert(mac) == mac).then_some((ip, mac))
+                    (*first_mac.entry(ip).or_insert(mac) == mac).then_some((ip, mac))
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;
