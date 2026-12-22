@@ -15,6 +15,16 @@
 #[path = "../src/fixture.rs"]
 mod fixture;
 
+#[path = "../../kestrike/src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the fixture makes its directories under the system temporary directory with `own_dir` alone"
+)]
+mod scratch;
+
+#[path = "../../kestrike/src/bind/local_fs.rs"]
+mod local_fs;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
