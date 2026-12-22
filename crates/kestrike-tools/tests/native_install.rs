@@ -230,6 +230,8 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
     let words = ["digest-prefixes", install, "/opt/spdk", &line].map(OsStr::new);
     let refusal = "native-install: the record's prefix `/usr\\n/local` is no line of UTF-8 text\n";
     assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
+    let words = ["digest-prefixes", install, "/opt", &line].map(OsStr::new);
+    assert_eq!(ran(&words), (Some(0), "raw\n".to_owned(), String::new()));
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
