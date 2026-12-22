@@ -510,15 +510,25 @@ statements, and what does not:
   of address lines was `2`. With a carriage return, a blank, or a NUL and more bytes behind the address the count of
   whole lines was `0`, where the same count without `-a` over the file with the NUL was `1`; with no address line
   both counts of the address were `0`, with another volume the count of whole lines of the volume was `0`, and over
-  the record of an ENI alone all four were `0`. Over such a file `cat -v` printed a carriage return as `^M` and an
-  escape character as `^[`. The counts and the `cat -v` ran 0 times on a record that a bind wrote and 0 times as
+  the record of an ENI alone all four were `0`. The counts ran 0 times on a record that a bind wrote and 0 times as
   root, and no release has run behind a compare. The two counts of the boot and the instance ran 5 times each on one
   aarch64 host (Linux 6.12, GNU grep 3.8), an instance of the provider, as an unprivileged user, over scratch
   records in the writer's form. Over a record with that host's boot ID and its `board_asset_tag` each count was `1`;
   over a record of another boot ID the boot's count was `0` and the instance's `1`, and over one of another instance
   ID the reverse; with the boot line twice its count was `2`, and with a blank behind the instance's value and a
   carriage return behind the boot's both were `0`. They ran 0 times on a record that a bind wrote and 0 times as
-  root.
+  root. The hold of the directory's lock, `exec 9< <file> && flock -n -x 9; echo "exit $?"`, ran on one aarch64 host
+  (Linux 6.12, bash 5.2, util-linux 2.37.4) as an unprivileged user, on a scratch file and on no state directory. A
+  first shell's command printed `exit 0`; beside it a second shell's command printed `exit 1`, and so did a child of
+  the first shell that kept descriptor 9 and opened the file anew, as a release started ahead of the close would;
+  behind `exec 9<&-` a new shell's command printed `exit 0`, and for a name with no file bash printed its error and
+  `exit 1`. It ran 0 times as root, 0 times on the `bind.lock` of a state directory and 0 times beside a
+  `kestrike-bind`: that the tool takes that lock by `flock`, with no wait, is its code, and no run shows a bind, a
+  release or a client's start refused by a shell's hold. The copy under its bound, `timeout 10 mktemp` and
+  `timeout 10 dd` with the branch's options, ran 2 times there over a scratch record of 136 bytes into a scratch
+  directory, and `timeout 10 cmp -s` of the two copies exited 0; a `dd` of a FIFO with no writer, run once with no
+  `nonblock` under `timeout 3`, ended with status 124. The counts under `timeout 10` ran once each over that copy
+  and printed as they print without it.
 - The kept staging entry (step 3's Deviation) and the upgrade's move (Entry conditions): the repository records
   0 runs of the sequence, the reads ahead of the move, `mv -nT`, the reads behind it and the `sync` of the
   directory, on the state directory of a bound volume, on a `soak-store` or on a client's state directory, and 0
@@ -1441,98 +1451,104 @@ What the read does not see:
     refusal shows that a record stands there and that this bind was not made. The tool read no record for it, so the
     refusal does not show which device the record names, which driver that device is on, or that the bind which
     wrote the record ran to its end. Where `--state-dir` named another directory than `{bind_state_dir}`, give
-    `{bind_state_dir}`. Where this entry may be from a bind that ended with no line, follow the no-line instructions
-    above instead. Otherwise compare the recorded device and its driver with step 1's evidence, and release nothing
-    without that compare: if its checks pass, a release attempts to restore the devices its record names, whichever
-    they are. As root in step 1's shell, before the first type read, put the exclusion in force: the release reads
-    under its own lock, not from this compare. Keep the record unchanged and exclude another bind, release or client
-    start in this directory until the release takes its lock. Keep the directory, its mappings entry and step 1's
-    controller driver free of other changes and of other root or directory-owner commands on them through release.
-    Otherwise release nothing and escalate. Then set `source='{bind_state_dir}/mappings'`, giving the path as one
-    shell-quoted word. On each compare, including a retry, require that this path can be kept naming the same
-    unchanged entry from the first type read through the copy. Read its type and byte size, following no link at its
-    last name: `LC_ALL=C stat -c '%F %s' -- "$source"`. Require `regular file` and a size at most 3276766. For the
-    copy and byte check below, every repeated compare follows the retry instructions. On a retry first save the
-    previous private copy's name: `prior=$record`. Require `/run` to be outside the state directory and
-    `LC_ALL=C stat -c '%u %a' /run` to print `0 755`. Take one new private copy for this print and all its counts,
-    and keep it unchanged for comparison on a retry. Proceed from each copy command to the next only on success
-    within `{bind_wait}`: first `record=$(mktemp -p /run mappings.XXXXXX)`, then
-    `dd if="$source" of="$record" bs=64K count=3276767 iflag=nofollow,nonblock,fullblock,count_bytes status=none`.
+    `{bind_state_dir}`. Where this step's Evidence, or an escalation that stands open, shows a bind of
+    `{bind_state_dir}` on this boot that ended with no line or passed `{bind_wait}`, the record is that bind's: the
+    items above on a bind with no line hold, their escalation rules on the record, and this branch makes no compare.
+    Where they show no such bind, the record's writer is not known, and the compare below judges the record itself.
+    Compare the recorded device and its driver with step 1's evidence, and release nothing without that compare: if
+    its checks pass, a release attempts to restore the devices its record names, whichever they are. As root in step
+    1's shell, before the first type read, take the directory's owner lock, the lock on its file `bind.lock`, which
+    a bind, a release and a client's start each take ahead of their read of the record:
+    `exec 9< '{bind_state_dir}/bind.lock' && flock -n -x 9; echo "exit $?"` prints `exit 0`. While descriptor 9
+    holds the lock, each of those three refuses in this directory with `Lock(Kind(WouldBlock))`, so none of them
+    reads or changes the record. Where the command prints an error or another status, the lock is another holder's
+    or the file was not opened: make no compare, release nothing, and follow the item above on
+    `Lock(Kind(WouldBlock))` for the holder, or, where the file was not opened, escalate to `{escalation_owner}`
+    with the output. The lock holds off those three programs alone. Keep the directory, its mappings entry and step
+    1's controller driver free of other changes and of other root or directory-owner commands on them through the
+    release; otherwise release nothing and escalate. Then set `source='{bind_state_dir}/mappings'`, giving the path
+    as one shell-quoted word. Read its type and byte size, following no link at its last name:
+    `LC_ALL=C stat -c '%F %s' -- "$source"`. Require `regular file` and a size at most 3276766. On the one repeat of
+    the compare that this branch knows, which its last sentences state, first save the previous private copy's name:
+    `prior=$record`. Require `/run` to be outside the state directory and `LC_ALL=C stat -c '%u %a' /run` to print
+    `0 755`. Take one new private copy for all the counts of this compare, and keep it unchanged through them. Each
+    command of the copy and each count runs under its own bound of 10 seconds, at which `timeout` ends it with
+    status 124, and the branch proceeds from one to the next only on success: first
+    `record=$(timeout 10 mktemp -p /run mappings.XXXXXX)`, then
+    `timeout 10 dd if="$source" of="$record" bs=64K count=3276767 iflag=nofollow,nonblock,fullblock,count_bytes status=none`.
     Require the byte size from `LC_ALL=C stat -c %s -- "$record"` on that private copy to equal the admitted size.
     On failure of any requirement take no record, release nothing, start no bind and escalate with any available
     type/size result or error and bind output, without entry contents. Where the type is `regular file`, first
-    require the NVMe and applicable ENI counts below to pass. On a retry also require `cmp -s -- "$prior" "$record"`
-    to exit 0 against the previous private byte copy. Then make the record print in private, afresh for each
-    compare: with `/run` checked as in step 2, `shown=$(mktemp -p /run bind-print.XXXXXX)` and, on success,
-    `LC_ALL=C cat -v -- "$record" >| "$shown"`. Do not display, send or put the entry or this print in
+    require the NVMe and applicable ENI counts below to pass. On the repeat also require
+    `timeout 10 cmp -s -- "$prior" "$record"` to exit 0 against the previous private byte copy. The copy is read by
+    the counts alone: make no print of it, and do not display or send the entry or the copy or put either in
     `{evidence_store}`. For evidence from the compare keep or send the type read, available counts, step 1's line,
-    the driver-link result if available and the bind's refusal. If any requirement fails, including a missing
-    previous copy, a failed print or a read overdue by `{bind_wait}`, release nothing, start no bind there and
-    escalate with those items. In a record of a volume the lines `nvme.volume=` and `nvme.bdf=` name the recorded
-    volume and its PCI address. Type no text of the record into a shell: the tool read no record, so no reader has
-    checked what its lines hold. Compare the recorded volume and address by counts of whole lines, in step 1's
-    shell, and not by eye: the tool's writer starts each line with its key and `=`, with no blank, and ends the
-    value at the line's end (`Mappings::encoded`). `LC_ALL=C grep -a -c -- '^nvme\.volume=' "$record"` and
-    `LC_ALL=C grep -a -c -- '^nvme\.bdf=' "$record"` count the lines that start with the respective key and `=`, and
-    `LC_ALL=C grep -a -c -x -F -- 'nvme.volume={volume_id}' "$record"` and
-    `LC_ALL=C grep -a -c -x -F -- "nvme.bdf=$bdf" "$record"` count the whole lines equal to those strings, byte for
-    byte: with `-a` and under the C locale, `grep` supplies a line feed after a nonempty final line that lacks one
-    and takes every other byte, a NUL among them, as data on the line. The lines for `{volume_id}` and step 1's
-    address pass this byte comparison where each of the four counts on the same record is `1`, and with any other
-    count they do not: either of those lines missing, either key and `=` repeated at the start of another line, or
-    another byte behind either value, as a blank, a carriage return or a NUL, gives another count. Then hold the
-    record to this boot and this instance by two more counts of whole lines on the same copy, against the two IDs
-    that a bind stamps its record with:
-    `LC_ALL=C grep -a -c -x -F -- "boot=$(cat /proc/sys/kernel/random/boot_id)" "$record"` and
-    `LC_ALL=C grep -a -c -x -F -- "instance=$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" "$record"`. Each
-    prints `1` for a record that a bind of this boot of this instance wrote. A count of `0` ends the branch: the
-    record is another boot's, or another instance's, and a release refuses such a record with `Mappings(Boot)` or
-    `Mappings(Instance)` and keeps it. Make no release, start no bind in that directory, and escalate to
+    the driver-link result if available and the bind's refusal. If any requirement fails, a missing previous copy
+    and a command that `timeout` ended among them, release nothing, start no bind there and escalate with those
+    items. In a record of a volume the lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI
+    address. Type no text of the record into a shell: the tool read no record, so no reader has checked what its
+    lines hold. Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye:
+    the tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's end
+    (`Mappings::encoded`). `LC_ALL=C timeout 10 grep -a -c -- '^nvme\.volume=' "$record"` and
+    `LC_ALL=C timeout 10 grep -a -c -- '^nvme\.bdf=' "$record"` count the lines that start with the respective key
+    and `=`, and `LC_ALL=C timeout 10 grep -a -c -x -F -- 'nvme.volume={volume_id}' "$record"` and
+    `LC_ALL=C timeout 10 grep -a -c -x -F -- "nvme.bdf=$bdf" "$record"` count the whole lines equal to those
+    strings, byte for byte: with `-a` and under the C locale, `grep` supplies a line feed after a nonempty final
+    line that lacks one and takes every other byte, a NUL among them, as data on the line. The lines for
+    `{volume_id}` and step 1's address pass this byte comparison where each of the four counts on the same record is
+    `1`, and with any other count they do not: either of those lines missing, either key and `=` repeated at the
+    start of another line, or another byte behind either value, as a blank, a carriage return or a NUL, gives
+    another count. Then hold the record to this boot and this instance by two more counts of whole lines on the same
+    copy, against the two IDs that a bind stamps its record with:
+    `LC_ALL=C timeout 10 grep -a -c -x -F -- "boot=$(cat /proc/sys/kernel/random/boot_id)" "$record"` and
+    `LC_ALL=C timeout 10 grep -a -c -x -F -- "instance=$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" "$record"`.
+    Each prints `1` for a record that a bind of this boot of this instance wrote. A count of `0` ends the branch:
+    the record is another boot's, or another instance's, and a release refuses such a record with `Mappings(Boot)`
+    or `Mappings(Instance)` and keeps it. Make no release, start no bind in that directory, and escalate to
     `{escalation_owner}` with the word `another boot` or `another instance`, by the count that printed `0`, with
     both counts and the bind's refusal. Where a `cat` of the two prints an error, its count judges nothing, and that
     count, as any count other than `0` and `1`, takes the failed-compare stop below. Read the driver by step 1's own
     variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the target of the driver link at that address if
     it can read the link. A release that reaches restore with a recorded ENI attempts to restore its driver. If that
     succeeds and the leader-network check passes, it attempts to restore the recorded network state. For each ENI
-    judgment below, count `LC_ALL=C grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1 passes. For a positive
-    count with exit 0, require the refused command's `--eni` argument; set `eni` to that argument, not to text from
-    the entry. This case passes if `LC_ALL=C grep -a -c -- '^eni\.id=' "$record"` and
-    `LC_ALL=C grep -a -c -x -F -- "eni.id=$eni" "$record"` each print `1` and exit 0. On any other result or a
-    required argument missing or unknown, take the failed-compare stop below. Where the four NVMe counts and the two
-    counts of the boot and the instance each print `1` and exit 0, the ENI comparison passes, and the driver link
-    reads as it did in step 1's line and ends in `/nvme`, keep the type read, the counts with their statuses and the
-    link's output in `{evidence_store}`, run the release of this step's Rollback with the same `--other-state-dir`
-    arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1. The
-    compare stands for the record as it was printed and counted, and for no later one, if it stood unchanged through
-    those reads: a release takes the directory and any `--other-state-dir` arguments, reads the record under the
-    directory's lock and, if its checks pass, attempts to restore the devices it names, compared or not. No read of
-    this step holds the record between the compare and that lock. So run that release right behind the compare where
-    the operator who makes both can keep the record unchanged and exclude another bind, release or start of a client
-    of `{bind_state_dir}` from the first read of the record's type until the release takes the directory's lock,
-    with nothing else changing that directory, its entry `mappings` or the driver of the controller at step 1's
-    address and no other command of root or of the directory's owner on one of the three from that first read
-    through the release; otherwise release nothing and escalate. Ahead of each retry of it, the retries the Rollback
-    states among them, and wherever another command touched one of the three since the first type read of that
-    compare, start the same exclusion anew before the repeated type read. If it cannot be kept for both intervals
-    stated above, release nothing and escalate. Otherwise repeat the type read from the original name and, where the
-    fresh entry passes the same checks and a new private copy has been made as above, make the four NVMe counts,
-    repeat the ENI comparison for the same refused command, make the fresh private print after those checks and read
-    the driver link again. A record that then cannot be read or reads otherwise, or a driver link that then cannot
-    be read, differs from the target in step 1's line or does not end in `/nvme`, licenses no release: release
-    nothing, start no bind in that directory, and escalate to `{escalation_owner}` with the available type reads and
-    counts, step 1's line, the driver-link results if available and the bind's refusal. Where it cannot be told
-    whether the record has stood unchanged since the first read of its type, with `{bind_state_dir}`, its entry
-    `mappings` and the driver of the controller at step 1's address also unchanged, or whether another bind, release
-    or start of a client of that directory ran in that time or another command touched one of the three in that
-    time, release nothing and escalate the same way. A release that ends any other way, with another print or
-    another exit status, follows the Rollback, and where the Rollback states no path for that result, or the result
-    is not known, run no release again, start no bind in that directory, and escalate to `{escalation_owner}` with
-    the output. Where a count reports an error, prints no number or does not return within `{bind_wait}`, or one of
-    the four NVMe counts is not `1`, as for a record that names another volume or another address, that names one
-    twice, or that holds no `nvme.` line; where the ENI comparison fails or the record cannot be read; or where the
-    driver link cannot be read or reads otherwise than in step 1's line: release nothing, start no bind in that
-    directory, and escalate to `{escalation_owner}` with the type read, available counts, step 1's line, the
-    driver-link result if available and the bind's refusal.
+    judgment below, count `LC_ALL=C timeout 10 grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1 passes. For a
+    positive count with exit 0, require the refused command's `--eni` argument; set `eni` to that argument, not to
+    text from the entry. This case passes if `LC_ALL=C timeout 10 grep -a -c -- '^eni\.id=' "$record"` and
+    `LC_ALL=C timeout 10 grep -a -c -x -F -- "eni.id=$eni" "$record"` each print `1` and exit 0. On any other result
+    or a required argument missing or unknown, take the failed-compare stop below. Where the four NVMe counts and
+    the two counts of the boot and the instance each print `1` and exit 0, the ENI comparison passes, and the driver
+    link reads as it did in step 1's line and ends in `/nvme`, keep the type read, the counts with their statuses
+    and the link's output in `{evidence_store}`, give the lock back, `exec 9<&-`, and as the next command of that
+    shell run the release of this step's Rollback with the same `--other-state-dir` arguments as the bind; behind a
+    release that printed `released` and exited 0 start again at step 1. The compare stands for the record as it was
+    copied and counted, and for no later one: a release takes the directory and any `--other-state-dir` arguments,
+    reads the record under the directory's lock and, if its checks pass, attempts to restore the devices it names,
+    compared or not. Between the close of descriptor 9 and the release's own lock nothing holds the directory, so
+    nothing stands between the two commands; a release started with descriptor 9 still open refuses with
+    `Lock(Kind(WouldBlock))`, and the close then comes first. This branch makes one release. A release that ends any
+    other way than `released` and exit 0, with another print or another exit status, follows the Rollback. The one
+    repeat this branch knows is a release that the Rollback runs again behind `RecordChanged`, which refused before
+    any restore: ahead of that release take the lock again, repeat the type read from the original name and, where
+    the fresh entry passes the same checks and a new private copy has been made as above, make every count again,
+    read the driver link again, and give the lock back as before. A record that then cannot be read or reads
+    otherwise, or a driver link that then cannot be read, differs from the target in step 1's line or does not end
+    in `/nvme`, licenses no release: release nothing, start no bind in that directory, and escalate to
+    `{escalation_owner}` with the available type reads and counts, step 1's line, the driver-link results if
+    available and the bind's refusal. Where the Rollback states no path for a release's result, or the result is not
+    known, run no release again, start no bind in that directory, and escalate to `{escalation_owner}` with the
+    output. Behind an escalation of this branch make no further compare and no release: what follows is the answer's
+    to name. Where descriptor 9 was closed or its shell was lost between the first read of the record's type and the
+    release, or another command of root or of the directory's owner touched `{bind_state_dir}`, its entry `mappings`
+    or the driver of the controller at step 1's address in that time, release nothing and escalate the same way.
+    Where a count reports an error, prints no number or exits with status 124, or one of the four NVMe counts is not
+    `1`, as for a record that names another volume or another address, that names one twice, or that holds no
+    `nvme.` line; where the ENI comparison fails or the record cannot be read; or where the driver link cannot be
+    read or reads otherwise than in step 1's line: release nothing, start no bind in that directory, and escalate to
+    `{escalation_owner}` with the type read, available counts, step 1's line, the driver-link result if available
+    and the bind's refusal. At the branch's end, whatever it was, give the lock back where descriptor 9 still holds
+    it, `exec 9<&-`, and remove each private copy the branch made, `rm -f -- "$record"` and, behind a repeat,
+    `rm -f -- "$prior"`: the copies stand under `/run` for the counts alone, and the escalation reads the record
+    where it stands.
   - A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, one for each entry: the owner lock's sweep found an entry at a staging name of one of the
