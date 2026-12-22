@@ -318,6 +318,52 @@ fn a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_retu
 }
 
 #[test]
+fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
+    let charge = largest_charge(&wide_config(8, 256)) as usize;
+    let units = 2 * charge - 1;
+    let config = wide_config(8, units);
+    assert!(
+        config.volume.maintenance.is_none(),
+        "premise: the storage has no watermark"
+    );
+    for split in [true, false] {
+        let storage = wide_from(2, &config);
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::new(&storage, &buffers);
+        let before = (split.then(|| charge - 1)).map(|len| {
+            let body = (len - 1) * IO_UNIT + 100;
+            let fill = reserve(&storage, &key(7), 0, body).expect("premise: the reservation");
+            assert_eq!(held_units(&storage, fill.id()), (0, len as u32), "premise");
+            fill
+        });
+        let (extent, _) = ended_fill(&storage, &mut dev, 1, 100, End::Fault(Fault::Status(EIO)));
+        let start = if split { charge as u64 - 1 } else { 0 };
+        assert_eq!(
+            extent,
+            (start, 1),
+            "premise: the failed fill's unit leaves gaps of {start} and {} units",
+            units as u64 - start - 1
+        );
+        assert!(
+            hold_unit_limit(units as u64) >= 1
+                && units as u64 - 1 >= config.volume.reserve_units + charge as u64,
+            "premise: the caps and the free term admit the hold"
+        );
+        if let Some(fill) = before {
+            fill.abort();
+        }
+        let held = if split { Vec::new() } else { vec![extent] };
+        assert_eq!(write_holds(&storage).0, held, "split {split}");
+        let fit = reserve(&storage, &key(2), 64, 3 * BUFFER as usize);
+        assert!(
+            fit.is_ok(),
+            "split {split}: the largest record still reserves: {:?}",
+            fit.err()
+        );
+    }
+}
+
+#[test]
 fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_extent() {
     let charge = largest_charge(&wide_config(8, 256)) as usize;
     let units = 256 / charge * charge;

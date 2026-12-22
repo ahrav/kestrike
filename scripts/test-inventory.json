@@ -6515,6 +6515,7 @@
             "storage::word::tests::a_reserved_bit_fails_every_transition",
             "storage::word::tests::the_failed_write_mark_is_well_formed_on_a_filling_or_retired_word_alone",
             "storage::word::tests::the_layout_is_pinned",
+            "storage::write_hold_tests::a_hold_that_would_split_the_largest_record_s_room_returns_its_extent",
             "storage::write_hold_tests::a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_returns_its_extent",
             "storage::write_hold_tests::a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_extent",
             "storage::write_hold_tests::a_refused_submit_fails_the_fill_and_frees_its_extent_for_the_next_fill",
