@@ -2386,20 +2386,27 @@ fn loaded_beside(
     Ok(found)
 }
 
-/// The `macro_use` check covers each source file under `package/src`, sealed files included, and
-/// each file that a top-level `path` attribute of `lib.rs` or `tools/mod.rs` loads.
+/// `macro_use_in` checks each source file under `package/src` and each file that a top-level
+/// `path` attribute of a parent loads. A parent is a walked file whose name equals `LIB` or
+/// `TOOLS` ignoring ASCII case: a directory that folds case resolves a `mod` line to such a file.
 fn macro_use_in(package: &Path) -> Result<usize, String> {
     let held = |text: &str| match above::IMPORTS.iter().any(|word| text.contains(word)) {
         true => above::macro_use(text),
         false => Ok(()),
     };
-    let inside = |parent: &str| package.join(parent.trim_start_matches("crates/kestrike-tools/"));
-    let parents = [LIB, TOOLS].map(inside);
+    let parent = |path: &Path| {
+        let named = |name: String| {
+            [LIB, TOOLS]
+                .iter()
+                .any(|parent| parent.eq_ignore_ascii_case(&name))
+        };
+        walked_name(package, path).is_ok_and(named)
+    };
     let files = sources(package)?;
     let extra = RefCell::new(HashSet::new());
     let walked = checked(&files, &[], |path, text| {
         held(text)?;
-        if !parents.iter().any(|parent| parent == path) {
+        if !parent(path) {
             return Ok(());
         }
         for (path, name) in loaded_beside(package, &files, path, text)? {
@@ -2611,6 +2618,18 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     made("src/tools", "mod.rs", parent);
     let through_tools = macro_use_in(&dir);
     fs::remove_file(dir.join("src/tools/mod.rs")).expect("the file is removed");
+    let folded_parents = [
+        ("src/tools", "mod.RS", parent),
+        ("src/Tools", "Mod.rs", parent),
+        ("src", "LIB.rs", "#[path = \"helpers.inc\"]\nmod helpers;\n"),
+    ]
+    .map(|(inside, name, text)| {
+        made(inside, name, text);
+        let walked = macro_use_in(&dir);
+        fs::remove_file(dir.join(inside).join(name)).expect("the file is removed");
+        walked
+    });
+    fs::remove_dir(dir.join("src/Tools")).expect("the directory is removed");
     let children_beside_src = "#![path = \"../quoted.rs\"]\nmod build;\n";
     made("src/tools", "mod.rs", children_beside_src);
     let moved_tools = macro_use_in(&dir);
@@ -2712,6 +2731,13 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert!(named, "{missing}");
     let refusal = format!("{TOOLS}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use");
     assert_eq!(through_tools, Err(refusal));
+    let through = |parent: &str| {
+        Err(format!(
+            "crates/kestrike-tools/{parent}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use"
+        ))
+    };
+    let folded = ["src/tools/mod.RS", "src/Tools/Mod.rs", "src/LIB.rs"].map(through);
+    assert_eq!(folded_parents, folded);
     assert_eq!(twice, Ok(3), "a file that two attributes load counts once");
     assert_eq!(shared, Ok(4), "a file that both parents load counts once");
     assert_eq!(restored, Ok(2));
