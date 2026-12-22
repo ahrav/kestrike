@@ -1162,6 +1162,14 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
         report.shards[0].recoveries[0].sweep = Some((9, 8));
         report.shards[0].unserved.push((boot.tenure, 9));
     };
+    let unswept_boot: Edit<'_> = &|report| {
+        report.shards[0].recoveries[0].sweep = None;
+        report.evidence.retention[0].sweeps = vec![None];
+    };
+    let missed_unswept: Edit<'_> = &|report| {
+        unswept_boot(report);
+        report.shards[0].unserved.push((boot.tenure, 2));
+    };
     let unplaced: Edit<'_> = &|report| {
         report.shards.remove(1);
     };
@@ -1330,7 +1338,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     };
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 27] = [
+    let arms: [Arm<'_>; 29] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1353,6 +1361,18 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             "a recovery that asked one object more, and lists it unserved, beside its unchanged row",
             &planned,
             widened,
+            unbacked(1),
+        ),
+        (
+            "a planned run's skipped boot sweep that its recovery and its retention row both hold",
+            &planned,
+            unswept_boot,
+            (unswept.clone(), Verdict::Pass),
+        ),
+        (
+            "an unserved object listed under a tenure whose sweep its recovery and its retention row both skip",
+            &planned,
+            missed_unswept,
             unbacked(1),
         ),
         (
