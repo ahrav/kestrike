@@ -1,8 +1,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -1073,7 +1074,7 @@ fn cut(launch: Duration, stop: Option<Stop>) -> (Cut, Duration) {
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
     let ran = mark.exists();
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    let stated = end_text(&end);
     let run = (
         code,
         sends.into_inner(),
@@ -1380,7 +1381,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         state,
         member,
         trapped: trapped.try_exists().expect("the trap file's entry reads"),
-        stated: std::fs::read_to_string(&end).expect("the end file reads"),
+        stated: end_text(&end),
         recorded: interrupt.recorded(),
     }
 }
@@ -1668,7 +1669,7 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
     let left = left(group.get().unsigned_abs());
     assert_eq!(left, Some(Held::Gone), "the child stays unreaped");
     assert!(!mark.exists(), "the command's program ran");
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    let stated = end_text(&end);
     assert_eq!(stated, "signal 9\n");
 }
 
@@ -1812,7 +1813,7 @@ fn a_run_states_the_status_of_the_command_it_reaped_once() {
             code,
             "{command:?}"
         );
-        let stated = std::fs::read_to_string(&end).expect("the end file reads");
+        let stated = end_text(&end);
         assert_eq!(stated, line, "{command:?}");
     }
 }
@@ -1940,9 +1941,70 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
             .expect("the line names the ID");
         let left = process::held(pid).expect("the child's state reads");
         assert_eq!(left, Held::Gone, "{command:?} stays unreaped");
-        let stated = std::fs::read(&end).expect("the end file reads");
-        assert_eq!(stated, b"", "{command:?}");
+        assert_eq!(end_text(&end), "", "{command:?}");
     }
+}
+
+/// [`held_text`] reads at most `MOST` bytes.
+const MOST: u64 = 64;
+
+/// `O_NOFOLLOW` rejects a symbolic link in the final component of `path`, and with `O_NONBLOCK`
+/// the open of a FIFO returns while the FIFO has no writer.
+///
+/// # Errors
+///
+/// `end_file` propagates open and metadata errors and returns `InvalidData` if the descriptor
+/// refers to a nonregular file.
+fn end_file(path: &Path) -> io::Result<File> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(flags).open(path)?;
+    if file.metadata()?.is_file() {
+        return Ok(file);
+    }
+    let text = "the end file is no regular file";
+    Err(io::Error::new(io::ErrorKind::InvalidData, text))
+}
+
+/// `held_text` reads up to [`MOST`] bytes from offset zero on each call.
+fn held_text(mut end: &File) -> String {
+    let rewound = end.seek(SeekFrom::Start(0));
+    rewound.expect("the end file rewinds");
+    let mut text = String::new();
+    let read = end.take(MOST).read_to_string(&mut text);
+    read.expect("the end file reads as UTF-8");
+    text
+}
+
+fn end_text(path: &Path) -> String {
+    held_text(&end_file(path).expect("the end file opens"))
+}
+
+#[test]
+fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
+    let scratch = Scratch::new("lane-supervise");
+    let (end, other) = (scratch.0.join("end"), scratch.0.join("other"));
+    std::fs::write(&end, "exit 5\n").expect("the end file is written");
+    let held = end_file(&end).expect("the end file opens");
+    assert_eq!(held_text(&held), "exit 5\n");
+    std::fs::write(&other, "exit 7\n").expect("the other file is written");
+    std::fs::rename(&other, &end).expect("the other file takes the name");
+    assert_eq!(
+        held_text(&held),
+        "exit 5\n",
+        "the read left the opened file"
+    );
+    assert_eq!(end_text(&end), "exit 7\n");
+    let most = usize::try_from(MOST).expect("the limit fits usize");
+    let long = "x".repeat(most + 100);
+    std::fs::write(&end, &long).expect("the long file is written");
+    assert_eq!(end_text(&end), long[..most]);
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&end, &link).expect("the link is made");
+    let refused = end_file(&link).expect_err("a symbolic link opens");
+    assert_eq!(refused.raw_os_error(), Some(libc::ELOOP), "{refused}");
+    let refused = end_file(&scratch.0).expect_err("a directory opens");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }
 
 fn closed(
@@ -1968,11 +2030,8 @@ fn closed(
     let code = supervised(&request, &kernel, &Interrupt::new());
     let spans = spans.split();
     let began = Instant::now();
-    let stated = read_until(
-        line,
-        || began.elapsed() >= PROMPT,
-        || std::fs::read_to_string(&end).expect("the end file reads"),
-    );
+    let held = end_file(&end).expect("the end file opens");
+    let stated = read_until(line, || began.elapsed() >= PROMPT, || held_text(&held));
     (code, lines.into_inner(), spans, stated)
 }
 
@@ -2144,7 +2203,7 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     let bound = u64::try_from(BOUND.as_micros()).expect("the bound fits 64 bits");
     let read = "the scripted clock and the writer's call at the end of the wait";
     assert_eq!(ended, (bound, 2), "{read}");
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    let stated = end_text(&end);
     assert_eq!(stated, "exit 5\n");
 }
 
@@ -2252,8 +2311,7 @@ fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
         let file = File::create_new(&path).expect("the end file is made");
         let wrote = stated(&file, ExitStatus::from_raw(raw));
         assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
-        let text = std::fs::read_to_string(&path).expect("the end file reads");
-        assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+        assert_eq!(end_text(&path), line.unwrap_or(""), "{raw:#x}");
     }
 }
 
