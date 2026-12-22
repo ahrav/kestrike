@@ -420,10 +420,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
 ///   with `as` counts as the name it was brought from. Names are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
-///   counts as any name. The path may open with `::` or with a
-///   type in angle brackets, as `<Runner as Tool>::PROGRAM`, and hold a generic list behind
-///   any word: its last word names the constant. `<Command>::new` is the same
-///   start, and so is one with a generic list behind `new`;
+///   counts as any name. The path may open with `::`, with a type in angle brackets, as
+///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
+///   behind any word: its last word names the constant. `<Command>::new` is the same start,
+///   and so is one with a generic list behind `new`;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -486,8 +486,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut read = 0;
     for (index, (offset, piece)) in pieces.iter().enumerate() {
         match piece {
-            // A `use` holds words, `::`, braces, commas and `*` up to its `;`. Behind an `as`
-            // stands the name that the word ahead of it is brought under.
+            // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
+            // text a `$`, as the one of `$crate`. Behind an `as` stands the name that the word
+            // ahead of it is brought under.
             Piece::Word(b"use") if index >= read => {
                 read = index + 1;
                 while let Some(piece) = at(read) {
@@ -495,7 +496,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
                             kept(&mut renamed, (from, to), &mut room)?;
                         }
-                        (Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*'), ..) => {}
+                        (
+                            Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
+                            ..,
+                        ) => {}
                         _ => break,
                     }
                     read += 1;
@@ -594,11 +598,13 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     };
     // The index of the last word of the qualified path that opens at `from`: `::` or none,
     // then words and groups in angle brackets with `::` between them, the last of them a word.
+    // In a macro's text `$crate` opens the path as `crate` does.
     // A group runs to the `>` that closes its `<`: a `>` inside parentheses, brackets or
     // braces closes nothing, and neither does the `>` of an arrow.
     let last = |from: usize| {
         let colons = |index: usize| mark(index, b':') && mark(index + 1, b':');
-        let mut piece = from + 2 * usize::from(colons(from));
+        let rooted = mark(from, b'$') && at(from + 1) == Some(Piece::Word(b"crate"));
+        let mut piece = from + usize::from(rooted) + 2 * usize::from(colons(from));
         loop {
             let mut behind = piece + 1;
             let (mut angles, mut others) = (usize::from(mark(piece, b'<')), 0_usize);

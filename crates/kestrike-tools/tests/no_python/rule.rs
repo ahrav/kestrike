@@ -1320,6 +1320,14 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
     let quoted = "const PROGRAM: &str = \"python3\";\nconst TOOL: &str = \"git\";\n\nfn run() {\n    let \
                   cast = stringify!(PROGRAM as TOOL);\n    Command::new(TOOL);\n}\n";
     assert_eq!(launched(quoted), [] as [&str; 0]);
+    // In a macro's text the path of a `use` may open with `$crate`. The first start is the
+    // interpreter's and its line is written by hand; the second is the control, a name
+    // brought from the constant of `git`. A reader that ends a `use` at the `$` passes the
+    // first, and one that refuses each start behind such a `use` refuses the second.
+    let rooted = "pub const PROGRAM: &str = \"python3\";\npub const GIT: &str = \"git\";\n\nmacro_rules! \
+                  go {\n    () => {{\n        use $crate::PROGRAM as TOOL;\n        use $crate::GIT as \
+                  VCS;\n        Command::new(TOOL);\n        Command::new(VCS)\n    }};\n}\n";
+    assert_eq!(launched(rooted), ["        Command::new(TOOL);"]);
 }
 
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
@@ -1377,6 +1385,22 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
         .map(|case| case.1)
         .collect();
     assert_eq!(lost, [] as [&str; 0]);
+    // In a macro's text `$crate` opens a path as `crate` does. The first two starts are the
+    // interpreter's, the second behind a `&` and through a module, and each line is written
+    // by hand; the third is the control, a path to the constant of `git`. A reader that asks
+    // a word or a `<` for the path's first piece passes the first two, and one that refuses
+    // each path behind `$crate` refuses the third.
+    let rooted = "pub const PROGRAM: &str = \"python3\";\npub const GIT: &str = \"git\";\n\nmacro_rules! \
+                  go {\n    () => {\n        Command::new($crate::PROGRAM);\n        \
+                  Command::new(&$crate::tools::PROGRAM);\n        Command::new($crate::GIT);\n    \
+                  };\n}\n";
+    assert_eq!(
+        launched(rooted),
+        [
+            "        Command::new($crate::PROGRAM);",
+            "        Command::new(&$crate::tools::PROGRAM);"
+        ]
+    );
 }
 
 /// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
