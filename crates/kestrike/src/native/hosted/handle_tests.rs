@@ -760,6 +760,11 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
     };
     assert_eq!(four(), ((None, None), (None, None)), "no turn has finished");
     shell.refused(2);
+    assert_eq!(
+        shell.refused_reports(),
+        2,
+        "the premise: the count was written"
+    );
     assert_eq!(four(), ((None, None), (None, None)), "a refused report");
     let finished = driver::Counters {
         fetch: FetchReport::default(),

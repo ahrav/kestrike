@@ -108,10 +108,14 @@ struct Gate {
     one_header: AtomicBool,
     /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last.
     failing: AtomicBool,
-    /// The receives and the sends the driver's transport failed while it was failing.
-    failed: [AtomicUsize; 2],
-    /// The sends of which the driver's transport took fewer frames than it was offered and one at least, and the sends of which it took none while its one header buffer was out, each with no error.
-    partial: [AtomicUsize; 2],
+    /// The receives the driver's transport failed while it was failing.
+    failed_receives: AtomicUsize,
+    /// The sends the driver's transport failed while it was failing.
+    failed_sends: AtomicUsize,
+    /// The sends of which the driver's transport took fewer frames than it was offered and one at least, with no error.
+    short_sends: AtomicUsize,
+    /// The sends of which the driver's transport took none while its one header buffer was out, with no error.
+    empty_sends: AtomicUsize,
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -147,7 +151,7 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of the four armed it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of these armed and more than one header buffer it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
@@ -194,7 +198,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         if self.gate.failing.load(Ordering::SeqCst) {
-            self.gate.failed[0].fetch_add(1, Ordering::SeqCst);
+            self.gate.failed_receives.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::EIO);
             return Err(DatagramError::Failed { code });
         }
@@ -247,7 +251,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         if self.gate.failing.load(Ordering::SeqCst) {
-            self.gate.failed[1].fetch_add(1, Ordering::SeqCst);
+            self.gate.failed_sends.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::ESTALE);
             return Err(DatagramError::Failed { code });
         }
@@ -259,7 +263,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
         if one && (self.spent || batch.is_empty()) {
-            self.gate.partial[1].fetch_add(batch.len().min(1), Ordering::SeqCst);
+            let empty = usize::from(!batch.is_empty());
+            self.gate.empty_sends.fetch_add(empty, Ordering::SeqCst);
             return Ok(0);
         }
         let offered = batch.len();
@@ -284,7 +289,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
-        self.gate.partial[0].fetch_add(usize::from(0 < taken && taken < offered), Ordering::SeqCst);
+        let short = usize::from(0 < taken && taken < offered);
+        self.gate.short_sends.fetch_add(short, Ordering::SeqCst);
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
@@ -3380,20 +3386,8 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
-///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
-    let gate: Arc<Gate> = Arc::default();
-    let runtime = link_up(None, &gate, Custody::Lent);
-    let handle = runtime.handle();
-    // A session stands once a get of the link's owner has its answer.
-    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and fails the second at its offer, with an error, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
     let shut = gate.stall();
     gate.uncertain.store(true, Ordering::SeqCst);
@@ -3411,6 +3405,23 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
         0,
         "the premise: an INVALIDATE was refused behind the frame set aside"
     );
+}
+
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+///
+/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    two_invalidates_meet_a_frame_set_aside(&gate, &handle);
     assert_eq!(
         gate.invalidates.load(Ordering::SeqCst),
         2,

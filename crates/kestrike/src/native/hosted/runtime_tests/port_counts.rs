@@ -12,7 +12,7 @@ use super::super::runtime::{OnLoan, PORT_READ_INTERVAL_US, Parts, serve};
 use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
-use crate::native::{Burst, Link, PortCounts, RecoveryWatch, Role, Wire};
+use crate::native::{Burst, BurstReport, Link, PortCounts, RecoveryWatch, Role, Wire};
 use crate::net::driver::Outcome;
 use crate::net::driver_tests::heap_arena;
 use crate::net::{PacketPool, Releases};
@@ -49,16 +49,18 @@ pub(super) fn over_mock_port(
     port: impl FnOnce(&mut MockPort),
     step: impl FnMut(&Counted, &Handle, u32) -> bool,
 ) -> (Link, u64) {
-    over_watched_mock_port(counts, port, mock::watch(), step)
+    let (link, report) = over_watched_mock_port(counts, port, mock::watch(), |_| {}, step);
+    (link, report.resets)
 }
 
-/// [`over_mock_port`] with `watch` as the watch each recovery of the burst runs under.
+/// [`over_mock_port`] with `watch` as the watch each recovery of the burst runs under, and with `lent` run on the handle once the body stands built, ahead of its first turn. Returns the burst's link and its whole report once the body has ended.
 pub(super) fn over_watched_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
     watch: RecoveryWatch,
+    lent: impl FnOnce(&Handle),
     mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
-) -> (Link, u64) {
+) -> (Link, BurstReport) {
     const RING: u32 = 8;
     let mut config = link_config();
     let batch = config.clients[0].batch;
@@ -132,11 +134,11 @@ pub(super) fn over_watched_mock_port(
         parts,
         &mut budget,
         nonce,
-        || {},
+        || lent(&handle),
         between,
     );
     assert_eq!(served, Ok(()), "the body ran to the close of admission");
-    (burst.link(), burst.report().resets)
+    (burst.link(), burst.report())
 }
 
 /// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next finished turn makes the one read. The instant is the clock's ahead of the read's device call: it stands at or past the caller's own instant ahead of that turn, and the whole time the port's read held the thread stands between it and the clock behind the turn. A report that wrote every count as zero, or every count absent, fails here, and so does an instant taken behind the read.
@@ -329,7 +331,7 @@ fn a_recovery_that_leaves_the_link_up_writes_all_seven_absent_over_a_read_s_numb
 }
 
 /// How a case scripts the recovery its mock port runs.
-type Recovery = fn(&mut MockPort);
+pub(super) type Recovery = fn(&mut MockPort);
 
 /// No read is made in the turn of a recovery or behind it. The first look leaves a note, and no read was made yet, so the next turn would read a valid port at once: that turn's poll recovers the port instead, with the link left up, down or lost, and the turn reads nothing though it holds the due note. Each later look leaves a note of its own, no turn reads the port, and every snapshot reads all seven absent.
 #[cfg_attr(
