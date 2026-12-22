@@ -47,8 +47,9 @@ fn a_second_call_takes_the_first_read_s_parse_or_its_failure() {
 /// An entry at the path that is no regular file is a declaration that stands and cannot be
 /// read, and no absent one: for a socket, for a FIFO and for a directory both calls return the
 /// crash. The FIFO has no writer, and the read opens it for no data, so it does not wait for
-/// one: each read runs on a thread of its own under a bound of 30 seconds, so a read that
-/// waited for a writer would fail the case and hold no run. A reader that took an entry it
+/// one: the reads of the socket and of the FIFO each run on a thread of their own under a
+/// bound of 30 seconds, so a read that waited for a writer would fail the case and hold no
+/// run. A reader that took an entry it
 /// cannot read for an absent file would hold no `blocked`
 /// mapping of such a checkout to the lane's validation under an upload that lists the
 /// directory of the shard runs.
