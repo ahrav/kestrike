@@ -68,6 +68,10 @@ static STARTS: RwLock<()> = RwLock::new(());
 
 /// The sharing side of [`STARTS`]. While the returned value lives, [`started`] forks no child in this
 /// process, and other holders of this side run beside it.
+#[allow(
+    dead_code,
+    reason = "the `service` target takes this file by path and takes no state directory's lock in its own process"
+)]
 pub(crate) fn without_starts() -> RwLockReadGuard<'static, ()> {
     STARTS.read().unwrap_or_else(PoisonError::into_inner)
 }
@@ -79,6 +83,10 @@ pub(crate) fn without_starts() -> RwLockReadGuard<'static, ()> {
 /// # Errors
 ///
 /// The error of `Command::spawn`.
+#[allow(
+    dead_code,
+    reason = "the `service` target takes this file by path and takes no state directory's lock in its own process"
+)]
 pub(crate) fn started(command: &mut Command) -> io::Result<Child> {
     let excluding = STARTS.write().unwrap_or_else(PoisonError::into_inner);
     let child = command.spawn();
