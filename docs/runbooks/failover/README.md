@@ -583,7 +583,9 @@ link `ns/time_for_children` under that of the process that starts the owner, who
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
-operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+operator shows for a compared process by that directory's listing. The same evidence reads an absent
+`ns/time_for_children` entry of the process that starts the owner: its `ns` directory lists another namespace
+entry and neither `time` nor `time_for_children`. An `ns` directory that is missing, that
 cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
 gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
 whose printed link is not shown equal to theirs reads
