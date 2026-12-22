@@ -139,9 +139,11 @@ fn fault(sentence: &str) -> Refusal {
 
 /// Applies ten rules in order: keys, revision, date, `acceptance` and `hit_gate`, `lanes`, `fis`,
 /// `gamedays`, `runbooks`, `reviews`, `exceptions`. An absent member of the last six reads as
-/// empty; a null one fails its rule. Every key of `runbooks` must be in `ids`: the caller reads the
-/// runbook index that `ctx` pins, checks it with the record and the context, and passes its
-/// entries' ids, or an empty set where the index's bytes are absent. The `reviews` rule holds the
+/// empty; a null one fails its rule. Every key of `runbooks` must be in `ids` and, behind the
+/// rule's other parts, in `rehearsed`: the caller reads the runbook index that `ctx` pins, checks
+/// it with the record and the context, and passes its entries' ids and the ids of its entries that
+/// record a rehearsal, or two empty sets where the index's bytes are absent. A key outside
+/// `rehearsed` is refused with its own sentence, which names it. The `reviews` rule holds the
 /// ids of the record's reviewed items in one set of scalars and the reviews' items in another:
 /// `1`, `1.0` and `true` are one member and every `NaN` is one member, so a `NaN` item names a
 /// `NaN` id and two reviews of `NaN` items repeat one item.
@@ -163,8 +165,9 @@ pub fn check_inputs(
     record: &Object,
     ctx: &Context,
     ids: &BTreeSet<Text>,
+    rehearsed: &BTreeSet<Text>,
 ) -> Result<(), Refusal> {
-    match misplaced(inputs, record, ctx, ids)? {
+    match misplaced(inputs, record, ctx, ids, rehearsed)? {
         None => Ok(()),
         Some(found) => ok(false, || found.sentence),
     }
@@ -208,6 +211,7 @@ pub fn misplaced(
     record: &Object,
     ctx: &Context,
     ids: &BTreeSet<Text>,
+    rehearsed: &BTreeSet<Text>,
 ) -> Result<Option<Misplaced>, Refusal> {
     let found = |sentence: Text, place: Text| Ok(Some(Misplaced { sentence, place }));
     let inputs = match keys_misplaced(inputs) {
@@ -271,6 +275,21 @@ pub fn misplaced(
                 " are no index ids"
             ),
             place,
+        );
+    }
+    let unrehearsed = unknown_runbooks(runbooks, rehearsed);
+    if let Some(id) = unrehearsed.first() {
+        return found(
+            text!(
+                "runbooks name rehearsal records for ",
+                bracketed("[", unrehearsed.iter().copied().cloned(), "]"),
+                ", whose index entries record no rehearsal"
+            ),
+            text!(
+                "runbooks[",
+                quoted(id),
+                "] names an entry whose rehearsal is null"
+            ),
         );
     }
     let reviewed = reviewed(record)?;

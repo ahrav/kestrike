@@ -2427,9 +2427,14 @@ all read not applicable with an approver has no run record graded and needs
 none. The package digest leaves `judge` out, so a package
 that gains a judge stales no run record. Each grade read
 from a run record is marked `run_record_graded`. A reviewer entry names the release
-revision it graded and reads STALE under another. The inputs name each
-runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
-its bytes with the digest the index entry records. `--output` names a new
+revision it graded and reads STALE under another. The inputs name the
+rehearsal record of a runbook whose index entry records a rehearsal, by its
+file. `judge` refuses, naming the entry, a record supplied for an entry that
+records none, a record it cannot read and a record whose bytes' SHA-256 is
+not the digest the entry records, with both digests. The items
+`runbook-coverage` and `operator-procedures` cite the source `runbooks`,
+which grades each as the worst of the index entries its criterion names: the
+entries an alarm catalog row links, and the procedure entries. `--output` names a new
 path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads
 the path again and refuses an entry that is no regular file; its rename replaces a regular file another
 writer makes there after `judge`'s check, and a rename onto a directory is a fault. The operator

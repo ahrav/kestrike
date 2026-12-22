@@ -495,8 +495,9 @@
 //!   the producer alone attests to the outcome, `judge` reports an otherwise VERIFIED grade as
 //!   UNVERIFIED marked `unjudged` (see the catalog's `judge`). One record per package: the receipt
 //!   covers the runs supplied, and the owner reads any earlier attempt apart.
-//! - `runbooks`, `{index id: rehearsal record file}`, each id an index entry. `judge` hashes the
-//!   file's bytes and compares the SHA-256 with the `record_sha256` the committed entry records, so
+//! - `runbooks`, `{index id: rehearsal record file}`, each id an index entry that records a
+//!   rehearsal. `judge` hashes the file's bytes and refuses, naming the entry, a file it cannot
+//!   read and one whose SHA-256 is not the `record_sha256` the committed entry records, so
 //!   the operator holds the record the reviewed index names. The index entry supplies the record's
 //!   reviewed result, paths, executor and author. A runbook item binds by bytes: the runbook file's
 //!   digest and each action source's digest, which `check` compares on every run, and this

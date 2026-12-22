@@ -597,8 +597,48 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     }
 }
 
+/// The judgments whose recorded outcome is a receipt and which the tool refuses, each row with its
+/// judgments' places from 1 and the tool's sentence, worked by hand from the row: the judgment
+/// supplies a rehearsal record that its judge cannot read, one of another digest than its index
+/// entry records, or one for an entry that records no rehearsal.
+const DEPARTS: [(&str, &[usize], &str); 5] = [
+    (
+        EDITED_ROW,
+        &[2],
+        "the rehearsal record supplied for runbook RB-hold-device has the SHA-256 \
+         eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, and the entry's rehearsal \
+         records dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    ),
+    (
+        EDITED_ROW,
+        &[4, 5, 20],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal record \
+         'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' is unreadable",
+    ),
+    (
+        EDITED_ROW,
+        &[11, 13, 14],
+        "malformed inputs file: runbooks name rehearsal records for ['RB-hold-device'], whose \
+         index entries record no rehearsal",
+    ),
+    (
+        "the rehearsal judge refuses",
+        &[1],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
+         judge refuses rehearsal",
+    ),
+    (
+        "the rehearsal judge faults",
+        &[1],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
+         judge cannot read rehearsal",
+    ),
+];
+const EDITED_ROW: &str = "test_a_runbook_edited_after_verification_grades_its_item_stale";
+
 /// `replayed` runs each judgment of `row` in order over `planted`, holds its calls and its outcome
-/// to the recorded ones, and returns the library's outcomes.
+/// to the recorded ones, or its outcome to the sentence [`DEPARTS`] holds for it, and returns the
+/// library's outcomes. A judgment of [`DEPARTS`] that the inputs check refuses calls no judge.
 fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
     let name = string(row.get("name").expect("a name")).to_string();
     let mut previous: Option<Object> = None;
@@ -610,14 +650,28 @@ fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
         let judgment = members(judgment);
         let full = full(judgment, previous.as_ref());
         let mut judges = StandIn::new(members(full.get("results").expect("results")).clone());
-        let got = ran(judgment, &full, planted, &mut judges);
         let label = format!("{name}: judgment {}", at + 1);
-        assert_eq!(
-            judges.calls(),
-            items(judgment.get("calls").expect("calls")),
-            "{label}: the calls"
-        );
-        outcome_holds(&label, &got, judgment, &full);
+        let departs = DEPARTS
+            .iter()
+            .find(|(row, places, _)| *row == name && places.contains(&(at + 1)));
+        let got = match departs {
+            Some(_) => ran_with(judgment, &full, planted, &mut judges, &mut || {
+                panic!("{label}: a refused judgment reads the owning judges' digests once")
+            }),
+            None => ran(judgment, &full, planted, &mut judges),
+        };
+        let called = match departs {
+            Some((.., sentence)) if sentence.starts_with("malformed inputs file") => &[][..],
+            _ => items(judgment.get("calls").expect("calls")),
+        };
+        assert_eq!(judges.calls(), called, "{label}: the calls");
+        match departs {
+            Some((.., sentence)) => {
+                let refused = Refusal::refused(Text::from(*sentence));
+                assert_eq!(got, Err(refused), "{label}");
+            }
+            None => outcome_holds(&label, &got, judgment, &full),
+        }
         outcomes.push(got);
         previous = Some(full);
     }
@@ -1218,15 +1272,12 @@ fn a_refusal_and_a_fault_of_each_call_become_missing_with_that_call_s_digest() {
         ] {
             let name = format!("the {call} judge {form}");
             let outcomes = replayed(row(&name), &planted);
-            let shown = at(outcomes[0].as_ref().expect("a receipt"), path);
-            let missing = format!("refused: {kind}: the {call} judge {sentence} {key}");
             if call == "rehearsal" {
-                assert!(
-                    string(shown).contains(&Text::from(missing)),
-                    "{name}: {shown:?}"
-                );
+                assert!(outcomes[0].is_err(), "{name}: DEPARTS holds its sentence");
                 continue;
             }
+            let shown = at(outcomes[0].as_ref().expect("a receipt"), path);
+            let missing = format!("refused: {kind}: the {call} judge {sentence} {key}");
             let mut read = Object::new();
             read.insert(key, word(&python::hexdigest(key.as_bytes())));
             let mut expected = Object::new();

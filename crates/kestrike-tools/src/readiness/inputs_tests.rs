@@ -51,7 +51,7 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
     match string(field(row, "function")).to_str() {
         Some("check_inputs") => {
             let (inputs, record, ctx, ids) = arranged(row);
-            check_inputs(&inputs, &record, &ctx, &ids).map(|()| Value::Null)
+            check_inputs(&inputs, &record, &ctx, &ids, &ids).map(|()| Value::Null)
         }
         Some("graded") => Ok(Value::Object(graded(
             string(argument(0)).to_str().expect("a grade"),
@@ -921,8 +921,8 @@ const PLACES: [(&str, &str); 32] = [
 
 fn place_of(inputs: &Value) -> Option<String> {
     let (_, record, ctx, ids) = arranged(row("the passing inputs"));
-    let found = misplaced(inputs, &record, &ctx, &ids).expect("the rules give no fault");
-    let refused = check_inputs(inputs, &record, &ctx, &ids).is_err();
+    let found = misplaced(inputs, &record, &ctx, &ids, &ids).expect("the rules give no fault");
+    let refused = check_inputs(inputs, &record, &ctx, &ids, &ids).is_err();
     assert_eq!(found.is_some(), refused, "a place stands behind a refusal");
     found.map(|found| found.place().to_string())
 }
@@ -968,7 +968,7 @@ fn a_place_cuts_a_quoted_text_at_its_bound() {
 }
 
 /// The opening of each rule's sentence, with the openings a place of that rule can have.
-const RULE_PLACES: [(&str, &[&str]); 10] = [
+const RULE_PLACES: [(&str, &[&str]); 11] = [
     ("keys within ", &["the top level holds ", "the key "]),
     ("no 40-hex revision", &["revision holds "]),
     ("date is no ", &["date holds "]),
@@ -980,6 +980,7 @@ const RULE_PLACES: [(&str, &[&str]); 10] = [
     ("fis maps ", &["fis holds ", "fis["]),
     ("gamedays are no ", &["gamedays holds ", "gamedays["]),
     ("runbooks map ", &["runbooks holds ", "runbooks["]),
+    ("runbooks name ", &["runbooks["]),
     ("reviews are no ", &["reviews holds ", "reviews["]),
     ("exceptions are no ", &["exceptions holds ", "exceptions["]),
 ];
@@ -993,8 +994,8 @@ fn every_refused_row_has_one_line_of_place_under_its_rule_and_no_other_row_has_a
     for row in checked {
         let named = name(row);
         let (inputs, record, ctx, ids) = arranged(row);
-        let found = misplaced(&inputs, &record, &ctx, &ids);
-        match check_inputs(&inputs, &record, &ctx, &ids) {
+        let found = misplaced(&inputs, &record, &ctx, &ids, &ids);
+        match check_inputs(&inputs, &record, &ctx, &ids, &ids) {
             Ok(()) => assert!(matches!(found, Ok(None)), "{named}: {found:?}"),
             Err(refusal) if refusal.kind() == Kind::Fault => {
                 assert_eq!(found.err(), Some(refusal), "{named}");
@@ -1024,4 +1025,29 @@ fn every_refused_row_has_one_line_of_place_under_its_rule_and_no_other_row_has_a
         }
     }
     assert_eq!(placed, 185);
+}
+
+/// The inputs supply a record for `RB-hold-device`, an index id. With that id outside the ids that
+/// record a rehearsal, the refusal and its place name it; a rule that reads the index ids alone
+/// passes the inputs.
+#[test]
+fn a_record_supplied_for_an_entry_that_records_no_rehearsal_is_refused_by_name() {
+    let (_, record, ctx, ids) = arranged(row("the passing inputs"));
+    let inputs = edited(r#"[["set", ["runbooks"], {"RB-hold-device": "rec"}]]"#);
+    assert_eq!(check_inputs(&inputs, &record, &ctx, &ids, &ids), Ok(()));
+    let none = BTreeSet::new();
+    let refusal = check_inputs(&inputs, &record, &ctx, &ids, &none).expect_err("refused");
+    assert_eq!(
+        (refusal.kind(), refusal.sentence().to_string().as_str()),
+        (
+            Kind::Refused,
+            "malformed inputs file: runbooks name rehearsal records for ['RB-hold-device'], whose \
+             index entries record no rehearsal"
+        )
+    );
+    let found = misplaced(&inputs, &record, &ctx, &ids, &none).expect("no fault");
+    assert_eq!(
+        found.map(|found| found.place().to_string()).as_deref(),
+        Some("runbooks['RB-hold-device'] names an entry whose rehearsal is null")
+    );
 }
