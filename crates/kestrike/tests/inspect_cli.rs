@@ -74,8 +74,12 @@ fn scan(image: &Path) -> Output {
 }
 
 #[test]
-fn version_answers_with_the_build_s_revision_and_the_record_header_format_ahead_of_both_commands() {
-    let formats = [version::reads(Family::RecordHeader)];
+fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahead_of_each_command()
+{
+    let formats = [
+        version::reads(Family::RecordHeader),
+        version::reads(Family::Mappings),
+    ];
     for asked in ["--version", "-V"] {
         for words in [
             &[asked][..],
@@ -85,6 +89,8 @@ fn version_answers_with_the_build_s_revision_and_the_record_header_format_ahead_
             &[asked, "--bogus"],
             &["clock-probe", asked],
             &["clock-probe", "--scale", asked],
+            &["bind-record", "--state-dir", asked],
+            &["bind-starts", asked],
             &["version", asked],
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -106,6 +112,26 @@ fn version_answers_with_the_build_s_revision_and_the_record_header_format_ahead_
     let probe = inspect(&["clock-probe".as_ref(), "version".as_ref()]);
     assert_eq!(status(&probe), Some(2));
     assert!(probe.stdout.is_empty());
+    let dir = scratch("version-record");
+    let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
+    let other = read.reads.1.checked_add(1).unwrap();
+    fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
+    let record = inspect(&[
+        "bind-record".as_ref(),
+        "--state-dir".as_ref(),
+        dir.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+        "--address".as_ref(),
+        "0000:00:1f.0".as_ref(),
+    ]);
+    assert_eq!(
+        String::from_utf8_lossy(&record.stdout),
+        "record: unread: Version\n",
+        "the word reads the mappings record and refuses one of format {other}: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A verified image at a path whose bytes are not UTF-8 is read through

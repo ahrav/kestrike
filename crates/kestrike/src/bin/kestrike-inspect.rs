@@ -36,7 +36,10 @@ use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 1] = [Format::Family(Family::RecordHeader, Access::Reads)];
+const FORMATS: [Format; 2] = [
+    Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::Mappings, Access::Reads),
+];
 
 mod clock_probe {
     //! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
