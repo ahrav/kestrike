@@ -832,10 +832,14 @@ file under such a name, as a staging name.
   gate accepts the `Start` or the `Rollback` that installs the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
   A build that a listed host's deployment record names as having run there, and that the host neither reports
-  nor can start, may have written sealed roots that remain on the host's devices. For each such build confirm, on
-  the declared set of the executable with its digest, that the release's target reads every version that build
-  writes, in every family (the half of `rollout::compatible` that refuses `TargetReads`), or record in the
-  deployment evidence the evidence that each root the build wrote was migrated or removed.
+  nor can start, may have written items that remain: sealed roots on the host's devices, and items of the
+  families that stand elsewhere, a watermark or a coverage page among them. For each such build confirm, on
+  the declared set of the executable with its digest, family by family, that the release's target reads every
+  version that build writes (the half of `rollout::compatible` that refuses `TargetReads`). For each family
+  that fails, record in the deployment evidence the evidence that each retained item of that family the build
+  wrote was migrated or removed: evidence of the roots stands for the roots alone and for no family whose items
+  stand elsewhere. Where the build's declared set cannot be read, that evidence is owed for every family. This
+  step records a migration or a removal that was made and makes none: it deletes and resets nothing.
   For each digest a zone host may still report, whatever the host's report shows, fresh, stale or none yet,
   confirm, before the deployment evidence is complete, that the build with that digest and the release's target each read
   every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
@@ -1019,7 +1023,8 @@ file under such a name, as a staging name.
   process a launch record binds and with each build the record lists for a host in mixed builds; and each zone's reconciler build reads the format of every retained shard
   record.
   The release's target reads every version written by each build that ran on a listed host and that the host
-  neither reports nor can start, or the deployment evidence shows each root such a build wrote migrated or removed.
+  neither reports nor can start, or, for each family in which it does not, the deployment evidence shows each
+  retained item of that family such a build wrote migrated or removed.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
   which a build that seals a host report has run shows no readable build digest; the change does not show that
@@ -1039,9 +1044,10 @@ file under such a name, as a staging name.
   schema is not shown: hold that executable's install and its start until the schema is read and, where the
   check is not waived, the reader is shown. A wave or a rollback of host builds alone starts no reconciler
   executable and goes on.
-  A build that ran on a listed host, and that the host neither reports nor can start, writes a version the
-  release's target does not read, or its declared set cannot be read, and the deployment evidence does not show
-  each root it wrote migrated or removed: the gate stays closed, and on an open gate the per-release entry fails.
+  A build that ran on a listed host, and that the host neither reports nor can start, writes in some family a
+  version the release's target does not read, or its declared set cannot be read, and the deployment evidence
+  does not show each retained item it wrote migrated or removed, of that family, or of every family where the
+  set cannot be read: the gate stays closed, and on an open gate the per-release entry fails.
 - **Retry or reconcile:** none for an activation change. On an open gate, a per-release entry that failed is
   taken again whole before the act that asked for it, and it keeps from the failed entry only an artifact
   comparison whose digest and listed set are unchanged.
@@ -1061,7 +1067,8 @@ file under such a name, as a staging name.
   build among them; and for
   a per-release entry that failed on an open gate, why it failed and the act that was withheld.
   For each build that ran on a listed host and that the host neither reports nor can start, the target's read
-  of each version it writes, with its result, or the evidence that each root it wrote was migrated or removed.
+  of each version it writes, family by family, with its result, and for each family that failed the evidence
+  that each retained item of that family it wrote was migrated or removed.
 
 ### Step 12: A warm restart reads a trusted clock
 
