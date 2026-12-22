@@ -477,3 +477,30 @@ fn a_release_whose_second_probe_answers_not_found_behind_its_open_writes_no_stan
          create fails at the entry that stands"
     );
 }
+
+#[test]
+fn the_overflow_user_id_read_reports_a_not_found_behind_its_pin_as_an_error_of_the_read() {
+    let dir = scratch("overflow");
+    let file = dir.join("overflowuid");
+    fs::write(&file, "65534\n").unwrap();
+    let shown = file.display().to_string();
+    let kind = |read: io::Result<u32>| read.map_err(|error| error.kind());
+    let control = kind(super::lock::overflow_uid_at(&file));
+    let absent = kind(super::lock::overflow_uid_at(&dir.join("absent")));
+    let stand_in = StandIn::not_found("fstat", &shown, 0);
+    let behind = kind(super::lock::overflow_uid_at(&file));
+    let asked = stand_in.asked_of(&shown);
+    drop(stand_in);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (control, absent, behind, asked),
+        (
+            Ok(65534),
+            Err(io::ErrorKind::NotFound),
+            Err(io::ErrorKind::Other),
+            vec![("fstat", true)]
+        ),
+        "(the read of a regular file, of an absent path, of the file where the pin's `fstat` answers `ENOENT`, \
+         the reads the stand-in was asked for the file)"
+    );
+}
