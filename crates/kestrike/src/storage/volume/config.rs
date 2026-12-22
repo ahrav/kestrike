@@ -33,6 +33,8 @@ pub struct VolumeConfig {
     /// `write_join` bounds the bytes of one joined write command; 0 disables joining. Attach requires a nonzero
     /// value to be a multiple of [`IO_UNIT`](super::super::IO_UNIT) and at most the bytes one write command may
     /// carry, and returns `WriteJoin` otherwise.
+    /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
+    /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
     /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
@@ -139,7 +141,7 @@ pub struct VolumeWatermarks {
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickConfig {
-    /// Commands the tick may submit.
+    /// Commands the tick may submit; a tick can submit one joined command per open run in addition to these.
     pub submit_burst: u32,
     /// Terminals the tick may apply; also the capacity of the terminal scratch vector.
     pub terminal_burst: u32,
