@@ -1965,7 +1965,7 @@ fn rules(text: &str) -> Vec<(usize, String)> {
             open = false;
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     found
 }
 
