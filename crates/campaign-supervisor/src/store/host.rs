@@ -1839,7 +1839,10 @@ impl<'a> ListFile<'a> {
         }
         let list = Self { file, path, dir };
         if !wait.is_zero() {
-            list.standing()?;
+            list.standing().map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => io::Error::other(error),
+                _ => error,
+            })?;
         }
         Ok(list)
     }

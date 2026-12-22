@@ -3373,26 +3373,36 @@ fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted()
     };
     let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
     for filed in [None, Some(&caught)] {
-        let (from, to, mut moved) = (named.clone(), aside.clone(), false);
-        let observe = move |step| {
-            if step != Step::Check && !std::mem::replace(&mut moved, true) {
-                std::fs::rename(&from, &to).unwrap();
-                std::fs::create_dir(&from).unwrap();
-            }
-        };
         let judge = || session.judged(&control, filed);
-        let held = crate::store::fixture::observed(observe, judge);
+        let (judged, reached) = crate::store::fixture::scripted([], judge);
+        judged.expect("the judgment returns").unwrap();
+        let compared = reached.iter().position(|step| *step == Step::Check);
+        let compared = compared.expect("the judgment compares control with its name");
         assert!(
-            aside.is_dir(),
-            "premise: {filed:?}: the judgment reached a read"
+            compared > 0,
+            "premise: {filed:?}: a read precedes the comparison"
         );
-        assert!(
-            matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
-            "{filed:?}: {held:?}"
-        );
-        assert_eq!(controls(&plan.root), (0, 0, false), "{filed:?}");
-        std::fs::remove_dir(&named).unwrap();
-        std::fs::rename(&aside, &named).unwrap();
+        let counted = controls(&plan.root);
+        for at in 0..=compared {
+            let (from, to, mut step) = (named.clone(), aside.clone(), 0);
+            let observe = move |_| {
+                if step == at {
+                    std::fs::rename(&from, &to).unwrap();
+                    std::fs::create_dir(&from).unwrap();
+                }
+                step += 1;
+            };
+            let judge = || session.judged(&control, filed);
+            let held = crate::store::fixture::observed(observe, judge);
+            assert!(aside.is_dir(), "premise: {filed:?}: step {at} is reached");
+            assert!(
+                matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
+                "{filed:?}, step {at}: {held:?}"
+            );
+            assert_eq!(controls(&plan.root), counted, "{filed:?}, step {at}");
+            std::fs::remove_dir(&named).unwrap();
+            std::fs::rename(&aside, &named).unwrap();
+        }
     }
 }
 
@@ -3613,6 +3623,10 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
     let barrier = barrier.expect("the sync behind the rerun").0;
     let next = at(Step::Rename).nth(2).expect("the tail's rename").0;
     assert!(barrier < next, "premise: {reached:?}");
+    assert!(
+        reached[staged..barrier].contains(&Step::Write),
+        "the sync follows the rerun's admission to its pen: {reached:?}"
+    );
     assert_eq!(
         reached[barrier + 1],
         Step::Open,
@@ -4647,7 +4661,7 @@ fn staging_s_bundle_open() -> usize {
 #[test]
 fn a_bundle_or_a_set_replaced_ahead_of_staging_s_read_is_held_unstaged_with_its_files() {
     let open = staging_s_bundle_open();
-    for replacement in [&SET_B[..1], &SET_B[..]] {
+    for replacement in [&SET_B[..1], &SET_B[..], &SET_B[1..2], &SET_B[2..]] {
         session!(case, plan, worker, session);
         let artifacts = left(&session, "w0", &SET_A);
         let (dir, mut at) = (artifacts.clone(), 0);
@@ -4659,11 +4673,12 @@ fn a_bundle_or_a_set_replaced_ahead_of_staging_s_read_is_held_unstaged_with_its_
         };
         let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
         assert!(
-            matches!(&held, Err(Error::Held(reason)) if reason.contains("first-failure.bundle")),
+            matches!(&held, Err(Error::Held(reason)) if reason.contains(replacement[0].0)),
             "{held:?}"
         );
         unfiled(&session, &["a claim", "another claim"]);
-        let standing = [replacement, &SET_A[replacement.len()..]].concat();
+        let replaces = |file: &str| replacement.iter().find(|(name, _)| *name == file);
+        let standing = SET_A.map(|kept| *replaces(kept.0).unwrap_or(&kept));
         holds(&artifacts, &standing);
         let key = standing[1].1.trim_end();
         let second = filed(&session, &artifacts).unwrap();
@@ -4915,7 +4930,9 @@ fn a_findings_list_with_a_second_link_is_held_with_its_bytes_in_place() {
 #[test]
 fn a_list_renamed_onto_the_findings_name_during_a_publication_keeps_its_bytes() {
     use crate::step::Step;
-    for at in [1, 3] {
+    let whole = "{\"id\":\"other\"}\n";
+    let cut = "{\"id\":\"other\"}\nan unterminated line";
+    for (at, behind, torn) in [(1, false, cut), (3, false, cut), (2, true, whole)] {
         session!(case, plan, worker, session);
         let first = [
             ("first-failure.claim", "a claim\n"),
@@ -4923,14 +4940,15 @@ fn a_list_renamed_onto_the_findings_name_during_a_publication_keeps_its_bytes() 
         ];
         filed(&session, &left(&session, "w0", &first)).unwrap();
         let other = case.root.join("other.jsonl");
-        let torn = "{\"id\":\"other\"}\nan unterminated line";
         std::fs::write(&other, torn).unwrap();
         let list = plan.root.join("findings.jsonl");
         let (onto, mut renames, mut queries) = (list.clone(), 0, 0);
         let observe = move |step| {
             renames += usize::from(step == Step::Rename);
+            let passed = queries == at;
             queries += usize::from(renames == 5 && step == Step::Stat);
-            if step == Step::Stat && queries == at && other.exists() {
+            let queried = step == Step::Stat && queries == at;
+            if (if behind { passed } else { queried }) && other.exists() {
                 std::fs::rename(&other, &onto).unwrap();
             }
         };
@@ -4940,8 +4958,11 @@ fn a_list_renamed_onto_the_findings_name_during_a_publication_keeps_its_bytes() 
         ];
         let artifacts = left(&session, "w1", &second);
         let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-        assert!(matches!(held, Err(Error::Held(_))), "{at}: {held:?}");
         assert_eq!(std::fs::read(&list).unwrap(), torn.as_bytes(), "{at}");
+        assert!(
+            matches!(held, Err(Error::Held(_))),
+            "{at}, {torn:?}: {held:?}"
+        );
         assert_eq!(names(&artifacts), second.map(|(file, _)| file), "{at}");
     }
 }
@@ -5158,6 +5179,20 @@ fn the_judgment_reads_the_findings_list_through_an_admitted_handle() {
     assert!(refused(&busy, "open as a list elsewhere"), "{busy:?}");
     drop(elsewhere);
     assert!(caught(&control, &filed).unwrap());
+    let (from, to, mut moved) = (list.clone(), case.root.join("moved"), false);
+    let observe = move |step| {
+        if step == crate::step::Step::Read && !std::mem::replace(&mut moved, true) {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::write(&from, b"").unwrap();
+        }
+    };
+    let judged = crate::store::fixture::observed(observe, || caught(&control, &filed));
+    assert_eq!(
+        std::fs::read(&list).unwrap(),
+        b"",
+        "premise: the list is read"
+    );
+    assert!(judged.unwrap());
 }
 
 #[test]
@@ -5483,6 +5518,9 @@ fn a_repair_that_found_no_list_reads_the_list_its_append_opens() {
     };
     let mut keys = BTreeMap::new();
     crate::store::fixture::observed(observe, || repaired(session.root, &mut keys)).unwrap();
+    assert_eq!(std::fs::read(&list).unwrap(), line);
+    std::fs::remove_file(&list).unwrap();
+    repaired(session.root, &mut keys).unwrap();
     assert_eq!(std::fs::read(&list).unwrap(), line);
 }
 

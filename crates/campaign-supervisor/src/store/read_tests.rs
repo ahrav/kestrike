@@ -959,6 +959,22 @@ fn a_list_that_grows_behind_its_measured_length_is_refused_and_one_past_the_boun
 }
 
 #[test]
+fn a_trim_whose_name_check_reports_no_entry_fails_with_the_list_as_it_was() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npartial").expect("the file");
+    let failed = [(2, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, reached) = scripted(failed, || super::trim_host(&path, 1 << 20));
+    assert_eq!(reached, [Step::Open, Step::Stat, Step::Check]);
+    let refused = trimmed.expect("the run completes");
+    let refused = refused.expect_err("the name check's ENOENT is no absent list");
+    assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npartial");
+    super::trim_host(&path, 1 << 20).expect("the trim");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\n");
+}
+
+#[test]
 fn an_append_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
     let case = Case::new();
     let (path, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));
