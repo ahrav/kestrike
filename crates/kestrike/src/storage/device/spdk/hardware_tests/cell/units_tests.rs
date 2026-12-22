@@ -3075,7 +3075,6 @@ pub(crate) struct Placed {
     pub(crate) read: Vec<(String, (u64, u64))>,
     pub(crate) listings: u32,
     pub(crate) stuck: bool,
-    pub(crate) unloaded_at_read: Vec<String>,
 }
 
 impl Placed {
@@ -3086,7 +3085,6 @@ impl Placed {
             read: Vec::new(),
             listings: 0,
             stuck: false,
-            unloaded_at_read: Vec::new(),
         }
     }
 }
@@ -3094,10 +3092,7 @@ impl Placed {
 impl Units for Placed {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.listings += 1;
-        let gone = |unit: &String| {
-            self.unloaded_at_read.contains(unit) && self.read.iter().any(|(read, _)| read == unit)
-        };
-        let listed = |unit: &&String| (self.stuck || !self.stopped.contains(unit)) && !gone(unit);
+        let listed = |unit: &&String| self.stuck || !self.stopped.contains(unit);
         let shown = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
@@ -3114,9 +3109,6 @@ impl Units for Placed {
 
     fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
         self.read.push((unit.to_owned(), state));
-        if self.unloaded_at_read.iter().any(|gone| gone == unit) {
-            return stated_over("", state);
-        }
         let listed = self.live.iter().find(|(live, _)| live == unit);
         let (_, environment) = listed.expect("a listed unit");
         stated_over(environment.as_ref().map_err(Clone::clone)?, state)
@@ -3291,96 +3283,102 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         unit_name(&base, 3),
     );
     let left = format!("stop left the unit {stays} running: it states no KESTRIKE_CELL_STATE_ID");
-    let placed = |listed: &[&String], unloaded: &[&String]| {
-        let environment = |unit: &String| match *unit == stays {
-            true => String::new(),
-            false => launched_at(STATE),
-        };
-        let live = listed
-            .iter()
-            .map(|unit| ((*unit).clone(), Ok(environment(unit))));
-        let mut units = Placed::of(live.collect());
-        units.unloaded_at_read = unloaded.iter().map(|unit| (*unit).clone()).collect();
-        units
-    };
+    let held = launched_at(STATE);
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let read_of = |unit: &String| format!("read {unit}");
+    let stop_of = |unit: &String| format!("stop {unit}");
     type Row<'r> = (
         &'r str,
-        &'r [&'r String],
-        &'r [&'r String],
+        &'r [&'r [&'r String]],
+        &'r [(&'r String, &'r str)],
+        u64,
         Result<bool, String>,
-        &'r [&'r String],
+        Vec<String>,
     );
-    let rows: [Row<'_>; 5] = [
+    let listed_late = format!("the cycle's units were listed at or past the limit; {left}");
+    let rows: [Row<'_>; 8] = [
         (
             "a unit unloaded at its read",
-            &[&gone],
-            &[&gone],
+            &[&[&gone], &[]],
+            &[(&gone, "")],
+            3,
             Ok(false),
-            &[],
+            vec![read_of(&gone)],
         ),
         (
             "the same unit read ahead of its end",
-            &[&gone],
-            &[],
+            &[&[&gone], &[]],
+            &[(&gone, held.as_str())],
+            3,
             Ok(true),
-            &[&gone],
+            vec![read_of(&gone), stop_of(&gone)],
         ),
         (
             "beside a unit it stops",
-            &[&own, &gone],
-            &[&gone],
+            &[&[&own, &gone], &[]],
+            &[(&own, held.as_str()), (&gone, "")],
+            3,
             Ok(true),
-            &[&own],
+            vec![read_of(&own), stop_of(&own), read_of(&gone)],
         ),
         (
             "a refused unit still listed",
-            &[&stays],
-            &[],
+            &[&[&stays], &[&stays]],
+            &[(&stays, "")],
+            3,
             Err(left.clone()),
-            &[],
+            vec![read_of(&stays)],
         ),
         (
             "beside a refused unit still listed",
-            &[&gone, &stays],
-            &[&gone],
+            &[&[&gone, &stays], &[&stays]],
+            &[(&gone, ""), (&stays, "")],
+            3,
             Err(left.clone()),
-            &[],
+            vec![read_of(&gone), read_of(&stays)],
+        ),
+        (
+            "a refused unit still listed at the limit",
+            &[&[&stays], &[&stays]],
+            &[(&stays, "")],
+            2,
+            Err(listed_late),
+            vec![read_of(&stays)],
+        ),
+        (
+            "a refused unit that the listing at the limit first omits",
+            &[&[&gone], &[]],
+            &[(&gone, "")],
+            2,
+            Err("the cycle's units were listed at or past the limit".to_owned()),
+            vec![read_of(&gone)],
+        ),
+        (
+            "a gone unit at the limit",
+            &[&[&own, &gone], &[&own], &[&own]],
+            &[(&own, held.as_str()), (&gone, "")],
+            3,
+            Err("a unit of the cycle stayed active past the limit".to_owned()),
+            vec![
+                read_of(&own),
+                stop_of(&own),
+                read_of(&gone),
+                pause.clone(),
+                list.clone(),
+            ],
         ),
     ];
-    for (what, listed, unloaded, outcome, stopped) in rows {
-        let mut units = placed(listed, unloaded);
-        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), 3));
-        assert_eq!(ended_now, outcome, "{what}");
-        let asked: Vec<&String> = units.stopped.iter().collect();
-        assert_eq!(asked, stopped, "{what}: the stop requests");
-        let read: Vec<&String> = units.read.iter().map(|(unit, _)| unit).collect();
-        assert_eq!(read, listed, "{what}: one read of each listed unit");
-        assert_eq!(
-            units.listings, 2,
-            "{what}: a listing behind the refused read"
-        );
+    for (what, listings, launches, limit_us, outcome, first) in rows {
+        let mut units = Scripted::of(listings, launches);
+        assert_eq!(units.ended_within(&base, limit_us), outcome, "{what}");
+        let log: Vec<String> = std::iter::once(list.clone())
+            .chain(first)
+            .chain([pause.clone(), list.clone()])
+            .collect();
+        assert_eq!(*units.log.borrow(), log, "{what}");
+        assert!(units.listings.is_empty(), "{what}: each scripted listing");
+        assert!(units.launches.is_empty(), "{what}: each scripted read");
     }
-
-    let mut late = placed(&[&stays], &[]);
-    let listed_late = ended(&base, STATE, &mut late, (&mut clock(), 2));
-    let listed_late_text = format!("the cycle's units were listed at or past the limit; {left}");
-    assert_eq!(listed_late, Err(listed_late_text));
-    assert_eq!((late.stopped.len(), late.listings), (0, 2));
-    let mut stuck = placed(&[&own, &gone], &[&gone]);
-    stuck.stuck = true;
-    let stayed = ended(&base, STATE, &mut stuck, (&mut clock(), 3));
-    let stayed_text = "a unit of the cycle stayed active past the limit";
-    assert_eq!(
-        stayed,
-        Err(stayed_text.to_owned()),
-        "a gone unit at the limit"
-    );
-    assert_eq!(
-        (stuck.stopped.clone(), stuck.listings),
-        (vec![own.clone()], 3)
-    );
-
-    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
     let read = format!("read {stays}");
     let mut unnamed = Scripted::of(&[&[&stays]], &[(&stays, "")]);
     let row = Live {
@@ -3463,9 +3461,13 @@ impl Scripted {
     }
 
     fn ended(&mut self, base: &super::inputs::Base) -> Result<bool, String> {
+        self.ended_within(base, u64::MAX)
+    }
+
+    fn ended_within(&mut self, base: &super::inputs::Base, limit_us: u64) -> Result<bool, String> {
         let log = Rc::clone(&self.log);
         let mut pause = |pause: Duration| log.borrow_mut().push(format!("pause {pause:?}"));
-        ended_by(base, STATE, self, (&mut clock(), u64::MAX), &mut pause)
+        ended_by(base, STATE, self, (&mut clock(), limit_us), &mut pause)
     }
 }
 
