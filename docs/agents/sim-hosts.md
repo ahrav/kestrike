@@ -216,8 +216,8 @@ with the `outcome` `running` and the pass's step as its `reason`,
 `fetch`, `build`, `archive` or `upload`: once at the pass's start, and
 again `--interval` seconds after each of its puts returns. The pass ends
 the helper and waits for it before its own put, so a pass's outcome is
-its last record. A put that fails is printed and the loop goes on; a
-stop request stores no further record, so a stopped publisher's last
+its last record. A put that fails is printed and the loop goes on; after
+a stop request no further put starts, so a stopped publisher's last
 record ages. `report` flags a record that is older than twice its
 `interval` plus 120 seconds, the store's wait for one put. A stored
 record is replaced when the next put succeeds, and that put starts at
@@ -1031,8 +1031,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `unconfirmed` is the number of complete lines of the stored suspect
   list past that count, lines the report cannot parse included. The
   runner stores the list before the status, so the list a report reads
-  can be one upload newer than the count: `unconfirmed` can overstate by
-  that upload's lines and never understates. It prints `unknown` for an
+  can be newer than the count: `unconfirmed` can overstate by the lines
+  of an upload that followed the status, and never understates. It prints `unknown` for an
   envelope without `confirmed`, for a list that cannot be read, and for
   a count above the lines read, which a listing older than the status
   gives. `unconfirmed` is a count: it raises no flag and sets no exit
