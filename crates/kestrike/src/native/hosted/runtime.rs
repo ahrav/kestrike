@@ -268,15 +268,6 @@ fn in_reach(
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it writes ahead of parking, the polling thread of a start nobody watches and the client program's starter alike.
 pub(super) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
-/// Whether a start that returned its refusal to its caller must still be held: never. [`in_reach`] decides once, on the polling thread, and a start it answers yes for does not return: the polling thread of a start through [`start`] parks there, and the client program's starter parks behind its attempt at its end record. So a refusal that reaches this function has left its network function stopped or never probed, whatever `refused`, `times` and `release` hold, and the release's outcome decides nothing here. The C boundary's start asks this of each refusal ahead of the stage's number it returns.
-pub(super) fn held_in_reach(
-    _refused: Option<Stage>,
-    _times: &[(bringup::Stage, u64)],
-    _release: &Release<Infallible>,
-) -> bool {
-    false
-}
-
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
 
