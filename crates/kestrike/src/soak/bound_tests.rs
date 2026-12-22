@@ -1179,10 +1179,22 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 row(21, false, foreign),
                 row(22, false, other),
             ];
+            let mut unread = vec![row(20, true, foreign)];
+            unread.extend((0..8).map(|at| {
+                let pair = Pair {
+                    exhid: Exhid::new([0x30 + at; 16]).unwrap(),
+                    key: Key::new(
+                        Epoch::new(4 + u32::from(at)).unwrap(),
+                        Incarnation::new(1).unwrap(),
+                    ),
+                };
+                row(30 + u16::from(at), false, pair)
+            }));
             for (case, rows, rtype, refusal, interrupted) in [
                 ("registrant", two.clone(), 0, registrant, false),
                 ("interrupted", two, 0, registrant, true),
                 ("acquire", vec![row(20, true, foreign)], 2, acquire, false),
+                ("unread", unread, 2, acquire, false),
             ] {
                 let log = dir.join(case);
                 let file = fs::File::create(&log).unwrap();
@@ -1190,7 +1202,6 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 let arena = sim_arena();
                 let (disk, control) = sim_device();
                 let (disk, registry) = reserving(disk);
-                let printed = rows.len();
                 registry.borrow_mut().entries.extend(rows);
                 registry.borrow_mut().rtype = rtype;
                 let volume = attach(
@@ -1222,10 +1233,13 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                         "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {key}\n"
                     )
                 };
-                let mut lines = line("02020202020202020202020202020202", "0x0000000200000001");
-                if printed > 1 {
-                    lines += &line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
-                }
+                let first = line("02020202020202020202020202020202", "0x0000000200000001");
+                let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
+                let lines = match case {
+                    "acquire" => first,
+                    "unread" => String::new(),
+                    _ => first + &second,
+                };
                 assert_eq!(fs::read_to_string(&log).unwrap(), lines, "{case}");
                 let recorded = match interrupted {
                     true => SoakFailure::Interrupted,
