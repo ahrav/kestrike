@@ -1245,11 +1245,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   whole, sends no request, and answers each command `inventory` but a `Removed` and a copy of a command it
   already holds, until a directory change that lists shards again or step 8's removals leave 4,096 or fewer.
   Where the reports name a volume under each of those shards, the same ticks take the names past their own
-  bound of 4,096 (the fourth cause above): that gate refuses every host and every removal for its life, and
-  step 8's removals wait for the gate that replaces it, whose reopen the fourth cause's proof blocks. A
+  bound of 4,096 (the fourth cause above): that gate refuses every host and every removal for its life, and step 8's removals wait for a new gate, of a successor or of a phase reopened over a gate with no halt, whose reopen the fourth cause's proof blocks. A
   reopen proves no removal: step 8 still proves each shard's removal on the new gate, by its own reads.
-  Under a latched halt such a tick reads `Halted` with the halt's reason, and a `Resume` reads `Refused` with
-  `inventory` and leaves the halt: read the command's decision, not the state, and clear the bound first. The list of the kept owners (`Gate::kept`, `ZoneLoop::kept`) names
+  Under a latched halt such a tick reads `Halted` with the halt's reason, and a `Resume` reads `Refused` with `inventory` and leaves the halt: read the command's decision, not the state, and clear the bound first. Where a latched halt stands on a gate past both bounds, no removal clears the first bound and a reopen keeps both (`Gate::succeeding`), so no `Resume` is decided `Accepted` in the running process until the directory lists shards again: the way on is then a successor, the loop in a new process, under step 3's rule for a lost gate's halt. The list of the kept owners (`Gate::kept`, `ZoneLoop::kept`) names
   each omitted shard with its recorded owner; its readback through the controller is `TBD - BLOCKS EXECUTION`
   (O-12). Escalate both at once, as above.
   `moved` beside `Held` with every listed shard of the installed color done (COMPLETE): a listed member of the
