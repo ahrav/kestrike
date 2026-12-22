@@ -571,7 +571,11 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); the identity codes
+no directory (`Mappings(Format("state directory"))`); a record of another
+format than this build writes (`Mappings(Version)`), at a release and,
+for the record of an `--other-state-dir`, at a bind as well; a record of
+another instance or of another boot at a release (`Mappings(Instance)`,
+`Mappings(Boot)`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
@@ -579,7 +583,9 @@ refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
-`--state-dir`, or a file the approving deployment installs again.
+`--state-dir`, a file the approving deployment installs again, the
+release by the build that made a binding, or the escalation that leaves
+the record in place.
 
 A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor

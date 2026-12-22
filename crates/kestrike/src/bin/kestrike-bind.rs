@@ -477,6 +477,17 @@ impl Arguments {
             .collect()
     }
 
+    fn release_command(&self) -> String {
+        match (quoted(&self.state_dir), self.others_given()) {
+            (Some(state_dir), Some(others)) => {
+                format!("kestrike-bind --release --state-dir {state_dir}{others}")
+            }
+            _ => "kestrike-bind --release and the same --state-dir and --other-state-dir \
+                  arguments this command gave"
+                .to_owned(),
+        }
+    }
+
     fn others_named(&self) -> String {
         let named: Vec<String> = (self.others.iter())
             .map(|o| o.display().to_string())
@@ -654,14 +665,7 @@ fn bind_slip(
                  Mappings(Boot), a record of an earlier boot, or where the binding or its stop \
                  cannot be confirmed, escalate with this output to the owner of the host's \
                  bindings, and leave the file in place",
-                match (quoted(&arguments.state_dir), arguments.others_given()) {
-                    (Some(state_dir), Some(others)) => {
-                        format!("kestrike-bind --release --state-dir {state_dir}{others}")
-                    }
-                    _ => "kestrike-bind --release and the same --state-dir and \
-                          --other-state-dir arguments this command gave"
-                        .to_owned(),
-                }
+                arguments.release_command()
             ),
         ),
         BindError::Request if arguments.peers.len() > MAX_PEERS => Slip::of(
@@ -699,6 +703,9 @@ fn bind_slip(
             ),
             "give each --other-state-dir another owner's state directory",
         ),
+        BindError::Mappings(
+            error @ (MappingsError::Version | MappingsError::Instance | MappingsError::Boot),
+        ) => record_slip(error, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
@@ -727,6 +734,66 @@ fn bind_slip(
         | BindError::VfioInUse
         | BindError::VfioGroup(_)
         | BindError::Step { .. } => None,
+    }
+}
+
+fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
+    let record = arguments.record();
+    let release = matches!(arguments.action, Action::Release);
+    let others = arguments.others_named();
+    let format = "holds no format= line of the format this build writes";
+    let kept = format!(
+        "where the binding meant belongs to another directory, give that one as --state-dir; \
+         otherwise escalate with this output to the owner of the host's bindings, and leave the \
+         record {record} in place"
+    );
+    match error {
+        MappingsError::Version => match (release, arguments.others.is_empty()) {
+            (true, true) => Slip::of(
+                format!("the record {record} {format}"),
+                format!(
+                    "run the release with the kestrike-bind build that made the binding, which \
+                     reads its record, as that build's {}; leave the record {record} in place",
+                    arguments.release_command()
+                ),
+            ),
+            (true, false) => Slip::of(
+                format!(
+                    "the record {record}, or the mappings record of an --other-state-dir \
+                     ({others}), {format}"
+                ),
+                "release each such binding with the kestrike-bind build that made it, as that \
+                 build's kestrike-bind --release --state-dir with the binding's directory; leave \
+                 each record in place",
+            ),
+            (false, false) => Slip::of(
+                format!("the mappings record of an --other-state-dir {format}: {others}"),
+                "release that directory's binding with the kestrike-bind build that made it, as \
+                 that build's kestrike-bind --release --state-dir <that directory>, and run the \
+                 bind again; leave the record in place",
+            ),
+            (false, true) => None,
+        },
+        MappingsError::Instance if release => Slip::of(
+            format!(
+                "the record {record} holds another instance ID than \
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host: a bind on \
+                 another instance wrote it"
+            ),
+            kept,
+        ),
+        MappingsError::Boot if release => Slip::of(
+            format!(
+                "the record {record} holds another boot ID than \
+                 /proc/sys/kernel/random/boot_id reads: a bind of an earlier boot of this \
+                 instance wrote it, and the state directory kept it through the reboot"
+            ),
+            kept,
+        ),
+        MappingsError::Instance
+        | MappingsError::Boot
+        | MappingsError::Io(_)
+        | MappingsError::Format(_) => None,
     }
 }
 
@@ -2173,6 +2240,91 @@ mod tests {
         );
         let denied = BindError::Mappings(MappingsError::Io(io::ErrorKind::PermissionDenied.into()));
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
+    }
+
+    #[test]
+    fn a_record_of_another_format_instance_or_boot_names_the_record_and_leaves_it_in_place() {
+        let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
+        let version = || BindError::Mappings(MappingsError::Version);
+        let first = "kestrike-bind: Mappings(Version)";
+        let own = bind_lines(&version(), &release_request(&[]), None);
+        assert_slip(
+            &own,
+            first,
+            &["the record /run/kb/mappings holds no format= line of the format this build writes"],
+            &[
+                "run the release with the kestrike-bind build that made the binding",
+                "--release --state-dir /run/kb",
+                "leave the record /run/kb/mappings in place",
+            ],
+        );
+        let either = bind_lines(&version(), &release_request(&others), None);
+        assert_slip(
+            &either,
+            first,
+            &[
+                "the record /run/kb/mappings, or the mappings record of an --other-state-dir \
+                 (/run/b, /run/c), holds no format= line of the format this build writes",
+            ],
+            &[
+                "the kestrike-bind build that made it",
+                "--release --state-dir",
+                "leave each record in place",
+            ],
+        );
+        let bound = bind_lines(&version(), &bind_request(&others), None);
+        assert_slip(
+            &bound,
+            first,
+            &[
+                "the mappings record of an --other-state-dir holds no format= line of the format \
+                 this build writes: /run/b, /run/c",
+            ],
+            &[
+                "the kestrike-bind build that made it",
+                "--release --state-dir <that directory>",
+                "leave the record in place",
+            ],
+        );
+        assert!(!bound[1].contains("/run/kb/mappings"), "{bound:#?}");
+        assert_eq!(bind_lines(&version(), &bind_request(&[]), None), [first]);
+        let instance = BindError::Mappings(MappingsError::Instance);
+        let instance = bind_lines(&instance, &release_request(&[]), None);
+        assert_slip(
+            &instance,
+            "kestrike-bind: Mappings(Instance)",
+            &[
+                "the record /run/kb/mappings holds another instance ID than \
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads",
+                "a bind on another instance wrote it",
+            ],
+            &[
+                "where the binding meant belongs to another directory, give that one as --state-dir",
+                "escalate with this output to the owner of the host's bindings",
+                "leave the record /run/kb/mappings in place",
+            ],
+        );
+        let boot = BindError::Mappings(MappingsError::Boot);
+        let boot = bind_lines(&boot, &release_request(&others), None);
+        assert_slip(
+            &boot,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "the record /run/kb/mappings holds another boot ID than \
+                 /proc/sys/kernel/random/boot_id reads",
+                "a bind of an earlier boot of this instance wrote it",
+            ],
+            &[
+                "where the binding meant belongs to another directory, give that one as --state-dir",
+                "escalate with this output to the owner of the host's bindings",
+                "leave the record /run/kb/mappings in place",
+            ],
+        );
+        for lines in [&own, &either, &bound, &instance, &boot] {
+            for word in ["remove", "delete", "rm ", "unlink", "discard"] {
+                assert!(!lines[2].contains(word), "{word}: {lines:#?}");
+            }
+        }
     }
 
     #[test]
