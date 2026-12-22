@@ -654,7 +654,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 ### Step V3: Open the provider case
 
 - **Effect:** READ-ONLY
-- **Precondition:** step V1 shows the impairment.
+- **Precondition:** step V1 shows the impairment, or step D2's read of the volume's EC2 status, made with
+  step V1's two reads, shows it.
 - **Target proof:** the volume id and `{region}`.
 - **Action:** open a case with `{escalation_provider}` naming the volume id and the EC2 status events.
 - **Expected invariant:** no state of the volume changes.

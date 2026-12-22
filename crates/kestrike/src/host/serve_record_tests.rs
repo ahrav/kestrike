@@ -2408,6 +2408,34 @@ fn live_with_duties(
     });
 }
 
+pub(crate) fn entries_across_an_expiry(
+    mut each: impl FnMut(u64, crate::failover::report::VolumeEntry),
+) {
+    use crate::failover::report::{Observed, Refusal};
+    live_with_duties(|world, owner, duties, control, _| {
+        let mut publish = |owner: &Serving<'_, '_, '_>, refused: bool| {
+            let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+            let entry = entry.expect("an entry over the recorded view");
+            let refusal = expired().map(Refusal::from).filter(|_| refused);
+            assert_eq!(
+                (entry.serving, entry.refusal),
+                (Some(State::Serving), refusal)
+            );
+            each(world.now(), entry);
+        };
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        publish(owner, false);
+        advance(owner, world, sent_at + DELTA - world.serving());
+        publish(owner, true);
+        advance(owner, world, DELTA);
+        publish(owner, true);
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        publish(owner, false);
+    });
+}
+
 /// In `State::Serving` after `Readiness::Live`, each view whose shard read names the tenure renews the record window
 /// to `[sent_at, sent_at + DELTA)`, where `sent_at` is the view's send sample, so `authority_report().refusal`
 /// stays `None` for three windows after the bring-up's last read. A view whose reads return no value closes the

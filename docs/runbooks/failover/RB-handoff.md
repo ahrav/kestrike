@@ -371,7 +371,10 @@
   check refuses. Read the shard record first, against the owner, the `(g, E)` and the standby step 2's action
   was admitted at: the gate refuses the retry `moved` ahead of its other checks where the record names another
   owner, tenure or standby (`Gate::retry`), and that case goes to [RB-wave](RB-wave.md) step 4's `moved` and
-  not to this route. Where the record stands as admitted and both reads hold: the action stays unreleased and
+  not to this route. Then make a third read: a shard-record read issued after the read of the gate's record
+  names step 2's owner at its `(g, E)` with its target as standby, and a changed record goes to
+  [RB-wave](RB-wave.md) step 4's `moved`.
+  Where the record stands as admitted and both reads hold: the action stays unreleased and
   the gate checks its retry again on each tick on which it reaches the retry, no new `Handoff` is sent, the
   retry's id below applies once the
   gate admits the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for

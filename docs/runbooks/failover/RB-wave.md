@@ -1040,8 +1040,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
   reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the
   handoff's shard record stands at the owner, the tenure and the standby its action was admitted at, the gate's
-  record of that action shows its retry not admitted, and a fresh report of its owner host or of its target
-  holds an entry for which the gate's check refuses a retry `inventory`. Those reads show a possible blocker,
+  record of that action shows its retry not admitted, a shard-record read issued after the read of the gate's
+  record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
+  or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record that changed
+  between the two shard-record reads takes this step's `moved` path. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
@@ -1240,7 +1242,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   account (RB-emergency-stop step 4's Timeout). With no wave installed, the two handoff continuations above
   take no stop and send no `Start`. The `Start` is the one step 2's Precondition admits behind that stop: of
   the stopped release where no action stands abandoned in the zone and every re-listed shard's owner is a host
-  of the installed color or of a color the release has yet to run, and of another release id otherwise. The
+  of a color the stopped release has not recorded done, which is the installed color while it is not recorded
+  done or a color the release has yet to run, and of another release id otherwise. The
   gate answers a `Start` of the stopped release `Accepted` and proposes no restart in a color it recorded done
   (`Gate::start`, `Gate::candidates`), so a re-listed shard whose owner is a host of such a color stays on its
   build under the stopped release: record the host and the shard and escalate, as step 3 states for a host that

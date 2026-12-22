@@ -642,7 +642,8 @@
     "owner-ended-fault",
     "owner-stalled",
     "recovery-stuck",
-    "shard-blocked"
+    "shard-blocked",
+    "shard-recovering"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

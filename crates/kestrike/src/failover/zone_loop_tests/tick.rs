@@ -1543,3 +1543,54 @@ fn an_enrollment_that_starts_late_in_a_long_exposure_counts_from_its_own_start()
     parts.push(past);
     assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
 }
+
+#[test]
+fn a_single_reach_owner_past_its_window_reads_recovering_with_its_row_through_the_tick() {
+    use super::observe::{entry, owner_of};
+    use crate::failover::report::status::ExceptionRow;
+    let mut fixture = Fixture::new(3, 1);
+    warm(&mut fixture, 12);
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let reach = crate::storage::store_tests::instance_reach;
+    crate::host::duties::tests::rewrite::<ShardRecord>(&fixture.store, key, reach);
+    let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+    let read = *client.read::<ShardRecord>(key).unwrap().value();
+    let named = entry(volume(1).as_str(), 1, read.generation.get(), read.attempts);
+    let owner = owner_of(1, 3).get();
+    let (mut ticked, mut read_at) = (Vec::new(), Vec::new());
+    crate::host::serve::record_tests::entries_across_an_expiry(|at_us, real| {
+        let published = VolumeEntry {
+            volume: named.volume,
+            shard: named.shard,
+            tenure: named.tenure,
+            ..real
+        };
+        for number in (1..=3).filter(|&n| n != owner) {
+            fixture.publish(number, &[]);
+        }
+        fixture.publish(owner, &[published]);
+        let now_us = START + 200 * S + at_us;
+        let directory = Ok(fixture.directory());
+        let part = fixture
+            .zone
+            .tick(directory, &mut fixture.world, now_us)
+            .part;
+        let classes = (class(&part, Class::Served), class(&part, Class::Recovering));
+        ticked.push(at_us);
+        read_at.push((classes, part.rows));
+    });
+    let row = |age_us| ExceptionRow {
+        shard: Shard::new(1).unwrap(),
+        class: Class::Recovering,
+        standby: Standby::Unneeded,
+        age_us,
+    };
+    assert!(ticked[1] < ticked[2], "the second refused tick is later");
+    let expected = [
+        ((1, 0), vec![]),
+        ((0, 1), vec![row(0)]),
+        ((0, 1), vec![row(ticked[2] - ticked[1])]),
+        ((1, 0), vec![]),
+    ];
+    assert_eq!(read_at, expected);
+}

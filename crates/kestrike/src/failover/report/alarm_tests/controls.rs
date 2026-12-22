@@ -436,6 +436,10 @@ pub(crate) fn shard_blocked() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn shard_recovering() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One silent shard, and none.
 pub(crate) fn shard_silent() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -748,7 +752,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 71] = [
+    let rows: [(&'static str, Build); 72] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -976,6 +980,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let blocked = shard_blocked().pick(f);
             zones(span(row), |_, z| {
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
+            })
+        }),
+        ("shard_recovering", |row, f| {
+            let recovering = shard_recovering().pick(f);
+            zones(span(row), |_, z| {
+                z.classes[slot(CLASSES, Class::Recovering)] = recovering
             })
         }),
         ("shard_silent", |row, f| {
