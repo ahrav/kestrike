@@ -11,16 +11,17 @@ use super::super::device::{
 };
 use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::device_byte;
+use super::super::volume_fixture::{device_byte, pools_on};
 use super::authority::ServingClock;
 use super::authority_tests::Clock;
 use super::volume_tests::{
-    CHUNK, DEPTH, SESSION, TICK, TestVolume, arena_with, attach, place, record, storage_changed,
-    write_set,
+    CHUNK, DEPTH, SESSION, TICK, TestVolume, arena_with, attach, attach_shaped, device_granting,
+    place, record, storage_changed, storage_for_shape, write_set,
 };
 use super::write::WriteSet;
-use super::{ReadEvent, ReadStatus, TickConfig, Volume};
+use super::{AttachError, ReadEvent, ReadStatus, TickConfig, Volume};
 use crate::failover::serving::Operation as Admitted;
+use crate::storage::AttachShape;
 use crate::storage::device::sim::SimControl;
 
 const JOIN: u32 = 16384;
@@ -3581,4 +3582,76 @@ fn open_runs_take_every_idle_read_slot_but_one_and_a_read_takes_the_kept_slot_be
         depth - 1,
         "the idle volume lends again"
     );
+}
+
+#[test]
+fn a_joined_run_past_a_131_072_grant_leaves_as_two_commands_and_a_join_above_the_grant_is_refused()
+{
+    const GRANT: u32 = 131_072;
+    let shape = AttachShape::select(GRANT, CHUNK).expect("a grant whose buffer holds the chunk");
+    assert_eq!(
+        shape.write_join, 0,
+        "premise: the selected shape joins nothing, so each join below is the case's own"
+    );
+    let joined = |write_join| {
+        let joining = AttachShape {
+            write_join,
+            ..shape
+        };
+        storage_for_shape(&joining, 8 * IO_UNIT)
+    };
+    let arena_receiving = |receive| {
+        let read = (16, shape.buffer_bytes);
+        pools_on(TestPlatform::heap(4096), read, (8, receive), 4096)
+    };
+
+    let (storage, arena) = (
+        joined(shape.buffer_bytes),
+        arena_receiving(shape.buffer_bytes),
+    );
+    let device = device_granting(&shape, GRANT);
+    let (mut volume, control) = attach_shaped(&storage, &arena, &shape, device)
+        .expect("a join of one selected buffer is at most the grant");
+    let sets = adjacent(&storage, &mut volume, &[8; 5]);
+    control.clear_capture();
+    for (index, (_, set)) in sets.iter().enumerate() {
+        assert_eq!(
+            segment(&mut volume, &arena, *set, index, 8),
+            Ok(()),
+            "segment {index}"
+        );
+    }
+    assert_eq!(accepted_writes(&control), [], "no command before the flush");
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    assert_eq!(
+        accepted_writes(&control),
+        [(first, 131_072), (first + 131_072, 32_768)],
+        "the 163,840 bytes leave as a command of the grant and a command of the fifth segment"
+    );
+    super::super::volume_fixture::settle(&mut volume, &control);
+    let written = control.device(first as usize, 5 * 8 * IO_UNIT);
+    for (index, units) in written.chunks(8 * IO_UNIT).enumerate() {
+        assert!(
+            units.iter().all(|&byte| byte == paint(index)),
+            "set {index}'s units hold its own bytes"
+        );
+    }
+    let report = volume.report();
+    assert_eq!((report.writes_done, report.writes_failed), (2, 0));
+
+    let wide = arena_receiving(AttachShape::EBS.buffer_bytes);
+    for write_join in [GRANT + UNIT, 262_144] {
+        let storage = joined(write_join);
+        let device = device_granting(&shape, GRANT);
+        assert_eq!(
+            attach_shaped(&storage, &wide, &shape, device).err(),
+            Some(AttachError::WriteJoin {
+                write_join,
+                write_max: GRANT,
+            }),
+            "a join of {write_join} bytes"
+        );
+    }
 }

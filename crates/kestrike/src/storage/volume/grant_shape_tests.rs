@@ -1,14 +1,14 @@
 //! These tests read a full extent using the `AttachShape` selected for a grant below 262,144 bytes.
 
-use crate::storage::device::sim::{Event, Mode, SimConfig, SimControl, StatusForm};
+use crate::storage::device::sim::{Event, SimControl};
 use crate::storage::device::{IO_UNIT, Operation, SECTOR};
-use crate::storage::ledger::EngineBudget;
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::volume::ReadStatus;
 use crate::storage::volume::volume_tests::{
-    CAPACITY, CHUNK, Record, SESSION, TICK, TestVolume, place, record, storage_for_shape,
+    CHUNK, Record, SESSION, TestVolume, attach_shaped, device_granting, place, record,
+    storage_for_shape,
 };
-use crate::storage::volume::{ReadStatus, Volume};
-use crate::storage::volume_fixture::{Delivered, attached, bootstrap, drive, pools_on, step};
+use crate::storage::volume_fixture::{Delivered, drive, pools_on, step};
 use crate::storage::{AttachShape, BufferArena, Storage};
 
 const FULL: u64 = 254_464;
@@ -51,15 +51,7 @@ fn attach<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     granted: u32,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let (disk, control) = attached(SimConfig {
-        seed: 7,
-        capacity: CAPACITY,
-        queue_depth: u32::from(composed.shape.table_depth),
-        max_transfer: granted,
-        form: StatusForm::Kernel,
-        mode: Mode::Direct,
-        script: crate::storage::device::sim::SCRIPT,
-    });
+    let (disk, control) = device_granting(&composed.shape, granted);
     let admitted =
         AttachShape::admit_granted(&composed.storage, arena, &disk, composed.shape.table_depth);
     assert_eq!(
@@ -67,20 +59,7 @@ fn attach<'s, 'a>(
         Ok(composed.shape),
         "the serving gate's check admits the composition"
     );
-    let mut volume = Volume::attach(
-        &composed.storage,
-        arena,
-        disk,
-        crate::storage::portable::scripted::ScriptedClock::trusted(),
-        crate::storage::ServingAuthority::fixture(),
-        composed.shape.table_depth,
-        TICK,
-        &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .expect("attach");
-    bootstrap(&mut volume, &control);
-    (volume, control)
+    attach_shaped(&composed.storage, arena, &composed.shape, (disk, control)).expect("attach")
 }
 
 struct Seen {
