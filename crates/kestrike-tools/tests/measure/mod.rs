@@ -7,7 +7,6 @@
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -2617,7 +2616,7 @@ fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
 fn checked(
     files: &[(PathBuf, String)],
     skipped: &[String],
-    check: impl Fn(&Path, &str) -> Result<(), String>,
+    mut check: impl FnMut(&Path, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut read = 0;
     for (path, name) in files {
@@ -2716,24 +2715,24 @@ fn macro_use_in(package: &Path) -> Result<usize, String> {
         walked_name(package, path).is_ok_and(named)
     };
     let files = sources(package)?;
-    let extra = RefCell::new(HashSet::new());
+    let mut extra = HashSet::new();
     let walked = checked(&files, &[], |path, text| {
         held(text)?;
         if !parent(path) {
             return Ok(());
         }
         for (path, name) in loaded_beside(package, &files, path, text)? {
-            if extra.borrow().contains(&path) {
+            if extra.contains(&path) {
                 continue;
             }
             text_of(&path)
                 .and_then(|text| held(&text))
                 .map_err(|refusal| format!("{name}: {refusal}"))?;
-            extra.borrow_mut().insert(path);
+            extra.insert(path);
         }
         Ok(())
     })?;
-    Ok(walked + extra.borrow().len())
+    Ok(walked + extra.len())
 }
 
 /// `list_loads` counts the modules that the generated list declares and requires each `path` to
