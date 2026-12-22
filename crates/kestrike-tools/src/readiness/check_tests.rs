@@ -510,7 +510,7 @@ fn ran(
         let planted = planted.expect("a row of the whole check runs over a tree");
         lay(planted, row, runbook_rows);
         let mut sources = built(&planted.root, &planted.tools);
-        assert_eq!(sources.python(), planted.tools.python.as_os_str());
+        assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         return whole(row, &planted.root, &mut sources);
     }
@@ -1391,7 +1391,11 @@ fn a_check_starts_the_stand_ins_alone() {
     environ.push(("PATH".into(), path));
     let trace = planted.scratch.0.join("git.trace");
     environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
-    let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
+    // The built tool's sources name no Python command, so the case names the bare one itself.
+    let by_name = || {
+        Sources::new(planted.root.clone(), planted.root.clone(), environ.clone())
+            .with_python("python3".into())
+    };
     let by_path = || {
         by_name()
             .with_cargo(planted.tools.cargo.clone())

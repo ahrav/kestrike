@@ -21,7 +21,7 @@ use super::hold::{
 };
 use super::instant::Instant;
 use super::owner::Inside;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Run, rig, shape, tenured_by, widened};
 use super::relay::Relayed;
 use crate::bind::authority_tests::owner_setup;
 use crate::failover::records::ROOT_UNITS;
@@ -3393,7 +3393,11 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
 #[test]
 fn a_tenure_whose_hold_was_armed_by_another_layout_than_its_own_holds_nothing() {
     use crate::failover::records::{ACTIVATION_UNIT, Layout};
-    let sized = super::sizing::sized(&shape(), Run::of(1).pattern, &super::owner::BOUNDS);
+    let sized = super::sizing::sized(
+        &widened(&shape()),
+        Run::of(1).pattern,
+        &super::owner::BOUNDS,
+    );
     let sized = sized.expect("the cases' shape sizes").layout;
     let longer = Layout {
         units: sized.units + 8,
@@ -4056,11 +4060,11 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
         fills: u64::MAX,
         invalidations: 1,
     };
-    assert!(sizing::sized(&shape(), unfit, &super::owner::BOUNDS).is_err());
-    let edge = sizing::sized(&shape(), sizes, &super::owner::BOUNDS);
+    assert!(sizing::sized(&widened(&shape()), unfit, &super::owner::BOUNDS).is_err());
+    let edge = sizing::sized(&widened(&shape()), sizes, &super::owner::BOUNDS);
     let edge = edge.expect("the cases' shape sizes").layout.units;
     let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("no hold stands")) };
-    let plain = super::commands::holding(Arming::Plain, &shape(), sizes, unparked());
+    let plain = super::commands::holding(Arming::Plain, &widened(&shape()), sizes, unparked());
     assert!(matches!(plain, Arming::Plain), "an arming of no record");
     let arena = arena();
     let buffers: Vec<_> = (0..2)
@@ -4075,7 +4079,7 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
         };
         let writes = Writes::begin(scratch.path(), &begun).unwrap();
         let arming = Arming::Recorded(writes);
-        let arming = super::commands::holding(arming, &shape(), pattern, unparked());
+        let arming = super::commands::holding(arming, &widened(&shape()), pattern, unparked());
         let Arming::Recorded(writes) = arming else {
             panic!("a record's arming comes back as one");
         };

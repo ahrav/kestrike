@@ -22,7 +22,11 @@
 //! Beside is read from requests and not from commands: a row is in flight from its start to its end, also
 //! between two of its commands, so a large read counts as holding the volume through its whole span. The held
 //! read of a run that held one is no row: it stands in no form, and the first sentence of such a file says
-//! that the forms are of the rows alone. The
+//! that the forms are of the rows alone. So it is with a page command of the case: where the part began
+//! behind a reading of the statistics page that did not return or came out of sequence, or behind a look that
+//! read `not ended`, as the reader's `unanswered` states it of the part, that command may have stood
+//! unanswered beside the part's rows, and the first sentence says that the part may hold a command the rows
+//! do not show. The
 //! figures are an observation. They enter no `MEASURE` line and no record, and nothing compares them with
 //! another file's.
 //!
@@ -65,15 +69,21 @@ fn figure(value: Option<u64>) -> String {
 /// whose classes hold the body sizes `bodies`: one that says what the figures are, and one for each body size
 /// in the order of each size's first class. `held` says that the file's run held one read in flight through
 /// the part: that read is no row and stands in no form, so the first sentence then says that the forms are of
-/// the rows alone and that none of them says the volume was idle.
+/// the rows alone and that none of them says the volume was idle. Where the part's readings state it as
+/// `unanswered`, begun while a page command of the case could still be outstanding, the first sentence says
+/// the same of that command.
 ///
 /// # Panics
 ///
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
 pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
     let mut sizes: Vec<Size> = Vec::new();
+    // Each class's place among the distinct body sizes, which stand in the order of each size's first class.
+    let mut places = Vec::with_capacity(bodies.len());
     for body in bodies {
-        if !sizes.iter().any(|size| size.body == *body) {
+        let place = sizes.iter().position(|size| size.body == *body);
+        places.push(place.unwrap_or(sizes.len()));
+        if place.is_none() {
             sizes.push(Size {
                 body: *body,
                 spans: Default::default(),
@@ -96,9 +106,7 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
         if sample.above() {
             continue;
         }
-        let body = bodies[usize::from(sample.class())];
-        let size = sizes.iter_mut().find(|size| size.body == body);
-        let size = size.expect("each class's body size holds an entry");
+        let size = &mut sizes[places[usize::from(sample.class())]];
         size.lags.push(sample.latency_us() - sample.span_us());
         match sample.ok() {
             true => size.spans[form].push(sample.span_us()),
@@ -113,6 +121,13 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
         what.push_str(
             "; the run held one read in flight through the part, which is no row and stands in no form, so \
              each form is of the rows alone and none says that the volume was idle",
+        );
+    }
+    if open.pages().is_some_and(|pages| pages.unanswered) {
+        what.push_str(
+            "; the part began behind a reading of the statistics page that did not return or came out of \
+             sequence, so one page command may have stood unanswered beside its rows, which is no row and \
+             stands in no form: each form is of the rows alone and none says that the volume was idle",
         );
     }
     let mut notes = vec![what];
