@@ -865,6 +865,34 @@ fn literal_spans(text: &str) -> Vec<(usize, usize)> {
 }
 
 #[test]
+fn a_string_value_joins_a_continued_line_and_has_no_value_behind_a_backslash_and_a_lone_carriage_return()
+ {
+    let value = |literal: &str| {
+        let source = format!("feature = {literal}");
+        string_value(&source, &source[.."feature".len()])
+    };
+    for continued in [
+        "\"meas\\\nure\"",
+        "\"meas\\\n    ure\"",
+        "\"meas\\\r\n\t ure\"",
+        "\"meas\\\n\n \r\n\rure\"",
+        "\"measure\\\n  \"",
+        "\"\\\n measure\"",
+    ] {
+        assert_eq!(
+            value(continued).as_deref(),
+            Some("measure"),
+            "{continued:?}"
+        );
+    }
+    assert_eq!(value("\"a \\\n b\\\n  \\n c\"").as_deref(), Some("a b\n c"));
+    for lone in ["\"meas\\\rure\"", "\"measure\\\r\"", "\"meas\\\r ure\""] {
+        assert_eq!(value(lone), None, "{lone:?}");
+    }
+    assert_eq!(value("\"meas\\ ure\""), None);
+}
+
+#[test]
 fn a_raw_string_is_one_literal() {
     for (text, literals) in [
         (r#"(r"a\", "b")"#, vec![(1, 5), (8, 10)]),
