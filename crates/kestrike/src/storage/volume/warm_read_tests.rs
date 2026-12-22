@@ -2546,8 +2546,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
 fn split_compact(
     storage: &Storage<TestPlatform>,
     template: &CaptureEntry,
-    reader: u64,
-) -> (SlotLoad, super::Planned, usize) {
+) -> (Vec<u8>, NamedCheckpoint, Layout, super::Planned, usize) {
     use super::super::super::checkpoint::tests::{Inline, layout as slot_layout, prefix};
     use super::super::super::recovery::checkpoint::HELD;
     use super::super::super::recovery::compact_unit_tests::compact_slot;
@@ -2606,7 +2605,7 @@ fn split_compact(
         &layout,
         shard(),
         (named, 0, &[]),
-        reader,
+        authority.get(),
         (planned.limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), planned.destinations),
         planned.read_len,
@@ -2619,21 +2618,23 @@ fn split_compact(
         slot.complete(range, &bytes[start..start + range.byte_len() as usize]);
     }
     let estimate = slot.bytes();
-    let reader = super::super::super::checkpoint::SlotReader::estimate;
-    let charged = (&planned.limits, planned.destinations);
-    let whole = reader(&layout, (named, 0, &[]), charged, planned.read_len);
-    assert_eq!(
-        whole,
-        Ok(estimate),
-        "the stage charges the reader's estimate"
-    );
-    let wide = Layout {
-        slot_units: 1000,
-        ..layout
-    };
+    let wide = slot_layout(1000);
     let at = |units: u32| {
         let named = NamedCheckpoint { units, ..named };
-        reader(&wide, (named, 0, &[]), charged, planned.read_len).unwrap() as i128
+        let record = manifest(named, 0, &[], authority.generation().get());
+        let source = WarmSource::new(&record, wide, &authority, &fenced(&[])).unwrap();
+        let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let opened = super::super::super::checkpoint::SlotReader::with_read_len(
+            (Crc32c::detect(), write),
+            &wide,
+            shard(),
+            (named, 0, &[]),
+            authority.get(),
+            (planned.limits, &EngineBudget::unlimited()),
+            (index.hasher.clone(), planned.destinations),
+            planned.read_len,
+        );
+        opened.unwrap().bytes() as i128
     };
     let step = |units: u32| at(units + 1) - at(units);
     assert_eq!(
@@ -2665,37 +2666,57 @@ fn split_compact(
         chunks < (windows + 1) * destinations + windows,
         "the load's {chunks} chunks stay within the plan's"
     );
-    (load, planned, estimate)
+    (bytes, named, layout, planned, estimate)
 }
 
 #[test]
 fn a_compact_slot_whose_reads_split_stages_within_the_planned_envelope_and_installs_every_entry() {
+    use super::super::super::checkpoint::tests::layout as slot_layout;
     let four_shards = || {
-        use super::super::super::publish_tests::{index_config, storage};
+        use super::super::super::publish_tests::{
+            PAGE, index_config, storage_config, storage_from,
+        };
         let index = crate::index::IndexConfig {
             fills: &[2; 4],
             ..index_config(&[64; 4], (1, 1), 1)
         };
-        let storage = storage(300, &index);
+        let mut config = storage_config(300);
+        super::super::super::owner_fixture::grow_prefix(&mut config.volume, slot_layout(7).units);
+        let jobs = (super::super::super::checkpoint::WINDOWS + 5) as u32;
+        (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
+        let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
         storage.platform.ticks(&[Some(1)]);
         storage
     };
     let (store, entries, _) = super::tests::written_in(four_shards, 1);
-    let planned = std::cell::Cell::new(None);
-    relaunch_in(
-        four_shards,
-        &store,
-        &[],
-        |storage, reader| {
-            let (load, plan, estimate) = split_compact(storage, &entries[0], reader);
-            planned.set(Some((plan.envelope, estimate)));
-            load
-        },
+    let storage = four_shards();
+    let (bytes, named, layout, planned, estimate) = split_compact(&storage, &entries[0]);
+    let first = crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout.slot_units as usize;
+    let slot = first * IO_UNIT..(first + named.units as usize) * IO_UNIT;
+    store.borrow_mut()[slot.clone()].copy_from_slice(&bytes[slot]);
+    let source = |session: &crate::storage::Session| {
+        let record = manifest(named, 0, &[], session.generation().get());
+        WarmSource::new(&record, layout, session, &fenced(&[]))
+    };
+    relaunched(
+        storage,
+        (&store, 1, true),
+        source,
         |storage, volume, control| {
-            let (envelope, estimate) = planned.get().unwrap();
-            volume.budget = EngineBudget::new(envelope);
-            volume.budget.charge(estimate).unwrap();
-            settle(volume, control);
+            for _ in 0..8 {
+                if volume.metadata.reading.is_some() {
+                    break;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert!(volume.metadata.reading.is_some(), "the warm read began");
+            assert_eq!(
+                (volume.budget.limit(), volume.budget.used()),
+                (planned.envelope, estimate),
+                "the warm bootstrap charges the reader's estimate to a budget of the planned envelope"
+            );
+            load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(volume.readiness(), State::Loaded);
             assert_eq!(resident(storage), 246);

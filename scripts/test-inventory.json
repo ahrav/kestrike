@@ -5433,6 +5433,7 @@
             "storage::recovery::compact_unit_tests::a_form_0_slot_names_form_0_in_each_unit_and_loads_warm_at_both_strides",
             "storage::recovery::compact_unit_tests::a_one_unit_checkpoint_charges_one_held_window_s_rows_and_a_spare_its_bytes",
             "storage::recovery::compact_unit_tests::a_row_after_an_unread_compact_unit_past_one_entry_s_rows_there_loads_cold",
+            "storage::recovery::compact_unit_tests::a_row_resuming_a_cut_entry_one_entry_s_run_on_loads_warm_at_the_charge_and_cold_past_it",
             "storage::recovery::compact_unit_tests::a_torn_compact_unit_whose_fewest_rows_pass_the_charge_loads_cold_beside_an_unread_unit_0",
             "storage::recovery::compact_unit_tests::a_torn_or_unread_compact_unit_loses_only_the_entries_with_a_row_on_it",
             "storage::recovery::compact_unit_tests::a_whole_sector_mix_of_two_compact_units_reads_unit_chunk",

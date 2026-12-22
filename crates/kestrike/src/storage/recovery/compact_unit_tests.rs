@@ -957,9 +957,6 @@ fn a_torn_or_unread_compact_unit_loses_only_the_entries_with_a_row_on_it() {
     }
 }
 
-/// The test varies the gap at which the cut entry resumes after unit 2. With unit 0 unread or torn it expects a warm
-/// load for tested gaps in `least..=least + 5` and a cold load for tested gaps outside that range; with unit 0 intact,
-/// it expects a warm load at `least` alone.
 #[test]
 fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold() {
     const LONG: usize = 190;
@@ -1046,6 +1043,36 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
                     true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
                     false => assert!(cold(&load), "{case}: {load:?}"),
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_resuming_a_cut_entry_one_entry_s_run_on_loads_warm_at_the_charge_and_cold_past_it() {
+    let write = BlockWrite::Sealed;
+    let shared = ALL & !(1 << 5);
+    let (least, run) = (capacity(write, 0), capacity(write, shared));
+    assert_eq!(least + run + 1, 3 * CHARGED);
+    for (tail, warm) in [(1, true), (2, false)] {
+        let entries = long_entries(&[1, least - 1 + run + tail]);
+        let plan = [(0, least), (shared, run), (shared, tail)];
+        let slot = Slot::whole(write, &entries, &plan);
+        assert_eq!(slot.units.len(), 4);
+        let mut fed = every(&slot.units);
+        (fed[0], fed[2]) = (None, None);
+        let case = format!("{} rows proven", least + run + tail);
+        let (damage, load) = damaged(slot.read_in(4, &fed));
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![], vec![0, 2]),
+            "{case}"
+        );
+        match warm {
+            true => assert_eq!(load, GuardedLoad::Warm(slot.outside(2)), "{case}"),
+            false => {
+                assert_eq!(damage.first, UnitDamage::Content { unit: 3 }, "{case}");
+                assert!(cold(&load), "{case}: {load:?}");
             }
         }
     }
@@ -1703,31 +1730,57 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
 }
 
 #[test]
-fn a_form_0_slot_whose_last_unit_names_form_1_and_fails_finds_the_same_entries_under_any_read() {
+fn a_form_0_slot_beside_a_unit_of_form_1_finds_the_same_entries_under_any_read() {
     for write in BOTH {
-        let entries = one_tenure(9 * CHARGED + 5, sized);
-        let mut units = twin(write, &entries);
-        assert_eq!(units.len(), 11, "{write:?}");
-        let mut payload = logical(write, &units[10]);
-        (payload[4], payload[6]) = (1, 1);
-        units[10] = sealed(write, CAPTURE, 10, &payload);
+        let entries = one_tenure(10 * CHARGED, sized);
+        let whole = twin(write, &entries);
+        assert_eq!(whole.len(), 11, "{write:?}");
         let place = (CAPTURE, units_of_rows(&entries));
-        for (how, window) in [("one read", units.len()), ("one-unit reads", 1)] {
-            let case = format!("{write:?}, {how}");
-            let load = read(write, place, &every(&units), window);
-            assert_eq!(load.slot_found, 9 * CHARGED as u64, "{case}");
-            assert_eq!(
-                (load.verdict, load.cause),
-                (
-                    Err(super::LoadRefusal::StaleWrite),
-                    Some(super::LoadCause::Saved)
-                ),
-                "{case}"
-            );
-            let (damage, load) = damaged(load);
-            assert_eq!(damage.first, UnitDamage::Content { unit: 10 }, "{case}");
-            assert_eq!((damage.failed, damage.unread), (vec![10], vec![]), "{case}");
-            assert!(cold(&load), "{case}: {load:?}");
+        let marked = |at: usize| {
+            let mut units = whole.clone();
+            let mut payload = logical(write, &units[at]);
+            (payload[4], payload[6]) = (1, 1);
+            units[at] = sealed(write, CAPTURE, at, &payload);
+            units
+        };
+        let mut decoded = whole.clone();
+        let last = rows_of(&entries[9 * CHARGED..9 * CHARGED + 1]);
+        decoded[10] = sealed(write, CAPTURE, 10, &data_payload(&last, ALL));
+        let kept = 9 * CHARGED;
+        let inputs = [
+            (
+                "the last unit names form 1 and fails",
+                marked(10),
+                kept,
+                Some(10),
+            ),
+            ("unit 2 names form 1 and fails", marked(2), kept, Some(2)),
+            ("the last unit decodes as form 1", decoded, kept + 1, None),
+        ];
+        for (input, units, found, failed) in inputs {
+            for (how, window) in [("one read", units.len()), ("one-unit reads", 1)] {
+                let case = format!("{write:?}, {input}, {how}");
+                let load = read(write, place, &every(&units), window);
+                assert_eq!(load.slot_found, found as u64, "{case}");
+                assert_eq!(
+                    (load.verdict, load.cause),
+                    (
+                        Err(super::LoadRefusal::StaleWrite),
+                        Some(super::LoadCause::Saved)
+                    ),
+                    "{case}"
+                );
+                if let Some(unit) = failed {
+                    assert_eq!(in_order(&load).concat().len(), kept, "{case}");
+                    let (damage, _) = damaged(load);
+                    assert_eq!(damage.first, UnitDamage::Content { unit }, "{case}");
+                    assert_eq!(
+                        (damage.failed, damage.unread),
+                        (vec![unit], vec![]),
+                        "{case}"
+                    );
+                }
+            }
         }
     }
 }
@@ -1977,9 +2030,10 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
             let room = (1 + hidden) * CHARGED - least;
             let rests = [(room, true), (room + 1, false), (hidden * run + 1, false)];
             let arms = gaps.flat_map(move |arm| rests.map(|rest| (arm, rest)));
-            arms.flat_map(|arm| [false, true].map(|counted| (arm, counted)))
+            arms.flat_map(|arm| [None, Some(0), Some(1)].map(|short| (arm, short)))
         });
-        for (((hidden, failed, one), (rest, warm)), counted) in arms {
+        for (((hidden, failed, one), (rest, fits)), short) in arms {
+            let (counted, warm) = (short.is_some(), fits && short != Some(1));
             let case = format!(
                 "{write:?}, a rest of {rest} rows over {hidden} {} units in {}, unit 0 {}",
                 if failed { "failed" } else { "unread" },
@@ -1988,10 +2042,14 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
                 } else {
                     "one-unit windows"
                 },
-                if counted { "whole" } else { "torn" }
+                match short {
+                    None => "torn",
+                    Some(0) => "whole",
+                    Some(_) => "whole and one row short of the charge",
+                }
             );
             let named = 2 + hidden;
-            let stated = (least + rest).min((1 + hidden) * CHARGED);
+            let stated = (least + rest).min((1 + hidden) * CHARGED) - short.unwrap_or(0);
             let entries = one_tenure(least, sized);
             let mut slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
                 if at == 0 {

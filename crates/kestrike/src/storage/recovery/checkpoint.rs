@@ -1785,6 +1785,8 @@ struct Tally {
     total: u64,
     /// `forms` holds the lowest recorded unit for each `Form`.
     forms: [Option<u32>; 2],
+    /// A compact data unit passed every check of its form.
+    compact: bool,
     top: Option<u32>,
 }
 
@@ -1805,6 +1807,7 @@ impl Tally {
         for (held, later) in self.forms.iter_mut().zip(later.forms) {
             *held = held.or(later);
         }
+        self.compact |= later.compact;
         self.top = later.top.or(self.top);
     }
 
@@ -2631,7 +2634,7 @@ impl SlotDecode {
         self.regroup.append(out.regroup);
         self.tally.add(out.tally);
         let past_room = self.tally.past(self.context.charged_rows)
-            || (self.context.past_charge && self.tally.has_compact());
+            || (self.context.past_charge && self.tally.compact);
         for (unit, damage) in out.damage {
             if let Some(damage) = damage {
                 self.failed.push(unit);
@@ -2835,6 +2838,7 @@ impl Context {
                 return Err(content);
             }
             tally.rows += filled as u64;
+            tally.compact |= matches!(form, Form::Compact);
             tally.top = Some(unit);
             if filled < form.rows(write).0 && unit + 1 < named {
                 tally.short.get_or_insert(unit as usize);
