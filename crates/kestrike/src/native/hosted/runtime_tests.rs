@@ -1479,15 +1479,15 @@ fn refused_behind(fault: bringup_tests::Plant) -> Behind {
     (held.stage, causes, read)
 }
 
-/// A CONTAINMENT IS MARKED AHEAD OF ITS HOLD, on the start's own path. Two stops are held at the port's close. In the first the teardown watchdog's deadline passes ahead of that stage, so the watchdog's worker asks the start's supervisor to contain, once: a lend made where that supervisor is asked is already refused under the fourth cause, the number the contract keeps for a containment, and so is every later call of the handle, ahead of the closed admission's `Stopped`. In the second the stage refuses and nothing asks for a containment: the supervisor reads nothing, and every call reads `Stopped`, as behind any stop.
+/// A CONTAINMENT IS MARKED AHEAD OF ITS HOLD, on the start's own path, for an asker on each of the two kinds of thread. Two stops are held at the port's close. In the first the teardown watchdog's deadline passes ahead of that stage, so the watchdog's worker asks the start's supervisor to contain, once: a lend made where that supervisor is asked is already refused under the fourth cause, the number the contract keeps for a containment, and so is every later call of the handle, ahead of the closed admission's `Stopped`. In the second the stage refuses and nothing asks for a containment: the supervisor reads nothing, and every call reads `Stopped`, as behind any stop. A third stop is held at the port's stop, which its driver refuses: the port asks on the polling thread, and the supervisor and the four calls read as in the first.
 ///
-/// The case rejects a start that hands its bring-up the rig's supervisor with no mark, under which the first stop reads `Stopped` as the second does; a mark set behind the rig's supervisor, which the product's parking supervisor would never reach and under which the lend made where the supervisor is asked reads `Stopped`; and a mark that a held release sets with no containment asked.
+/// The case rejects a start that hands its bring-up the rig's supervisor with no mark, under which the first stop reads `Stopped` as the second does; a mark set behind the rig's supervisor, which the product's parking supervisor would never reach and under which the lend made where the supervisor is asked reads `Stopped`; a mark that a held release sets with no containment asked; and a start that hands the mark to its watchdogs and not to its port, or to its port and not to its watchdogs.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_teardown_that_asks_for_containment_marks_the_handle_and_one_that_refuses_does_not() {
+fn a_release_that_asks_for_containment_marks_the_handle_and_one_that_asks_for_none_does_not() {
     let close = ReleaseStage::PortClose;
     let contained = Some(Refusal::Contained);
     assert_eq!(
@@ -1499,6 +1499,12 @@ fn a_teardown_that_asks_for_containment_marks_the_handle_and_one_that_refuses_do
         refused_behind(bringup_tests::Plant::Refuse(close)),
         (close, [Some(Refusal::Stopped); 4], Vec::new()),
         "nothing asked for a containment"
+    );
+    let stop = ReleaseStage::PortStop;
+    assert_eq!(
+        refused_behind(bringup_tests::Plant::Refuse(stop)),
+        (stop, [contained; 4], vec![contained]),
+        "the port asked the start's supervisor to contain on the polling thread, behind the mark"
     );
 }
 

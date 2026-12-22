@@ -562,7 +562,7 @@ fn a_stop_wakes_every_waiter_and_ends_each_request_stopped_once() {
 
 /// A CONTAINED RUNTIME ADMITS NOTHING. From the mark on, a get, an invalidate, a lend and a put through a buffer lent ahead of the mark are each refused under the fourth cause, the number the contract's table of refusals keeps for a containment, and a put refused ahead of its queueing reads the same cause; each refused loan returns its entry. The mark stands ahead of a closed admission's `Stopped` whichever came first. It changes no request the table holds: the get queued ahead of it reads `Expired` at its own deadline, as a request does while no polling thread runs.
 ///
-/// The case rejects a mark that answers as a closed admission does, one that a close hides or that hides behind one, one that keeps a refused put's entry, and one that ends or loses the request queued ahead of it.
+/// The case rejects a mark that answers as a closed admission does, one that a close hides or that hides behind one, one that keeps a refused put's entry, one that ends or loses the request queued ahead of it, and one that asks the table first and renames its refusal: that one counts a `Busy` on the full table and admits a get and an invalidate once an entry is free.
 #[test]
 fn a_contained_lock_refuses_each_admission_under_its_own_cause_and_keeps_the_request_it_holds() {
     assert_eq!(
@@ -590,6 +590,11 @@ fn a_contained_lock_refuses_each_admission_under_its_own_cause_and_keeps_the_req
     let invalidate = Request::Invalidate { low: 0, high: 0 };
     let refused = lock.submit(KEY, invalidate, 3, lock.now_us() + FAR_US);
     assert_eq!(refused.map_err(cause), Err(Refusal::Contained));
+    assert_eq!(
+        lock.counters().busy,
+        0,
+        "the table is full, and the mark asked it for nothing"
+    );
     let put = Request::Put {
         version: crate::storage::CacheVersion(1),
         metadata_len: 1,
@@ -608,27 +613,35 @@ fn a_contained_lock_refuses_each_admission_under_its_own_cause_and_keeps_the_req
         1,
         "each refused loan returned its entry, and the queued get keeps its own"
     );
+    // Two entries are free now: the mark still answers ahead of the table, which takes no entry and counts nothing.
     assert_eq!(
         lock.lend().map(drop).map_err(cause),
-        Err(Refusal::Contained),
-        "two entries are free, and the mark answers ahead of the table"
+        Err(Refusal::Contained)
     );
+    assert_eq!(
+        get(&lock, 4, FAR_US).map_err(cause),
+        Err(Refusal::Contained)
+    );
+    let refused = lock.submit(KEY, invalidate, 5, lock.now_us() + FAR_US);
+    assert_eq!(refused.map_err(cause), Err(Refusal::Contained));
+    let counters = lock.counters();
+    assert_eq!((counters.entries_in_use, counters.busy), (1, 0));
 
     // The mark stands ahead of a closed admission's cause, behind the close and ahead of it.
     lock.close();
     assert_eq!(
-        get(&lock, 4, FAR_US).map_err(cause),
+        get(&lock, 6, FAR_US).map_err(cause),
         Err(Refusal::Contained)
     );
     let closed = self::lock(1);
     closed.close();
     assert_eq!(
-        get(&closed, 5, FAR_US).map_err(cause),
+        get(&closed, 7, FAR_US).map_err(cause),
         Err(Refusal::Stopped)
     );
     closed.contain();
     assert_eq!(
-        get(&closed, 6, FAR_US).map_err(cause),
+        get(&closed, 8, FAR_US).map_err(cause),
         Err(Refusal::Contained)
     );
 
