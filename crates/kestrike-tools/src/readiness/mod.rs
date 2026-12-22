@@ -134,7 +134,9 @@
 //! rung is an open item of the `runbooks` gate.
 //!
 //! `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
-//! anchor of the file ([`anchors`]). A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
+//! anchor of the file ([`anchors`]). `check` refuses an entry that reads VERIFIED while its `paths`
+//! leave out the anchor of a step heading of its file, a heading of level three whose anchor
+//! opens with `step-`; an entry that reads VERIFIED WITH LIMITATIONS may leave steps out. A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
 //! entry. `check` validates only the commit format of `verified_revision`: that the recorded
 //! digests' bytes are the ones the rehearsal met at that commit is the recorder's comparison, which
 //! the README orders ahead of the entry's edit and neither `check` nor `judge` proves. One file may serve

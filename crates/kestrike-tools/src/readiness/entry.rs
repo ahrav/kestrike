@@ -14,7 +14,7 @@ use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_readings, cited_sections, dated, filled, need_index, rested_digest, runbook_file,
+    cited_readings, cited_sections, dated, filled, marks, need_index, rested_digest, runbook_file,
     runbook_slug, same_person, stated_status, unresolved,
 };
 use crate::classes;
@@ -398,7 +398,8 @@ fn verified_status(
 /// its runbook's header states ([`stated_status`]) where that is another word of [`STATUSES`], its actions'
 /// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
-/// rows, its digest, its revision, its rungs, and its paths and limitations. It propagates each
+/// rows, its digest, its revision, its rungs, its paths and limitations, and, behind
+/// [`check_rehearsal`], the step headings a `VERIFIED` entry's paths leave out. It propagates each
 /// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
 /// [`check_action`] for each action in the actions' order after their shape, [`cited_readings`] ahead of
 /// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
@@ -457,6 +458,7 @@ pub fn check_entry(
     alarmed(name, entry, linked)?;
     fields(name, entry)?;
     check_rehearsal(name, entry, &defined)?;
+    unexercised(name, entry, status, &content, path)?;
     if let Value::String(recorded) = member(entry, "verified_sha256")?
         && !recorded.is_empty()
     {
@@ -519,6 +521,41 @@ pub fn check_entry(
     }
     let why = (!stale.is_empty()).then(|| Text::join("; ", &stale));
     Ok((why, content))
+}
+
+/// `unexercised` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a
+/// step heading of `content`, the text of its runbook at `path`: a heading of level three whose
+/// anchor opens with `step-`, as the README's step contract writes `### Step N: <name>`. The
+/// refusal lists the anchors left out in the page's order. An entry of another status passes, so
+/// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
+fn unexercised(
+    name: &Text,
+    entry: &Object,
+    status: &Value,
+    content: &str,
+    path: &Text,
+) -> Result<(), Refusal> {
+    if !among(status, &["VERIFIED"]) {
+        return Ok(());
+    }
+    let paths = member(entry, "paths")?;
+    let left: Vec<Value> = marks(content)
+        .into_iter()
+        .filter(|(_, anchor, level)| *level == 3 && anchor.starts_with("step-"))
+        .filter(|(_, anchor, _)| holds(paths, anchor) != Some(true))
+        .map(|(_, anchor, _)| Value::String(Text::from(anchor.as_str())))
+        .collect();
+    need_index(left.is_empty(), || {
+        text!(
+            "runbook ",
+            name,
+            " reads VERIFIED and its paths leave out the steps ",
+            python::repr(&Value::Array(left)),
+            " of ",
+            path,
+            ": a rehearsal that leaves a step unexercised records VERIFIED WITH LIMITATIONS"
+        )
+    })
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'

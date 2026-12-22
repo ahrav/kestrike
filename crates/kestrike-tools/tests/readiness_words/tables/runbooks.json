@@ -2017,5 +2017,14 @@
    "in": ["Ahead of that edit the recorder compares the tree the entry is recorded in with the commit the rehearsal ran against, the entry's `verified_revision`",
           "read as they read at that commit, but for the runbook's `Status` and `Revision` rows, which the recorder sets now",
           "A step, a linked section or an action's source that changed since goes back to rehearsal, or the entry records it as a limitation.",
-          "This comparison is the recorder's and the reviewer's: `check` and `judge` hold the recorded digests to the tree they run in, and neither shows that those bytes are the ones the executor met."]}
+          "This comparison is the recorder's and the reviewer's: `check` and `judge` hold the recorded digests to the tree they run in, and neither shows that those bytes are the ones the executor met."]},
+  {"case": "the_committed_readme_defines_a_rehearsal_s_results_and_holds_a_plain_verified_entry_to_every_step",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Recording a rehearsal"}],
+   "in": ["`MET`: the executor carried each path of `paths` to the runbook's stated outcome from the runbook's text alone.",
+          "`PARTIAL`: a path of `paths` reached its outcome and another did not, or an answer of the author filled a gap.",
+          "`NOT_MET`: the rehearsal did not reach the outcome.",
+          "`INVALID`: the rehearsal does not count",
+          "A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each in `limitations`.",
+          "`check` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a `### Step` heading of its file."]}
 ]}

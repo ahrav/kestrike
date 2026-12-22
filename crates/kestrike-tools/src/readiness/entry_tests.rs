@@ -2371,3 +2371,79 @@ fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
     let other = Refusal::refused(Text::from("malformed runbook index: another rule"));
     assert_eq!(placed(&[&revised, &undigested], &other), None);
 }
+
+/// The page is the recorded body with two step headings behind it, and the entry is the verified
+/// one of a recorded row that passes, whose paths name neither step. A rule that holds every
+/// verified status to the steps refuses the entry with limitations, and one that reads the first
+/// step alone passes the entry whose paths name it.
+#[test]
+fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
+    let planted = planted();
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a_verified_entry_needs_a_met_tabletop_rehearsal_with_its_paths 11",
+    );
+    let Value::Array(entries) = member(row.args, "entries") else {
+        panic!("{}: the entries are a list", row.name);
+    };
+    let texts = |texts: &[&str]| {
+        Value::Array(
+            texts
+                .iter()
+                .map(|text| Value::String(Text::from(*text)))
+                .collect(),
+        )
+    };
+    let stepped = |status: &str, limitations: &[&str], more: &[&str], steps: &str| {
+        laid(&planted.root, row);
+        let mut entry = object(entries.first(), row.name).clone();
+        entry.insert("status", Value::String(Text::from(status)));
+        entry.insert("limitations", texts(limitations));
+        entry.insert(
+            "paths",
+            texts(&[&["rb-hold-device", "rb-hold-store"], more].concat()),
+        );
+        let page = format!("{}{steps}", word(tree().get("body"), "the body"));
+        let file = word(entry.get("file"), row.name);
+        fs::write(planted.root.join(file), page).expect("the page is written");
+        let mut sources = built(&planted.root, &planted.tools);
+        check_entry(
+            &Value::Object(entry),
+            None,
+            &planted.root,
+            || Ok(None),
+            |_, _, _| panic!("the page links no section of the README"),
+            &mut Seen::default(),
+            &mut sources,
+        )
+        .map(|(why, _)| why.is_some())
+    };
+    let steps = "\n### Step 1: Read\n\n### Step 2: Act\n";
+    let left = |steps: &str| {
+        Err(Refusal::refused(Text::from(format!(
+            "malformed runbook index: runbook RB-hold-device reads VERIFIED and its paths leave \
+             out the steps {steps} of docs/runbooks/failover/hold-device.md: a rehearsal that \
+             leaves a step unexercised records VERIFIED WITH LIMITATIONS"
+        ))))
+    };
+    assert_eq!(stepped("VERIFIED", &[], &[], ""), Ok(false));
+    assert_eq!(
+        stepped("VERIFIED", &[], &[], steps),
+        left("['step-1-read', 'step-2-act']")
+    );
+    assert_eq!(
+        stepped("VERIFIED", &[], &["step-1-read"], steps),
+        left("['step-2-act']")
+    );
+    let stale = Ok(true);
+    assert_eq!(
+        stepped("VERIFIED", &[], &["step-1-read", "step-2-act"], steps),
+        stale
+    );
+    let limited = ["the release path is unrehearsed"];
+    assert_eq!(
+        stepped("VERIFIED WITH LIMITATIONS", &limited, &[], steps),
+        stale
+    );
+}

@@ -220,8 +220,21 @@ members:
   `step-g2-open-the-procedure`.
 - `rehearsal` holds `record_sha256`, the SHA-256 of the rehearsal record's
   file; the handles `executor` and `author`; `date`, as YYYY-MM-DD; and
-  `result`, one of `MET`, `PARTIAL`, `NOT_MET` and `INVALID`.
+  `result`. `MET`: the executor carried each path of `paths` to the runbook's
+  stated outcome from the runbook's text alone. `PARTIAL`: a path of `paths`
+  reached its outcome and another did not, or an answer of the author filled
+  a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
+  rehearsal does not count, as where its executor was the author or its
+  environment was not the one its rung names.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
+
+A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a
+mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
+in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
+`paths` leave out the anchor of a `### Step` heading of its file. An entry
+with limitations lists the paths its rehearsal exercised, so a runbook whose
+branches one rehearsal cannot all reach stays recordable. The rule reads the
+recorder's list of paths and shows no execution.
 
 The rungs differ in what the executor touches. At `tabletop` the executor
 walks each step against the runbook's text and the reports it names, says what
