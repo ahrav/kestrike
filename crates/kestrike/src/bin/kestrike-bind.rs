@@ -851,12 +851,16 @@ fn posture_slip(arguments: &Arguments) -> Option<Slip> {
              --allow-no-iommu; the host has a guest IOMMU and the parameter reads Y; the vfio-pci \
              driver is not loaded. The command {carried} --allow-no-iommu"
         ),
-        "load vfio-pci; on a host with a guest IOMMU, set \
-         /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host without \
-         one, set it to Y and give --allow-no-iommu only where the host stands on the no-IOMMU \
-         allowlist, and bind nothing on any other such host",
+        format!(
+            "{RELEASED}, load vfio-pci; on a host with a guest IOMMU, set \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host without \
+             one, set it to Y and give --allow-no-iommu only where the host stands on the \
+             no-IOMMU allowlist, and bind nothing on any other such host"
+        ),
     )
 }
+
+const RELEASED: &str = "once every binding of this host is released";
 
 fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
     let whose = arguments.whose();
@@ -886,8 +890,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      bindings, and leave the record {record} in place"
                 ),
                 false => format!(
-                    "boot the kernel {approved}, or give --wc-manifest the manifest the approving \
-                     deployment wrote for {running}"
+                    "give --wc-manifest the manifest the approving deployment wrote for \
+                     {running}, or, {RELEASED}, boot the kernel {approved}"
                 ),
             },
         ),
@@ -913,9 +917,11 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      under, {again}; where it cannot be restored, escalate with this output to \
                      the owner of the host's bindings, and leave the record {record} in place"
                 ),
-                false => "give --wc-manifest the manifest the approving deployment wrote for this \
-                          configuration, or boot a kernel built with the approved configuration"
-                    .to_owned(),
+                false => format!(
+                    "give --wc-manifest the manifest the approving deployment wrote for this \
+                     configuration, or, {RELEASED}, boot a kernel built with the approved \
+                     configuration"
+                ),
             },
         ),
     }
@@ -936,8 +942,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                         line.srcversion
                     ),
                     format!(
-                        "load the approved {name} module from the approving deployment's file, \
-                         whose SHA-256 and srcversion match the line for {}",
+                        "{RELEASED}, load the approved {name} module from the approving \
+                         deployment's file, whose SHA-256 and srcversion match the line for {}",
                         line.file.display()
                     ),
                 );
@@ -959,7 +965,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     ),
                     format!(
                         "{approving} for the loaded modules, which holds a module={name}: line, \
-                         or unload {name}"
+                         or, {RELEASED}, unload {name}"
                     ),
                 );
             }
@@ -969,14 +975,18 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     let whose = arguments.whose();
     let remedy = match arguments.manifest() {
         Some(_) => format!(
-            "load the approved {name} module from the approving deployment's file, whose SHA-256 \
-             and srcversion match its line, unload a VFIO module the manifest approves on no line, \
-             or {approving} for the loaded modules"
+            "{approving} for the loaded modules, or, {RELEASED}, load the approved {name} module \
+             from the approving deployment's file, whose SHA-256 and srcversion match its line, \
+             or unload a VFIO module the manifest approves on no line"
         ),
-        None => "load the modules that manifest approves from the approving deployment's files, \
-                 whose SHA-256 and srcversion match their lines, unload every other of vfio, \
-                 vfio_pci_core and vfio_pci, and run the release again"
-            .to_owned(),
+        None => format!(
+            "load the modules that manifest approves from the approving deployment's files, \
+             whose SHA-256 and srcversion match their lines, unload every other of vfio, \
+             vfio_pci_core and vfio_pci, and run the release again; where the modules cannot be \
+             returned to the ones that manifest approves, escalate with this output to the \
+             owner of the host's bindings, and leave the record {} in place",
+            arguments.record()
+        ),
     };
     Slip::of(
         format!(
@@ -1960,7 +1970,7 @@ mod tests {
                     "release 6.12.0-other differs from kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
                 ],
                 &[
-                    "boot the kernel 6.1.0-wc",
+                    "or, once every binding of this host is released, boot the kernel 6.1.0-wc",
                     "the manifest the approving deployment wrote for 6.12.0-other",
                 ],
             ),
@@ -1991,7 +2001,7 @@ mod tests {
                 &["SHA-256 of /boot/config-6.1.0-wc is ab12", "is cd34"],
                 &[
                     "the manifest the approving deployment wrote for this configuration",
-                    "boot a kernel built with the approved configuration",
+                    "or, once every binding of this host is released, boot a kernel built with the approved configuration",
                 ],
             ),
             (
@@ -2096,7 +2106,7 @@ mod tests {
                     "is read beside an unreadable mount table) or another",
                 ],
                 &[&format!(
-                    "load the approved {name} module from the approving deployment's file, whose \
+                    "once every binding of this host is released, load the approved {name} module from the approving deployment's file, whose \
                      SHA-256 and srcversion match the line for {file}"
                 )],
             );
@@ -2113,7 +2123,9 @@ mod tests {
                 )],
                 &[
                     "the manifest the approving deployment wrote",
-                    &format!("module={name}: line, or unload {name}"),
+                    &format!(
+                        "module={name}: line, or, once every binding of this host is released, unload {name}"
+                    ),
                 ],
             );
             assert!(!unlisted[1].contains("is not loaded"), "{unlisted:#?}");
@@ -2139,6 +2151,7 @@ mod tests {
             &[
                 "load the modules that manifest approves",
                 "run the release again",
+                "leave the record /run/kb/mappings in place",
             ],
         );
     }
@@ -2182,7 +2195,7 @@ mod tests {
                 "kestrike-bind: Posture",
                 &set,
                 &[
-                    "load vfio-pci",
+                    "once every binding of this host is released, load vfio-pci",
                     "set /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],
