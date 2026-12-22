@@ -996,3 +996,73 @@ fn two_inserts_that_claim_one_unit_ask_again_for_the_block_that_opened_on_its_se
         "control: the third issue returns the second issue's bytes, and the two inserts are withheld"
     );
 }
+
+#[test]
+fn a_final_set_past_its_entry_cap_holds_the_load_where_a_unit_opened_on_its_second_read_alone() {
+    use super::checkpoint_tests::{limits, no_suffix, routing};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    use crate::storage::device::BlockWrite;
+    let (entries, units) = small();
+    let insert = packed_at(block(0), [(0, &Record::Insert(wide(40, 5000, 1)))]);
+    assert_eq!(insert.len(), 1, "one block a record");
+    let read = |first: &Unit| {
+        let prefix = Layout {
+            units: FIRST_SLOT_UNIT + 1,
+            ..no_suffix()
+        };
+        let ancestry = [Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 1,
+        }];
+        let limits = super::LoadLimits {
+            n_max: entries.len(),
+            ..limits()
+        };
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            checkpoint(5),
+            units.len() as u32,
+            SESSION,
+            limits,
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        super::confirm_read_tests::land(&mut decode, 0, &units[..1]);
+        super::confirm_read_tests::land(&mut decode, 1, std::slice::from_ref(first));
+        if let Some(again) = decode.take_reread(|_, _| true) {
+            assert_eq!(again, Reread::Units { first: 1, count: 1 });
+            super::confirm_read_tests::land(&mut decode, 1, &units[1..2]);
+        }
+        for at in 2..units.len() {
+            super::confirm_read_tests::land(&mut decode, at, &units[at..at + 1]);
+        }
+        decode.blocks(0, 1, insert[0].to_vec());
+        settle(&mut decode, None);
+        assert_eq!(decode.take_reread(|_, _| true), None);
+        assert!(decode.done());
+        decode.finish().expect("no helper failed")
+    };
+    let once = read(&units[1]);
+    assert_eq!(
+        (once.verdict, once.cause, once.refused_by_final_set()),
+        (
+            Err(super::LoadRefusal::Entries),
+            Some(LoadCause::Limit),
+            true
+        ),
+        "control: the slot's entries and the suffix's insert pass the cap of the final set"
+    );
+    assert_eq!(once.reread_units, 0, "control");
+
+    let twice = read(&chunk_torn(&units[1]));
+    assert_eq!(
+        (twice.verdict, twice.cause, twice.reread_units),
+        (Err(super::LoadRefusal::Unreadable), None, 1),
+        "unit 1 opens on its second read alone"
+    );
+    let damage = twice.damage.expect("the load names its unread unit");
+    assert_eq!((damage.failed, damage.unread), (vec![], vec![1]));
+}
