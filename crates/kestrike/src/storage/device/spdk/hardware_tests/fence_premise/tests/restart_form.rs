@@ -628,8 +628,8 @@ const EXPIRY: Duration = Duration::from_secs(120);
 const PARKED_FOR: Duration = Duration::from_secs(1);
 
 /// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
-/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer that
-/// never attached, and where no stop stands. A child for each end gives that end to the form's last stop,
+/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer
+/// released unconnected, and where no stop stands. A child for each end gives that end to the form's last stop,
 /// over the scripted driver where the end holds one, waits until the watchdog it got back has expired, and
 /// runs the cases' finish under that watchdog, as the form does, over the stand-in environment its
 /// registration stood on. The child's standard error is a pipe, which one of its threads reports by the

@@ -318,9 +318,6 @@ pub(in super::super) fn restart() {
     if let Some(fault) = retained {
         panic!("{fault}");
     }
-    // The finish runs under the watchdog `last_stop` returned: the form's last stop's, or a teardown watchdog
-    // armed where no stop stands at the form's end. So one deadline bounds that stop and the finish, and a
-    // finish that outlasts it ends the case parked, as the holder's and the issuer's does.
     finish(env, watchdog, guard, clean);
 }
 
@@ -328,12 +325,17 @@ pub(in super::super) fn restart() {
 /// driver the last trial's restart released and `failed` the release of a restart that failed, each with its
 /// registration. The form's end holds one of the two at most: a trial takes the stop of the successor before
 /// it ahead of its own restart, and no trial follows a restart that failed. Given both, an end the form's loop
-/// does not reach, this parks at its entry with both still held. Either ends through the shared proven stop,
-/// which returns its teardown watchdog armed. A fencer that never attached leased no device, so its
-/// registration ends with no stop to prove, under a teardown watchdog of its own. With neither, where the
-/// last trial ended behind its earlier incarnation's own stop or at a successor's registration that failed
-/// and kept nothing, this arms a teardown watchdog for the finish alone. Each watchdog returned parks where it
-/// expires, so one deadline bounds the form's last stop and its finish.
+/// does not reach, this parks at its entry with both still held. Either ends through the shared proven stop.
+/// The proof of the stop's disable, and ahead of it the quiesce of a table that still owns a command, take
+/// [`STOP`] as polling patience and park where they stay unproven; behind the proof the stop arms its
+/// teardown watchdog and returns it armed. Over this form's connect a fencer released unconnected holds no
+/// lease of a device: its connect never ran, or its refused attach gave back any lease it took, and an attach
+/// that kept its controller parks in the connect. So its registration ends with no stop to prove, under a
+/// teardown watchdog of its own. With neither, where the last trial ended behind its earlier incarnation's own
+/// stop or at a successor's registration that failed and kept nothing, this arms a teardown watchdog for the
+/// finish alone, which there has a deadline of its own behind that stop. Each watchdog returned parks where
+/// it expires. So behind a stop's proven disable one deadline bounds its unregistration, its detach, the
+/// form's refused line and its finish, and the form arms no watchdog behind it.
 ///
 /// # Panics
 ///
