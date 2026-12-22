@@ -8,7 +8,8 @@
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::BufRead;
 
 /// The endings of a Python file's name, compared in any ASCII case.
@@ -276,15 +277,31 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
     Some(found)
 }
 
-/// `spelled` returns the bytes a string literal holds: `text` as it stands where the literal is
-/// raw, and otherwise `text` with `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` read as the bytes
-/// they spell and a backslash at a line's end read as nothing, with the white space behind it.
-/// Every other escape stands as the source spells it.
-fn spelled(text: &[u8], escapes: bool) -> Vec<u8> {
-    if !escapes {
-        return text.to_vec();
+/// `kept` puts `item` behind the items of `list`, one of the lists that [`launches`] makes of
+/// a source's pieces. Where the list is full it asks for as many slots more as the list holds,
+/// 32 at the least, charges their bytes to `room` and reserves them ahead of the item, as
+/// [`pieces`] does for the pieces: a spent room or a refused reserve gives `None`.
+fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
+    if list.len() == list.capacity() {
+        let more = list.len().max(32);
+        *room = room.checked_sub(more.checked_mul(size_of::<T>())?)?;
+        list.try_reserve_exact(more).ok()?;
     }
-    let mut held = Vec::with_capacity(text.len());
+    list.push(item);
+    Some(())
+}
+
+/// `spelled` returns the bytes a string literal holds: `text` itself where the literal is raw,
+/// and otherwise a copy of `text` with `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` read as the
+/// bytes they spell and a backslash at a line's end read as nothing, with the white space behind
+/// it. Every other escape stands as the source spells it. The copy is no longer than `text`,
+/// and `None` stands for one whose memory is refused.
+fn spelled(text: &[u8], escapes: bool) -> Option<Cow<'_, [u8]>> {
+    if !escapes {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut held = Vec::new();
+    held.try_reserve_exact(text.len()).ok()?;
     let mut at = 0;
     while let Some(&byte) = text.get(at) {
         at += 1;
@@ -310,7 +327,7 @@ fn spelled(text: &[u8], escapes: bool) -> Vec<u8> {
         }
         at += 1;
     }
-    held
+    Some(Cow::Owned(held))
 }
 
 /// `executes` tells whether the word behind an `exec` of `line`, a line of a script's text, is an
@@ -428,10 +445,13 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// into another source. A start inside a macro's call is read as the pieces the source holds,
 /// and the reader expands no macro.
 ///
-/// The pieces of the source take `most` bytes at the most, [`SCRATCH`] for a tree. The bytes
-/// counted are the room that the reader asks for the pieces ahead of each growth, so a source
-/// whose pieces would fit in less can pass the limit: a source whose request passes it has no
-/// list of lines, `None`, and so has one for whose pieces the memory is refused.
+/// The pieces of the source and the lists the reader makes of them, its constants, its renamed
+/// names, the names that hold the interpreter's, the places of its findings and its lines,
+/// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
+/// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
+/// would fit in less can pass the limit: a source whose request passes it has no list of
+/// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
+/// script's text among it.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case
@@ -444,17 +464,23 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         return Some(Vec::new());
     }
     let pieces = pieces(held, most)?;
+    // What the pieces leave of the limit is the room of the lists below.
+    let slots = pieces
+        .capacity()
+        .checked_mul(size_of::<(usize, Piece<'_>)>())?;
+    let mut room = most.checked_sub(slots)?;
     let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
     let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
     let text = |index: usize| match at(index) {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
-    // Each constant and static of the source with whether its value names the interpreter, and
-    // each name that a `use` renames with the name it brings under it.
+    // Each constant and static of the source with whether its value names the interpreter,
+    // each name that a `use` renames with the name it brings under it, and the offset of each
+    // piece that a finding stands at.
     let mut declared = Vec::new();
     let mut renamed: Vec<(&[u8], &[u8])> = Vec::new();
-    let mut named = BTreeSet::new();
+    let mut named = Vec::new();
     // The index behind the last `use` that was read, so that each is read once.
     let mut read = 0;
     for (index, (offset, piece)) in pieces.iter().enumerate() {
@@ -466,7 +492,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
-                            renamed.push((from, to));
+                            kept(&mut renamed, (from, to), &mut room)?;
                         }
                         (Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*'), ..) => {}
                         _ => break,
@@ -502,19 +528,19 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 }
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
                 let python = literal.is_some_and(program);
-                declared.push((constant, python));
+                kept(&mut declared, (constant, python), &mut room)?;
                 if python && literal.is_some_and(|path| path.starts_with(b"/")) {
-                    named.insert(pieces[value].0);
+                    kept(&mut named, pieces[value].0, &mut room)?;
                 }
             }
             // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
             Piece::Text(text, escapes)
                 if text.starts_with(b"#!") || (*escapes && text.starts_with(b"\\")) =>
             {
-                let script_text = spelled(text, *escapes);
+                let script_text = spelled(text, *escapes)?;
                 let mut lines = script_text.split(|&byte| byte == b'\n');
                 if script(lines.next().unwrap_or_default()) && lines.any(executes) {
-                    named.insert(*offset);
+                    kept(&mut named, *offset, &mut room)?;
                 }
             }
             _ => {}
@@ -540,8 +566,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // name among them. A rename only adds a name. The compiler compares two names in their
     // composed form, for which the reader holds no table, so a name spelled with a byte above
     // 127 may be any of them.
-    let holds = declared.iter().filter(|(_, python)| *python);
-    let mut names: Vec<&[u8]> = holds.map(|(name, _)| *name).collect();
+    let mut names: Vec<&[u8]> = Vec::new();
+    for (name, _) in declared.iter().filter(|(_, python)| *python) {
+        kept(&mut names, *name, &mut room)?;
+    }
     loop {
         names.sort_unstable();
         names.dedup();
@@ -549,7 +577,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         for (from, to) in &renamed {
             let held = |name: &&[u8]| names[..known].binary_search(name).is_ok();
             if known > 0 && (held(from) || !from.is_ascii()) && !held(to) {
-                names.push(to);
+                kept(&mut names, to, &mut room)?;
             }
         }
         if names.len() == known {
@@ -630,23 +658,29 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
             let closes = given + 1 + usize::from(mark(given + 1, b','));
             if started && mark(closes, b')') {
-                named.insert(pieces[given].0);
+                kept(&mut named, pieces[given].0, &mut room)?;
             }
         }
     }
-    let mut lines = BTreeSet::new();
+    // The offsets in the source's order, each once, and the line of each, each line once.
+    named.sort_unstable();
+    named.dedup();
+    let (mut lines, mut taken) = (Vec::new(), None);
     for offset in named {
         let before = held[..offset].iter().rposition(|&byte| byte == b'\n');
-        lines.insert(before.map_or(0, |feed| feed + 1));
+        let from = before.map_or(0, |feed| feed + 1);
+        if taken != Some(from) {
+            taken = Some(from);
+            let length = held[from..].iter().position(|&byte| byte == b'\n');
+            let line = &held[from..from + length.unwrap_or(held.len() - from)];
+            kept(&mut lines, line, &mut room)?;
+        }
     }
-    let line = |from: usize| {
-        let length = held[from..].iter().position(|&byte| byte == b'\n');
-        &held[from..from + length.unwrap_or(held.len() - from)]
-    };
-    Some(lines.into_iter().map(line).collect())
+    Some(lines)
 }
 
-/// The most bytes that the pieces of one Rust source take while the rule reads it.
+/// The most bytes that the pieces of one Rust source and the lists read from them take while
+/// the rule reads it.
 pub const SCRATCH: usize = 1 << 27;
 
 /// Why [`bounded`] gives no findings.
@@ -654,14 +688,15 @@ pub const SCRATCH: usize = 1 << 27;
 pub enum Spent {
     /// The findings take more than the room given.
     Room,
-    /// The pieces of a Rust source take more than [`SCRATCH`] bytes, or their memory is refused.
+    /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
+    /// bytes, or their memory is refused.
     Scratch,
 }
 
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone. It charges
 /// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
-/// pieces it does not hold has no list of findings, and no empty one.
+/// pieces or lists it does not hold has no list of findings, and no empty one.
 pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent> {
     let mut room = u64::MAX;
     bounded(path, held, &mut room)
@@ -677,7 +712,7 @@ const ALLOCATION: usize = 32;
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
 /// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
-/// [`Spent::Scratch`] for a Rust source whose pieces [`launches`] does not hold.
+/// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] does not hold.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();

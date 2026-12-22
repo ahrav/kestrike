@@ -14,6 +14,8 @@ use super::entries::{
     added, answered, built, built_into, lines, no_verdict, passed, passing, read, restored, tool,
     workspaced,
 };
+#[cfg(target_pointer_width = "64")]
+use super::rule::dense;
 use crate::pre_push_checks::push::{BINARY, ZERO, finished, fresh, spawn_with_input};
 use crate::process_support::Pinned;
 use crate::restart::executable;
@@ -687,6 +689,22 @@ fn the_findings_of_a_tree_are_held_within_their_bound() {
         "no-python: the findings of the tree take more than the {FOUND} bytes the rule holds\n"
     );
     assert_eq!(read(run), (Some(2), String::new(), sentence));
+}
+
+/// The tool ends on the dense source of the rule's cases with no verdict in one line that
+/// names the source: its pieces fit the limit on one Rust source and its renamed names pass
+/// what the pieces leave. The line is written by hand. A reader that charges its lists to
+/// nothing ends with the fault of the source's one start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-dense");
+    added(&repo, "src/dense.rs", &dense());
+    let sentence = "no-python: src/dense.rs: the pieces of the Rust source and the lists read from them \
+                    take more than the 134217728 bytes the rule holds for one file, or the memory for \
+                    them is refused\n";
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
 }
 
 fn built_at_home(repo: &Repo, directory: &Path, home: &Path) -> (Option<i32>, String) {

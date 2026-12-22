@@ -632,8 +632,8 @@ fn replied(
                 format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
             }
             Spent::Scratch => format!(
-                "{}: the pieces of the Rust source take more than the {SCRATCH} bytes the rule \
-                 holds for one file, or the memory for them is refused",
+                "{}: the pieces of the Rust source and the lists read from them take more than the \
+                 {SCRATCH} bytes the rule holds for one file, or the memory for them is refused",
                 shown(path)
             ),
         })?;

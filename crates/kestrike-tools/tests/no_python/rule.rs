@@ -1424,23 +1424,55 @@ fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
     assert_eq!(faults_within(&short, &[], 64), faults(&short, &[]));
 }
 
-/// The pieces of a source are held to a limit in bytes, which counts the room the reader asks
-/// for them: 32 slots at the first request, each of four words, one for the piece's offset, two
-/// for its bytes and one for its kind. The source here has 14 pieces, so the first request is
-/// its only one. A source that the search ahead of the reader selects gives its line where the
-/// limit holds that request, to the byte, and no list where it does not; a reader that charges
-/// its pieces to nothing gives the line under any limit. A source that the search does not
-/// select needs no piece.
+/// The pieces of a source and the lists the reader makes of them are held to one limit in
+/// bytes, which counts the room the reader asks for them: for the pieces 32 slots at the first
+/// request, each of four words, one for the piece's offset, two for its bytes and one for its
+/// kind. The source here has 14 pieces, so that request is its only one for pieces. Its one
+/// finding asks for two lists more, 32 offsets of one word each and 32 lines of two words
+/// each. A source that the search ahead of the reader selects gives its line where the limit
+/// holds the three requests, to the byte, and no list where it does not: a reader that charges
+/// its lists to nothing gives the line at the pieces' own request, and one that charges its
+/// pieces to nothing gives it under any limit. A source that the search does not select needs
+/// no piece and no list.
 #[test]
 fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     let source = b"fn run() {\n    Command::new(\"python3\");\n}\n";
     let line: &[u8] = b"    Command::new(\"python3\");";
     let first = 32 * 4 * size_of::<usize>();
+    let lists = 32 * size_of::<usize>() + 32 * 2 * size_of::<usize>();
     assert_eq!(launches(source, 1 << 16), Some(vec![line]));
-    assert_eq!(launches(source, first), Some(vec![line]));
+    assert_eq!(launches(source, first + lists), Some(vec![line]));
+    assert_eq!(launches(source, first + lists - 1), None);
+    assert_eq!(launches(source, first), None);
     assert_eq!(launches(source, first - 1), None);
     assert_eq!(launches(source, 8), None);
     assert_eq!(launches(b"fn run() {}\n", 8), Some(Vec::new()));
+}
+
+/// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one
+/// start of the interpreter, 2,900,016 pieces in all. On a 64-bit host a piece's slot is 32
+/// bytes. The reader asks for 32 slots, then for 63, and from there for twice the last less
+/// two, so its last request within the 134,217,728 bytes of one source stands at 3,997,698
+/// slots, which holds these pieces and leaves 6,291,392 bytes. A renamed pair is 32 bytes and
+/// the list of them doubles from 32, so its request for 262,144 pairs, which the 131,073rd
+/// rename makes, comes to 8,388,608 bytes and passes what is left.
+#[cfg(target_pointer_width = "64")]
+pub(super) fn dense() -> String {
+    let renames = " as a".repeat(300_000);
+    let marks = ";".repeat(2_300_000);
+    format!("use a{renames}{marks}\nfn run() {{\n    Command::new(\"python3\");\n}}\n")
+}
+
+/// The lists that the reader makes of a source's pieces are charged to the limit on the
+/// pieces, so `findings` gives the cause for the dense source and no list: its pieces fit the
+/// limit and its renamed names pass what the pieces leave. A reader that charges its lists to
+/// nothing gives the one line of the start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_dense_source_whose_lists_pass_the_limit_has_no_list_of_findings() {
+    let spent = no_python::findings(b"src/dense.rs", Some(dense().as_bytes()));
+    let spent = spent.expect_err("the lists pass the limit");
+    assert_eq!(format!("{spent:?}"), "Scratch");
 }
 
 #[test]
