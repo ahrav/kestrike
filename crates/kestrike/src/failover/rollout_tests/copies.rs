@@ -387,3 +387,27 @@ fn a_successor_takes_no_word_of_an_abandoned_restart_and_admits_it_again_under_i
         "the abandoned identity is admitted a second time, at the tenure it was abandoned at"
     );
 }
+
+#[test]
+fn an_exit_no_action_stands_behind_counts_a_host_and_a_transfer_while_it_reads_received() {
+    let (mut gate, mut world, abandoned) = wave_to(2, 2);
+    step(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: abandoned.id }],
+    );
+    assert_eq!(flying(&gate, &mut world), (vec![5], 0));
+    let unheld = operation(0x5e);
+    world.entry(2).exit = exit(unheld, ExitStatus::Received);
+    for tick in 0..3 {
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            flying(&gate, &mut world),
+            (vec![2, 5], 1),
+            "tick {tick}: the report names no kind, and the gate charges the exit as a transfer"
+        );
+    }
+    world.entry(2).exit = exit(unheld, resumed());
+    step(&mut gate, &mut world, Vec::new());
+    assert_eq!(flying(&gate, &mut world), (vec![5], 0));
+}

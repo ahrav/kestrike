@@ -5520,3 +5520,209 @@ fn a_short_restart_spends_a_request_sealed_ahead_of_it_and_none_sealed_behind() 
         ]
     );
 }
+
+/// The rows of the short restart for a transfer toward the owner itself, under a running clock. Alone it is
+/// accepted and reads `resumed-deadline` with no machine and no drain stage; a restart sealed ahead of it then
+/// binds `LowSequence`, a second copy of it `Repeat`, and a restart sealed behind it is accepted and replaces its
+/// mark. Beside a running requested restart it binds `Busy`, and the entry shows that restart alone.
+#[test]
+fn a_short_transfer_to_the_owner_spends_each_earlier_copy_and_binds_busy_beside_a_running_exit() {
+    use crate::failover::report::{ExitStatus, Restart, Resume};
+    bindings();
+    marks();
+    let mut sent = false;
+    let left = requested_with(
+        (warm(), short_transfer_to_the_owner, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            if !sent && super::roll_tests::resumed_reason().is_some() {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&request_at(&record, Kind::Restart, 1, 1, u32::MAX));
+                duties.deliver(&short_transfer_to_the_owner(&record));
+                duties.deliver(&wanted_restart(&record));
+                sent = true;
+            }
+        },
+    );
+    assert!(sent, "the short transfer resumed");
+    assert_eq!(
+        bindings(),
+        [
+            Binding::Accept,
+            Binding::LowSequence,
+            Binding::Repeat,
+            Binding::Accept
+        ]
+    );
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        marks()[..3],
+        [
+            (2, ExitStatus::Received),
+            (2, ExitStatus::Resumed(Resume::Deadline)),
+            (5, ExitStatus::Received)
+        ]
+    );
+
+    bindings();
+    let mut sent = false;
+    let left = requested_with(
+        (warm(), restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let taken = BOUND.with(|cell| !cell.borrow().is_empty());
+            if taken && !sent {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&short_transfer_to_the_owner(&record));
+                sent = true;
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept, Binding::Busy]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(
+        marks(),
+        [
+            (1, ExitStatus::Received),
+            (1, ExitStatus::Draining),
+            (1, ExitStatus::Restarting(Restart::Planned))
+        ]
+    );
+}
+
+/// Operation 2 at sequence 4: the short transfer toward the owner, sealed behind a request at sequence 3.
+fn short_transfer_at_four(record: &ShardRecord) -> Vec<u8> {
+    let target = record.owner;
+    request_at(record, Kind::Transfer { target }, 2, 4, 1)
+}
+
+/// The remaining rows of the short restart for the transfer toward the owner. While a roll runs it binds `Busy`
+/// and the entry shows no exit. Beside a requested restart that resumes in place it binds `Busy`, the same copy
+/// then binds `LowSequence`, and a copy under a later sequence is accepted and reads `resumed-deadline`. A restart
+/// sealed ahead of it and delivered behind it binds `LowSequence`. A restart sealed behind it and delivered ahead
+/// of it runs, and the short transfer binds `LowSequence`.
+#[test]
+fn a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_the_short_restart_does()
+ {
+    use crate::failover::report::{ExitStatus, Restart, Resume};
+    let planned = Exit::Rerun(crate::host::Rerun::Planned);
+
+    bindings();
+    marks();
+    let left = requested(
+        (warm(), short_transfer_to_the_owner, |rolling| rolling),
+        Answer::Commit,
+        super::roll_tests::deadline(),
+        |duties| duties.roll_due = true,
+    );
+    assert_eq!(bindings(), [Binding::Busy]);
+    assert_eq!(left.exit, planned);
+    assert_eq!(marks(), [], "a roll and a refused request record no exit");
+
+    let unnamed = warm();
+    crate::failover::takeover::tests::designate(&unnamed.0, None);
+    let mut phase = 0;
+    let left = requested_with(
+        (unnamed, restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let taken = BOUND.with(|cell| !cell.borrow().is_empty());
+            let resumed = super::roll_tests::resumed_reason().is_some();
+            if (taken && phase == 0) || (resumed && phase == 1) {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&short_transfer_to_the_owner(&record));
+                if phase == 1 {
+                    let target = record.owner;
+                    duties.deliver(&request_at(&record, Kind::Transfer { target }, 2, 3, 1));
+                }
+                phase += 1;
+            }
+        },
+    );
+    assert_eq!(
+        bindings(),
+        [
+            Binding::Accept,
+            Binding::Busy,
+            Binding::LowSequence,
+            Binding::Accept
+        ]
+    );
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        marks(),
+        [
+            (1, ExitStatus::Received),
+            (1, ExitStatus::Resumed(Resume::Standby)),
+            (2, ExitStatus::Received),
+            (2, ExitStatus::Resumed(Resume::Deadline))
+        ]
+    );
+
+    let mut sent = false;
+    let left = requested_with(
+        (warm(), short_transfer_at_four, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            if !sent && super::roll_tests::resumed_reason().is_some() {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&request_at(&record, Kind::Restart, 5, 3, u32::MAX));
+                sent = true;
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept, Binding::LowSequence]);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        marks(),
+        [
+            (2, ExitStatus::Received),
+            (2, ExitStatus::Resumed(Resume::Deadline))
+        ]
+    );
+
+    let mut sent = false;
+    let left = requested_with(
+        (warm(), wanted_restart, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let taken = BOUND.with(|cell| !cell.borrow().is_empty());
+            if taken && !sent {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&short_transfer_at_four(&record));
+                sent = true;
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept, Binding::LowSequence]);
+    assert_eq!(left.exit, planned);
+    assert_eq!(
+        marks(),
+        [
+            (5, ExitStatus::Received),
+            (5, ExitStatus::Draining),
+            (5, ExitStatus::Restarting(Restart::Planned))
+        ]
+    );
+}
