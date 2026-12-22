@@ -448,7 +448,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return self.join_at(set, buffer, offset_units);
             }
             if !self.open_runs.is_empty() {
+                self.armed.set(true);
+                let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
                 self.flush_runs();
+                withdrawal.returned();
+                self.armed.set(false);
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
                 if let Some(refusal) = (self.writes.get(set.slot, set.generation))
                     .and_then(|record| record.flush_refusal.refusal())

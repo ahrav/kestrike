@@ -3657,3 +3657,143 @@ fn open_runs_take_every_idle_read_slot_but_one_and_a_read_takes_the_kept_slot_be
         "the idle volume lends again"
     );
 }
+
+/// Setting the cell to `Some(skip)` makes `now_us` return `Some(0)` for `skip` calls, unwind on the next call, then resume returning `Some(0)`.
+struct UnwindingBehind(Rc<Cell<Option<u32>>>);
+
+impl ServingClock for UnwindingBehind {
+    fn now_us(&self) -> Option<u64> {
+        if let Some(skip) = self.0.take() {
+            match skip.checked_sub(1) {
+                Some(skip) => self.0.set(Some(skip)),
+                None => std::panic::resume_unwind(Box::new("the serving clock unwinds")),
+            }
+        }
+        Some(0)
+    }
+}
+
+#[test]
+fn a_serving_clock_that_unwinds_in_the_flush_ahead_of_a_longer_segment_leaves_the_volume_lost_and_the_run_unsubmitted()
+ {
+    use super::write::RunState;
+    for unwinds in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let scripted = Rc::new(Cell::new(None));
+        volume.authority.clock = Box::new(UnwindingBehind(Rc::clone(&scripted)));
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 3]);
+        for (index, (_, set)) in sets.iter().enumerate().take(2) {
+            assert_eq!(segment(&mut volume, &arena, *set, index, 1), Ok(()));
+        }
+        assert_eq!(volume.open_runs.len(), 1, "premise: the two members join");
+        let run = volume.open_runs[0] as usize;
+        assert_eq!(
+            volume.runs[run].state,
+            RunState::Open,
+            "premise: no flush sealed the run"
+        );
+        control.clear_capture();
+        let ready = volume.readiness();
+        let calls = control.driver_calls();
+        if unwinds {
+            scripted.set(Some(1));
+        }
+        let offered = catch_unwind(AssertUnwindSafe(|| {
+            segment(&mut volume, &arena, sets[2].1, 2, 3)
+        }));
+        assert_eq!(
+            (offered.is_err(), scripted.get(), control.gone()),
+            (unwinds, None, false),
+            "premise: unwinds {unwinds}: the call's second reading unwound where scripted, on a live device"
+        );
+        let first = device_byte(&storage, sets[0].0.locator()) as u64;
+        if unwinds {
+            assert_eq!(
+                (volume.open_runs.len(), volume.runs[run].state),
+                (1, RunState::Sealed),
+                "premise: the reading that unwound is the flush's: the flush sealed the run, which waits first in line"
+            );
+            assert_eq!(
+                control.driver_calls(),
+                calls,
+                "premise: the flush unwound ahead of any driver call"
+            );
+        } else {
+            assert_eq!(offered.ok(), Some(Ok(())), "the flush that returns");
+        }
+        assert_eq!(
+            volume.readiness() == ready,
+            !unwinds,
+            "unwinds {unwinds}: the unwound flush withdraws readiness"
+        );
+        assert_eq!(
+            volume.is_lost(),
+            unwinds,
+            "unwinds {unwinds}: the unwound flush leaves the volume lost"
+        );
+        let written = if unwinds {
+            vec![]
+        } else {
+            vec![(first, 2 * UNIT), (first + 2 * u64::from(UNIT), 3 * UNIT)]
+        };
+        assert_eq!(
+            accepted_writes(&control),
+            written,
+            "unwinds {unwinds}: the flush that returns submits the run, and the segment follows it"
+        );
+        if unwinds {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[2].1, 2, 3),
+                Err(Refusal::DeviceLost),
+                "the segment offered again is refused as lost"
+            );
+            assert_eq!(
+                volume.open_runs.len(),
+                0,
+                "the flush ahead of the second offer ends the run"
+            );
+            every_member_failed(&storage, &volume, &sets[..2], "the flush behind the unwind");
+            for (index, (_, set)) in sets.iter().enumerate().take(2) {
+                assert_eq!(
+                    (
+                        volume.write_refusal(*set),
+                        volume.write_terminal_failed(*set)
+                    ),
+                    (Some(Refusal::DeviceLost), Some(true)),
+                    "set {index} ends as a device failure"
+                );
+            }
+            assert_eq!(
+                (
+                    volume.write_outstanding(sets[2].1),
+                    slot_refs(&storage, &sets[2].0)
+                ),
+                (Some(0), 0),
+                "the refused segment's set counts no command and installs no right"
+            );
+            assert_eq!(
+                accepted_writes(&control),
+                [],
+                "no later call submits the run"
+            );
+        }
+        let mut out = Vec::with_capacity(8);
+        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+        let mut progress = volume.close();
+        for _ in 0..4 {
+            poll(&mut volume, &mut out);
+            progress = volume.close();
+        }
+        assert!(
+            matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+            "unwinds {unwinds}: {progress:?}"
+        );
+        poll(&mut volume, &mut out);
+        assert!(
+            volume.release_driver().is_ok(),
+            "unwinds {unwinds}: release finds no write set outstanding"
+        );
+    }
+}
