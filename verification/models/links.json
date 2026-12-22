@@ -580,6 +580,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn ending_before_submit(", "digest": "61d12c9084d4a9faeb597c3bc82ff815e2b6d68fbe23b6a3aac5dad1bf5cbb2b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_reads_loss(&mut self) -> bool", "digest": "f4c297d9c210f1d78fdceeb57c6a769308403fc5a0b6f22f391f2c200c7dbf0b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "8abb34f4be3aac87c66293b305141aaa0d35bbc1151cb8cba5039fde211446c2"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn cut_refused(&mut self, index: u32) -> bool", "digest": "66bc59cd4f50d7f340c1784013c5c3c0dc3e0d4429937fa28ce68aa8ef0c67db"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn check_header<'a>(", "digest": "d8b83f16e02b224f0fabd0cd5ad43bc8a9735f519dba47447309984a7e07de3e"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn verify<'a>(", "digest": "e82da471deba3769fb627c4873962c88d15c2a29b2795371e189c9c2b7798ea4"}
