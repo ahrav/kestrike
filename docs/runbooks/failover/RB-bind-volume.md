@@ -497,23 +497,28 @@ statements, and what does not:
   The read of `/run`'s owner and mode ahead of it, `LC_ALL=C stat -c '%u %a' /run`, ran once on an
   aarch64 host (Linux 6.12), as an unprivileged user in a user namespace of that user's session, where
   it printed `65534 755`. It ran 0 times as root.
-- The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
-  the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
-  as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
-  read on a host. The `readlink` of a controller's driver link ran once on that aarch64 host, as that user,
-  for the host's own NVMe controller, and printed a link that ends in `/nvme`. The read of the entry's
-  type, `LC_ALL=C stat -c %F`, ran 4 times on an aarch64 host (Linux 6.12), as an unprivileged user, on
-  scratch entries: it printed `regular file`, `fifo` and `symbolic link` for a file, a FIFO and a link to
-  a file, and an error for a name with no entry. It ran 0 times on the record of a state directory. The
-  four counts ran on that host, as that user, over scratch files in the writer's form. Over a file with
-  one line of each key and the looked-for values each count was `1`. With the address line twice both
-  counts of the address were `2`, and with a second address line of another value the count of address
-  lines was `2`. With a carriage return, a blank, or a NUL and more bytes behind the address the count of
-  whole lines was `0`, where the same count without `-a` over the file with the NUL was `1`;
-  with no address line both counts of the address were `0`, with another volume the count of whole lines
-  of the volume was `0`, and over the record of an ENI alone all four were `0`. Over such a file `cat -v`
-  printed a carriage return as `^M` and an escape character as `^[`. The counts and the `cat -v` ran 0
-  times on a record that a bind wrote and 0 times as root, and no release has run behind a compare.
+- The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of the
+  checks of the devices, names the state directory and the requested volume and leaves the record's bytes as they
+  stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were read on a host.
+  The `readlink` of a controller's driver link ran once on that aarch64 host, as that user, for the host's own NVMe
+  controller, and printed a link that ends in `/nvme`. The read of the entry's type, `LC_ALL=C stat -c %F`, ran 4
+  times on an aarch64 host (Linux 6.12), as an unprivileged user, on scratch entries: it printed `regular file`,
+  `fifo` and `symbolic link` for a file, a FIFO and a link to a file, and an error for a name with no entry. It ran
+  0 times on the record of a state directory. The four counts ran on that host, as that user, over scratch files in
+  the writer's form. Over a file with one line of each key and the looked-for values each count was `1`. With the
+  address line twice both counts of the address were `2`, and with a second address line of another value the count
+  of address lines was `2`. With a carriage return, a blank, or a NUL and more bytes behind the address the count of
+  whole lines was `0`, where the same count without `-a` over the file with the NUL was `1`; with no address line
+  both counts of the address were `0`, with another volume the count of whole lines of the volume was `0`, and over
+  the record of an ENI alone all four were `0`. Over such a file `cat -v` printed a carriage return as `^M` and an
+  escape character as `^[`. The counts and the `cat -v` ran 0 times on a record that a bind wrote and 0 times as
+  root, and no release has run behind a compare. The two counts of the boot and the instance ran 5 times each on one
+  aarch64 host (Linux 6.12, GNU grep 3.8), an instance of the provider, as an unprivileged user, over scratch
+  records in the writer's form. Over a record with that host's boot ID and its `board_asset_tag` each count was `1`;
+  over a record of another boot ID the boot's count was `0` and the instance's `1`, and over one of another instance
+  ID the reverse; with the boot line twice its count was `2`, and with a blank behind the instance's value and a
+  carriage return behind the boot's both were `0`. They ran 0 times on a record that a bind wrote and 0 times as
+  root.
 - The kept staging entry (step 3's Deviation) and the upgrade's move (Entry conditions): the repository records
   0 runs of the sequence, the reads ahead of the move, `mv -nT`, the reads behind it and the `sync` of the
   directory, on the state directory of a bound volume, on a `soak-store` or on a client's state directory, and 0
@@ -1475,49 +1480,59 @@ What the read does not see:
     and takes every other byte, a NUL among them, as data on the line. The lines for `{volume_id}` and step 1's
     address pass this byte comparison where each of the four counts on the same record is `1`, and with any other
     count they do not: either of those lines missing, either key and `=` repeated at the start of another line, or
-    another byte behind either value, as a blank, a carriage return or a NUL, gives another count. Read the driver
-    by step 1's own variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the target of the driver link at
-    that address if it can read the link. A release that reaches restore with a recorded ENI attempts to restore its
-    driver. If that succeeds and the leader-network check passes, it attempts to restore the recorded network state.
-    For each ENI judgment below, count `LC_ALL=C grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1 passes. For a
-    positive count with exit 0, require the refused command's `--eni` argument; set `eni` to that argument, not to
-    text from the entry. This case passes if `LC_ALL=C grep -a -c -- '^eni\.id=' "$record"` and
+    another byte behind either value, as a blank, a carriage return or a NUL, gives another count. Then hold the
+    record to this boot and this instance by two more counts of whole lines on the same copy, against the two IDs
+    that a bind stamps its record with:
+    `LC_ALL=C grep -a -c -x -F -- "boot=$(cat /proc/sys/kernel/random/boot_id)" "$record"` and
+    `LC_ALL=C grep -a -c -x -F -- "instance=$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" "$record"`. Each
+    prints `1` for a record that a bind of this boot of this instance wrote. A count of `0` ends the branch: the
+    record is another boot's, or another instance's, and a release refuses such a record with `Mappings(Boot)` or
+    `Mappings(Instance)` and keeps it. Make no release, start no bind in that directory, and escalate to
+    `{escalation_owner}` with the word `another boot` or `another instance`, by the count that printed `0`, with
+    both counts and the bind's refusal. Where a `cat` of the two prints an error, its count judges nothing, and that
+    count, as any count other than `0` and `1`, takes the failed-compare stop below. Read the driver by step 1's own
+    variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the target of the driver link at that address if
+    it can read the link. A release that reaches restore with a recorded ENI attempts to restore its driver. If that
+    succeeds and the leader-network check passes, it attempts to restore the recorded network state. For each ENI
+    judgment below, count `LC_ALL=C grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1 passes. For a positive
+    count with exit 0, require the refused command's `--eni` argument; set `eni` to that argument, not to text from
+    the entry. This case passes if `LC_ALL=C grep -a -c -- '^eni\.id=' "$record"` and
     `LC_ALL=C grep -a -c -x -F -- "eni.id=$eni" "$record"` each print `1` and exit 0. On any other result or a
-    required argument missing or unknown, take the failed-compare stop below. Where the four NVMe counts each print
-    `1` and exit 0, the ENI comparison passes, and the driver link reads as it did in step 1's line and ends in
-    `/nvme`, keep the type read, the counts with their statuses and the link's output in `{evidence_store}`, run the
-    release of this step's Rollback with the same `--other-state-dir` arguments as the bind, and behind a release
-    that printed `released` and exited 0 start again at step 1. The compare stands for the record as it was printed
-    and counted, and for no later one, if it stood unchanged through those reads: a release takes the directory and
-    any `--other-state-dir` arguments, reads the record under the directory's lock and, if its checks pass, attempts
-    to restore the devices it names, compared or not. No read of this step holds the record between the compare and
-    that lock. So run that release right behind the compare where the operator who makes both can keep the record
-    unchanged and exclude another bind, release or start of a client of `{bind_state_dir}` from the first read of
-    the record's type until the release takes the directory's lock, with nothing else changing that directory, its
-    entry `mappings` or the driver of the controller at step 1's address and no other command of root or of the
-    directory's owner on one of the three from that first read through the release; otherwise release nothing and
-    escalate. Ahead of each retry of it, the retries the Rollback states among them, and wherever another command
-    touched one of the three since the first type read of that compare, start the same exclusion anew before the
-    repeated type read. If it cannot be kept for both intervals stated above, release nothing and escalate.
-    Otherwise repeat the type read from the original name and, where the fresh entry passes the same checks and a
-    new private copy has been made as above, make the four NVMe counts, repeat the ENI comparison for the same
-    refused command, make the fresh private print after those checks and read the driver link again. A record that
-    then cannot be read or reads otherwise, or a driver link that then cannot be read, differs from the target in
-    step 1's line or does not end in `/nvme`, licenses no release: release nothing, start no bind in that directory,
-    and escalate to `{escalation_owner}` with the available type reads and counts, step 1's line, the driver-link
-    results if available and the bind's refusal. Where it cannot be told whether the record has stood unchanged
-    since the first read of its type, with `{bind_state_dir}`, its entry `mappings` and the driver of the controller
-    at step 1's address also unchanged, or whether another bind, release or start of a client of that directory ran
-    in that time or another command touched one of the three in that time, release nothing and escalate the same
-    way. A release that ends any other way, with another print or another exit status, follows the Rollback, and
-    where the Rollback states no path for that result, or the result is not known, run no release again, start no
-    bind in that directory, and escalate to `{escalation_owner}` with the output. Where a count reports an error,
-    prints no number or does not return within `{bind_wait}`, or one of the four NVMe counts is not `1`, as for a
-    record that names another volume or another address, that names one twice, or that holds no `nvme.` line; where
-    the ENI comparison fails or the record cannot be read; or where the driver link cannot be read or reads
-    otherwise than in step 1's line: release nothing, start no bind in that directory, and escalate to
-    `{escalation_owner}` with the type read, available counts, step 1's line, the driver-link result if available
-    and the bind's refusal.
+    required argument missing or unknown, take the failed-compare stop below. Where the four NVMe counts and the two
+    counts of the boot and the instance each print `1` and exit 0, the ENI comparison passes, and the driver link
+    reads as it did in step 1's line and ends in `/nvme`, keep the type read, the counts with their statuses and the
+    link's output in `{evidence_store}`, run the release of this step's Rollback with the same `--other-state-dir`
+    arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1. The
+    compare stands for the record as it was printed and counted, and for no later one, if it stood unchanged through
+    those reads: a release takes the directory and any `--other-state-dir` arguments, reads the record under the
+    directory's lock and, if its checks pass, attempts to restore the devices it names, compared or not. No read of
+    this step holds the record between the compare and that lock. So run that release right behind the compare where
+    the operator who makes both can keep the record unchanged and exclude another bind, release or start of a client
+    of `{bind_state_dir}` from the first read of the record's type until the release takes the directory's lock,
+    with nothing else changing that directory, its entry `mappings` or the driver of the controller at step 1's
+    address and no other command of root or of the directory's owner on one of the three from that first read
+    through the release; otherwise release nothing and escalate. Ahead of each retry of it, the retries the Rollback
+    states among them, and wherever another command touched one of the three since the first type read of that
+    compare, start the same exclusion anew before the repeated type read. If it cannot be kept for both intervals
+    stated above, release nothing and escalate. Otherwise repeat the type read from the original name and, where the
+    fresh entry passes the same checks and a new private copy has been made as above, make the four NVMe counts,
+    repeat the ENI comparison for the same refused command, make the fresh private print after those checks and read
+    the driver link again. A record that then cannot be read or reads otherwise, or a driver link that then cannot
+    be read, differs from the target in step 1's line or does not end in `/nvme`, licenses no release: release
+    nothing, start no bind in that directory, and escalate to `{escalation_owner}` with the available type reads and
+    counts, step 1's line, the driver-link results if available and the bind's refusal. Where it cannot be told
+    whether the record has stood unchanged since the first read of its type, with `{bind_state_dir}`, its entry
+    `mappings` and the driver of the controller at step 1's address also unchanged, or whether another bind, release
+    or start of a client of that directory ran in that time or another command touched one of the three in that
+    time, release nothing and escalate the same way. A release that ends any other way, with another print or
+    another exit status, follows the Rollback, and where the Rollback states no path for that result, or the result
+    is not known, run no release again, start no bind in that directory, and escalate to `{escalation_owner}` with
+    the output. Where a count reports an error, prints no number or does not return within `{bind_wait}`, or one of
+    the four NVMe counts is not `1`, as for a record that names another volume or another address, that names one
+    twice, or that holds no `nvme.` line; where the ENI comparison fails or the record cannot be read; or where the
+    driver link cannot be read or reads otherwise than in step 1's line: release nothing, start no bind in that
+    directory, and escalate to `{escalation_owner}` with the type read, available counts, step 1's line, the
+    driver-link result if available and the bind's refusal.
   - A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, one for each entry: the owner lock's sweep found an entry at a staging name of one of the
