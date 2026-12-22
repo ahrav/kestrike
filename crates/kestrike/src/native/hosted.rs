@@ -1855,7 +1855,7 @@ pub(crate) fn admitted_on(
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
-        let kept = crate::bind::KeptStaging::joined(&kept);
+        let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
     }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.

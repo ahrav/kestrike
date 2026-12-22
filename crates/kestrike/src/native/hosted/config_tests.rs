@@ -197,6 +197,11 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.mappings = PathBuf::from("bind/mappings"),
     },
     Row {
+        bound: "a relative mappings path that holds a line feed",
+        field: "mappings",
+        change: |config| config.mappings = PathBuf::from("bind\n/mappings"),
+    },
+    Row {
         bound: "a path that names no mappings file",
         field: "mappings",
         change: |config| config.mappings = PathBuf::from("/var/lib/kestrike/bind/"),
@@ -453,12 +458,17 @@ fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
     PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
 }
 
-/// Asserts that `line`, a printed line of `row`'s refusal, opens with the row's field and a colon, so the field stands in a log that holds the line alone.
+/// Asserts that `line`, a printed line of `row`'s refusal, opens with the row's field and a colon, so the field stands in a log that holds the line alone, and that it holds no carriage return and no line feed, so it is one line of that log.
 fn opens_with_its_field(row: &Row, line: &str) {
     let opening = format!("{}: ", row.field);
     assert!(
         line.starts_with(&opening),
         "{}: the line opens with `{opening}`: {line}",
+        row.bound
+    );
+    assert!(
+        !line.contains(['\r', '\n']),
+        "{}: the line is one line: {line:?}",
         row.bound
     );
 }

@@ -18,7 +18,7 @@ use super::super::bringup_tests::{self, hosted_public_start, hosted_start, proce
 use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
-use super::super::env::EnvError;
+use super::super::env::{EnvError, Reservation};
 use super::super::hosted_tests::{private_scratch, proc_host};
 use super::super::mempool::mbuf_room;
 use super::super::{RegistrationError, RegistrationStep};
@@ -29,7 +29,7 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
+    StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
 };
 use super::trust::{client_inventory, outside_proc, private, trust};
 use super::worded::Worded;
@@ -78,6 +78,8 @@ struct Gate {
     changed: Condvar,
     /// The passes the polling thread made: one behind each turn.
     passes: AtomicU64,
+    /// The allocations counted for the polling thread when it began its last pass. What the cases' own fixtures allocate on that thread is made unmeasured and stands outside the count.
+    allocations: AtomicUsize,
     /// Whether the owner's side takes no turn.
     silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
@@ -285,14 +287,16 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 }
 
-/// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it.
+/// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
 fn carries_put_data(datagram: &Outgoing<'_, '_>) -> bool {
-    let mut bytes = datagram.header.to_vec();
-    for piece in &datagram.payload {
-        bytes.extend_from_slice(piece.bytes());
-    }
-    let header = Message::decode(0, 1, 0, &bytes).header;
-    header.is_some_and(|header| header.kind == Kind::PutData)
+    crate::instrument::unmeasured(|| {
+        let mut bytes = datagram.header.to_vec();
+        for piece in &datagram.payload {
+            bytes.extend_from_slice(piece.bytes());
+        }
+        let header = Message::decode(0, 1, 0, &bytes).header;
+        header.is_some_and(|header| header.kind == Kind::PutData)
+    })
 }
 
 impl Gate {
@@ -304,6 +308,7 @@ impl Gate {
     /// The polling thread's pass between two turns: it waits here while the gate is shut and lets no pass through.
     fn pass(&self) {
         self.passes.fetch_add(1, Ordering::SeqCst);
+        (self.allocations).store(crate::instrument::allocations(), Ordering::SeqCst);
         let mut state = self.state();
         while state.0 && state.2 == 0 {
             state.1 = true;
@@ -814,6 +819,29 @@ fn a_second_start_reads_started_ahead_of_its_table_and_its_polling_thread() {
     drop(runtime);
 }
 
+/// A start's first half holds the process's one reservation in the value it returns. While that value lives, a second first half whose configuration passes reads `Started`; once it is dropped unused the process's start is unspent, and a later start over the scripted stages comes up. The reserve is the scripted process's own latch.
+///
+/// The case rejects a first half that leaves the reservation to the second, where two calls would each hold a start, and a held start whose drop leaves the latch set, where a caller that gave its start up could start no more.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free() {
+    let scene = Scripted::new();
+    let latch = scene.latch;
+    let reserve = || Reservation::of(latch);
+    let Ok(held) = reserved(config(), reserve) else {
+        panic!("the first start of a process holds its reservation");
+    };
+    let second = reserved(config(), reserve).err();
+    assert_eq!(second, Some(StartError::Started), "beside a held start");
+    drop(held);
+    let runtime = dark_start(&scene, None);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+}
+
 /// Of two starts of one process that overlap, on the public start's own path with a real lock, exactly one gives the runtime and the other reads `Started`, in each of 64 rounds, each a fresh scripted process whose two starts leave a barrier together.
 ///
 /// The case rejects a start that gives its reservation up between its probe and the bring-up's own: there the loser finds the winner's lock and reads a refused configuration, naming `mappings`, for a configuration that is whole, or both starts refuse and the process has no runtime.
@@ -1128,9 +1156,9 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its three allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
+/// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its four allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
 #[test]
-fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
+fn the_polling_side_debits_the_bytes_its_records_its_list_and_its_two_vectors_hold() {
     for entries in [1, 6, 64] {
         let bytes = Polling::bytes(entries).expect("a count that forms");
         let mut exact = EngineBudget::new(bytes);
@@ -1147,6 +1175,18 @@ fn the_polling_side_debits_the_bytes_its_records_and_its_two_vectors_hold() {
         };
         assert_eq!(refused, Err(exceeded), "{entries} entries");
         assert_eq!(short.used(), 0, "a refused debit charges nothing");
+    }
+}
+
+/// THE POLLING SIDE'S STORAGE IS CHARGED, by the allocator's own count: at tables of one, six and 64 entries the bytes a polling side asks the allocator for are the bytes it debits. A list of the driven entries that is allocated and left out of the debit asks for more than it charges.
+#[test]
+fn the_polling_side_asks_the_allocator_for_the_bytes_it_debits() {
+    for entries in [1, 6, 64] {
+        let mut budget = EngineBudget::new(usize::MAX);
+        let build = |budget: &mut EngineBudget| Polling::new(entries, 0, budget).map(drop);
+        let (built, charged, allocated) = crate::instrument::charged(&mut budget, build);
+        assert_eq!(built, Ok(()), "{entries} entries");
+        assert_eq!(charged, allocated, "{entries} entries");
     }
 }
 
@@ -2940,6 +2980,242 @@ fn a_cancel_reaches_the_driver_for_its_own_request_and_for_no_other() {
     let counters = handle.counters();
     assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
     assert_eq!(cancelled(), before + 1, "and no other");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A TURN VISITS THE REQUESTS IT DRIVES, by the count of the records its passes read. Over a table of 1,024 entries one get stands with the thread behind an owner that takes no turn, in the table's highest entry, and the case steps the thread through 200 turns. A pass that reads the record of the request it drives reads one record a turn, 200 in all; the bound is 402, two a turn and two more. A pass that reads the record of every entry, or of every entry up to the highest it drives, reads 204,800. The get reads pending behind the last turn, so every turn drove it and read its record, and the 200 turns, the one that takes the get's start among them, allocate nothing on the polling thread. The engine's own wait ends a get no owner answers once its fetch has spent its retries, one at a turn at the most, and the case's client has one more of them than the case has turns, so nothing but the case's own turns could end the get and they are one too few: it stands through the 200 however far apart a host runs them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024_entries() {
+    let gate: Arc<Gate> = Arc::default();
+    const TURNS: u32 = 200;
+    let mut config = link_config();
+    config.entries = 1_024;
+    config.clients[0].fetch.attempts = TURNS + 1;
+    // The get asks for a key nothing holds, so an entry needs no room for a body, and 1,024 entries stay inside the link's budget.
+    (config.metadata_cap, config.body_cap) = (64, 0);
+    let runtime = link_up_over(config, None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so the thread drives nothing.
+    gate.passed(8);
+    let _shut = gate.stall();
+    // The owner takes no further turn, so nothing decides the get the thread is given.
+    gate.silent.store(true, Ordering::SeqCst);
+    // The get stands in the table's highest entry, so a pass that stops at a mark, or at the highest entry it drives, reads the table whole. The table lends its entries in the order they were freed, and a queued get's cancel frees its entry at once, so the draws reach every entry.
+    let drawn = (0..1_024).find_map(|_| {
+        let drawn = get(&handle, KEY);
+        if drawn.entry == 1_023 {
+            return Some(drawn);
+        }
+        assert!(handle.cancel(drawn), "a queued get is cancelled");
+        None
+    });
+    let held = drawn.expect("the premise: one rotation of the table's entries lends its highest");
+    let (read, allocated) = (
+        runtime.visited_records(),
+        gate.allocations.load(Ordering::SeqCst),
+    );
+    for _ in 0..TURNS {
+        gate.step();
+    }
+    let read = runtime.visited_records() - read;
+    assert!(
+        matches!(handle.take(held), Taken::Pending),
+        "the premise: the thread held the get through every turn"
+    );
+    assert!(
+        (200..=402).contains(&read),
+        "200 turns beside one get read {read} records"
+    );
+    assert_eq!(
+        gate.allocations.load(Ordering::SeqCst),
+        allocated,
+        "no turn allocated"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// ONE ANSWER A START, UNDER THE START'S KEY, where one turn starts, ends and retires several requests. With every owner dark the case holds the thread at its gate, fills the table with four gets, each with an intended instant of its own, and lets one turn pass. That turn takes the four starts, the driver ends each `OwnerUnavailable` with nothing sent, and the pass reports each one's terminal and, behind it, its retirement: it reads four records, one for each request, and the next turn reads none, since each entry left the list with its retirement. Each ticket reads its own terminal once, by the instant its get carried, and every entry is free behind its dropped completion. The table refused no report, so no retirement stood ahead of its terminal and none named a request that owed none. The two turns allocate nothing on the polling thread, with every entry of the table in the list at once.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn four_requests_that_start_end_and_retire_in_one_turn_each_read_their_own_answer_once() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    let handle = runtime.handle();
+    let _shut = scene.gate.stall();
+    let deadline_us = handle.now_us() + FAR_US;
+    let tickets = [100, 101, 102, 103].map(|intended_us| {
+        let submitted = handle.get([intended_us as u8; 32], intended_us, deadline_us);
+        (submitted.expect("an entry is free").ticket, intended_us)
+    });
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
+    let (read, allocated) = (
+        runtime.visited_records(),
+        scene.gate.allocations.load(Ordering::SeqCst),
+    );
+    scene.gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        4,
+        "the turn read the record of each request it started"
+    );
+    scene.gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        4,
+        "each entry left the list with its retirement"
+    );
+    assert_eq!(
+        scene.gate.allocations.load(Ordering::SeqCst),
+        allocated,
+        "no turn allocated"
+    );
+    for (ticket, intended_us) in tickets {
+        let completion = done(handle.take(ticket));
+        assert_eq!(
+            (completion.outcome(), completion.intended_us()),
+            (Outcome::OwnerUnavailable, intended_us),
+            "each get reads its own terminal"
+        );
+        drop(completion);
+        assert!(matches!(handle.take(ticket), Taken::Gone));
+    }
+    assert_eq!(
+        (runtime.refused_reports(), handle.counters().entries_in_use),
+        (0, 0),
+        "the table took every report, and each entry is free"
+    );
+    scene.gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// Eight queued gets, one in each entry of a link's table, drawn while the polling thread waits at its gate.
+fn every_entry(handle: &Handle) -> [Ticket; 8] {
+    [(); 8].map(|()| get(handle, KEY))
+}
+
+/// Frees the eight entries of a link's table in the order of `entries`, which is then the order the table lends them in: a queued get is drawn into each entry while the polling thread waits at its gate, and a queued get's cancel frees its entry at once.
+fn lend_in(handle: &Handle, entries: [u32; 8]) {
+    let drawn = every_entry(handle);
+    for entry in entries {
+        let queued = drawn.iter().find(|ticket| ticket.entry == entry);
+        let queued = *queued.expect("a get stands in each entry");
+        assert!(handle.cancel(queued), "a queued get is cancelled");
+    }
+}
+
+/// Steps the polling thread until the table holds `to` requests, and requires that it held `from` behind every turn before that one: the retirements that take the table from the one count to the other stand in one turn.
+fn retired_in_one_turn(gate: &Gate, handle: &Handle, from: u64, to: u64) {
+    for turn in 0..16 {
+        gate.step();
+        let held = handle.counters().entries_in_use;
+        if held == to {
+            return;
+        }
+        assert_eq!(
+            held, from,
+            "the premise: one turn takes the table from {from} requests to {to}; turn {turn}"
+        );
+    }
+    panic!("the cancelled gets retire: the table still holds {from} requests");
+}
+
+/// A turn's reports stand in entry order, whatever the order of the starts. The case frees the table's entries so that it lends entry 7, then 5, then 6, and three gets take them in that order: the driver holds them behind an owner that takes no turn, started 7, 5, 6. The caller cancels the get of entry 5 alone, and a cancel discards its get's terminal, so the turn that reports the retirement frees the entry: that turn's pass takes the lowest entry off its list and moves the two above it down. The caller then cancels the other two, and one turn reports both retirements. The table frees entries in the order of a turn's reports and lends them in the order they were freed: behind the five entries that stood free, the next requests take 5, 6 and 7. A list in the order of the starts frees them 5, 7, 6, and a pass that cuts its list without moving the entries above a retired one never reports entry 7 again, so that entry stays occupied. Each cancel also finds its own start by its entry, since each get ends at its own cancel and no other request stands.
+///
+/// Eight gets then start in one turn in the order 4, 5, 6, 7, 2, 3, 1, 0. The first four move no place of the list and the fifth moves four. The sixth would move four more, which reaches the table's eight entries, so it and the two behind it write their records alone, and the turn lists what it drives anew from its records and allocates nothing: it reads 16 records, every record once to list them and each listed one once in its pass, and the turn behind it reads eight. Cancelled, the four gets the engine never held, in entries 0 to 3, retire a turn ahead of the four it held, so that turn's pass moves four entries down, and the table lends its entries from 0 up. A turn that leaves a start at or past the bound unlisted never reports it, so its entry stays occupied, and a list in the order of the starts frees the first four 2, 3, 1, 0.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_the_starts() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    let _shut = gate.stall();
+    // The owner takes no turn, so nothing but a cancel ends a get from here on.
+    gate.silent.store(true, Ordering::SeqCst);
+    lend_in(&handle, [7, 5, 6, 4, 3, 2, 1, 0]);
+    let started = [[0x71; 32], [0x72; 32], [0x73; 32]].map(|key| get(&handle, key));
+    assert_eq!(
+        started.map(|ticket| ticket.entry),
+        [7, 5, 6],
+        "the premise: the starts stand in neither order of their entries"
+    );
+    // The turn behind the submits starts the three gets with the driver, and the next sends them.
+    gate.step();
+    gate.step();
+    assert_eq!(handle.counters().entries_in_use, 3);
+    let [highest, lowest, middle] = started;
+    assert!(handle.cancel(lowest), "this call cancelled the get");
+    retired_in_one_turn(&gate, &handle, 3, 2);
+    for driven in [highest, middle] {
+        assert!(handle.cancel(driven), "this call cancelled the get");
+    }
+    retired_in_one_turn(&gate, &handle, 2, 0);
+    let lent = every_entry(&handle);
+    assert_eq!(
+        lent.map(|ticket| ticket.entry),
+        [4, 3, 2, 1, 0, 5, 6, 7],
+        "the turn's retirements stand in entry order"
+    );
+    for queued in lent {
+        assert!(handle.cancel(queued), "a queued get is cancelled");
+    }
+    let burst = [4, 5, 6, 7, 2, 3, 1, 0];
+    lend_in(&handle, burst);
+    let started = every_entry(&handle);
+    assert_eq!(
+        started.map(|ticket| ticket.entry),
+        burst,
+        "the premise: the starts stand in the burst's order"
+    );
+    let (read, allocated) = (
+        runtime.visited_records(),
+        gate.allocations.load(Ordering::SeqCst),
+    );
+    gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        16,
+        "the turn of the burst read every record once to list its requests anew and each listed record once in its pass"
+    );
+    gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        24,
+        "the turn behind it read its eight listed records"
+    );
+    assert_eq!(handle.counters().entries_in_use, 8);
+    assert_eq!(
+        gate.allocations.load(Ordering::SeqCst),
+        allocated,
+        "the turn that listed its requests anew allocated nothing"
+    );
+    for driven in started {
+        assert!(handle.cancel(driven), "this call cancelled the get");
+    }
+    retired_in_one_turn(&gate, &handle, 8, 4);
+    retired_in_one_turn(&gate, &handle, 4, 0);
+    let lent = every_entry(&handle);
+    assert_eq!(
+        lent.map(|ticket| ticket.entry),
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        "each turn's retirements stand in entry order"
+    );
+    for queued in lent {
+        assert!(handle.cancel(queued), "a queued get is cancelled");
+    }
+    gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
