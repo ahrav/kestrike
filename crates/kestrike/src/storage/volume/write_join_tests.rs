@@ -3058,11 +3058,11 @@ fn a_header_longer_than_the_join_takes_its_tail_s_refusal_while_another_run_wait
         !control.gone() && !volume.is_lost(),
         "premise: the device is live"
     );
-    assert_eq!(
-        (volume.open_runs.len(), volume.report().writes_refused),
-        (1, 2),
-        "premise: the flush refused the tail's run and kept the run behind it"
-    );
+    let refusals = volume.report().writes_refused;
+    assert_eq!(refusals, 2, "premise: the flush met two refusals");
+
+    let waiting = volume.open_runs.len();
+    assert_eq!(waiting, 1, "the run behind the full queue still waits");
     assert_eq!(accepted_writes(&control), []);
     let progress = volume.write_progress(*set).expect("live");
     assert!(
