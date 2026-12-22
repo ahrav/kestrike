@@ -477,10 +477,10 @@ fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
         ..Kernel::REAL
     };
     let began = Instant::now();
-    let refused = probed(&kernel, Duration::from_millis(50));
+    let refused = probed(&kernel, Duration::from_secs(1));
     assert_eq!(
         refused,
-        Err("the state reading shows a child that exited as running 50ms on".to_owned())
+        Err("the state reading shows a child that exited as running 1s on".to_owned())
     );
     assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
 }
