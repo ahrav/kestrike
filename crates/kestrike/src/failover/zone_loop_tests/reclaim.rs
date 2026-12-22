@@ -11,7 +11,7 @@ use crate::failover::records::{
 use crate::failover::report::Gauge;
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
-use crate::failover::standbys::{Census, Need};
+use crate::failover::standbys::{Census, Need, Zone};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, Unit, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
@@ -2553,6 +2553,69 @@ fn two_stuck_entries_that_bind_no_instance_end_in_order_the_one_whose_instance_i
     assert_eq!(detaches(&cell), []);
     run(&mut cell, 200, |cell| gone(cell, 1, candidate));
     assert_eq!(detaches(&cell), [own]);
+}
+
+fn peer_outside_the_zone(attached: bool) {
+    let (mut cell, candidate, entry, _) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let own = instance(candidate.get());
+    if attached {
+        cell.fixture.world.attach(volume(1), own);
+    }
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    let row = listing.hosts.iter_mut().find(|row| row.host == candidate);
+    row.unwrap().placement.zone = Zone(2);
+    cell.fixture.listing = Some(listing);
+    cell.restart();
+    let restarted = cell.now_us;
+    for _ in 0..3 {
+        cell.tick();
+    }
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    cell.tick();
+    let fresh = slot(&cell, 1).unwrap().host;
+    assert_ne!(fresh, candidate);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    loop {
+        let at = cell.now_us;
+        assert!(at - restarted < stuck_us + 50 * S, "{attached} {at}");
+        let (survey, outcomes) = cell.tick();
+        let view = survey.observation().zone.as_ref().unwrap();
+        assert!(view.directory.host(candidate).is_some());
+        assert!(view.directory.zone_hosts().all(|row| row.host != candidate));
+        let plan = survey.plan();
+        assert!(parked(&survey, 1), "{attached} {at}: {:?}", plan.shards);
+        assert_eq!(recorded(&outcomes, 1), [], "{attached} {at}");
+        assert_eq!(plan.refused, [], "{attached} {at}");
+        if plan.steps.contains(&end) {
+            let ran = outcomes.iter().find(|outcome| outcome.step == end);
+            let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
+            let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
+            assert_eq!(ran, ended, "{attached} {at}");
+            break;
+        }
+    }
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
+    let after = cell.run_until(40, |cell| cell.volume(1).live(fresh).is_some());
+    assert_eq!(recorded(&after, 1), [Verdict::Advance], "{attached}");
+}
+
+#[test]
+fn one_survey_plans_an_end_over_every_row_and_parks_a_first_record_over_the_zone_s_rows() {
+    peer_outside_the_zone(true);
+}
+
+#[test]
+fn a_slot_whose_first_record_the_zone_s_rows_cannot_fill_holds_no_unit_and_takes_no_record() {
+    peer_outside_the_zone(false);
 }
 
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {

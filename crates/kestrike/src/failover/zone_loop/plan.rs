@@ -1012,6 +1012,8 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
+    /// BIND-LISTED for the first attach record of `host`, over the zone's rows, which `ZoneLoop::record` hands
+    /// `Binding::unbound`. A fill `Conflict` counts where `Closed::of` is `None`.
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
@@ -1032,6 +1034,11 @@ impl<'a> Zone<'a> {
         reported && volume.live(host).is_none() && omitted && refused()
     }
 
+    /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
+    /// `Reconciler::end_attach_bound`. A row from another zone can fill an unbound entry during `End`.
+    /// `ZoneLoop::binding` uses `Directory::host` to look up the ending host's instance across zones.
+    /// The survey builds one `HostView` per `Directory::zone_hosts` row.
+    /// `ZoneLoop::record` checks binding against the zone's rows on `host`'s first attach record.
     fn end_unlisted(&self, volume: &VolumeRecord, host: Host) -> bool {
         let rows = || peers(self.view.directory.hosts().iter());
         let listing = self.view.listing(volume.volume);
