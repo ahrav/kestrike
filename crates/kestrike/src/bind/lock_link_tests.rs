@@ -4,7 +4,8 @@
 //! path (`bind.lock`) is refused with `ELOOP`, whether it names a missing
 //! path or a regular file: the link stays, a missing target is not created
 //! and an existing target is not locked. A regular file at the same paths is
-//! locked in place, and a FIFO there is refused without waiting.
+//! locked in place, and a FIFO there is refused by its type, without waiting
+//! and with no open for data.
 //!
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
@@ -19,6 +20,7 @@ use std::time::Duration;
 use super::fixture::{BDF, Fixture, make_fifo, release};
 use super::fixture_tests::readable_within;
 use super::lock::{DeviceLock, OwnerLock};
+use super::replay_control::ahead_of;
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,10 +165,10 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting: with `ENXIO` while it has no reader, with
-/// `PermissionDenied` as a non-regular entry once it has one, and it stays a FIFO.
+/// A FIFO at either lock path is refused without waiting as an entry that is no regular file, with
+/// `PermissionDenied`, while it has no reader and once it has one, and it stays a FIFO.
 #[test]
-fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
+fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
@@ -180,7 +182,7 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
             OwnerLock::acquire(&state).map(drop),
         ]
     };
-    let without_reader = acquire().map(|result| result.map_err(|error| error.raw_os_error()));
+    let without_reader = acquire().map(|result| result.map_err(|error| error.kind()));
     let readers = fifos.each_ref().map(|fifo| release(fifo));
     let readers_opened = readers.iter().all(Option::is_some);
     let with_reader = acquire().map(|result| result.map_err(|error| error.kind()));
@@ -196,7 +198,7 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     assert_eq!(
         (without_reader, with_reader, still_fifos),
         (
-            [Err(Some(libc::ENXIO)); 2],
+            [Err(io::ErrorKind::PermissionDenied); 2],
             [Err(io::ErrorKind::PermissionDenied); 2],
             [true, true]
         )
@@ -282,6 +284,59 @@ fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
         (refused, behind),
         ([Err(io::ErrorKind::PermissionDenied); 2], [Some(false); 2]),
         "([the device lock, the owner lock] refused, a writer came to and left each FIFO)"
+    );
+}
+
+/// An entry that takes a lock's name between the acquisition's pin, which found none, and its create is pinned
+/// in its turn and judged as an entry that stood at the first pin. Ahead of each lock's create the case makes
+/// a FIFO at the lock's name and holds a reader on it. The create fails where the FIFO stands, the
+/// acquisition is refused with `PermissionDenied`, and the reader sees no writer come, as in
+/// `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, with the same control.
+#[test]
+fn a_fifo_made_between_the_pin_and_the_create_is_refused_with_no_open_for_data() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let device = ("deviceLockMade", locks.join(format!("{BDF}.lock")));
+    let owner = ("ownerLockMade", state.join("bind.lock"));
+    let observed = [device, owner].map(|(step, fifo)| {
+        let reader = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (held, at) = (std::rc::Rc::clone(&reader), fifo.clone());
+        let ahead = ahead_of(step, move || {
+            make_fifo(&at);
+            *held.borrow_mut() = release(&at);
+        });
+        let refused = match step {
+            "deviceLockMade" => DeviceLock::acquire(&locks, BDF).map(drop),
+            _ => OwnerLock::acquire(&state).map(drop),
+        };
+        drop(ahead);
+        let reader = reader.take();
+        let hung_up = || {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        };
+        let behind = hung_up();
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo);
+        let writer_came = writer.map(drop).is_ok();
+        let control = hung_up();
+        let refused = refused.map_err(|error| error.kind());
+        (refused, behind, writer_came, control)
+    });
+    drop(fixture);
+    let refused_unopened = (
+        Err(io::ErrorKind::PermissionDenied),
+        Some(false),
+        true,
+        Some(true),
+    );
+    assert_eq!(
+        observed, [refused_unopened; 2],
+        "for the device lock and for the owner lock: (the acquisition, a writer came to and left the \
+         FIFO behind it, a writer of the case opened the FIFO, the FIFO hung up behind that writer)"
     );
 }
 

@@ -503,15 +503,31 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
-/// lives.
+/// lives. The open asks to read, and to write as well under `write`.
 ///
 /// # Errors
 ///
 /// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
 /// descriptor path from a missing record. It propagates all other open errors unchanged.
 pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
+    reopened_with(pinned, true, write)
+}
+
+/// [`reopened`] for writing alone: the open asks the file for write permission alone, so it takes a file whose
+/// mode withholds reading from the caller.
+///
+/// # Errors
+///
+/// The errors of [`reopened`].
+pub(crate) fn reopened_write_only(pinned: &File) -> io::Result<File> {
+    reopened_with(pinned, false, true)
+}
+
+/// Opens the file `pinned` pins through its `/proc/thread-self/fd` path, for the access `read` and `write` name,
+/// without waiting and without taking a terminal.
+fn reopened_with(pinned: &File, read: bool, write: bool) -> io::Result<File> {
     OpenOptions::new()
-        .read(true)
+        .read(read)
         .write(write)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
