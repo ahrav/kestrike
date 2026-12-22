@@ -25,7 +25,7 @@ use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script};
-use super::wc::WcError;
+use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
     allow_no_iommu: true,
@@ -748,7 +748,12 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
             // Without a mount table the kernel's release is no evidence,
             // and the write-combining check outranks the in-use check.
             |f| fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap(),
-            |e| matches!(e, BindError::Wc(WcError::Kernel)),
+            |e| {
+                matches!(
+                    e,
+                    BindError::Wc(WcError::Kernel(KernelFault::ReleaseUnread { .. }))
+                )
+            },
         ),
         (
             |f| fs::remove_file(f.host.proc.join("swaps")).unwrap(),
@@ -3472,6 +3477,123 @@ fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
 const UNBORNE: u32 = u32::MAX;
 
+fn nfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Ok(0x6969)
+}
+
+const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
+
+fn ramfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Ok(RAMFS_MAGIC)
+}
+
+fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
+    use super::binder::{PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("refusal");
+    let root = scratch.path();
+    let owner = euid();
+    let refused = |state: &Path, owner: u32| {
+        let error = prepare_state_dir(state, owner).unwrap_err();
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        let fault = match refusal.fault() {
+            StateDirFault::Untrusted(fault) => Ok(*fault),
+            StateDirFault::Create(made) => Err(made.kind()),
+        };
+        (error.kind(), refusal.path().to_owned(), fault)
+    };
+    let shared = root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let denied = io::ErrorKind::PermissionDenied;
+    assert_eq!(
+        refused(&shared.join("state"), owner),
+        (denied, shared.clone(), Ok(PathFault::Writable(0o777)))
+    );
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    if owner != 0 {
+        let other = owner.wrapping_add(1);
+        assert_eq!(
+            refused(&state, other),
+            (denied, state.clone(), Ok(PathFault::Owner(owner)))
+        );
+    } else if std::os::unix::fs::chown(&state, Some(1), None).is_ok() {
+        let answer = refused(&state, 0);
+        std::os::unix::fs::chown(&state, Some(0), None).unwrap();
+        assert_eq!(answer, (denied, state.clone(), Ok(PathFault::Owner(1))));
+    }
+    {
+        let _overflow = StandInOverflow::holding(root, &format!("{owner}\n"));
+        let carried = carrier(&state, owner).to_owned();
+        assert_eq!(
+            refused(&state, owner),
+            (denied, carried, Ok(PathFault::Overflow(owner)))
+        );
+    }
+    for (reader, fault) in [
+        (
+            nfs as super::binder::TypeReader,
+            PathFault::FileSystem(0x6969),
+        ),
+        (ramfs, PathFault::FileSystem(RAMFS_MAGIC)),
+        (unreadable_type, PathFault::Unread),
+    ] {
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        let answer = refused(&state, owner);
+        super::binder::STAND_IN_TYPE.set(None);
+        assert_eq!(answer, (denied, state.clone(), Ok(fault)));
+    }
+    let (one, two) = (root.join("one"), root.join("two"));
+    symlink(&two, &one).unwrap();
+    symlink(&one, &two).unwrap();
+    assert_eq!(
+        refused(&one.join("state"), owner),
+        (denied, one.clone(), Ok(PathFault::Unresolved))
+    );
+    let file = root.join("file");
+    fs::write(&file, b"").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let exists = io::ErrorKind::AlreadyExists;
+    assert_eq!(refused(&file, owner), (exists, file.clone(), Err(exists)));
+    let below = file.join("state");
+    let not_a_directory = io::ErrorKind::NotADirectory;
+    assert_eq!(
+        refused(&below, owner),
+        (not_a_directory, below.clone(), Err(not_a_directory))
+    );
+    let upper = file.join("upper");
+    assert_eq!(
+        refused(&upper.join("state"), owner),
+        (not_a_directory, upper.clone(), Err(not_a_directory))
+    );
+    let made = prepare_state_dir(&below, owner).unwrap_err();
+    let source = std::error::Error::source(made.get_ref().unwrap()).unwrap();
+    assert_eq!(
+        source
+            .downcast_ref::<io::Error>()
+            .map(io::Error::raw_os_error),
+        Some(Some(libc::ENOTDIR))
+    );
+    let mount = root.join("proc");
+    let inside = mount.join("state");
+    let trusted = super::binder::Trusted::read(owner).unwrap();
+    let walked = trusted.canonical_outside_proc(&inside, std::slice::from_ref(&mount));
+    let refusal = walked.expect_err("the walk refuses an entry below a proc mount");
+    assert_eq!((refusal.path, refusal.fault), (inside, PathFault::Proc));
+    let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
+    assert_eq!(
+        shown,
+        io::Error::from_raw_os_error(libc::EEXIST).to_string()
+    );
+}
+
 /// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
 /// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
 /// [`UNBORNE`] as the ID, all four admit the directory.
@@ -3827,12 +3949,16 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
     let writes = binder.kernel.writes.borrow().len();
     let config = fixture.root.join(format!("boot/config-{RELEASE}"));
     let approved = fs::read_to_string(&config).unwrap();
+    let digest = super::wc::sha256(approved.as_bytes());
     type Edit = (fn(&Fixture), fn(&Fixture), WcError);
     let edits: [Edit; 5] = [
         (
             |f| fs::remove_file(f.root.join(format!("boot/config-{RELEASE}"))).unwrap(),
             |_| {},
-            WcError::Kernel,
+            WcError::Kernel(KernelFault::ConfigUnread {
+                release: RELEASE.into(),
+                approved: digest.clone(),
+            }),
         ),
         (
             |f| {
@@ -3850,12 +3976,19 @@ fn release_refuses_a_running_kernel_the_record_does_not_approve() {
         (
             |f| f.file("proc/sys/kernel/osrelease", "6.1.0-other\n"),
             |f| f.file("proc/sys/kernel/osrelease", &format!("{RELEASE}\n")),
-            WcError::Kernel,
+            WcError::Kernel(KernelFault::Release {
+                running: "6.1.0-other".into(),
+                approved: RELEASE.into(),
+            }),
         ),
         (
             |f| f.file(&format!("boot/config-{RELEASE}"), "CONFIG_IOMMUFD=y\n"),
             |_| {},
-            WcError::Kernel,
+            WcError::Kernel(KernelFault::Digest {
+                release: RELEASE.into(),
+                computed: super::wc::sha256(b"CONFIG_IOMMUFD=y\n"),
+                approved: digest.clone(),
+            }),
         ),
         (
             |f| f.file("sys/module/vfio_pci/srcversion", "0000\n"),
@@ -6754,6 +6887,159 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
 }
 
 #[test]
+fn each_refusal_prints_its_first_line_from_its_name() {
+    let state = DeviceState {
+        bdf: BDF.to_owned(),
+        driver: Some("nvme".to_owned()),
+        driver_override: None,
+    };
+    let kernel = KernelFault::Release {
+        running: "6.1.0-other".to_owned(),
+        approved: RELEASE.to_owned(),
+    };
+    let state_line =
+        format!("DeviceState {{ bdf: \"{BDF}\", driver: Some(\"nvme\"), driver_override: None }}");
+    let cases: Vec<(BindError, String)> = vec![
+        (
+            BindError::Lock(io::ErrorKind::WouldBlock.into()),
+            "Lock(Kind(WouldBlock))".to_owned(),
+        ),
+        (
+            BindError::OtherOwner {
+                bdf: BDF.to_owned(),
+                state_dir: "/run/other".into(),
+            },
+            format!("OtherOwner {{ bdf: \"{BDF}\", state_dir: \"/run/other\" }}"),
+        ),
+        (
+            BindError::RecordChanged {
+                state_dir: "/run/other".into(),
+            },
+            "RecordChanged { state_dir: \"/run/other\" }".to_owned(),
+        ),
+        (
+            BindError::AlreadyBound {
+                state_dir: "/run/kestrike".into(),
+                requested_volume: Some("vol-0123456789abcdef0".to_owned()),
+            },
+            "AlreadyBound: a mappings record exists in \"/run/kestrike\"; the requested bind of \
+             volume \"vol-0123456789abcdef0\" was not performed"
+                .to_owned(),
+        ),
+        (BindError::Request, "Request".to_owned()),
+        (
+            BindError::Wc(WcError::Kernel(kernel.clone())),
+            "Wc(Kernel)".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Loaded("vfio_pci".to_owned())),
+            "Wc(Loaded(\"vfio_pci\"))".to_owned(),
+        ),
+        (
+            BindError::Identity(IdentityError::NotFound),
+            "identity: not-found".to_owned(),
+        ),
+        (
+            BindError::Eni(EniError::NextHop(Ipv4Addr::new(10, 0, 0, 1))),
+            "Eni(NextHop(10.0.0.1))".to_owned(),
+        ),
+        (BindError::Changed, "Changed".to_owned()),
+        (BindError::Posture, "Posture".to_owned()),
+        (BindError::Group, "Group".to_owned()),
+        (BindError::Host, "Host".to_owned()),
+        (
+            BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
+            "Mappings(Io(Kind(NotFound)))".to_owned(),
+        ),
+        (
+            BindError::Mappings(MappingsError::Format("state directory")),
+            "Mappings(Format(\"state directory\"))".to_owned(),
+        ),
+        (
+            BindError::NotRecorded(state.clone()),
+            format!("NotRecorded({state_line})"),
+        ),
+        (
+            BindError::Network(state.clone()),
+            format!("Network({state_line})"),
+        ),
+        (
+            BindError::Unrestored(Box::new((BindError::Changed, BindError::Host))),
+            "Unrestored((Changed, Host))".to_owned(),
+        ),
+        (
+            BindError::Unrestored(Box::new((
+                BindError::Step {
+                    step: "unbind",
+                    error: Some(io::ErrorKind::NotFound.into()),
+                    state: state.clone(),
+                },
+                BindError::Unrestored(Box::new((
+                    BindError::Wc(WcError::Kernel(kernel.clone())),
+                    BindError::Wc(WcError::ManifestModule(ModuleLine::Form)),
+                ))),
+            ))),
+            format!(
+                "Unrestored((Step {{ step: \"unbind\", error: Some(Kind(NotFound)), state: \
+                 {state_line} }}, Unrestored((Wc(Kernel), Wc(Manifest(\"module\"))))))"
+            ),
+        ),
+        (
+            BindError::Step {
+                step: "unbind",
+                error: Some(io::ErrorKind::NotFound.into()),
+                state: state.clone(),
+            },
+            format!("unbind failed: entity not found; device now {state_line}"),
+        ),
+        (
+            BindError::Step {
+                step: "bind",
+                error: None,
+                state: state.clone(),
+            },
+            format!("bind did not take effect; device now {state_line}"),
+        ),
+        (BindError::VfioInUse, "VfioInUse".to_owned()),
+        (
+            BindError::VfioGroup("node"),
+            "VfioGroup(\"node\")".to_owned(),
+        ),
+        (BindError::Wc(WcError::Mapping), "Wc(Mapping)".to_owned()),
+        (
+            BindError::Wc(WcError::Unverifiable),
+            "Wc(Unverifiable)".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Module("vfio".to_owned())),
+            "Wc(Module(\"vfio\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Interface("iommu")),
+            "Wc(Interface(\"iommu\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::Manifest("owner")),
+            "Wc(Manifest(\"owner\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::InvalidData,
+            }),
+            "Wc(Manifest(\"file\"))".to_owned(),
+        ),
+        (
+            BindError::Wc(WcError::ManifestModule(ModuleLine::Equals)),
+            "Wc(Manifest(\"module\"))".to_owned(),
+        ),
+    ];
+    for (error, line) in cases {
+        assert_eq!(error.to_string(), line, "{error:?}");
+    }
+}
+
+#[test]
 fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
@@ -6804,4 +7090,41 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert_eq!(fs::read(&staged).unwrap(), b"format=4\ninstance=cut");
     assert!(!mappings_path(&fixture.state_dir()).exists());
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
+}
+
+#[test]
+fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_any_driver_write() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let parsed = super::wc::WcManifest::parse("kernel=k\nconfig_sha256=c\npatch=wc-1\r");
+    let patch = parsed
+        .expect("premise: the parser takes the manifest")
+        .patch;
+    assert_eq!(
+        patch, "wc-1\r",
+        "premise: the value keeps its carriage return"
+    );
+    let manifest = super::wc::WcManifest {
+        patch,
+        ..Fixture::manifest_of(&binder.host)
+    };
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let refused = binder.bind(&request).unwrap_err();
+    let BindError::Step {
+        step: "mappings",
+        error: Some(error),
+        ..
+    } = &refused
+    else {
+        panic!("the bind refuses at its record: {refused}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
+    assert!(!mappings_path(&fixture.state_dir()).exists());
 }

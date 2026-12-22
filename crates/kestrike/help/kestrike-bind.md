@@ -1,0 +1,562 @@
+Binds the configured volume's NVMe controller, the dataplane ENI, or
+both to `vfio-pci` for Kestrike, or releases them back to their
+kernel drivers.
+
+```text
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
+    [--other-state-dir <dir>]...
+kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
+kestrike-bind --help
+
+<devices> is <volume>, <eni>, or <volume> <eni>:
+<volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
+<eni>     --eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...
+```
+
+The options stand in any order. A bind names a volume, an ENI with one
+`--peer` or more, or both; each `--peer` and each `--other-state-dir`
+takes one value and stands once for each. An ENI bind takes 1 to 65,535
+`--peer` options, repeats included, and the bind refuses more with
+`Request`.
+
+`--help` or `-h`, read where an option's name stands, prints this text on
+standard output and exits 0 ahead of the privilege check, the PID-namespace
+check, the state directory's check and every lock, read and write. An
+argument that the parser refuses ahead of it is refused first, with exit 2;
+behind it the parser reads no argument, so help wins over a later argument
+and over the checks of the request as a whole, `choose one action` among
+them. Behind an option that takes a value, `--help` is that value:
+`--wc-manifest --help` names a file `--help`. Where standard output refuses
+the text, the tool exits 1, and writes `kestrike-bind: the help text:
+<error>` on standard error where standard error takes it.
+
+`--kind` states what the volume is, `ebs` when absent. `--serial` states
+the controller's serial. The bind finds the controller by the stated
+serial, or by the `vol` form of the volume ID where none is stated, and
+refuses with `identity: not-found` where no controller reports it. Of a
+controller it found whose model and PCI pair match a row of the kind, a
+controller of an EBS volume (kind `ebs`, or
+`hdd` on an EBS volume) reports the volume ID as its serial, and the bind
+refuses a stated one with `serial-stated`; a controller of instance
+storage (kind `nvme`, or `hdd` on instance storage) takes the stated
+serial, and the bind refuses its absence with `serial-missing`. With
+`--serial`, `--volume` needs `vol` or `vol-` followed by 1 to 17
+lowercase hexadecimal digits. The bind refuses a statement the
+controller's model, PCI pair or serial contradicts and prints the
+refusal's code with what it read.
+
+`--allow-no-iommu` is an option of a bind. On a host with no guest IOMMU,
+a bind needs both `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode`
+at `Y` and `--allow-no-iommu`, and refuses with `Posture` without either;
+on a host with a guest IOMMU it refuses with `Posture` where that parameter
+is `Y`, with the option or without it. The option states the deployment's
+approval of no-IOMMU operation for this host; the bind reads the parameter
+and leaves its value as the host set it.
+
+An owner binds its volume and its ENI; a client binds its ENI alone. Each
+`--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
+Each `--other-state-dir` names another owner's state directory on this
+host; a bind or release of a device its mappings file records refuses
+before any driver write or record change. A read error on such a
+mappings file also fails the bind or release before any driver write.
+The manifest names the approved write-combining kernel and VFIO modules;
+`--wc-manifest` names the manifest file itself, which the tool opens with
+`O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
+modules writes the manifest, as a file root owns and alone can write. The
+manifest is UTF-8 text of one `key=value` line each:
+
+```text
+kernel=<release>
+config_sha256=<hex>
+patch=<text>
+module=<name>:<file>:<sha256>:<srcversion>
+```
+
+`kernel` is the running kernel's release as `uname -r` prints it,
+`config_sha256` the SHA-256 of `/boot/config-<release>` in lowercase
+hexadecimal, and `patch` the patch revision; each of the three stands on one
+line, with a value that is not empty and holds no `=`. A bind records
+`patch` in the mappings file as `wc.patch`, the dataplane's startup report
+carries it on its `wc` line, and the deployment that approves the modules
+names it; the host checks read `kernel`, `config_sha256` and the `module=`
+lines, and a manifest that differs in `patch` alone gets the same answer
+from each of them. The tool gives `patch` no meaning: it takes any text
+of that form and compares it with nothing on the host, so a deployment
+whose kernel carries no patch revision still writes the line, with a
+label of its own. A `patch` that ends in a carriage return, which a last
+line with no line feed behind it can hold, passes the parser and fails
+the bind at its `mappings` step, before any driver write: the record
+would not read back as written. One `module=` line stands for each approved module:
+its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
+its uncompressed file by an absolute path;
+that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
+declares. `:` separates the four fields, so no field holds one. A module
+line's value holds no `=`, and no module stands on two lines. A `;` in a
+module's name breaks the name rule, and one in its digest matches no file;
+the mappings file separates modules with `;`, so a bind whose module line
+reaches the record with `;`, as in its file path, fails at its `mappings`
+step, before any driver write. A line
+of whitespace alone is skipped, and every other line or key is refused.
+
+The manifest holds a line for `vfio_pci` in every case: a bind refuses with
+`Wc(Loaded("vfio_pci"))` a manifest that holds no `module=vfio_pci:` line.
+It holds a line for `vfio` and for `vfio_pci_core` where the host loads
+them: a bind refuses with `Wc(Loaded("<name>"))` where one of the two is
+loaded, or its load state cannot be read, and the manifest holds no line
+for it. Each module the manifest lists must be loaded and report the
+`srcversion` of its line, and a bind refuses with `Wc(Loaded("<name>"))`
+the first that does not. A loaded module other than those three,
+`vfio_iommu_type1` for one, needs no line. At a bind each listed
+module's file must hash to its line's digest and declare its line's
+`srcversion`: once the kernel,
+interface and loaded checks pass, a bind refuses with
+`Wc(Module("<name>"))` the first listed module, in the manifest's order,
+whose file cannot be read or does not.
+
+Run as root in the host's PID namespace. The state directory and every
+directory above it, the manifest and each approved module file must be
+root-owned and writable by root only.
+The state directory, and every entry on the way to it, must reside on a
+local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS,
+bcachefs or overlayfs. The running
+kernel's configuration leaves `CONFIG_IOMMUFD` and
+`CONFIG_VFIO_DEVICE_CDEV` unassigned, and holds `CONFIG_VFIO_IOMMU_TYPE1`
+at `y` or `m` on a host with a guest IOMMU and `CONFIG_VFIO_NOIOMMU` at `y`
+on one without; a bind and a release refuse another configuration with
+`Wc(Interface("<symbol>"))`. A bind needs `vfio-pci` registered as a
+driver, and refuses with `Posture` without it, and needs each device it
+moves alone in its IOMMU group, or without a group on a host with no guest
+IOMMU, and refuses with `Group` otherwise.
+
+For an ENI a bind and a release read the host's links and routes as
+`ip` prints them, and refuse the listings they cannot take whole. A
+listing `ip` flags as interrupted, with a warning on its standard error
+and an exit of success, is a failed read, and so are a listing whose
+dump `ip` reports as ended early beside such an exit and a listing whose
+bytes are no valid UTF-8: a bind refuses, and the replay of a release
+that read it fails at its `network` step, ahead of the commands that
+would rest on the listing. A release whose replay failed looks the
+returned ENI up again and replays from its first command, with listings
+of its own, where the ENI's name changed meanwhile; under an unchanged
+name, and behind the last such rerun, it fails at its `network` step
+with the mappings file kept. `ip` prints an address's label, the device
+name a policy rule selects by and a link's alias as they stand, so the
+words behind a newline in one print on a line of their own. A bind and
+a release ask each `ip` program for its route listings first and read a
+line as a route only ahead of the first line an index opens: a line
+behind that one that no index opens refuses a bind with `text`, and
+fails a release at its `network` step before any route command, with
+the mappings file kept. A bind and a release ask
+`ip` for the routes of `table all`, and `ip` looks the word up among the
+host's table names before it reads it as every table: where the table
+names file names a table `all`, the listings hold that one table, with
+no `table` word on any route. A listing of every table prints that word
+on each route outside the main table, so a bind and a release take
+their IPv4 route listings as of every table only where one route of
+them, with no tunnel encapsulation, lists a `table`, as the local-table
+routes of an address do. Where none does, and no other refusal of what
+the listings hold answers first, a bind refuses with `tables`,
+and a release whose mappings file holds a route fails at its `network`
+step before any route command, with the mappings file kept: on a host
+that names a table `all`, and in a network namespace whose route
+listings hold no route outside the main table. A bind's second `ip`
+program lists the IPv6 routes and looks the word up on its own, so a
+bind judges its IPv6 listings by a route of their own that lists a
+`table`, where the network namespace holds an IPv6 address; in a
+namespace with no IPv6 address it asks nothing of them.
+
+What a release reads and cannot check stays with the host and the
+deployment. Each line states what a release does where it does not
+hold:
+
+- The bind tool runs in the network namespace whose devices its `/sys`
+  shows. A release finds the returned ENI and its interface index
+  under `/sys` and names it to `ip` by that index. In another network
+  namespace than the one its `/sys` shows, the release holds the
+  link-type field of that index's line to the recorded MAC, as the item
+  on the ENI's interface index below
+  states, in the listing ahead of its first command and in its route
+  read behind the address commands: where no line or two lines lead
+  with the index there, or the line's link-type field is not
+  `link/ether` with the recorded MAC as its next word, the replay
+  fails before its first command or before its first route command,
+  and the release fails at its `network` step with the mappings file
+  kept. An Ethernet device there that holds the index and the recorded
+  MAC passes the index and MAC checks of both reads: where every other
+  check passes, the release sets the MTU, the link state, the
+  addresses and the routes on it, and removes the mappings file where
+  its commands succeed.
+- The host's `ip` is iproute2 5.5 or newer: from that release its link
+  listing prints each device's alternative names. Under an older one
+  the listing ahead of a release's first command does not show a
+  device that holds the word `if<N>` as an alternative name. `ip`
+  resolves the word to that device: the release sets the MTU, the link
+  state and the addresses on it, and removes the mappings file where
+  its route read and its route commands succeed as well.
+- From the bind to the release the deployment keeps the ENI's name and
+  the word `if<N>` off every other device's name and alternative
+  names: a release names the ENI by that word and tells its routes by
+  its link line's name, and it finds another device under either only
+  in the link listings it reads. A listing that was cut and carries no
+  flag is read as whole, and a device it left out takes the release's
+  commands as under an older `ip`.
+- From the release's read of the ENI's interface index to its last
+  command the ENI stays registered in its network namespace, so the
+  index stays the ENI's. A rename keeps the index and fails no
+  command. Where the ENI leaves and another device takes the freed
+  index, the release holds the link-type field of that index's line to
+  the recorded MAC in the listing ahead of its first command and in its
+  route read, and fails at its `network` step where the field names
+  another link type or another MAC; a device that takes the index
+  behind the route read, or an Ethernet device that holds the
+  recorded MAC, takes the commands that follow, and the release removes
+  the mappings file where they succeed.
+- No address of the ENI, no policy rule and no link of the host holds
+  a label, a device name or an alias with a newline. `ip` prints each
+  as it stands, so the words behind the newline print on a line of
+  their own, an alias's with the alternative names of its device.
+  Where no index opens that line, a bind refuses with `text`, and a
+  release counts the line in the listing ahead of its first command as
+  holding the word: it fails at its `network` step before any command,
+  with the mappings file kept, while the alias stands, whether or not
+  that device holds the word. A line behind the newline that is blank
+  reads as nothing, and one that another device's index opens, with a
+  device name closed by a colon behind the index, reads as a link line
+  of that index; neither stops a release by itself. A line that an index
+  opens with no such name passes the listing ahead of the first command
+  and fails the route read, before any route command, with the mappings
+  file kept. One
+  that the ENI's own index opens is a second link line of that index,
+  on which the replay fails before its first command, or at its route
+  read before any route command, with the mappings file kept.
+- No other device's alias holds a backslash ahead of the words
+  `altname if<N>`. It reads as that alternative name, since `ip` prints
+  the alias's backslash as it prints its own separator: the release
+  fails at its `network` step before any command, with the mappings
+  file kept, while the alias stands, though no device holds the word.
+  The ENI's own alias with such words fails no release.
+- The mappings file holds each route as a bind wrote it. A route
+  another hand wrote into it, with a `table` word or a type of service
+  in another spelling than `ip` lists, is outside what a release
+  compares: a release holds such a route's destination, type of
+  service and metric against the main table's routes, whatever table
+  the route names. With a `table` word it replaces the route in that
+  table where no main-table route that is not the ENI's stands under
+  those three, and otherwise appends it there, or runs no command
+  where the ENI's own listing holds the route in the file's words.
+- In each of the host's name files for protocols, scopes, realms and
+  types of service no two values share a printed spelling: each name
+  stands for one value, and no name spells another value's number. A
+  release compares those words as `ip` prints them, and equal words
+  pass for equal values, in a file unchanged since the bind as in a
+  changed one: where another device's route stands under a recorded
+  route's destination, type of service and metric, and the ENI lists a
+  route in the recorded words that holds another value, the release
+  runs no command for the recorded route, ends with status 0 with that
+  route missing, and removes the mappings file.
+- In those files the names `ip` has built in for protocols and scopes
+  keep their built-in values, and each name a mappings file holds keeps
+  its value from the bind through the release's last replay. `ip`
+  prints a protocol or a scope under its built-in name without reading
+  the file, and reads every name through the file first, so a file
+  that gives a built-in name to another value, unchanged since the
+  bind, makes a bind record one value and a release write another, as
+  a name whose value changed behind the bind does. The release replays
+  the route under the value the name has at the replay: where the
+  kernel takes it, the release ends with status 0 with the route under
+  another protocol, scope, realm or type of service than the bind
+  found, and removes the mappings file; where the name stands for no
+  value by then, or the kernel refuses the route under its value, the
+  replay fails at its `network` step on every run, with the mappings
+  file kept.
+
+So a deployment that binds an ENI holds these for the bind tool: the
+network namespace whose devices its `/sys` shows; an
+`ip` of iproute2 5.5 or newer; the ENI's name and the word `if<N>`
+reserved against other devices' names and alternative names, and the
+ENI's interface index kept through a release; labels, rule device
+names and link
+aliases with no newline, and aliases with no backslash ahead of
+`altname`; names
+files in which each name stands for one value and no name spells
+another value's number, with each built-in name at its built-in value
+and each recorded name at its value through the release; and
+mappings files that the
+bind tool alone writes. The host gate that admits a host to serve
+establishes none of them.
+
+A bind of a volume checks the volume twice, and each check reads the
+process table three times: once for open descriptors and, before and
+after that, for files registered with io_uring instances. Each of the
+second check's three readings answers only behind a quiet window: one
+further pass over the process table and the 100 ms behind it, through
+which the host has started no process or thread. A reading waits for
+such a window through 300 windows, so it can wait 30 seconds, with the
+time of its 300 passes on top, and the three readings together three
+times that: a bind of a volume on a host that keeps starting tasks can
+run more than 90 seconds before it answers, and it holds its owner
+lock, its device locks and its record that long. A check also reads
+the host's count of device events ahead of its three readings and
+behind them and refuses the bind as `loops` where that count moved, so
+a check that waits longer leaves such an event more time to fall
+inside it.
+A reading that has no answer refuses the bind before any driver write,
+and the tool prints `identity: unverifiable what=<label>` with the
+label of the reading's cause. The list of labels is closed, and of a
+check's three readings the first that has no answer names the label.
+Ahead of the first
+reading each check tests the tool's capability and user namespace,
+and a tool without them prints the capability's label, whatever a
+reading would meet. The
+reading of open descriptors: `processes-moving`, the host started a
+task in every window; `processes-listing`, every listing of the process
+table the reading allows found a new process or followed a fall of the
+last task ID; `processes-threads` and `processes-descriptors`, a
+process's threads or a table's descriptors changed through every
+listing the reading allows of them; `processes-capability`, the tool
+lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
+`/proc` does not show which; `processes-walker`, a thread of the
+reading failed to start or panicked; `processes-unread`, any other read
+failed, or the host refused the tool the wait behind a pass or
+interrupted it eight times in a row with no fall of the span left. A
+reading of the rings: `rings-moving`, as for the
+descriptors; `rings-listing`, every listing of the process table the
+reading allows found a new process; `rings-threads`, no two listings
+of a process's threads agreed within the reading's bound;
+`rings-reads`, a ring showed no whole listing of its registered files
+at every read; `rings-passes`, a task's descriptors showed a sign of a
+moved ring in every pass, a number that vanished, rings at other
+numbers, or a ring whose `fdinfo` entry was missing while its
+descriptor stood; `rings-unread`, any other failed or malformed read,
+or a wait behind a pass that failed as for the descriptors.
+Either reading: `processes-covered`, a mount covers an entry of `/proc`
+that the readings judge, or the tool cannot tell where `/proc` stands
+among the mounts. Under a `moving`, `listing` or `threads`
+label, run the bind again once the starts have stopped.
+
+Behind the second check the kernel counts the open files of the
+namespace's block device and of its partitions. The bind sets the
+device's soft block size to another size than a first open sets,
+through its exclusive claim, closes the claim, opens it again and reads
+the size: the kernel sets the size at an open that finds no open file
+and at no other. Where an open file stood from the bind's set of the
+size to that open, in any process and whether a descriptor, a ring, a
+socket's queue or a mapping holds it, and no other process set the
+size meanwhile, the bind asks the kernel to set the size it found
+again and refuses with `Identity(OpenFile("<namespace>"))` before any
+driver write, whether or not that set succeeds, and prints that the
+kernel counts an open file the check's readings did not show. Where
+that set fails, the device keeps the bind's size until an open that
+finds no open file sets the kernel's first-open size.
+Each set that changes the size makes the kernel write the device's
+dirty pages back and then drop its page cache, and a store that a
+process holding the namespace open makes through a mapping between the
+two is lost with no error, so the refusal can cost that process a
+store. The size's
+set takes `CAP_SYS_ADMIN`; without it the bind refuses with
+`identity: unverifiable what=canary`. A process that opens the namespace
+afresh during the bind's last calls is not counted, nor is an open file
+beside which another process sets the device's block size between the
+bind's two claims, and the count reads neither of the namespace's two
+character devices. So nothing may start on the volume, or set its
+block size, while a bind of it runs.
+
+A bind admits the ENI's network state only inside the domain release
+restores: its MTU, link state, global IPv4 addresses and main-table IPv4
+routes. A route of the ENI in a table other
+than main, apart from the kernel's local-table entries of its addresses,
+refuses the bind with `routes`. So does a main-table route of the ENI
+unless release replays it as the same route. Where the ENI carries a
+main-table IPv4 route to the destination 0.0.0.0, as its default route
+is, or an IPv6 default route, the bind
+refuses with `Eni(Management)` where it resolves the ENI, since such an
+ENI manages the host. Release replays a unicast
+or multicast route whose every word is its destination, a `via` gateway
+or one of these attributes: `proto`, `scope` as `host`, `link`, `global`,
+`site`, `nowhere` or a number, `src`, `metric`, `tos`, `onlink`, a
+numeric `realm`, a numeric `realms` pair with each side at most 255,
+`mtu`, `advmss`, `window`, `ssthresh`, `cwnd`, `initcwnd`, `initrwnd`,
+`reordering`, `hoplimit` and `congctl`, each with an optional `lock`,
+`quickack` and `fastopen_no_cookie` of 0 or 1, and `features` of one
+feature. `ip` prints the route state flags `linkdown` and `dead` where a
+word may stand; a bind reads past each, and a release writes the route
+without them. A route with any other word refuses, for example a tunnel
+encapsulation, an `rtt`, `rttvar` or `rto_min` metric, an offload or trap
+flag, a nexthop object, or a realm or scope under a name the host gave
+it. A route with no listed scope refuses unless it is a unicast route
+through a gateway, and so does a `default` route through an IPv6
+gateway. The ENI's routes refuse together when two share one
+destination, type of service and metric, and when a route's gateway is
+neither one of the ENI's addresses nor inside a prefix route the kernel
+adds with an address or a link-scope or host-scope route that release
+replays first; a route with `onlink` needs neither, and an IPv6 gateway
+must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. An address or
+route line with whitespace outside ASCII refuses.
+The routes of the host's other devices, and its `blackhole`,
+`unreachable`, `prohibit`, `throw`, `nat` and `xresolve` routes, which
+belong to no device, do not refuse the bind, with these exceptions: a
+main-table one that shares a destination, type of service and metric
+with a route of the ENI, or the destination and metric when it has a
+tunnel encapsulation, beside which release could restore the ENI's
+route only behind it, in an order the record does not hold; a main-table one
+whose `src` is one of the ENI's addresses, which the kernel removes with
+the address, and one with a tunnel encapsulation and such a `src` in
+whatever table it lists, since the encapsulation's words can hold a
+`table` of their own; a multipath one with a next hop on the ENI; and one through
+a nexthop object, unless `ip` lists another device for the object, which
+it does for none when `net.ipv4.nexthop_compat_mode` is 0. A route whose
+tunnel encapsulation names a program, behind `in`, `out`, `xmit` or
+`endpoint`, lists the program's annotation as it stands, with its
+spaces and its newlines, and no word behind the program's name can be
+told from the route's own. A bind therefore refuses with `routes` where
+the host holds such a route, in either family, of any type and on any
+device, and a release, which reads the host's IPv4 routes, fails at its
+`network` step with the mappings file kept where it holds such an IPv4
+route: a host that holds a route with a program binds no ENI, and one
+that holds an IPv4 route with a program releases none, until that route
+is gone. A bind and a release take the word behind `link_dev`, `oif`,
+`iif`, `vrftable` and `lookup` of a tunnel encapsulation as the name of
+a device or a table, whatever it spells, and the name behind a word of an
+encapsulation outside these five and the four that name a program, as
+one that a later release of iproute2 adds, by its spelling, as a word of
+the route. iproute2 also prints a
+table's name or number behind the `table` word of a `seg6local` encapsulation,
+which a bind and a release read as the route's own `table` word; a route
+with a tunnel encapsulation shows no listing of every table, whatever
+`table` it lists. Two
+interfaces in one subnet hold prefix routes under one destination, so
+give the ENI's addresses a `metric` of their own. Any other IPv6 route
+of the ENI than its default route and the kernel's entries of its
+link-local address also
+refuses with `routes`; an IPv4 or IPv6 rule
+naming the ENI, one of its altnames or one of its addresses refuses with
+`rules`. Remove those routes and rules before binding, and keep them
+from returning.
+
+Release replays the recorded MTU, link state, addresses and main-table
+routes. Between the addresses and the routes it reads the host's IPv4
+routes, since a route may have come to stand under the destination, type
+of service and metric of a recorded route after the bind, as the prefix
+route of a second interface in the ENI's subnet does once that interface
+holds an address at the ENI's metric. The kernel refuses `ip route
+replace` of the ENI's route there with `File exists` when the ENI holds
+the route already behind the other route, changes nothing when the
+ENI's route stands first, and otherwise writes the replace over the
+first route there. So release runs no command for such a recorded route
+that the ENI's own listing already holds, appends one that it does not
+hold behind the other route, and replaces every other recorded route. It
+tells the ENI's routes in the host's listing by the name the ENI's link
+line gives in that same read, and writes over no route it read as
+another device's. What it can still write over, or fail on: a route
+gained between that read and a route's command; a route that stood
+through the read while the kernel's listing left it out, as the listing
+of a route table that changes while it is listed can; and the route of a
+device whose routes `ip` printed under a name that the ENI holds once
+the links are listed, behind the routes of that same read. Where
+another device holds the word `if<N>` the read names the ENI by only
+while the ENI's own routes are listed, that device's routes read as the
+ENI's own, and a recorded route among them gets no command. A name that
+another link's line can spell as well, as a name with `@` beside the
+name ahead of its `@`, a route with a
+tunnel encapsulation and a
+recorded type of service each read toward the other device:
+release then appends, or runs no command, where a replace was due.
+Where the ENI's own link line prints its name with `@`, or with the
+character that stands for bytes that are no UTF-8, release takes no
+name out of that word, since a device the listing does not show may
+hold the name it reads as: it fails at its `network` step with the
+mappings file kept, until the ENI is renamed.
+Where the ENI itself holds a route
+under such a recorded route's destination, type of service and metric
+in other words than the record's, as a prefix route changed after its
+address made it, release appends the recorded route and the ENI keeps
+both; where the kernel takes the two for one route, as under a flag the
+record does not hold or a protocol the host has named since the bind,
+it refuses the append and the release fails at its
+`network` step. A rerun behind a failed release chooses its commands
+from its own read: where a route the read does not take for the ENI's,
+a device-less one included, still stands under a
+recorded route's destination, type of service and metric, it runs no
+command for a recorded route that the ENI's listing holds in the
+recorded words, as one appended before, and appends one that it does
+not hold; where no such route stands there, it replaces the
+recorded route. The kernel refuses that replace where the ENI holds the
+recorded route already behind another of its routes under that
+destination, type of service and metric, as an earlier run's append
+leaves it, until that other route of the ENI is removed; otherwise the
+replace writes over the first route there or changes nothing. A read
+that fails, a line of
+either route listing that release cannot read, a line behind the first
+link line that no index opens, as a link whose alias holds a newline
+prints one, a line that an index opens with no device name closed by a
+colon, a second link line at the ENI's index, or a line at
+the ENI's index whose link-type field is not `link/ether` with
+the recorded MAC, fails the
+release at its
+`network` step before any route command, with the mappings file kept;
+run the release again, behind the change of the host's state where the
+failure names one. The read is one `ip` run of at most 30 seconds
+and 2 MiB of output, twice the output bound of every other tool the bind
+starts, since it prints the host's link lines beside its IPv4 routes: a
+host whose link lines and IPv4 routes together print more fails the read
+on every run.
+The link listing ahead of a release's first command and the route
+listing of a bind's capture each run inside 1 MiB. A failed bind
+restores the ENI's network state the same way.
+The kernel derives the returned ENI's other entries from those
+addresses and the host's IPv6 settings at release: the prefix route of
+the first address of each network and prefix length unless that address
+has `noprefixroute` or the network lies in 0.0.0.0/8, the local table's
+entries, and the IPv6 link-local address with its routes. A link-local
+address assigned
+by hand, or a derived route deleted before the bind, is replaced by the
+kernel's own. Release replays an address's `noprefixroute`, which keeps
+the kernel from adding that address's prefix route. The returned ENI
+starts from `net.ipv6.conf.default.disable_ipv6`, and the kernel takes
+a route through an IPv6 gateway only while that setting is 0, so keep it
+0 until release.
+
+The bind removes the ENI's device with the rest of its state: link
+attributes such as `alias`, `group` and `qlen`, altnames, nexthop
+objects that name the device, neighbor entries, queueing disciplines and
+device sysctls. The returned ENI starts from the kernel's defaults for
+that state, so apply it again after release. The capture supports Linux
+5.14 and later: an earlier kernel's `broadcast` entry for a prefix's
+network address refuses the bind with `routes`.
+
+Arguments are read as OS strings. `--wc-manifest`, `--state-dir` and
+`--other-state-dir` take any path the OS can name, its bytes passed
+through unchanged; option names and the `--volume`, `--kind`, `--serial`,
+`--eni` and `--peer` values must be UTF-8 and match their grammar: a
+`vol-` or `vol` volume ID (with `--serial`, followed by 1 to 17
+lowercase hexadecimal digits), `ebs`, `nvme` or `hdd`, 1 to 20 characters
+from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
+and `--serial` each need `--volume`. Where no `--help` or `-h`
+takes effect first, a missing, conflicting, unknown or
+malformed argument, a non-UTF-8 textual one, a single-valued option
+given twice, or a bind without `--wc-manifest`, exits 2 with the
+usage line before the privilege check, the PID-namespace check or any
+file, kernel or metadata effect. Every other refusal and failure exits 1;
+a failed driver step, or a recorded address that changed, also prints the
+device's actual state. Each refusal keeps its exit status whether or not
+standard error takes its line, and a bind or release that completes exits
+0 whether or not standard output takes its `bound` or `released` line.
+Where standard output loses the `bound` line, the state directory's
+mappings file holds the mappings that line prints: the bind writes it
+before its first driver write and keeps it once the bind completes. A
+bind run under a file size limit below its mappings record's size, with
+`SIGXFSZ` at its default action and unblocked on the thread that runs
+the bind, ends by that signal at its `mappings` step, before any driver
+write, and leaves no `mappings.tmp` in the state directory: the record's
+bytes go to a file with no name, which takes that name only once they
+are whole and synced; with the signal
+blocked or ignored, the write fails and the bind exits 1 at that step.
+
+Release each binding before installing another build or changing the
+running kernel or VFIO modules: a release applies the running
+binary's kernel and VFIO checks to the running host against the manifest
+the mappings file records, and refuses a binding those checks reject
+with `Wc` before any driver write, keeping the mappings file.
+The tool refuses a mappings file whose `format` differs from the one
+this build writes.

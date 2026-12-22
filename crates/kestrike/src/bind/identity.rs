@@ -141,6 +141,15 @@ const _: () = {
     }
 };
 
+/// `identities` yields the rows of the identity table, each as the device
+/// kind, the model text the controller reports and its PCI (vendor ID,
+/// device ID) pair.
+pub fn identities() -> impl Iterator<Item = (DeviceKind, &'static str, (u16, u16))> {
+    IDENTITIES
+        .iter()
+        .map(|row| (row.kind, row.identity.model, row.identity.pci))
+}
+
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
 pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
