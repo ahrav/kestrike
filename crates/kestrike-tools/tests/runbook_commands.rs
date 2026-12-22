@@ -364,7 +364,14 @@ struct Read {
 /// Whether `word`, the text behind a program's name, stands in a command word's place: it is no option, no
 /// parameter in braces or in angle brackets, no variable and no path with a slash or a dot.
 fn in_a_word_s_place(word: &str) -> bool {
-    !word.starts_with(['-', '{', '<', '$']) && !word.contains(['/', '.'])
+    !word.starts_with(['-', '{', '<', '$']) && !word.contains(['/', '.']) && !quoted_operand(word)
+}
+
+fn quoted_operand(word: &str) -> bool {
+    ['\'', '"'].into_iter().any(|quote| {
+        word.strip_prefix(quote)
+            .is_some_and(|rest| !is_word(rest.strip_suffix(quote).unwrap_or(rest)))
+    })
 }
 
 /// Reads the runbook `name`, whose text is `text`, against `programs`. A command stands in a code span of a
@@ -509,11 +516,11 @@ const FIXTURE: &str = r"# RB-fixture
 
 ### Step 1: Read
 
-- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect images/golden` or `kestrike-inspect image.img`.
+- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect images/golden`, `kestrike-inspect 'image#<n>'` or `kestrike-inspect image.img`.
 
 ### Step 2: Read again
 
-- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, `kestrike-inspect clock_probe` or `kestrike-inspect Clock-probe`, or `journalctl -u kestrike-inspect status`:
+- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, `kestrike-inspect clock_probe`, `kestrike-inspect Clock-probe` or `kestrike-inspect 'clock-prob'`, or `journalctl -u kestrike-inspect status`:
 
 #### In a shell
 
@@ -546,6 +553,7 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
         ("kestrike-inspect", "clock-prob"),
         ("kestrike-inspect", "clock_probe"),
         ("kestrike-inspect", "Clock-probe"),
+        ("kestrike-inspect", "'clock-prob'"),
         ("kestrike-inspect", "image-scan"),
         ("kestrike-inspect", "sweep-status"),
         ("campaign", "sweep-status"),
@@ -563,6 +571,7 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
             refusal(" step 2,", 9, "clock-prob"),
             refusal(" step 2,", 9, "clock_probe"),
             refusal(" step 2,", 9, "Clock-probe"),
+            refusal(" step 2,", 9, "'clock-prob'"),
             refusal(" step 2,", 14, "image-scan"),
             refusal(" step 3,", 19, "sweep-status"),
             refusal("", 23, "image-scan"),
