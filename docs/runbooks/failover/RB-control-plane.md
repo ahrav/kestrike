@@ -78,8 +78,10 @@
   that the start prints, so that a document dated inside the start's second does not count. Hold the two as
   counts of seconds since the Unix epoch, which read the same in every time zone: `--timestamp=unix` prints
   the start as `ExecMainStartTimestamp=@<seconds>`, `observed_at_us` counts microseconds since that epoch, and
-  `jq -r '.observed_at_us / 1000000 | floor, todate'` on the document prints its whole seconds and, on the
-  next line, its time in UTC. The document falls at or behind the end of that second only where its whole
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
+  and its time in UTC, a line each. Take those lines from the read of the document that the branch is taken
+  on, since a second read can meet a later tick's document. The document falls at or behind the end of that
+  second only where its whole
   seconds read above the start's seconds. Both counts are readings of one clock, the wall clock of
   `{reconciler_host}`. Record each count with its time in UTC, which that `jq` line prints for the document
   and `date -u -d @<seconds>` for the start. A date that this step's Action prints for a time, from
@@ -270,20 +272,20 @@
   again; where it still reads false, or the unit publishes none inside the timeout, escalate as above with the
   documents and the run's first line. A denial, a failed instance listing and an owner's failed listing are
   escalated as above without that wait. Whether `{config}` changed after the unit's start is read behind the
-  run, from three readings: `sudo stat -c '%F %.6Z' -- {config}` and `sudo stat -L -c '%.6Z' -- {config}`, the
+  run, from three readings: `sudo stat -c '%F %Z' -- {config}` and `sudo stat -L -c '%Z' -- {config}`, the
   last change of the name and of the file it resolves to (its content, owner or mode), of which the later
   counts, and the start of the unit's process, which loads `{config}` once, at that start. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
   has it:
   `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`.
-  Each of the three readings is a count of seconds since the Unix epoch, which reads the same in every time
-  zone: `%.6Z` prints a change with six decimals, and `--timestamp=unix` prints the start in whole seconds,
-  as `ExecMainStartTimestamp=@<seconds>`. The
+  Each of the three readings is a count of whole seconds since the Unix epoch, which reads the same in every
+  time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
+  `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
   the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
-  after it, and on counts that is a change whose digits ahead of the point read at or above the start's
+  after it, and on counts that is a later change that reads at or above the start's
   seconds; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
   is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
@@ -295,10 +297,12 @@
   ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the
   second that the start read ahead of it prints, so that a document dated inside the start's second does not
   count. Hold a document to the start on counts, as step 1 does:
-  `jq -r '.observed_at_us / 1000000 | floor, todate'` on the document prints its whole seconds and, on the
-  next line, its time in UTC; the document counts only where its whole seconds read above the seconds of the
-  start read ahead of it, and it is older than the start where they read below those seconds. The changes,
-  the start and `observed_at_us` are readings of one clock, the wall clock of `{reconciler_host}`. Record
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'`, on the read of the document that the
+  comparison uses, prints its `tick`, its whole seconds and its time in UTC, a line each; the document counts
+  only where its whole seconds read above the seconds of the start read ahead of it, and every other document
+  is held as older than the start, the fifth case. The changes, the start and `observed_at_us` are readings
+  of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
+  a change that a file server stamped is no such reading and shows no order. Record
   each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
   each of the first four cases escalate on the unit's documents and record the run apart. In the
   fifth, wait inside this step's timeout for the unit's next document and compare with that one, or escalate
@@ -378,7 +382,9 @@
   of the file. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
   and attach no reading of `{directory_file}` to the run's line. Where `{config}` changed after the run, by
   its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
-  not read and route by the line alone; every report the line itself owes stays owed. A file that its group
+  not read and route by the line alone; every report the line itself owes stays owed. `{config}` is held to
+  have changed after the run where the later of those changes reads at or above a reading of `date -u +%s`
+  taken on `{reconciler_host}` ahead of that run, and where no such reading was taken. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
