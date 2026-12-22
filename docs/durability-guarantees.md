@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `0b7120f30430ee3d03e2b444210ea65fe54b7568`, for the device kind `ebs`.
+The cited places were read at commit `e425ab1b2c9d4d036d0ca55736f1dea81bb693b4`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
