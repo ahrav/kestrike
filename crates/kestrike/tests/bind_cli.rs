@@ -8,11 +8,20 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use kestrike::failover::rollout::Family;
+
 #[path = "../src/scratch.rs"]
 mod scratch;
 
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
 
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -43,9 +52,8 @@ fn first_difference(printed: &[u8], file: &[u8]) -> Option<usize> {
 /// After `--state-dir <dir>`, `--help` and `-h` take effect at once or
 /// after `--release` or `--wc-manifest m --volume vol-0`: each prints the
 /// help file on standard output with its four manifest line forms, exits 0
-/// unprivileged and leaves the state directory absent. `--version` exits 2
-/// as an unknown argument, and `--help` as the value of `--wc-manifest` is a
-/// path, which reaches the privilege check.
+/// unprivileged and leaves the state directory absent. `--help` as the value
+/// of `--wc-manifest` is a path, which reaches the privilege check.
 #[test]
 fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let dir = scratch("help");
@@ -66,6 +74,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "kestrike-bind --wc-manifest <file> <devices>",
         "kestrike-bind --release [--state-dir /run/kestrike]",
         "kestrike-bind --help\n",
+        "kestrike-bind --version\n",
         "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
         "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
         "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
@@ -82,6 +91,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
         "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
+        "`--version` or `-V`, at any place on the command line, a value's place included, answers ahead of `--help` and of every other argument and check.",
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
@@ -144,14 +154,6 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         );
         assert!(!state.exists(), "{help} created the state directory");
     }
-    let version = run(&[state_dir[0], state_dir[1], "--version".as_ref()]);
-    let stderr = String::from_utf8_lossy(&version.stderr);
-    assert_eq!(version.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("unknown argument --version; give --wc-manifest"),
-        "{stderr}"
-    );
-    assert!(version.stdout.is_empty());
     let serial = run(&[
         state_dir[0],
         state_dir[1],
@@ -181,6 +183,63 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         let stderr = String::from_utf8_lossy(&valued.stderr);
         assert_eq!(stderr, "kestrike-bind: must run as root\n");
         assert!(!state.exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_every_argument() {
+    let dir = scratch("version");
+    let state = dir.join("state");
+    let run = |args: &[&OsStr]| command(args).current_dir(&dir).output().unwrap();
+    let formats = [version::both(Family::Mappings)];
+    let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    for asked in ["--version", "-V"] {
+        for (ahead, behind) in [
+            (&[][..], &[][..]),
+            (&["--release"], &[]),
+            (&["--wc-manifest"], &["--volume", "vol-0"]),
+            (&["--bogus"], &[]),
+            (&["--help"], &[]),
+            (&[], &["--help"]),
+            (
+                &["--release", "--volume", "vol-0", "--serial"],
+                &["version"],
+            ),
+        ] {
+            let mut args: Vec<&OsStr> = state_dir.to_vec();
+            args.extend(ahead.iter().map(OsStr::new));
+            args.push(asked.as_ref());
+            args.extend(behind.iter().map(OsStr::new));
+            version::assert_answer("kestrike-bind", &formats, &run(&args), &args);
+            assert!(!state.exists(), "{args:?} created the state directory");
+        }
+        version::assert_answer("kestrike-bind", &formats, &run(&[asked.as_ref()]), &asked);
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let refused = command(&[asked.as_ref()]).stdout(full).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{asked}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.starts_with("kestrike-bind: the version text: "),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{asked}: {stderr}");
+    }
+    for word in ["version", "--Version", "-v", "--version=1"] {
+        let refused = run(&[state_dir[0], state_dir[1], word.as_ref()]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{word}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{word}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-bind: unknown argument {word}; give --wc-manifest"
+            )),
+            "{word}: {stderr}"
+        );
+        assert!(!state.exists(), "{word} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
 }

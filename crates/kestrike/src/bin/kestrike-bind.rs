@@ -26,7 +26,9 @@ use kestrike::bind::{
     WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
     mappings_path, prepare_state_dir, serial_of,
 };
+use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
+use kestrike::version::{self, Access, Format};
 
 /// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
 /// for the ENI a second time behind the volume's second check and its move, and that check is the longest
@@ -37,6 +39,10 @@ const TOKEN_TTL: u32 = 3600;
 
 /// The usage and requirements `--help` prints.
 const HELP: &str = include_str!("../../help/kestrike-bind.md");
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 1] = [Format::Family(Family::Mappings, Access::Both)];
 
 /// Blocks `SIGXFSZ` on the calling thread, so a write past the file size
 /// limit fails with `EFBIG`.
@@ -1224,7 +1230,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
 }
 
 fn main() -> ExitCode {
-    let arguments = match arguments(std::env::args_os().skip(1)) {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) {
+        return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
+    }
+    let arguments = match arguments(words.into_iter()) {
         Ok(arguments) => arguments,
         Err(code) => return code,
     };

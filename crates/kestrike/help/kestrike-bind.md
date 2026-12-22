@@ -7,6 +7,7 @@ kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /ru
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
+kestrike-bind --version
 
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
@@ -29,6 +30,37 @@ them. Behind an option that takes a value, `--help` is that value:
 `--wc-manifest --help` names a file `--help`. Where standard output refuses
 the text, the tool exits 1, and writes `kestrike-bind: the help text:
 <error>` on standard error where standard error takes it.
+
+`--version` or `-V`, at any place on the command line, a value's place
+included, answers ahead of `--help` and of every other argument and check.
+It prints `kestrike-bind <revision>` on standard output, then one line for
+each format this build of the tool reads or writes, `format <family> reads
+<versions> writes <versions>`, and exits 0. Every shipped binary answers in
+this form with its own lines, and either word is absent from a line: `reads`
+for a format the binary only writes, `writes` for one it only reads.
+`<versions>` is one version or a range, `<low>-<high>`. `<revision>` is the
+commit the build recorded, with
+`-dirty` behind it where a tracked file of the built tree differed from
+that commit. A build records the revision its command gives it in
+`KESTRIKE_SOURCE_REVISION`, read from the checkout's own repository at the
+checkout's root:
+
+```sh
+revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)"
+if [ -n "$revision" ]; then
+    changed="$(GIT_DIR=.git git --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    [ -z "$changed" ] || revision="$revision-dirty"
+fi
+KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
+```
+
+A build given no value or the empty one, as in a source archive with no
+`.git`, succeeds and prints `kestrike-bind unrecorded` with the same format
+lines, names `KESTRIKE_SOURCE_REVISION` on standard error and exits 1. A
+value of another form than 40 or 64 lowercase hexadecimal digits with an
+optional `-dirty` fails the build. Where standard output refuses the text,
+the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
+standard error where standard error takes it.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
