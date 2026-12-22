@@ -41,8 +41,7 @@
 //! must equal the model's `(ss, slot)`, each process must be idle or run the model's operation with the request
 //! the model's `pc` names pending ([`Replay::stands`]), and the decided end must be the one the model's
 //! `en.ending` holds ([`Replay::decided`]). A step that ends an operation must find it ended with a result [`agrees`]
-//! maps to the model's, and a step that does not end it must find it running; an end that lands must report the
-//! host named by the shard record it rereads exactly when the model's shard record names it owner or standby. A
+//! maps to the model's, and a step that does not end it must find it running. A
 //! `deliver` step requires the held write to be one of the record its event names.
 //!
 //! A write request is matched by its key alone: its condition and its value are compared through the stored records
@@ -273,8 +272,7 @@ enum Driver {
     OtherSlot,
     /// A release returns `unlisted` once its census read is answered, whatever the census holds.
     UnlistedRelease,
-    /// An end that lands reports the host named by no role of the shard record it rereads.
-    Unnamed,
+    SkipsConfirm,
     /// A census write commits with one more entry, for shard 9, outside the instance.
     ExtraCensusEntry,
     /// A volume write commits with one more live attach, of host 9, outside the instance.
@@ -1422,7 +1420,6 @@ impl Replay<'_> {
             .latest(target)
             .ok_or("the host holds no attach entry")?;
         let seq = seq + u32::from(self.driver == Driver::OtherEntry);
-        let unnamed = self.driver == Driver::Unnamed;
         let op = Op::start(move |proxy| {
             match Reconciler::new(open(proxy)).end_attach(
                 &StandbyGate::qualified(),
@@ -1431,7 +1428,7 @@ impl Replay<'_> {
                 target,
                 seq,
             ) {
-                Ok(ended) if ended.named() && !unnamed => "named".into(),
+                Ok(ended) if ended.named() => "named".into(),
                 Ok(_) => "unnamed".into(),
                 ended => outcome(ended),
             }
@@ -1443,27 +1440,22 @@ impl Replay<'_> {
         Ok(())
     }
 
-    /// Answers the decided end's volume write and, when it lands, its shard reread, requiring the reread's role bit
-    /// to equal `named`, the model's shard record naming the host owner or standby; then runs the cleanup the model's
-    /// one step holds.
-    fn end_write(&mut self, s: u64, h: u64, lands: bool, named: bool) -> Result<(), String> {
+    fn end_write(&mut self, s: u64, h: u64, lands: bool, modeled: &str) -> Result<(), String> {
         let mut run = self.ending.take().ok_or("no end is decided")?;
         run.names("end", s, h)?;
         let volume = self.active(s)?;
         self.serve(&mut run, Key::Volume(volume), Some(Arm::Pass))?;
         if lands {
-            self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
+            self.serve(&mut run, Key::Shard(shard_of(s)), Some(Arm::Pass))?;
         }
         let result = Self::ended(&run).ok_or("the end continues")?;
         run.op.finish()?;
-        match (lands, result.as_str()) {
-            (true, "named" | "unnamed") if (result == "named") != named => {
-                return Err(format!("the end reports {result}, modeled named {named}"));
-            }
-            (true, "named" | "unnamed") => {}
-            (false, "condition") => return Ok(()),
-            (_, result) => return Err(format!("the end ended {result}")),
-        }
+        let moved = match (result.as_str(), modeled) {
+            ("condition", "") => return Ok(()),
+            ("unnamed", "ended") => false,
+            ("conflict", "conflict") => true,
+            _ => return Err(format!("the end ended {result}, modeled {modeled}")),
+        };
         let mut owner = client(&self.store);
         let read = owner
             .read::<VolumeRecord>(Key::Volume(volume))
@@ -1487,6 +1479,11 @@ impl Replay<'_> {
             log: Rc::clone(&log),
             keep: self.driver == Driver::EndStaysEnded,
         }));
+        if moved && self.driver != Driver::SkipsConfirm {
+            reconciler
+                .confirm_ends(&StandbyGate::qualified(), shard_of(s), volume)
+                .map_err(|error| format!("confirm_ends {error:?}"))?;
+        }
         let tenure = self.shard_record(s)?;
         let witness = reconciler
             .detachable(&tenure, volume, host(h), &[])
@@ -1518,7 +1515,11 @@ impl Replay<'_> {
         }
         let cleanup = log.take();
         let key = Key::Volume(volume);
-        if cleanup != [("read", key), ("read", key), ("write", key)] {
+        let confirmed = Key::Shard(shard_of(s));
+        let confirms = [("read", confirmed), ("write", confirmed)];
+        let mut requests = Vec::from(if moved { &confirms[..] } else { &[] });
+        requests.extend([("read", key), ("read", key), ("write", key)]);
+        if cleanup != requests {
             return Err(format!("the end's cleanup requests {cleanup:?}"));
         }
         self.requests
@@ -1791,11 +1792,9 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
             },
             "endRead" => replay.end_read(s, h).map_err(fail)?,
             "endWrite" => {
-                let modeled = at(&state[ST]["shards"], s, "shard").map_err(fail)?;
-                let named = num(&modeled["owner"], "owner").map_err(fail)? == h
-                    || num(&modeled["standby"], "standby").map_err(fail)? == h;
+                let res = ev["res"].as_str().ok_or_else(|| fail("event res".into()))?;
                 replay
-                    .end_write(s, h, act == "endWrite", named)
+                    .end_write(s, h, act == "endWrite", res)
                     .map_err(fail)?;
             }
             "flip" => {
@@ -1975,6 +1974,8 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
             ("deliver", "shard", "committed"),
             ("deliver", "shard", "refused"),
             ("deliver", "volume", "committed"),
+            ("endWrite", "", "conflict"),
+            ("endWrite", "", "ended"),
         ])
     );
 }
@@ -2114,7 +2115,7 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
         end,
         [
             (10, "write", volume),
-            (10, "read", shard),
+            (10, "write", shard),
             (10, "read", volume),
             (10, "read", volume),
             (10, "write", volume),
@@ -2176,8 +2177,7 @@ fn negative_control_a_write_back_off_its_shard_read_fails_the_standbys_replay() 
 }
 
 /// Each wrong driver breaks one fact the replay compares, and the replay refuses it at the step that shows it: a
-/// release that returns `unlisted` at its census read while the census lists its shard; an end that reports the host
-/// unnamed while the shard record names it standby; a census write that holds an entry outside the instance; a
+/// release that returns `unlisted` at its census read while the census lists its shard; a census write that holds an entry outside the instance; a
 /// volume write that holds a live attach outside the instance.
 #[test]
 fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay() {
@@ -2190,10 +2190,17 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
         .err(),
         Some("read at 11: the operation ended unlisted".into())
     );
-    // recipe_designationBeforeEndLands: the end lands at state 10 on a shard record that names host 2 standby.
+    let volume = Key::Volume(volume_of(1, 1));
     assert_eq!(
-        replay(fixture("recipe_designationBeforeEndLands"), Driver::Unnamed).err(),
-        Some("endWrite at 10: the end reports unnamed, modeled named true".into())
+        replay(
+            fixture("recipe_designationBeforeEndLands"),
+            Driver::SkipsConfirm
+        )
+        .err(),
+        Some(format!(
+            "endWrite at 10: the end's cleanup requests {:?}",
+            [("read", volume), ("read", volume), ("write", volume)]
+        ))
     );
     assert_eq!(
         replay(fixture("run_enrollOne"), Driver::ExtraCensusEntry).err(),
@@ -2228,7 +2235,6 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
     );
     // replay_endRecordedAttach: the end lands at state 10. A cleanup with no `release_attach` call makes one read,
     // and a gone mark that commits the record it read leaves the entry ended.
-    let volume = Key::Volume(volume_of(1, 1));
     assert_eq!(
         replay(fixture("replay_endRecordedAttach"), Driver::SkipsGoneMark).err(),
         Some(format!(
@@ -2392,12 +2398,15 @@ fn negative_control_an_altered_standbys_trace_fails_at_the_altered_state() {
             "volume".into()),
         "read at 6: the operation ended unlisted"
     );
-    // replay_endRecordedAttach: the end's write lands at state 10 and the end goes on to its shard reread, so a
-    // trace that records the write refused finds the end still running.
     assert_eq!(
         altered("replay_endRecordedAttach", 10, &|state| state[EV]["act"] =
             "endRefused".into()),
         "endRefused at 10: the end continues"
+    );
+    assert_eq!(
+        altered("replay_endRecordedAttach", 10, &|state| state[EV]["res"] =
+            "conflict".into()),
+        "endWrite at 10: the end ended unnamed, modeled conflict"
     );
     // run_enrollOne: the action recorded at state 4 is a `request`, which the event's `write` names.
     assert_eq!(

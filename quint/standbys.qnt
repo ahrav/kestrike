@@ -84,7 +84,8 @@ module standbys {
     overturned: bool, reserved: Set[(int, int)], recorded: Set[(int, int)], orphan: {s: int, r: int}
   }
   /// The attach ends, a variable of its own beside `st`: the end a reconciler decided and has not written (`ending`:
-  /// shard, host, the volume version and the standby its reads saw), the attaches that ended (`ended`, by shard and
+  /// shard, host, the volume version and the standby its reads saw, and the shard version), the attaches that ended
+  /// (`ended`, by shard and
   /// host), the named standbys whose attach ended in a race with their designation (`raced`, by shard and host, for
   /// `DesignatedIsEnrolled`, until an enrollment of that host, a designation of another host or a flip), the ends that
   /// landed on the shard's owner (`endedOwners`, for `OwnerHoldsItsAttach`), and for witnesses the shards on which a
@@ -93,8 +94,8 @@ module standbys {
   /// of a host whose attach ended (`releasedEnded`). A flip clears the shard's ends, closures and reopenings with the
   /// displaced volume.
   type Ends = {
-    ending: Set[(int, int, int, int)], ended: Set[(int, int)], raced: Set[(int, int)], endedOwners: Set[(int, int)],
-    closed: Set[int], reopenable: Set[int], releasedEnded: bool
+    ending: Set[(int, int, int, int, int)], ended: Set[(int, int)], raced: Set[(int, int)],
+    endedOwners: Set[(int, int)], closed: Set[int], reopenable: Set[int], releasedEnded: bool
   }
   var st: State
   var en: Ends
@@ -523,14 +524,14 @@ module standbys {
     procs' = procs, en' = en, ev' = {...env("attachEnds", 0, s, h), res: if (completes) "attached" else "failed"}
   }
   /// The reconciler decides to end host `h`'s live attach of shard `s`'s volume: its shard read names the host
-  /// neither owner nor standby at `E > 0`, and it keeps the volume record's version and the standby it read. The
+  /// neither owner nor standby at `E > 0`, and it keeps the versions of both records and the standby it read. The
   /// decision reads no census, as `Reconciler::end_attach` reads none, so a census entry may name the host. One end decision is open at a time; its write follows at a later
   /// step.
   action endRead(s: int, h: int): bool = {
     val r = st.shards.get(s)
     all {count, SHARDS.contains(s), HOSTS.contains(h), st.volumes.get(s).live.contains(h), r.owner != h,
       r.standby != h, r.e > 0, en.ending == Set(),
-      st' = st, en' = {...en, ending: Set((s, h, st.volumes.get(s).ver, r.standby))}, procs' = procs,
+      st' = st, en' = {...en, ending: Set((s, h, st.volumes.get(s).ver, r.standby, r.ver))}, procs' = procs,
       ev' = env("endRead", 0, s, h)
     }
   }
@@ -542,23 +543,30 @@ module standbys {
   /// the owner's pair drop, the detach and the gone mark are one step here; the tenure model's reclaim schedule
   /// checks their order. The end is in a race with a designation of the host when the shard record names the host
   /// standby though the decision read another standby; a designation that commits after the end is judged at its
-  /// own write.
+  /// own write. Behind the volume write the end writes the shard record back at the version its decision read, and
+  /// returns `ended`; at a moved version it returns `conflict`, and the zone loop writes the shard record back ahead
+  /// of the detach. Either write raises the shard record's version once, so a shard write that read the earlier
+  /// version is refused. The host that became owner takes no detach, and its shard record keeps its version.
   action endWrite(s: int, h: int): bool = {
     val v = st.volumes.get(s)
+    val r = st.shards.get(s)
     val d = en.ending.filter(x => x._1 == s and x._2 == h)
     val lands = d.exists(x => x._3 == v.ver)
-    val owner = st.shards.get(s).owner == h
-    val namedSince = st.shards.get(s).standby == h and d.exists(x => x._4 != h)
+    val owner = r.owner == h
+    val namedSince = r.standby == h and d.exists(x => x._4 != h)
+    val kept = d.exists(x => x._5 == r.ver)
     all {count, d != Set(), v.live.contains(h),
       st' = if (not(lands)) st else {...st,
         volumes: st.volumes.set(s, {live: v.live.exclude(Set(h)), enrolled: v.enrolled.exclude(Set(h)),
-        ver: v.ver + 1}), attached: if (owner) st.attached else st.attached.exclude(Set((s, h)))},
+        ver: v.ver + 1}), shards: if (owner) st.shards else st.shards.set(s, {...r, ver: r.ver + 1}),
+        attached: if (owner) st.attached else st.attached.exclude(Set((s, h)))},
       en' = if (not(lands)) {...en, ending: Set()} else {...en,
         ended: en.ended.union(Set((s, h))), ending: Set(),
         endedOwners: if (owner) en.endedOwners.union(Set((s, h))) else en.endedOwners,
         raced: if (namedSince) en.raced.union(Set((s, h))) else en.raced,
         reopenable: if (en.closed.contains(s)) en.reopenable.union(Set(s)) else en.reopenable},
-      procs' = procs, ev' = env(if (lands) "endWrite" else "endRefused", 0, s, h)
+      procs' = procs, ev' = {...env(if (lands) "endWrite" else "endRefused", 0, s, h),
+        res: if (not(lands)) "" else if (kept) "ended" else "conflict"}
     }
   }
   /// An actor outside the census takes one of host `h`'s attachment slots while the host's attachments plus the
@@ -641,9 +649,9 @@ module standbys {
   }) and st.shards.get(s).standby != st.shards.get(s).owner)
   /// The named standby is live and enrolled, or its attach ended in a race with its designation (`raced`): the end
   /// was decided while the shard record named another standby and landed after a designation named the host, or
-  /// landed between the volume read, which showed the attach live and enrolled, and the shard write of the
-  /// designation that named the host. The end
-  /// conditions on the volume record and the designation on the shard record, so the two commit in either order; the
+  /// landed between the volume read, which showed the attach live and enrolled, and the shard read of the
+  /// designation that named the host. A designation that read the shard record ahead of the end is refused at the
+  /// version the end moved. The
   /// tenure model's `designationRacesEnd` shows such a standby refusing before any device command, and
   /// `designationRacesEndAfterCas` refusing at its reread with no preempt.
   val DesignatedIsEnrolled = SHARDS.forall(s => {
