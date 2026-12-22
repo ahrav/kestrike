@@ -9,6 +9,7 @@ use crate::json::Value;
 use crate::measurement_frame::test_support::members;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::recovery_packages;
 use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::spans;
 use crate::text::Text;
@@ -198,6 +199,60 @@ fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
 }
 
 #[test]
+fn a_record_that_repeats_a_key_outside_its_pin_is_refused_as_its_consuming_reader_refuses_it() {
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    let stale = readiness(&"0".repeat(64));
+    let rows = [
+        (
+            "acceptance record",
+            ACCEPTANCE,
+            "records.sizing",
+            held.replacen("{\"version\": 6}", "{\"version\": 6, \"version\": 6}", 1),
+        ),
+        (
+            "readiness record",
+            READINESS,
+            "pins.acceptance_sha256",
+            stale.replacen(
+                "\"alarms_sha256\": null",
+                "\"alarms_sha256\": null, \"alarms_sha256\": null",
+                1,
+            ),
+        ),
+    ];
+    for (what, path, pin, text) in rows {
+        let consumed = recovery_packages::parse(text.as_bytes(), &Text::from(what))
+            .expect_err("the consuming check's reader refuses the record");
+        assert_eq!(
+            consumed.sentence().to_string(),
+            format!("{what} repeats an object key")
+        );
+        let tree = pinned();
+        written(&tree.0, path, text.as_bytes());
+        let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err(what);
+        assert_eq!(refusal.kind(), Kind::Refused, "{what}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("{what} {path} holds {pin} other than once")
+        );
+    }
+}
+
+#[test]
+fn a_malformed_readiness_record_is_refused_where_no_acceptance_record_stands() {
+    let tree = pinned();
+    fs::remove_file(tree.0.join(ACCEPTANCE)).expect("the acceptance record is removed");
+    assert_eq!(named(&tree.0, WORKSHEET_TEXT), []);
+    written(&tree.0, READINESS, b"{\"pins\": {}}");
+    let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("a readiness record with no pin");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("readiness record {READINESS} holds pins.acceptance_sha256 other than once")
+    );
+}
+
+#[test]
 fn a_record_whose_value_finds_no_room_is_refused_as_unfit() {
     let held = acceptance(&sha(WORKSHEET_TEXT));
     let stale = readiness(&"0".repeat(64));
@@ -235,21 +290,21 @@ fn an_owner_object_whose_pairs_find_no_room_is_refused_as_unfit_behind_a_top_wal
         matches!(top, Ok(Some(_))),
         "the top object's walk fits under the limit: {top:?}"
     );
+    let walked = || super::span(&repeated, "records", "sizing");
+    let refusal = limited(LIMIT, walked).expect_err("the owner object's pairs find no room");
+    assert!(refusal.is_unfit(), "{refusal}");
+    let found = walked()
+        .expect("the limit lifted")
+        .expect("the sizing pin is found once");
+    assert_eq!(
+        &repeated[found],
+        format!("\"{}\"", sha(WORKSHEET_TEXT)),
+        "the walk counts each occurrence of a name, so the pin stands once among 3,000 others"
+    );
     let tree = pinned();
     written(&tree.0, ACCEPTANCE, repeated.as_bytes());
-    let read = || moved(&tree.0, &sha(WORKSHEET_TEXT));
-    let refusal = limited(LIMIT, read).expect_err("the owner object's pairs find no room");
-    assert!(refusal.is_unfit(), "{refusal}");
-    let passed: Vec<_> = read().expect("the limit lifted").iter().map(pin).collect();
-    assert_eq!(
-        passed,
-        [(
-            READINESS.to_owned(),
-            "pins.acceptance_sha256".to_owned(),
-            sha(&repeated)
-        )],
-        "the sizing pin is found once and stands"
-    );
+    let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("a record of equal names");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
 }
 
 #[test]

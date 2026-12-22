@@ -2101,7 +2101,10 @@ refuses a receipt file it does not derive and prints the verdict above a
 `Gate head:` line with the receipt's SHA-256. Only PASS merges as a
 performance change. A revision contrast's bound verdict is `PASS`,
 `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`, and `ticket` prints
-`Merges as a performance change: yes` for `PASS` alone. On this revision
+`Merges as a performance change: yes` for `PASS` alone and `no` for the other
+two. A change that lands on an `INCONCLUSIVE` receipt under the performance
+rule of `AGENTS.md` lands with that line reading `no`: it merges as no
+performance change and claims no gain. On this revision
 `report` takes each control's outcome and each block and calibration value as
 the campaign driver's declaration and bounds no request tail, so a contrast
 reads `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`. It reads `INCONCLUSIVE`,
@@ -2149,8 +2152,9 @@ limit, so `life_days` is the time the resource lasts where that mean rate
 holds. `life_days` reads `unbounded` where that quotient is no finite
 number, as at a ratio of zero, and null for an
 unscored or unbounded row. `check` refuses a row whose `life` input holds a
-recorded value that is not above zero, so a ratio of zero states no
-consumption over a positive duration.
+recorded value that is not above zero, so the duration is positive.
+`unbounded` states that the quotient is no finite number: a ratio that rounds
+to zero prints it as well, and is no evidence of no consumption.
 
 The worksheet's SHA-256 is pinned twice: by `records.sizing` of
 `verification/measurement/acceptance.json`, and through that record's bytes
@@ -2168,8 +2172,9 @@ inode. For any other `--worksheet` file it reads neither record and prints
 `staged` in the place of `pins`: `worksheet`, the path as the command line
 gave it, and `sha256`, the digest of that file's bytes, which is the digest
 `records.sizing` takes once the file stands at the checkout's path. A record with no
-entry at its path names no pin, and a record that is no single JSON document or holds its pin member other
-than once is refused. Where the walk of a record's members, or of the
+entry at its path names no pin, and a record that is no single JSON document, repeats an object key or
+holds its pin member other than once is refused, the readiness record also where no acceptance
+record stands. Where the walk of a record's members, or of the
 worksheet's members for the lines of `evaluate`, finds no memory for a
 reservation, the command prints `sizing-worksheet: refused: ` on standard
 error and exits 2. `acceptance check` refuses a record whose pins differ

@@ -68,7 +68,7 @@ impl Record {
         };
         let text = String::from_utf8(data).map_err(|_| unpinned())?;
         let document = text.strip_prefix(MARK).unwrap_or(&text);
-        if json::try_parse(document)?.is_err() {
+        if json::try_parse_unique(document)?.is_err() {
             return Err(unpinned());
         }
         let pin = span(&text, owner, pin)?.ok_or_else(unpinned)?;
@@ -181,8 +181,15 @@ pub fn staged(source: &OsStr, worksheet_sha256: &str) -> Value {
 
 pub fn moved(top: &Path, worksheet_sha256: &str) -> Result<Vec<Value>, Refusal> {
     let mut pins = Vec::new();
-    let Some(acceptance) = Record::read(top, ACCEPTANCE, "acceptance record", "records", "sizing")?
-    else {
+    let acceptance = Record::read(top, ACCEPTANCE, "acceptance record", "records", "sizing")?;
+    let readiness = Record::read(
+        top,
+        READINESS,
+        "readiness record",
+        "pins",
+        "acceptance_sha256",
+    )?;
+    let Some(acceptance) = acceptance else {
         return Ok(pins);
     };
     let wanted = quoted(worksheet_sha256);
@@ -192,14 +199,7 @@ pub fn moved(top: &Path, worksheet_sha256: &str) -> Result<Vec<Value>, Refusal> 
         pins.push(named(ACCEPTANCE, "records.sizing", worksheet_sha256));
         acceptance.rewritten(&wanted)?
     };
-    let Some(readiness) = Record::read(
-        top,
-        READINESS,
-        "readiness record",
-        "pins",
-        "acceptance_sha256",
-    )?
-    else {
+    let Some(readiness) = readiness else {
         return Ok(pins);
     };
     let digest = hexdigest(text.as_bytes());

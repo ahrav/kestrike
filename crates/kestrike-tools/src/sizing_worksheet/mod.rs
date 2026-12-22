@@ -60,8 +60,8 @@
 //!   unit, and an envelope input is a key of the frame's envelope;
 //! - a step row is in `s`, a step ratio is a measured input of unit `ratio` unmarked `store`, and a
 //!   capacity row is a `ratio`;
-//! - a row's `life` names an owner input of unit `s` that the row's expression reads, and the row
-//!   is a `ratio`;
+//! - a row's `life` names an owner input of unit `s` that the row's expression reads, the row is a
+//!   `ratio`, and a recorded value of that input is above zero;
 //! - only scenarios of the named `class` read a class-bound input, and each row serves either
 //!   host-loss scenarios or the volume-loss control;
 //! - the `store-qualification` text is the frame's store column label;

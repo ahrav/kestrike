@@ -349,6 +349,18 @@ fn a_recorded_life_of_zero_is_refused_whatever_the_tenure_changes() {
         valued(&mut sheet, &[("planned_service_life", Value::Null)]);
         assert_eq!(row(&sheet).get("life_days"), Some(&Value::Null));
     }
+    let mut sheet = filled(1_000, 0);
+    valued(
+        &mut sheet,
+        &[("planned_service_life", Value::Float(5e-324))],
+    );
+    let rounded = row(&sheet);
+    assert_eq!(
+        ratio(&rounded),
+        0.0,
+        "680 blocks a second over 5e-324 s against the limit round to a ratio of zero"
+    );
+    assert_eq!(rounded.get("life_days"), Some(&word("unbounded")));
 }
 
 #[test]
