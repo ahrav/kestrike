@@ -39,7 +39,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, TryLockError};
 
 use crate::scratch::own_dir;
 
@@ -88,7 +88,20 @@ pub(crate) fn without_starts() -> RwLockReadGuard<'static, ()> {
     reason = "the `service` target takes this file by path and takes no state directory's lock in its own process"
 )]
 pub(crate) fn started(command: &mut Command) -> io::Result<Child> {
-    let excluding = STARTS.write().unwrap_or_else(PoisonError::into_inner);
+    started_noting(command, || ())
+}
+
+/// [`started`], calling `waiting` once where the start finds a side of [`STARTS`] taken, ahead of its wait for
+/// the excluding side.
+pub(crate) fn started_noting(command: &mut Command, waiting: impl FnOnce()) -> io::Result<Child> {
+    let excluding = match STARTS.try_write() {
+        Ok(excluding) => excluding,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            waiting();
+            STARTS.write().unwrap_or_else(PoisonError::into_inner)
+        }
+    };
     let child = command.spawn();
     drop(excluding);
     child
