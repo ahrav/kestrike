@@ -345,8 +345,8 @@ impl Fleet<'_> {
         let releases = self.zone_releases(outage.zone) - outage.releases;
         self.zone_log.down_releases = releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
-        // Shard records and receipts take no commit; a volume record takes only the end of a leftover entry and the
-        // loop's release of an entry it detached before the outage.
+        // During the outage, only two events can commit a volume record: a leftover entry ends, or the loop releases an
+        // entry it detached before the outage. Only an end's write-back can commit a shard record.
         let (mut violations, mut released) = (0usize, 0usize);
         for of in &outage.volumes {
             self.zone_log
