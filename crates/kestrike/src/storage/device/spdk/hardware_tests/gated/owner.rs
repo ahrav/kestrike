@@ -913,12 +913,23 @@ fn pooled(
     }
     let retired = arena.report(PoolKind::ReceiveWrite).retired;
     let buffers = receive.count.saturating_sub(retired);
+    fills_held(buffers, storage).map_err(Ending::named("bounds"))
+}
+
+/// `fills_held` is the one comparison of a tenure's receive-write buffers with its storage's fills. [`pooled`]
+/// hands it the buffers of the arena as placed, less the retired ones, and the commands' preflight
+/// ([`super::commands::carried`]) those of the pool plan that the tenure places, so a width the tenure's check
+/// refuses is refused ahead of the launch with the same figures.
+///
+/// # Errors
+///
+/// The sentence with both figures, where `buffers` fall below the storage's fill records and one.
+pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Result<(), String> {
     let needed = storage.fill_records.saturating_add(1);
     if (buffers as usize) < needed {
-        let why = format!(
+        return Err(format!(
             "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
-        );
-        return Err(Ending::named("bounds")(why));
+        ));
     }
     Ok(())
 }

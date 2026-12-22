@@ -31,7 +31,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, fills_held, limits};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
@@ -39,6 +39,7 @@ use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
+use crate::storage::PoolKind;
 use crate::storage::owner_fixture::TestPlatform;
 
 const VERSION_BYTES: usize = 8;
@@ -529,10 +530,12 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both: the
-/// workload's acts, beside `streaming` the stream's refills that `crash` counts, and the concurrency that the
-/// workload's admitted bytes state. The exercise's shape keeps its own concurrency, and the sizing reads the width
-/// beside it.
+/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
+/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
+/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
+/// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
+/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
+/// that the tenure's own check would refuse behind its bind.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -567,7 +570,16 @@ pub(crate) fn carried(
     };
     let sized =
         sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
-    sizing::storage(&wide, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
+    let storage = sizing::storage(&wide, pattern, &sized.layout)
+        .map_err(|why| format!("the sizing: {why}"))?;
+    let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
+    fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
     Ok((pattern, width))
 }
 
@@ -1365,8 +1377,8 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
 /// # Errors
 ///
 /// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
-/// refills, and [`instants::same_stream`]'s, where the start stands behind an earlier start of its cycle that was
-/// armed with another stream.
+/// refills or the tenure's arena cannot hold the workload's PUT width, and [`instants::same_stream`]'s, where the
+/// start stands behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,
