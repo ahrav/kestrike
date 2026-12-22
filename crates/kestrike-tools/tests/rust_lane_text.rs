@@ -1907,8 +1907,10 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
 /// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
-/// write, under the lab cfg, of the lab line's words and of the pair the lab module renders from the kernel
-/// crate's item, and the default build's two statements behind it, by its text.
+/// one write, under the lab cfg, of the lab line whole, its words, the pair the lab module renders from the
+/// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
+/// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here.
 /// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
 /// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
 #[test]
@@ -1961,11 +1963,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     let whole = concat!(
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    let _ = writeln!(\n",
-        "        std::io::stderr().lock(),\n",
-        "        \"{LAB}{}\",\n",
-        "        lab::pair(kestrike::native::PATCHES)\n",
-        "    );\n",
+        "    let _ = std::io::stderr()\n",
+        "        .lock()\n",
+        "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = lab::invoked() {\n",
         "        return status;\n",
