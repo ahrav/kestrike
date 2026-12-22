@@ -92,7 +92,7 @@
     "native::hosted::boundary::verification::one_size_and_one_version_are_admitted_the_library_s_own": 4,
     "native::hosted::boundary::verification::an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing": 6,
     "native::hosted::boundary::verification::a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any": 8,
-    "native::hosted::boundary::verification::a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after": 2,
+    "native::hosted::boundary::verification::a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after": 4,
     "native::hosted::boundary::verification::a_kept_value_is_released_once_by_its_own_ticket_and_by_no_other": 2
   },
   "families": {
