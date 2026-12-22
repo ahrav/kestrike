@@ -302,6 +302,7 @@ For the shard of each role, the named host:
    an entry for a fresh status alone and counts the role while its last sync names the host the shard's owner,
    so that report shows a process that stopped sealing (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`).
    A report that omits the entry beside a gauge that counts none, a handoff's former owner's, holds nobody out.
+   A report whose `producer.missing` reads unavailable leaves that judgment to the next report.
    A census entry at the shard record's target that already names the host takes no step while the planner
    holds the host out on either reading (`Zone::enroll`): the plan holds no attach record, attach request or
    designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where no earlier

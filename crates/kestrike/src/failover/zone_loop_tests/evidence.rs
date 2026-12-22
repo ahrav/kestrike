@@ -1758,7 +1758,9 @@ fn a_report_that_stamps_nothing_leaves_the_held_report() {
 /// UNREPORTED-KEPT. A reading starts where a report omits an entry that the report held ahead of it showed
 /// standing and counts a missing producer, and where one of the three is absent it starts none. It stands through
 /// later reports that omit the shard, ends with a report that holds an entry of the shard and volume, ends where
-/// the caller's records show no live attach, and a host keeps the newest [`MAX_ENTRIES`] of them.
+/// the caller's records show no live attach, and a host keeps the newest [`MAX_ENTRIES`] of them. A report whose
+/// gauge reads unavailable starts and ends nothing by its gauge, and the standing entries ahead of it count for
+/// the report behind it.
 #[test]
 fn the_memory_keeps_a_reading_for_a_standing_entry_that_leaves_beside_a_missing_producer() {
     use crate::failover::report::{MAX_ENTRIES, Members, VolumeEntry};
@@ -1776,13 +1778,13 @@ fn the_memory_keeps_a_reading_for_a_standing_entry_that_leaves_beside_a_missing_
     let mut reports = ReportMemory::default();
     reports.track(&directory(1, 1), START);
     let mut sequence = 0;
-    let mut seal = |reports: &mut ReportMemory, entries: Vec<VolumeEntry>, missing: u64| {
+    let mut seal = |reports: &mut ReportMemory, entries: Vec<VolumeEntry>, missing: Option<u64>| {
         sequence += 1;
         let mut sealed = report(1, sequence);
         sealed.entries = entries;
-        sealed.host.producer_missing = Members::Known {
-            used: missing,
-            limit: 1,
+        sealed.host.producer_missing = match missing {
+            Some(used) => Members::Known { used, limit: 1 },
+            None => Members::Unavailable,
         };
         let admission = match sequence {
             1 => BootAdmission::New { slot: 0 },
@@ -1792,25 +1794,36 @@ fn the_memory_keeps_a_reading_for_a_standing_entry_that_leaves_beside_a_missing_
         reports.unreported(host(1)).to_vec()
     };
     let serving = |shard| vec![entry(shard, State::Serving)];
-    assert_eq!(seal(&mut reports, serving(1), 0), []);
+    assert_eq!(seal(&mut reports, serving(1), Some(0)), []);
     // The entry leaves beside no missing producer: a handoff's outgoing owner.
-    assert_eq!(seal(&mut reports, Vec::new(), 0), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(0)), []);
     // The gauge counts a producer behind a report that held no standing entry of the shard.
-    assert_eq!(seal(&mut reports, Vec::new(), 1), []);
-    assert_eq!(seal(&mut reports, vec![entry(1, State::Withdrawn)], 0), []);
-    assert_eq!(seal(&mut reports, Vec::new(), 1), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), []);
+    assert_eq!(
+        seal(&mut reports, vec![entry(1, State::Withdrawn)], Some(0)),
+        []
+    );
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), []);
     for standing in [State::PreBoundary, State::Recovering, State::Serving] {
-        assert_eq!(seal(&mut reports, vec![entry(1, standing)], 1), []);
-        assert_eq!(seal(&mut reports, Vec::new(), 1), [pair(1)], "{standing:?}");
-        assert_eq!(seal(&mut reports, Vec::new(), 0), [pair(1)], "{standing:?}");
+        assert_eq!(seal(&mut reports, vec![entry(1, standing)], Some(1)), []);
+        assert_eq!(
+            seal(&mut reports, Vec::new(), Some(1)),
+            [pair(1)],
+            "{standing:?}"
+        );
+        assert_eq!(
+            seal(&mut reports, Vec::new(), Some(0)),
+            [pair(1)],
+            "{standing:?}"
+        );
         let ended = VolumeEntry {
             serving: None,
             ..entry(1, standing)
         };
-        assert_eq!(seal(&mut reports, vec![ended], 0), [], "{standing:?}");
+        assert_eq!(seal(&mut reports, vec![ended], Some(0)), [], "{standing:?}");
     }
-    assert_eq!(seal(&mut reports, serving(1), 0), []);
-    assert_eq!(seal(&mut reports, Vec::new(), 1), [pair(1)]);
+    assert_eq!(seal(&mut reports, serving(1), Some(0)), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), [pair(1)]);
     let asked = std::cell::RefCell::new(Vec::new());
     reports.release(|host, shard, volume| {
         asked.borrow_mut().push((host, shard, volume));
@@ -1820,19 +1833,37 @@ fn the_memory_keeps_a_reading_for_a_standing_entry_that_leaves_beside_a_missing_
     assert_eq!(reports.unreported(host(1)), [pair(1)]);
     reports.release(|_, _, _| false);
     assert_eq!(reports.unreported(host(1)), []);
+    // A report whose gauge reads unavailable leaves the decision to the report behind it.
+    assert_eq!(seal(&mut reports, serving(1), Some(0)), []);
+    assert_eq!(seal(&mut reports, Vec::new(), None), []);
+    assert_eq!(seal(&mut reports, Vec::new(), None), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), [pair(1)]);
+    assert_eq!(seal(&mut reports, serving(1), Some(0)), []);
+    assert_eq!(seal(&mut reports, Vec::new(), None), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(0)), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), []);
+    assert_eq!(seal(&mut reports, serving(1), None), []);
+    assert_eq!(
+        seal(&mut reports, vec![entry(1, State::Withdrawn)], None),
+        []
+    );
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), []);
+    assert_eq!(seal(&mut reports, serving(1), None), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), [pair(1)]);
+    reports.release(|_, _, _| false);
     let shards = u32::try_from(MAX_ENTRIES).unwrap();
     let first: Vec<VolumeEntry> = (1..=shards)
         .map(|shard| entry(shard, State::Serving))
         .collect();
-    assert_eq!(seal(&mut reports, first, 0), []);
-    assert_eq!(seal(&mut reports, Vec::new(), 1).len(), MAX_ENTRIES);
+    assert_eq!(seal(&mut reports, first, Some(0)), []);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)).len(), MAX_ENTRIES);
     let more = vec![
         entry(shards + 1, State::Serving),
         entry(shards + 2, State::Serving),
     ];
-    assert_eq!(seal(&mut reports, more, 0).len(), MAX_ENTRIES);
+    assert_eq!(seal(&mut reports, more, Some(0)).len(), MAX_ENTRIES);
     let kept: Vec<(Shard, VolumeId)> = (3..=shards + 2).map(pair).collect();
-    assert_eq!(seal(&mut reports, Vec::new(), 1), kept);
+    assert_eq!(seal(&mut reports, Vec::new(), Some(1)), kept);
 }
 
 #[test]

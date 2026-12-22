@@ -93,15 +93,25 @@ fn producers(cell: &mut Cell, host: Host, used: u64) {
     cell.fixture.producers.insert(host.get(), gauge);
 }
 
-/// Shard 1's owner process stops sealing its status: its host's agent seals `reports` reports with no entry of
-/// the shard that count the missing producer. Then the named standby takes the shard over, and the deposed host's
-/// agent, which has synced the new record, counts none.
-fn stopped_sealing(hosts: u64, reports: usize) -> (Cell, Host) {
+/// Shard 1's owner process stops sealing its status: its host's agent seals one report with no entry of the
+/// shard that counts the missing producer. Where the agent `restarted`, it seals under a new boot, and ahead of
+/// that report one whose gauge reads unavailable, as ahead of its first sync. Then the named standby takes the
+/// shard over, and the deposed host's agent, which has synced the new record, counts none.
+fn stopped_sealing(hosts: u64, restarted: bool) -> (Cell, Host) {
     let mut cell = protected(hosts);
     let record = cell.shard(1);
     let owner = record.owner;
-    producers(&mut cell, owner, 1);
-    for _ in 0..reports {
+    let gauges: &[Option<u64>] = match restarted {
+        true => &[None, Some(1)],
+        false => &[Some(1)],
+    };
+    if restarted {
+        cell.fixture.reboot(owner.get());
+    }
+    for &gauge in gauges {
+        if let Some(used) = gauge {
+            producers(&mut cell, owner, used);
+        }
         let survey = cell.survey_of(|_| Vec::new());
         assert_eq!(verdict(&survey, owner), HostEvidence::Live);
         cell.actuate(&survey);
@@ -276,7 +286,7 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
 #[test]
 fn a_deposed_owner_whose_process_stopped_sealing_is_not_named_standby_on_reports_that_omit_its_entry()
  {
-    let (mut cell, deposed) = stopped_sealing(6, 1);
+    let (mut cell, deposed) = stopped_sealing(6, false);
     let mut enrolling = Vec::new();
     let mut named = None;
     for tick in 1..=7 {
@@ -299,13 +309,37 @@ fn a_deposed_owner_whose_process_stopped_sealing_is_not_named_standby_on_reports
     cell.clean();
 }
 
+/// The owner's process stops sealing and its host's agent restarts. The new agent seals under a new boot, first
+/// with a gauge that reads unavailable and then, behind its first sync, with the missing producer counted. A
+/// planner that judges that second report against the empty report ahead of it alone keeps no reading and names
+/// the host.
+#[test]
+fn a_deposed_owner_whose_agent_restarted_beside_its_stopped_process_is_not_named_standby() {
+    let (mut cell, deposed) = stopped_sealing(6, true);
+    for tick in 1..=7 {
+        let survey = round(&mut cell, &[]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        assert!(
+            !survey.plan().steps.iter().any(|step| names(step, deposed)),
+            "tick {tick}: {:?}",
+            survey.plan().steps
+        );
+        if cell.shard(1).standby.is_some() {
+            break;
+        }
+    }
+    let standby = cell.shard(1).standby.expect("a standby within seven ticks");
+    assert_ne!(standby, deposed);
+    cell.clean();
+}
+
 /// The host of the case above in a zone of two hosts, where it is the one host the placement admits: the shard
 /// names no standby while the host's reports omit the shard, and the plan reserves and names the host, on its
 /// kept attach, from the first report that holds the entry of its next process's standby wait. A planner that
 /// keeps its reading past that entry never names the host.
 #[test]
 fn a_deposed_owner_whose_process_stopped_sealing_is_named_standby_once_its_wait_entry_stands() {
-    let (mut cell, deposed) = stopped_sealing(2, 1);
+    let (mut cell, deposed) = stopped_sealing(2, false);
     let entries = hosts_of(&cell.volume(1));
     let calls = cell.fixture.world.events().len();
     for _ in 0..3 {

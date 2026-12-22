@@ -29,7 +29,9 @@
 //!   held report whose entry for them shows a serving machine that stands (`plan::stands`)
 //!   ([`ReportMemory::unreported`]). A host agent seals entries for fresh statuses alone and counts an owned role
 //!   whose status went stale in the gauge while its last sync names the host the shard's owner, so such a report
-//!   shows a tenure whose process stopped sealing while its serving machine may stand. The reading ends with the
+//!   shows a tenure whose process stopped sealing while its serving machine may stand. A report whose gauge reads
+//!   unavailable, as an agent seals ahead of its first accepted sync, leaves the decision to the report that
+//!   follows it: the standing entries ahead of it that it omits count for that report. The reading ends with the
 //!   first held report that holds an entry of the shard and volume again, and [`ReportMemory::release`] ends it
 //!   once the host's live attach of the volume has ended. A host keeps at most [`MAX_ENTRIES`] readings, the
 //!   newest, and they leave with the host's record: on a directory that names another instance for the host and on
@@ -383,6 +385,9 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+/// Shards, each with one of its volumes.
+type Pairs = Vec<(Shard, VolumeId)>;
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -398,7 +403,10 @@ struct Seen {
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
     // UNREPORTED-KEPT: the host's readings, oldest first.
-    unreported: Vec<(Shard, VolumeId)>,
+    unreported: Pairs,
+    // UNREPORTED-KEPT: the standing entries that left the host's reports beside an unavailable gauge, for the next
+    // report to judge.
+    carried: Pairs,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
 }
@@ -426,6 +434,7 @@ impl ReportMemory {
                 current: None,
                 latest: None,
                 unreported: Vec::new(),
+                carried: Vec::new(),
                 advanced_us: None,
                 unanswered_us: None,
             };
@@ -442,16 +451,19 @@ impl ReportMemory {
             return;
         };
         if Self::advance(seen, &report, admission, now_us) {
-            Self::keep_unreported(&mut seen.unreported, seen.latest.as_deref(), &report);
+            let lists = (&mut seen.unreported, &mut seen.carried);
+            Self::keep_unreported(lists, seen.latest.as_deref(), &report);
             seen.latest = Some(Arc::new(report));
         }
     }
 
-    /// UNREPORTED-KEPT: ends each reading of `kept` whose shard and volume `report` names, then adds the shards and
-    /// volumes that `last`, the report held ahead of `report`, shows standing and `report` omits, where `report`
-    /// counts a missing producer. The oldest readings leave first past [`MAX_ENTRIES`].
+    /// UNREPORTED-KEPT: ends each reading of `kept` whose shard and volume `report` names, then judges the shards
+    /// and volumes that stood ahead of `report` and that it omits: those that `last`, the report held ahead of it,
+    /// shows standing, and those of `carried`. They join `kept` where `report` counts a missing producer and become
+    /// `carried`, for the next report to judge, where its gauge reads unavailable; a gauge that counts zero drops
+    /// them. The oldest of each list leave first past [`MAX_ENTRIES`].
     fn keep_unreported(
-        kept: &mut Vec<(Shard, VolumeId)>,
+        (kept, carried): (&mut Pairs, &mut Pairs),
         last: Option<&HostReport>,
         report: &HostReport,
     ) {
@@ -460,17 +472,29 @@ impl ReportMemory {
             entries.any(|entry| (entry.shard, entry.volume) == *pair)
         };
         kept.retain(|pair| !names(pair));
-        let produced = report.host.producer_missing;
-        let missing = matches!(produced, Members::Known { used, .. } if used > 0);
+        let mut ahead = std::mem::take(carried);
         let stood = last.into_iter().flat_map(|last| last.entries.iter());
-        for entry in stood.filter(|entry| missing && stands(entry)) {
+        for entry in stood.filter(|entry| stands(entry)) {
             let pair = (entry.shard, entry.volume);
-            if !names(&pair) && !kept.contains(&pair) {
-                kept.push(pair);
+            if !ahead.contains(&pair) {
+                ahead.push(pair);
             }
         }
-        let excess = kept.len().saturating_sub(MAX_ENTRIES);
-        kept.drain(..excess);
+        ahead.retain(|pair| !names(pair));
+        match report.host.producer_missing {
+            Members::Unavailable => *carried = ahead,
+            Members::Known { used, .. } => {
+                for pair in ahead.into_iter().filter(|_| used > 0) {
+                    if !kept.contains(&pair) {
+                        kept.push(pair);
+                    }
+                }
+            }
+        }
+        for list in [kept, carried] {
+            let excess = list.len().saturating_sub(MAX_ENTRIES);
+            list.drain(..excess);
+        }
     }
 
     /// UNREPORTED-KEPT: the shards and volumes of `host`'s readings.
