@@ -5416,6 +5416,66 @@ fn a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sa
 }
 
 #[test]
+fn the_volume_s_own_admissions_refuse_the_own_sample_before_a_report_basis_expiry_recorded_ahead_of_it()
+ {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::MetadataKind;
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    assert_eq!(
+        volume.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise: the volume crossed on the Report basis"
+    );
+    time.set(Some(1_000));
+    ticks(&mut volume, &control, 8);
+    let open = volume.serving_window();
+    let (Some(start), Some(end), None) = open else {
+        panic!("premise: an open window with no close recorded: {open:?}");
+    };
+    let own = volume.authority.now;
+    let close = own + 2;
+    assert!(
+        start <= own && close < end,
+        "premise: the own sample {own} lies inside the window {open:?} and the close ahead of it"
+    );
+    time.set(Some(own));
+    let root = MetadataKind::CheckpointRoot;
+    assert_eq!(
+        (
+            volume.metadata_staging_admitted(),
+            volume.metadata_authorized(root)
+        ),
+        (true, true),
+        "control: the open window admits the own sample and the clock's reading"
+    );
+    volume.authority_event(Event::Expire { now: close });
+    assert_eq!(
+        (volume.serving_window(), volume.authority.faulted_at),
+        ((Some(start), Some(close), Some(close)), None),
+        "premise: the expiry cut the window's end ahead of the own sample with no clock fault"
+    );
+    assert_eq!(
+        (
+            volume.metadata_staging_admitted(),
+            volume.metadata_authorized(root)
+        ),
+        (false, false),
+        "the own sample {own} and the clock's reading lie before the recorded close {close}"
+    );
+    time.set(Some(close));
+    assert!(
+        !volume.metadata_authorized(root),
+        "a clock reading at the recorded close lies at the window's end"
+    );
+}
+
+#[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
     use super::gate_fixture::{arena, attach_reserving, ticks};

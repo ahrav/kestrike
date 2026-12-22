@@ -845,10 +845,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
+    /// A Report-basis `Expire` can record a close ahead of `now`. Metadata admission uses that close as a lower bound on `now` to reject a pre-close sample.
     pub(super) fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
         let Some(token) = self.serving_token() else {
             return false;
         };
+        let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+        let now = closed.map_or(now, |at| now.max(at));
         self.metadata.fenced.is_some()
             && matches!(
                 self.authority.machine.metadata(&token, now, kind),
