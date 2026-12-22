@@ -3514,6 +3514,26 @@ impl Units for Scripted {
     }
 }
 
+/// The second listing reaches the limit and is the first to show `own`. The queued reply for `own` verifies that `ended_by` returns the limit's error after listing `own` and before reading its launch state.
+#[test]
+fn a_unit_first_listed_at_the_limit_is_neither_read_nor_asked_to_stop() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (own, gone) = (unit_name(&base, 1), unit_name(&base, 2));
+    let held = launched_at(STATE);
+    let launches = [(&gone, ""), (&own, held.as_str())];
+    let mut units = Scripted::of(&[&[&gone], &[&own]], &launches);
+    assert_eq!(
+        units.ended_within(&base, 2),
+        Err("a unit of the cycle stayed active past the limit".to_owned())
+    );
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let log = [&list, &format!("read {gone}"), &pause, &list];
+    assert_eq!(*units.log.borrow(), log.map(String::clone));
+    assert!(units.listings.is_empty(), "each scripted listing");
+    assert_eq!(units.launches, [(own, held)], "the late unit's reply");
+}
+
 #[test]
 fn a_stopped_name_that_leaves_the_listing_and_returns_is_read_again() {
     let scratch = Scratch::new();
