@@ -1433,6 +1433,23 @@ fn a_depth_line_directly_below_the_summary_is_whole_or_refused_for_every_case() 
             "{damaged}"
         );
     }
+    let finished = "Finished in 01s at (2026-01-01 00:00:00)";
+    assert_eq!(
+        depth(&format!("{finished}\n{sentence} 5.")),
+        Ok(Some(Value::Null))
+    );
+    let fraction = format!("{sentence} 2.5.");
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let violated = |below: &str| {
+        let states = format!("{FIRST}{second}{COUNTS}{below}\n");
+        let facts = traced(&stray(true), &states);
+        facts.map(|_| ())
+    };
+    assert_eq!(violated(&format!("{sentence} 2.")), Ok(()));
+    let refused = format!(
+        "stray: the log's depth line is '{fraction}', not one of the form '{sentence} <depth>'"
+    );
+    assert_eq!(violated(&fraction), Err(Refused::Mismatch(refused)));
 }
 
 #[test]
