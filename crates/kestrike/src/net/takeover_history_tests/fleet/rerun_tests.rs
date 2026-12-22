@@ -123,6 +123,15 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(held, [6]);
     let blockers = &shard(&report, 6).blockers;
     assert_eq!(*blockers, ["Bump"], "the run records the hold once");
+    // The script arms that restart's bump with an unknown reply to a write that does not commit.
+    let arms: Vec<_> = (report.cycles.script.iter())
+        .filter_map(|(action, ..)| match action {
+            super::faults::Action::RestartArm(arm) => Some(arm),
+            _ => None,
+        })
+        .collect();
+    let uncommitted = crate::storage::store::sim::Arm::Timeout { commit: false };
+    assert_eq!(arms, [&uncommitted]);
     // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
     // attempt 7.
     assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
