@@ -101,6 +101,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
         "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
         "`--version` or `-V`, at any place on the command line, a value's place included, answers ahead of `--help` and of every other argument and check.",
+        "`the version text: <error>`: standard output refused the answer to `--version` or `-V`; exit 1.",
+        "`this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: the answer to `--version` or `-V` of a build that recorded none, behind the answer's lines on standard output; exit 1.",
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];

@@ -645,6 +645,11 @@ lines:
   `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
   or `--wc-manifest is required`.
 - `the help text: <error>`: standard output refused the help text.
+- `the version text: <error>`: standard output refused the answer to
+  `--version` or `-V`; exit 1.
+- `this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`:
+  the answer to `--version` or `-V` of a build that recorded none, behind
+  the answer's lines on standard output; exit 1.
 - `must run as root`: the effective user is another than root.
 - `must run in the host's PID namespace`, and
   `cannot identify the PID namespace: <error>` where `/proc/self/ns/pid`
