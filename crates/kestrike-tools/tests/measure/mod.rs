@@ -2901,22 +2901,56 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         macro_use_in(&dir)
     };
     let loads = |attribute: &str| rooted(&format!("{attribute}\n{lib}"));
-    let loaded = [
-        "#[path = \"helpers.inc\"]",
-        "#[cfg(test)]\n#[path = \"../tests/helpers.rs\"]",
-        "#[cfg_attr(test, path = \"../build.rs\")]",
-        "#[path = \"../tests/clean.rs\"]",
-        "#[path = \"quoted.rs\"]",
-        "#[path = \"../../outside.rs\"]",
-        "#[path = \"/outside.rs\"]",
-        "#[path = r\"helpers.inc\"]",
-        "#[path = \"missing.rs\"]",
-        "#[path = \"tools/../helpers.inc\"]",
-        "#[path = \"helpers\\x2einc\"]",
-        "#[path = \"h\r\n.inc\"]",
-        "#[path = \"../tests/bytes.rs\"]",
-    ]
-    .map(loads);
+    let undecoded = |path: &str| {
+        let invalid = String::from_utf8(vec![0xff]).expect_err("0xff is no UTF-8 text");
+        let invalid = invalid.utf8_error();
+        format!(
+            "crates/kestrike-tools/{path}: {} is not UTF-8: {invalid}",
+            dir.join(path).display()
+        )
+    };
+    let held = |file: &str| {
+        Err(format!(
+            "{LIB}: crates/kestrike-tools/{file}: line 1 holds macro_use"
+        ))
+    };
+    let left = |target: &str| Err(format!("{LIB}: the path {target:?} leaves the package"));
+    let unplain = || {
+        Err(format!(
+            "{LIB}: line 1 holds a path attribute with no plain string"
+        ))
+    };
+    let no_entry = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let missing = format!(
+        "{LIB}: {}: {no_entry}",
+        dir.join("src/missing.rs").display()
+    );
+    let back = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
+    let rows = [
+        ("#[path = \"helpers.inc\"]", held("src/helpers.inc")),
+        (
+            "#[cfg(test)]\n#[path = \"../tests/helpers.rs\"]",
+            held("tests/helpers.rs"),
+        ),
+        (
+            "#[cfg_attr(test, path = \"../build.rs\")]",
+            held("build.rs"),
+        ),
+        ("#[path = \"../tests/clean.rs\"]", Ok(3)),
+        ("#[path = \"quoted.rs\"]", Ok(2)),
+        ("#[path = \"../../outside.rs\"]", left("../../outside.rs")),
+        ("#[path = \"/outside.rs\"]", left("/outside.rs")),
+        ("#[path = r\"helpers.inc\"]", unplain()),
+        ("#[path = \"missing.rs\"]", Err(missing)),
+        ("#[path = \"tools/../helpers.inc\"]", Err(back)),
+        ("#[path = \"helpers\\x2einc\"]", unplain()),
+        ("#[path = \"h\r\n.inc\"]", held("src/h\n.inc")),
+        (
+            "#[path = \"../tests/bytes.rs\"]",
+            Err(format!("{LIB}: {}", undecoded("tests/bytes.rs"))),
+        ),
+    ];
+    let loaded = rows.each_ref().map(|(attribute, _)| loads(attribute));
     let twice =
         loads("#[cfg_attr(any(), path = \"../tests/clean.rs\")]\n#[path = \"../tests/clean.rs\"]");
     let moved = [
@@ -3006,14 +3040,6 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         let refusal = format!("crates/kestrike-tools/src/{name}: line 1 holds macro_use");
         assert_eq!(walked, Err(refusal), "{name}");
     }
-    let undecoded = |path: &str| {
-        let invalid = String::from_utf8(vec![0xff]).expect_err("0xff is no UTF-8 text");
-        let invalid = invalid.utf8_error();
-        format!(
-            "crates/kestrike-tools/{path}: {} is not UTF-8: {invalid}",
-            dir.join(path).display()
-        )
-    };
     assert_eq!(bytes, Err(undecoded("src/bytes.rs")));
     let unopened = format!("{}: ", dir.join("src/absent.rs").display());
     assert!(
@@ -3024,48 +3050,12 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let refusal = "crates/kestrike-tools/src/tools/probe/mod.rs: line 2 holds macro_use";
     assert_eq!(below, Err(refusal.to_owned()));
-    let held = |file: &str| {
-        Err(format!(
-            "{LIB}: crates/kestrike-tools/{file}: line 1 holds macro_use"
-        ))
-    };
-    let left = |target: &str| Err(format!("{LIB}: the path {target:?} leaves the package"));
-    let [
-        inc,
-        tests,
-        build,
-        clean,
-        counted,
-        climbs,
-        absolute,
-        raw,
-        missing,
-        back,
-        escape,
-        returned,
-        unreadable,
-    ] = loaded;
-    let refusal = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
-    assert_eq!(back, Err(refusal));
-    assert_eq!(inc, held("src/helpers.inc"));
-    assert_eq!(tests, held("tests/helpers.rs"));
-    assert_eq!(build, held("build.rs"));
-    assert_eq!(clean, Ok(3), "a loaded file with no macro_use counts");
-    assert_eq!(counted, Ok(2), "a loaded file the walk reads counts once");
-    assert_eq!(climbs, left("../../outside.rs"));
-    assert_eq!(absolute, left("/outside.rs"));
-    let refusal = format!("{LIB}: line 1 holds a path attribute with no plain string");
-    assert_eq!(raw, Err(refusal.clone()));
-    assert_eq!(escape, Err(refusal));
-    assert_eq!(returned, held("src/h\n.inc"));
-    let refusal = format!("{LIB}: {}", undecoded("tests/bytes.rs"));
-    assert_eq!(unreadable, Err(refusal));
+    for ((attribute, wanted), given) in rows.iter().zip(loaded) {
+        assert_eq!(given, *wanted, "{attribute}");
+    }
     assert_eq!(skipped, Ok(Vec::new()), "a file the listing holds");
     let quoted = "crates/kestrike-tools/src/quoted.rs".to_owned();
     assert_eq!(read, Ok(vec![(dir.join("src/quoted.rs"), quoted)]));
-    let missing = missing.expect_err("the loaded file is absent");
-    let named = missing.starts_with(&format!("{LIB}: ")) && missing.contains("src/missing.rs: ");
-    assert!(named, "{missing}");
     let refusal = format!("{TOOLS}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use");
     assert_eq!(through_tools, Err(refusal));
     let through = |parent: &str| {
