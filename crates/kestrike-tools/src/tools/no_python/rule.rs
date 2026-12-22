@@ -497,7 +497,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
-///   with `as` counts as the name it was brought from. Names are compared by their bytes, and
+///   with `as` counts as the name it was brought from, also where the path of the `use` holds
+///   a repetition of a macro's text. Names are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
@@ -573,9 +574,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         match piece {
             // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
             // text a `$`, as the one of `$crate`. Behind an `as` stands the name that the word
-            // ahead of it is brought under.
+            // ahead of it is brought under. In a macro's text its path may hold a repetition
+            // as well: `$(`, pieces that are read as the import's own, `)`, a separator of one
+            // piece, of `::` or none, and the mark `*`, `+` or `?`. The reader passes each of
+            // them and reads on: it expands nothing.
             Piece::Word(b"use") if index >= read => {
                 read = index + 1;
+                // How many repetitions are open at `read`.
+                let mut open = 0_usize;
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
@@ -585,6 +591,19 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
                             ..,
                         ) => {}
+                        (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => open += 1,
+                        (Piece::Mark(b')'), ..) if open > 0 => {
+                            let colons = mark(read + 1, b':') && mark(read + 2, b':');
+                            let repeats = |more: &usize| {
+                                matches!(at(read + more), Some(Piece::Mark(b'*' | b'+' | b'?')))
+                            };
+                            let behind = [1, 2 + usize::from(colons)];
+                            let Some(more) = behind.into_iter().find(repeats) else {
+                                break;
+                            };
+                            open -= 1;
+                            read += more;
+                        }
                         _ => break,
                     }
                     read += 1;

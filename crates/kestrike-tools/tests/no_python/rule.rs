@@ -1364,6 +1364,43 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
     assert_eq!(launched(rooted), ["        Command::new(TOOL);"]);
 }
 
+/// In a macro's text the path of a `use` may hold a repetition: `$(`, its pieces, `)`, a
+/// separator or none, and a mark. The reader passes it and reads on, so a rename behind it or
+/// inside it whose two names the source spells counts as any other: a start by the new name
+/// draws its line where the constant brought under it holds the interpreter's name. The four
+/// imports hold a repetition with no separator, with `::`, with a comma, and one that holds
+/// the rename itself, and each line is written by hand. With the values of the two constants
+/// changed about, the new name is brought from the constant of `git` and the start draws no
+/// line. A reader that ends a `use` at the `(` of a repetition passes the four starts, and
+/// one that takes a name behind such a `use` for the interpreter's refuses the controls.
+#[test]
+fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
+    for import in [
+        "use $($module::)*PROGRAM as TOOL;",
+        "use $($module)::+::PROGRAM as TOOL;",
+        "use $crate::{$($module),*, PROGRAM as TOOL};",
+        "use $($module::{PROGRAM as TOOL}),*;",
+    ] {
+        let source = |program: &str, other: &str| {
+            format!(
+                "const PROGRAM: &str = \"{program}\";\nconst OTHER: &str = \"{other}\";\n\nmacro_rules! \
+                 start {{\n    ($($module:ident),*) => {{\n        {import}\n        \
+                 Command::new(TOOL);\n    }};\n}}\n"
+            )
+        };
+        assert_eq!(
+            launched(&source("python3", "git")),
+            ["        Command::new(TOOL);"],
+            "{import}"
+        );
+        assert_eq!(
+            launched(&source("git", "python3")),
+            [] as [&str; 0],
+            "{import}"
+        );
+    }
+}
+
 /// A generic list behind `new` runs to the `>` that closes it: the `>` of an arrow and a `>`
 /// inside braces close nothing. Each of the three lists holds such a `>` ahead of its end, the
 /// third behind an alias that uses its parameter, and the start behind each draws its line,
