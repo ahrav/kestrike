@@ -301,7 +301,12 @@ For the shard of each role, the named host:
    attach request or designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where
    no earlier blocker of the plan stands. Where the volume record closes the host's attach the row reads
    `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
-   (`Zone::crowded`). Count the host for the shard from its first accepted
+   (`Zone::crowded`). While the shard stands without a protecting standby, a host that holds a live attach of
+   the active volume also waits for a report of its own that the loop accepts in or behind the first survey
+   that read the shard so (`Zone::undated`). Behind a takeover or a handoff that is the first survey that
+   reads the new shard record: a report the loop accepted ahead of it shows the host under the tenure it
+   lost, whatever its entries read, and a host that stopped behind such a report is counted on no tick.
+   Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
    `host/recover.rs`). A report that holds no entry for the shard counts the same, and that includes the report
