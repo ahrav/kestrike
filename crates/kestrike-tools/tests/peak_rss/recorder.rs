@@ -1,8 +1,8 @@
 //! Each case checks one committed document in process against the corpus and the replay's pinned
 //! script, blob and base. The four documents hold what `scripts/peak-rss.py` of that base printed
 //! and wrote for each case of the corpus, under the interpreter release each document's head
-//! names. No code of the tree records a document again: a row that must change takes an
-//! expectation worked by hand, and that change states the difference.
+//! names. No code of the tree records a document again. A new expectation stands as a stated
+//! difference of its row or in a case of its own, and never in a row's recorded output fields.
 
 use kestrike_tools::json::Object;
 
