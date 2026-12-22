@@ -4452,6 +4452,11 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     let plan = scene.plan_under(&bounds);
     assert_eq!(plan.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&plan), [2]);
+    assert!(
+        plan.steps.iter().all(|step| step.shard() != shard(1)),
+        "{:?}",
+        plan.steps
+    );
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Recorded,
