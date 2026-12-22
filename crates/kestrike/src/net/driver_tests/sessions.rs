@@ -3300,9 +3300,38 @@ struct Dark {
     refused: (u64, u64),
     /// Rounds from the round whose turn took the owner's last datagram to the round whose turn sent the opening's HELLO; `None` where no HELLO left in the rounds the scene waited.
     rounds_behind: Option<u64>,
+    /// Behind an opening, the turns the three gets' terminals record; `None` where no HELLO left.
+    steps: Option<Steps>,
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens and the driver drains.
+/// The turns that the terminals of the three gets of [`a_get_behind_two_the_owner_left_in_flight`] record, each in rounds behind the round whose turn took the owner's last datagram.
+#[derive(Debug, Clone, Copy)]
+struct Steps {
+    /// The ending of each of the two gets in flight.
+    held: [u64; 2],
+    /// The third get's admission.
+    admitted: Option<u64>,
+    /// The third get's ending.
+    ended: u64,
+}
+
+/// What both cases assert of a reading behind its band, from the third get's terminal: the get ends one ladder of `ladder` rounds behind its admission, and the opening's HELLO leaves one round behind that ending. A band alone passes an opening that comes late inside it. Returns the turns the reading holds.
+fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
+    let steps = (dark.steps).expect("a reading with an opening holds the three gets' turns");
+    assert_eq!(
+        steps.admitted.map(|admitted| steps.ended - admitted),
+        Some(ladder),
+        "the third get ends one ladder behind its admission: {dark:?}"
+    );
+    assert_eq!(
+        dark.rounds_behind,
+        Some(steps.ended + 1),
+        "the opening's HELLO leaves one round behind the third get's ending: {dark:?}"
+    );
+    steps
+}
+
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, and the driver drains.
 fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
     let sizes = Sizes {
@@ -3369,29 +3398,35 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
                 delivered,
                 "premise: the link delivered no datagram toward the driver behind the owner's last"
             );
+            let rounds = |us: u64| (us - last_us) / ROUND_US;
+            // With no opening the case fails on the reading, and no READY comes for the scene to end by.
+            let steps = opened_us.map(|_| {
+                join_owner(&scene);
+                scene.open(2);
+                let held = in_flight.map(|get| rounds(scene.end(get, 2_000).decided_us));
+                let third = scene.end(third, 2_000);
+                scene.drain();
+                Steps {
+                    held,
+                    admitted: third.admitted_us.map(rounds),
+                    ended: rounds(third.decided_us),
+                }
+            });
             read = Some(Dark {
                 admitted,
                 refused: (
                     refused.request_pressure - refusals.request_pressure,
                     refused.receive_pressure - refusals.receive_pressure,
                 ),
-                rounds_behind: opened_us.map(|opened_us| (opened_us - last_us) / ROUND_US),
+                rounds_behind: opened_us.map(rounds),
+                steps,
             });
-            // With no opening the case fails on the reading, and no READY comes for the scene to end by.
-            if opened_us.is_some() {
-                join_owner(&scene);
-                scene.open(2);
-                for get in in_flight.into_iter().chain([third]) {
-                    scene.end(get, 2_000);
-                }
-                scene.drain();
-            }
         },
     );
     read.expect("the scene ran")
 }
 
-/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram.
+/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the third get's terminal gives the two steps: its ending one ladder behind its admission, and the HELLO one round behind that ending.
 #[test]
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
@@ -3406,9 +3441,10 @@ fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram(
         "with a slot free the scene read {:?} rounds from the owner's last datagram to the opening's HELLO, against a ladder of {ladder} rounds",
         dark.rounds_behind
     );
+    third_get_by_its_ladder(&dark, ladder);
 }
 
-/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram.
+/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the three steps: the third get's admission in the turn that ends the two gets, its ending one ladder behind that admission, and the HELLO one round behind that ending.
 #[test]
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(Some(2));
@@ -3422,5 +3458,11 @@ fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram(
         (dark.rounds_behind).is_some_and(|rounds| (2 * ladder..3 * ladder).contains(&rounds)),
         "at the slot cap the scene read {:?} rounds from the owner's last datagram to the opening's HELLO, against a ladder of {ladder} rounds",
         dark.rounds_behind
+    );
+    let steps = third_get_by_its_ladder(&dark, ladder);
+    assert_eq!(
+        [steps.admitted; 2],
+        steps.held.map(Some),
+        "the third get is admitted in the turn that ends the two gets: {dark:?}"
     );
 }
