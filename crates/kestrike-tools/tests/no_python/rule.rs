@@ -1350,6 +1350,30 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
     assert_eq!(lost, [] as [&str; 0]);
 }
 
+/// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
+/// and one that ends in U+0045 U+0301 are one name, and the reader holds no table of composed
+/// forms: a name spelled with a byte above 127 leaves open which name it is, and the finding is
+/// kept. The first three sources start the interpreter, by a constant spelled in the other form
+/// than its declaration, the other way round, and through a `use` that spells the name it
+/// renames in the other form; each line is written by hand. A reader that compares names by
+/// their bytes passes all three. The last source is the control: no constant of it holds the
+/// interpreter's name, and a reader that refuses each start by such a name refuses it.
+#[test]
+fn a_name_spelled_above_byte_127_keeps_the_finding_where_its_identity_is_open() {
+    let composed =
+        "const CAF\u{c9}: &str = \"python3\";\n\nfn run() {\n    Command::new(CAFE\u{301});\n}\n";
+    assert_eq!(launched(composed), ["    Command::new(CAFE\u{301});"]);
+    let apart =
+        "const CAFE\u{301}: &str = \"python3\";\n\nfn run() {\n    Command::new(CAF\u{c9});\n}\n";
+    assert_eq!(launched(apart), ["    Command::new(CAF\u{c9});"]);
+    let renamed = "mod fixture {\n    pub const CAF\u{c9}: &str = \"python3\";\n}\n\nuse \
+                   fixture::CAFE\u{301} as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(TOOL);"]);
+    let harmless = "const CAF\u{c9}: &str = \"git\";\nconst NAME: &str = \"python3 -V\";\n\nfn run() {\n    \
+                    Command::new(CAFE\u{301});\n}\n";
+    assert_eq!(launched(harmless), [] as [&str; 0]);
+}
+
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
 /// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
 /// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four

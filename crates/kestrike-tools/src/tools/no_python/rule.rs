@@ -394,7 +394,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
-///   with `as` counts as the name it was brought from. The path may open with `::` or with a
+///   with `as` counts as the name it was brought from. Names are compared by their bytes, and
+///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
+///   counts as any name. The path may open with `::` or with a
 ///   type in angle brackets, as `<Runner as Tool>::PROGRAM`, and hold a generic list behind
 ///   any word: its last word names the constant. `<Command>::new` is the same
 ///   start, and so is one with a generic list behind `new`;
@@ -528,7 +530,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     };
     // The names under which a start names the interpreter: the name of each constant or static
     // whose value holds its name and each name that a `use` renames one of them to, a renamed
-    // name among them. A rename only adds a name.
+    // name among them. A rename only adds a name. The compiler compares two names in their
+    // composed form, for which the reader holds no table, so a name spelled with a byte above
+    // 127 may be any of them.
     let holds = declared.iter().filter(|(_, python)| *python);
     let mut names: Vec<&[u8]> = holds.map(|(name, _)| *name).collect();
     loop {
@@ -537,7 +541,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         let known = names.len();
         for (from, to) in &renamed {
             let held = |name: &&[u8]| names[..known].binary_search(name).is_ok();
-            if held(from) && !held(to) {
+            if known > 0 && (held(from) || !from.is_ascii()) && !held(to) {
                 names.push(to);
             }
         }
@@ -546,8 +550,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         }
     }
     // Whether a start that names a constant by `name` names the interpreter, whatever path
-    // leads to `name`.
-    let resolved = |name: &[u8]| names.binary_search(&name).is_ok();
+    // leads to `name`: `name` is one of the names, or a byte above 127 in it or in one of them
+    // leaves open whether it is.
+    let wide = names.iter().any(|name| !name.is_ascii());
+    let resolved = |name: &[u8]| {
+        names.binary_search(&name).is_ok() || !names.is_empty() && (wide || !name.is_ascii())
+    };
     // The index of the last word of the qualified path that opens at `from`: `::` or none,
     // then words and groups in angle brackets with `::` between them, the last of them a word.
     // A group runs to the `>` that closes its `<`: a `>` inside parentheses, brackets or
