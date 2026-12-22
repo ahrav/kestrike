@@ -5273,12 +5273,12 @@ fn a_rate_part_whose_opening_ask_got_no_answer_inside_its_second_is_not_started(
 /// COUNTERS: a run whose responder answers no ask ends at its first rate part. The responder takes no
 /// turn: the open part's rows end lost, and the run ends with the refusal of `hit-1`, its second part, at
 /// the first of its eight bounds. The pinger sent one ask and no held request and made no read of its own
-/// port, whose script holds its one read still, and the samples text ends with the open part's closing
-/// line.
+/// port, whose script holds a whole run's eight reads still, and the samples text ends with the open
+/// part's closing line.
 #[test]
 fn a_run_whose_responder_answers_no_ask_ends_at_its_first_rate_part() {
     let ((mut pinger, _responder), probes) = ends();
-    probes[0].reads.borrow_mut().push_back(read_of(1));
+    probes[0].reads.borrow_mut().extend((1..=8).map(read_of));
     let mut out = Vec::new();
     let inputs = (&plan(), &tape(), COMMIT);
     let rows = reserved(&plan(), &tape()).unwrap();
@@ -5293,7 +5293,7 @@ fn a_run_whose_responder_answers_no_ask_ends_at_its_first_rate_part() {
     let refusal = "the part hit-1, part 2 of the run's 5, is not started: the ask of its opening bound, bound 1 of the run's 8, got no answer within 1 second";
     assert_eq!(ended, Err(refusal.to_owned()));
     let sent = (took_of(&probes[0], ASK), took_of(&probes[0], HELD));
-    assert_eq!((sent, probes[0].reads.borrow().len()), ((1, 0), 1));
+    assert_eq!((sent, probes[0].reads.borrow().len()), ((1, 0), 8));
     let text = String::from_utf8(out).unwrap();
     let closing = text.lines().last().unwrap();
     assert!(
