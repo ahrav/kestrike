@@ -302,6 +302,7 @@ For the shard of each role, the named host:
    an entry for a fresh status alone and counts the role while its last sync names the host the shard's owner,
    so that report shows a process that stopped sealing (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`).
    A report that omits the entry beside a gauge that counts none, a handoff's former owner's, holds nobody out.
+   A report whose `producer.missing` reads unavailable leaves that judgment to the next report.
    Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
