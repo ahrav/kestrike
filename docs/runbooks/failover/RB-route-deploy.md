@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
 | Entry conditions | A deploy alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{directory_file}` on `{reconciler_host}` for the directory's entry that the `handoff-due` row's escalation carries; `{store_read_role}` for the shard record that the `exit-stuck` row reads and that the `handoff-due` row's escalation carries where it is read. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{directory_file}` on `{reconciler_host}` for the directory's entry that the `handoff-due` row's escalation carries; `{store_read_role}` for the shard record that the `exit-stuck` row reads and that the `handoff-due` row's escalation carries where it is read. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |

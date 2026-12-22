@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md) for the first two, [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
 | Entry conditions | An ownership alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`, with the scan of `{store_table}` that RB-orphan-cleanup step 2 runs. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`, with the scan of `{store_table}` that RB-orphan-cleanup step 2 runs. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |

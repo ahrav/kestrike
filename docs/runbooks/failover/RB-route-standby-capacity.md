@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | A standby-capacity alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{store_read_role}`; for the `enrolling-past-stuck-bound` row, `{config}` (the zone's `attach_stuck_us`); for the `fresh-held-zone-host` row, `{directory_file}` on `{reconciler_host}` (its hosts' zones, states and partitions) and `{ec2_read_role}` (the instance read). |
+| Required access | `{state_dir}`; `{report_viewer}`; `{store_read_role}`; for the `enrolling-past-stuck-bound` row, `{config}` (the zone's `attach_stuck_us`); for the `fresh-held-zone-host` row, `{directory_file}` on `{reconciler_host}` (its hosts' zones, states and partitions) and `{ec2_read_role}` (the instance read). The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |

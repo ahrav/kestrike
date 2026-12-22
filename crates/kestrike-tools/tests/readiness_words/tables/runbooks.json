@@ -207,7 +207,7 @@
           "Every other refusal changes nothing: read the next tick's document.",
           "The wait for such a document ends with the timeout of the step that called for this proof, or behind two ticks where that step gives no time of its own: then release `{directory_lock}`, change nothing, and escalate to the contact that the runbook's Escalation row names, with the counts and the last document.",
           "The document reads the same for a file that the loop could not read, and the journal's line for that tick names the cause: where it names a failed read, or cannot be read, keep the file as it is and escalate the same way.",
-          "The line prints the path that the loop read, as `directory file <path>: ...` (`fn read_directory` in `crates/kestrike-reconciler/src/run.rs`).",
+          "The line prints the path that the loop read, as `directory file <path>: ...`.",
           "It is a line of this file only where its path is `{directory_file}` and it stands in the journal of the invocation that runs (`journalctl _SYSTEMD_INVOCATION_ID=\"$(systemctl show -p InvocationID --value kestrike-reconciler)\"`).",
           "Where the line names another path, or no such line can be read, change nothing and escalate the same way, with the line.",
           "Only where such a line names a check that this file failed, restore the previous content at a version above both and stop."],
@@ -2115,5 +2115,11 @@
           "The check is the default of every such start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit among them, and a zone's first reconciler start.",
           "It is waived only where both schemas are read and equal: the schema read from that executable and the schema the running service seals, read from the running invocation's line as the paragraph above states.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],
-   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]}
+   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]},
+  {"case": "a_committed_store_record_read_states_what_each_status_of_the_key_check_prints",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading a store record"}],
+   "in": ["a key check that ends with status 0 or 2 each print `key refused`: 2 is the decoder's status for a key it refuses, and its setup ends with 2 as well where it fails, so behind that status the word can name a fault of the host and none of the key.",
+          "A decoder that does not run, or whose key check ends with any other status, or with status 1 and another message than its refusal of the one byte it is given, prints `no decoder`, each ahead of the read"],
+   "out": ["a key the decoder refuses each print `key refused`"]}
 ]}

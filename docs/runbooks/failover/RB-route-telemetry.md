@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows which producer went silent or which report the reconciler refused, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `telemetry` and whose `runbook` is this guide. `status-absent` names [RB-control-plane](RB-control-plane.md) directly. |
 | Entry conditions | A telemetry alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}` for the shard records that the `shard-silent` row reads when the sealed status's rows are unread or `zones.omitted` is above 0 and that the `producer-missing` row names, with the scan of `{store_table}` that RB-orphan-cleanup step 2 runs. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}` for the shard records that the `shard-silent` row reads when the sealed status's rows are unread or `zones.omitted` is above 0 and that the `producer-missing` row names, with the scan of `{store_table}` that RB-orphan-cleanup step 2 runs. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
