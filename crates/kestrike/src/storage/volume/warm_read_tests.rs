@@ -1398,17 +1398,19 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                 maintenance,
                 source,
                 |storage, volume, control| {
-                    for _ in 0..staged {
-                        control.refuse_next(full);
-                    }
                     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    if staged > 0 {
+                        control.tick(staged as u32);
+                        control.refuse_next(full);
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    }
                     assert_eq!(
                         (
                             prefix_reads(control).len(),
                             control.outstanding(),
                             volume.metadata.staged as usize
                         ),
-                        (flight, flight, staged),
+                        (flight + staged, flight, staged),
                         "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
                     match cut {
@@ -1442,7 +1444,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
-                    assert_eq!(peak, flight, "{cut:?}");
+                    assert_eq!(peak, flight + staged, "{cut:?}");
                 },
             );
             assert!(*store.borrow() == before, "{cut:?}: the media is unchanged");
@@ -2973,7 +2975,7 @@ fn a_warm_load_above_the_recovery_io_share_defers_its_slot_reads_and_installs_ev
 
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
-/// refusal returns its charge, so both cells' submits reach the device at every tick of the span. The tick after the
+/// refusal returns its charge. A tick ends its submits at the first one the device queue refuses as full, so the first cell's submit reaches the device at every tick of the span and the second waits behind it. The tick after the
 /// last scripted refusal is consumed, the first read reaches the device, and the second waits until the first read's
 /// bytes drain from the share's bucket, which holds one slot read beside the suffix reserve, so the two staged reads
 /// never land together. The load installs every captured entry with the writer's units.
@@ -3014,8 +3016,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
             let consumed = control.refused(Origin::Script);
             if now < 1 + 5 * INTERVAL {
-                // Two refusals queued at each tick's start refuse both staged cells' submits of that tick.
-                while queued < consumed + 2 {
+                // One refusal queued at each tick's start refuses the first staged cell's submit, which ends that tick's submits.
+                while queued < consumed + 1 {
                     control.refuse_next(full);
                     queued += 1;
                 }
@@ -3045,8 +3047,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
         }
         assert!(
-            control.refused(Origin::Script) >= 10 * INTERVAL as usize - 2,
-            "the device refused both staged reads at every tick of the full span"
+            control.refused(Origin::Script) >= 5 * INTERVAL as usize - 1,
+            "the device refused the first staged read at every tick of the full span"
         );
         let reopened = reopened.expect("the scripted refusals were consumed");
         assert_eq!(
