@@ -77,7 +77,8 @@ pub(super) struct Kernel<'a> {
     /// `start` forks the child on the calling thread and returns once the kernel has closed the
     /// child's close-on-exec descriptors inside `execve`.
     pub(super) start: fn(&mut Command) -> io::Result<Child>,
-    pub(super) peek: fn(&File) -> io::Result<usize>,
+    /// `mark` makes one read of the mark pipe, which [`Mark::of`] classifies.
+    pub(super) mark: &'a dyn Fn(&File) -> io::Result<usize>,
     /// `create` must create the run's end file exclusively.
     pub(super) create: fn(&Path) -> io::Result<File>,
     /// `ended` writes the status of a reaped command to its end file.
@@ -95,7 +96,7 @@ impl Kernel<'static> {
         pause: &paused,
         prepare: &|_| {},
         start: Command::spawn,
-        peek: |mut mark| mark.read(&mut [0]),
+        mark: &|mut mark| mark.read(&mut [0]),
         // `create_new` fails if the path exists. `execve` closes the child's copy of the
         // end-file descriptor.
         create: |path| File::create_new(path),
@@ -252,8 +253,7 @@ pub(super) enum Cleared {
 pub(super) enum Grace {
     /// `Behind(length)` sets the deadline `length` after the post-SIGTERM clock reading.
     Behind(Duration),
-    /// `From(instant, length)` sets the deadline `length` after `instant`.
-    From(Instant, Duration),
+    Until(Option<Instant>),
 }
 
 /// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits until the child has ended
@@ -300,7 +300,7 @@ pub(super) fn cleared(
     let termed = Instant::now();
     let cutoff = match grace {
         Grace::Behind(length) => termed.checked_add(length),
-        Grace::From(instant, length) => instant.checked_add(length),
+        Grace::Until(deadline) => deadline,
     };
     let mut unread = None;
     let waited = polled_until(cutoff, PAUSE, early, &unbroken(kernel), || {
@@ -854,10 +854,12 @@ pub(super) enum Mark {
     Held,
     /// The read met the end of the pipe: every writer has closed.
     Ended,
+    /// A byte or an unexpected read error leaves the child's start state indeterminate.
     Unread,
 }
 
 impl Mark {
+    /// `Ok(0)` alone reads as [`Mark::Ended`], and `WouldBlock` alone as [`Mark::Held`].
     pub(super) fn of(read: &io::Result<usize>) -> Self {
         match read {
             Ok(0) => Self::Ended,
@@ -1000,7 +1002,7 @@ fn launched(
             kept = None;
         }
         if stop == Pending::Unsettled && kept.is_none() {
-            match Mark::of(&(kernel.peek)(&mark)) {
+            match Mark::of(&(kernel.mark)(&mark)) {
                 Mark::Ended => stop = Pending::Passed,
                 Mark::Held => {
                     let killed = |child| process::killed_through(child).is_ok();
@@ -1016,16 +1018,16 @@ fn launched(
     let ended = match handed_back {
         Ok(Some(Handed::Answer(Ok(mut child)))) => {
             let early = || stop == Pending::Killed;
-            let grace = Grace::From(began, GRACE);
+            let grace = Grace::Until(began.checked_add(GRACE));
             halted(kernel, end, &mut child, name, grace, &early)
         }
         Ok(Some(Handed::Answer(Err(_)))) => true,
         out => {
-            if let Some(child) = pin.as_ref()
-                && group_killed_through(child).is_err()
-                && stop != Pending::Killed
-            {
-                let _ = process::killed_through(child);
+            if let Some(child) = pin.as_ref() {
+                let grouped = group_killed_through(child);
+                if grouped.is_err() && stop != Pending::Killed {
+                    let _ = process::killed_through(child);
+                }
             }
             (kernel.say)(if matches!(out, Ok(Some(Handed::Lost))) {
                 format!(
