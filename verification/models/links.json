@@ -1039,19 +1039,19 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "180c934b0ef1578375609cab8fbca6578a6022414016db28d45ff519c4d8eddc"}
       ],
-      "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The request is the plan's `Attach` step (`BSend`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
+      "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The admission and the request are the plan's `Attach` step (`BAdmit`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
     },
     {
-      "model": "tla/LossFence.tla", "kind": "action", "name": "BSend",
+      "model": "tla/LossFence.tla", "kind": "action", "name": "BAdmit",
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/actuate.rs", "quote": "fn attach(", "digest": "88ab4dd230ac0384e250f41907d546f640c532575aee22c9ce6ddc710764c505"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn spare_pending(", "digest": "c388581d45b7388937f655f4cb682e38edc188cc666331e59d4a22804c848d63"}
       ],
-      "note": "`ZoneLoop::attach`, the plan's `Attach` step behind the recorded entry, reads the shard record, which must still name the volume active with a shared reach, waits `Moved` where `Reconciler::spare_pending` reads a spare the receipt records as created at the next generation (SPARE-CLOSES-ATTACH), reads the volume record and the listing, and sends the attach request with no version condition. The model's spare stands named from its start, where `spare_pending` refuses every admission and `record_standby` refuses the binder: its binder is a superset of the code's, admitted at any time, with a request that follows its write-back within the tick of that write-back and takes effect in the same tick. That is the bound a request admitted ahead of the naming and sent behind it rests on in the code: its admission read, its request and the request's effect inside the window from the naming to the flip, two settle periods and more. A shard record that names the spare active refuses the request."
+      "note": "`ZoneLoop::attach`, the plan's `Attach` step behind the recorded entry, reads the shard record, which must still name the volume active with a shared reach, waits `Moved` where `Reconciler::spare_pending` reads a spare the receipt records as created at the next generation (SPARE-CLOSES-ATTACH), reads the volume record and the listing, and sends the attach request with no version condition. The model's step is that admission read, and the request behind it has no step of its own. The model's spare stands named from its start, where `spare_pending` refuses every admission and `record_standby` refuses the binder: its binder is a superset of the code's, admitted within the tick of its write-back, which stands for the last shard write ahead of the naming. The provider's effect follows at any step up to a settle period behind the admission (`BLand`), a flip committed ahead of it or not: the bound a request admitted ahead of the naming and sent behind it rests on in the code, its admission read, its request and the request's effect inside the window from the naming to the flip, two settle periods and more. A shard record that names the spare active refuses the admission."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BLand",
-      "abstraction": "The provider's attach of the standby's instance takes effect; the model bounds it within the tick of the request, under one settle period.",
+      "abstraction": "The provider's attach of the standby's instance takes effect, at any step from its admission to the end of the settle period behind it, whether or not a flip has committed since; the settle period covers the landing delay of an earlier request (`DETACH_SETTLE_US`), and an attach that lands later is outside the model.",
       "note": "No code site: the step is the environment's, or the provider's, and no reconciler write or listing runs in it."
     },
     {
@@ -1087,7 +1087,7 @@
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Tick",
-      "abstraction": "The survey clock advances once every loop has surveyed in the tick and the standby's attach has taken effect.",
+      "abstraction": "The survey clock advances once every loop has surveyed in the tick, the attach's admission has followed the binder's write-back and an admitted attach has a tick of its settle period left to take effect in.",
       "note": "No code site: the step is the environment's, or the provider's, and no reconciler write or listing runs in it."
     },
     {

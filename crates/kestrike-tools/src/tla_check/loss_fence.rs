@@ -5,7 +5,7 @@ use super::case::{Case, Settings, mutation, owned, pairs, violation};
 pub(super) const TARGET: &str = "LossFence.tla";
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Look", "Witness", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
-                      "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BSend",
+                      "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BAdmit",
                       "BLand", "Hold", "HoldBack", "Relist", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
@@ -19,7 +19,7 @@ pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Look", "Witness", "Wait", "Ahead", "Bare", "Post", "Bar", "Listed",
                               "Detach", "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack",
-                              "BSend", "BLand", "Hold", "HoldBack", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
+                              "BAdmit", "BLand", "Hold", "HoldBack", "Relist", "Evidence", "SpareLost", "Abandon", "Tick",
                               "Leave"];
 
 type Mutant<'a> = (&'a str, &'a str, &'a [&'a str], (&'a str, &'a str));
