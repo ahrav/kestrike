@@ -1164,6 +1164,16 @@ fn time(entry: &Value) -> u64 {
     entry["t"].as_u64().expect("a time")
 }
 
+/// `status` formats the expected reason as `{name}: {text}`.
+fn caused(report: &Value, name: &str, field: &str) -> Value {
+    let text = report[field].as_str().expect("the record's text");
+    assert!(
+        !text.is_empty() && text.len() <= sim_host::status::CAUSE_MAX,
+        "{field}: {text:?}"
+    );
+    json!(format!("{name}: {text}"))
+}
+
 fn codes(entries: &[Value]) -> Vec<u64> {
     entries
         .iter()
@@ -2150,7 +2160,11 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         report["reasons"]
             .as_array()
             .expect("reasons")
-            .contains(&json!("confirmation backlog")),
+            .contains(&caused(
+                &report,
+                "confirmation backlog",
+                "confirmation_reason"
+            )),
         "{report:#}"
     );
     case.wait_for("a confirm after the backlog", |case| {
@@ -2219,8 +2233,14 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
         let (code, report) = case.status();
         assert_eq!(code, Some(2), "{name}: {report:#}");
         let reasons = report["reasons"].as_array().expect("reasons");
-        assert!(reasons.contains(&json!("phase held")), "{report:#}");
-        assert!(reasons.contains(&json!("confirmation held")), "{report:#}");
+        assert!(
+            reasons.contains(&caused(&report, "phase held", "reason")),
+            "{report:#}"
+        );
+        assert!(
+            reasons.contains(&caused(&report, "confirmation held", "confirmation_reason")),
+            "{report:#}"
+        );
         case.wait_for("a second stint", |case| {
             case.events("sweep", "start").len() >= 2
         });
@@ -7817,8 +7837,8 @@ fn a_host_alert_opens_once_per_condition_and_survives_a_failed_cycle() {
         1,
         "one event across three cycles: {events:#?}"
     );
-    let opened =
-        json!([{"flag": "unhealthy", "instance": "i-0000000a", "reasons": ["phase blocked"]}]);
+    let opened = json!([{"flag": "unhealthy", "instance": "i-0000000a",
+                         "reasons": ["phase blocked: builds/x is missing"]}]);
     assert_eq!(events[0]["alerts"], opened);
     let key = &event_names(&case, "hosts-")[0];
     assert_eq!(events[0]["format"], 1);

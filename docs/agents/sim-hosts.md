@@ -873,7 +873,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   and, from its record, `phase`, `reasons`, `reason`, `build`, `root`,
   `share` (the stint's CPU share), `written` and `stint_seconds`, plus
   `error`, `null` for a classified record. `reasons` holds the reasons
-  `status` gives the record at its age, and the report's own reason when
+  `status` gives the record at its age, each with the record's text for
+  it as [Health and `status`](#health-and-status) states, and the report's
+  own reason when
   the record's stint length is absent or out of range. A value the
   record lacks prints `unknown`. A text in a row longer than 4096 bytes,
   such as a record field, a reason or an error that quotes one, prints
@@ -1225,7 +1227,9 @@ An alert is a host state of `unhealthy`, `silent` or `missing` and an
 instance. It opens in the first cycle whose document shows it and closes
 in the first that omits it. `events/hosts-<unix seconds>.json` holds
 `format`, `written` and `alerts`, each alert that opened in the cycle with
-its `flag`, `instance` and the host row's `reasons`. The watch holds the
+its `flag`, `instance` and the host row's `reasons`, so an event names
+the record's reason or error for a paused phase, a confirmation outcome
+and each recorded error. The watch holds the
 open alerts in memory and saves them in `alerts.json` once the event is
 stored, or when none is due; it reads `alerts.json` at its first
 decision after a start. A missing, unreadable or symlinked `alerts.json`
@@ -1383,7 +1387,15 @@ partition below that, and `status` then exits 1 for each measured stint
 below 0.9 while the host sweeps at its partition's limit.
 
 `sim-host status --state DIR` prints the record with `share`,
-`root_share`, `stale`, `verdict` and `reasons` added. A missing field
+`root_share`, `stale`, `verdict` and `reasons` added. A reason whose
+cause the record holds as a text ends with `: ` and that text: `phase`
+and a critical phase's name with the record's `reason`, `confirmation`
+and an outcome other than `idle` or `running` with its
+`confirmation_reason`, and `assignment error`, `upload error`,
+`fetch error` and `cleanup error` each with that error. A text longer than
+256 bytes is quoted up to 256 bytes, followed by `(cut from N bytes)` with
+its whole length. `report` and the watch's host events copy these
+reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
 `verdict: unknown`.
 

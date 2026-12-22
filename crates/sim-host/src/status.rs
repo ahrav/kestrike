@@ -8,6 +8,24 @@ use serde_json::{Map, Value, json};
 use crate::health::{Health, Phase};
 
 pub const SHARE_FLOOR: f64 = 0.9;
+/// The most bytes of a record's text one reason quotes.
+pub const CAUSE_MAX: usize = 256;
+
+/// `caused` appends the record's `text` to `reason`, so a reader that copies
+/// the reason keeps its cause. A text longer than [`CAUSE_MAX`] bytes is
+/// quoted up to that bound, followed by its whole length. An absent or
+/// empty text returns `reason` unchanged.
+fn caused(reason: String, text: Option<&str>) -> String {
+    match text.filter(|text| !text.is_empty()) {
+        None => reason,
+        Some(text) if text.len() <= CAUSE_MAX => format!("{reason}: {text}"),
+        Some(text) => format!(
+            "{reason}: {} (cut from {} bytes)",
+            crate::file::cut(text, CAUSE_MAX),
+            text.len()
+        ),
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
@@ -96,7 +114,7 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         .map(|name| (name, Phase::parse(name)))
     {
         Some((_, Some(phase))) if !phase.critical() => {}
-        Some((name, _)) => critical.push(format!("phase {name}")),
+        Some((name, _)) => critical.push(caused(format!("phase {name}"), health.reason.as_deref())),
         None => critical.push("phase unknown".to_owned()),
     }
     match stale {
@@ -107,12 +125,17 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
     if health.sweep_overdue == Some(true) {
         critical.push("sweep overdue".to_owned());
     }
+    let held = |name: &str| {
+        caused(
+            format!("confirmation {name}"),
+            health.confirmation_reason.as_deref(),
+        )
+    };
     match health.confirmation.as_deref() {
         None if health.root.is_some() => critical.push("confirmation unknown".to_owned()),
         None | Some("idle" | "running") => {}
-        Some("held") => critical.push("confirmation held".to_owned()),
-        Some(name @ ("backlog" | "failed")) => warning.push(format!("confirmation {name}")),
-        Some(name) => critical.push(format!("confirmation {name}")),
+        Some(name @ ("backlog" | "failed")) => warning.push(held(name)),
+        Some(name) => critical.push(held(name)),
     }
     if let Some(share) = stint_share
         && share < SHARE_FLOOR
@@ -125,8 +148,8 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         ("fetch", &health.fetch_error),
         ("cleanup", &health.cleanup_error),
     ] {
-        if error.is_some() {
-            warning.push(format!("{name} error"));
+        if let Some(error) = error {
+            warning.push(caused(format!("{name} error"), Some(error)));
         }
     }
     let (code, verdict) = if !critical.is_empty() {
@@ -245,6 +268,105 @@ mod tests {
         health.phase = Some("starting".into());
         health.confirmation = Some("running".into());
         assert_eq!(judge(&health, 1_100).code, 0);
+    }
+
+    #[test]
+    fn a_reason_names_the_text_its_record_holds() {
+        type Change = fn(&mut Health);
+        let cases: [(Change, &str); 10] = [
+            (
+                |health| {
+                    health.phase = Some("blocked".into());
+                    health.reason = Some("current.json: the object is missing".into());
+                },
+                "phase blocked: current.json: the object is missing",
+            ),
+            (
+                |health| {
+                    health.phase = Some("swept".into());
+                    health.reason = Some("no such phase".into());
+                },
+                "phase swept: no such phase",
+            ),
+            (
+                |health| health.phase = Some("waiting".into()),
+                "phase waiting",
+            ),
+            (
+                |health| {
+                    health.phase = Some("held".into());
+                    health.reason = Some(String::new());
+                },
+                "phase held",
+            ),
+            (
+                |health| {
+                    health.confirmation = Some("failed".into());
+                    health.confirmation_reason = Some("confirm exited 2".into());
+                },
+                "confirmation failed: confirm exited 2",
+            ),
+            (
+                |health| health.confirmation = Some("held".into()),
+                "confirmation held",
+            ),
+            (
+                |health| health.assignment_error = Some("assignment.json: refused".into()),
+                "assignment error: assignment.json: refused",
+            ),
+            (
+                |health| health.upload_error = Some("put failed".into()),
+                "upload error: put failed",
+            ),
+            (
+                |health| health.fetch_error = Some("get failed".into()),
+                "fetch error: get failed",
+            ),
+            (
+                |health| health.cleanup_error = Some("busy".into()),
+                "cleanup error: busy",
+            ),
+        ];
+        for (change, reason) in cases {
+            let mut health = healthy();
+            change(&mut health);
+            assert_eq!(
+                judge(&health, 1_100).report["reasons"],
+                json!([reason]),
+                "{health:?}"
+            );
+        }
+        let mut sweeping = healthy();
+        sweeping.reason = Some("an earlier pause".into());
+        sweeping.confirmation_reason = Some("an earlier outcome".into());
+        assert_eq!(judge(&sweeping, 1_100).report["reasons"], json!([]));
+    }
+
+    #[test]
+    fn a_reason_quotes_a_long_text_up_to_its_bound_and_states_its_length() {
+        let reason = |text: String| {
+            let mut health = healthy();
+            health.upload_error = Some(text);
+            judge(&health, 1_100).report["reasons"][0].clone()
+        };
+        let whole = "u".repeat(CAUSE_MAX);
+        assert_eq!(reason(whole.clone()), format!("upload error: {whole}"));
+        assert_eq!(
+            reason(format!("{whole}v")),
+            format!("upload error: {whole} (cut from {} bytes)", CAUSE_MAX + 1)
+        );
+        let split = format!("{}\u{e9}", "u".repeat(CAUSE_MAX - 1));
+        assert_eq!(
+            reason(split),
+            format!(
+                "upload error: {} (cut from {} bytes)",
+                "u".repeat(CAUSE_MAX - 1),
+                CAUSE_MAX + 1
+            )
+        );
+        let longest = reason("e".repeat(crate::health::TEXT_MAX));
+        let longest = longest.as_str().expect("a reason");
+        assert!(longest.len() < crate::health::TEXT_MAX, "{longest}");
     }
 
     #[test]
