@@ -21,15 +21,15 @@ use crate::quint_check::{CaseFields, Family, InputTexts, Refusal, Traces, record
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
 const MODEL: &str = "made.qnt";
-const USAGE: &str =
-    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]";
+const USAGE: &str = "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--cpus CPUS] [--case SELECTED] [--output OUTPUT]";
 const HELP_TEXT: &str = concat!(
-    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]\n\n",
+    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--cpus CPUS] [--case SELECTED] [--output OUTPUT]\n\n",
     "Run the Quint runner's cases and record their results in results.json.\n\n",
     "optional arguments:\n",
     "  -h, --help         show this help message and exit\n",
     "  --quint QUINT      the pinned quint executable\n",
     "  --workers WORKERS\n",
+    "  --cpus CPUS        Start cases side by side while the CPUs they declare fit CPUS\n",
     "  --case SELECTED\n",
     "  --output OUTPUT    A new directory for inputs, logs, and results\n",
 );

@@ -1,4 +1,5 @@
-//! Cases run in the selected roster's order.
+//! Cases run in the selected roster's order, one at a time; with `--cpus` they start in that order
+//! side by side, as the `queue` module states, and their progress and results keep the order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. `command` creates the output directory, then uses `O_EXCL` to create `results.json` inside
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::queue;
 use super::run::Runner;
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -39,17 +41,18 @@ pub const START_BOUND: Duration = Duration::from_secs(60);
 const PREFIX: &str = "kestrike-quint-";
 
 const HELP: &str = concat!(
-    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]\n\n",
+    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--cpus CPUS] [--case SELECTED] [--output OUTPUT]\n\n",
     "Run the Quint runner's cases and record their results in results.json.\n\n",
     "optional arguments:\n",
     "  -h, --help         show this help message and exit\n",
     "  --quint QUINT      the pinned quint executable\n",
     "  --workers WORKERS\n",
+    "  --cpus CPUS        Start cases side by side while the CPUs they declare fit CPUS\n",
     "  --case SELECTED\n",
     "  --output OUTPUT    A new directory for inputs, logs, and results\n",
 );
 
-const OPTIONS: [Opt; 5] = [
+const OPTIONS: [Opt; 6] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -63,6 +66,13 @@ const OPTIONS: [Opt; 5] = [
     },
     Opt {
         names: &["--workers"],
+        kind: Kind::Value {
+            required: false,
+            check: integer_check,
+        },
+    },
+    Opt {
+        names: &["--cpus"],
         kind: Kind::Value {
             required: false,
             check: integer_check,
@@ -185,6 +195,9 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
 /// at `SIG_DFL` or a handler, with `SA_NOCLDWAIT` clear, from each start to its reap; the SIGCHLD
 /// check ahead of the first start reads the disposition alone. A clock reading outside the years 1
 /// to 9999 ends with exit 1 ahead of the first case.
+///
+/// `--cpus` acts on the native runner of [`main`] alone: `command` calls `run_case` for one case at
+/// a time whatever `--cpus` holds, after the same check of its value.
 pub fn command(
     setting: &Setting<'_>,
     top: &Path,
@@ -291,6 +304,17 @@ fn run(
     if workers < Integer::from(1u64) {
         return Err(refused(reader, "--workers must be positive".into()));
     }
+    // A budget too long for a `u64` is more CPUs than any roster declares.
+    let cpus = match values.get("--cpus") {
+        Some(given) => {
+            let cpus = integer(&Text::from_os(given)).expect("integer_check admits --cpus");
+            if cpus < Integer::from(1u64) {
+                return Err(refused(reader, "--cpus must be positive".into()));
+            }
+            Some(cpus.parts().1.parse().unwrap_or(u64::MAX))
+        }
+        None => None,
+    };
     let named = top.join("quint");
     let source = paths::resolve(&named).map_err(|error| failed(&named, &error))?;
     let loaded = setting
@@ -320,11 +344,31 @@ fn run(
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
+    // The native runner's cases under `--cpus`: their ends in the roster's order, up to the first
+    // that did not pass, where the loop below ends as well.
+    let mut queued = match (&callback, cpus) {
+        (None, Some(cpus)) => {
+            let shared = queue::Shared {
+                environ: setting.environ,
+                interrupt: setting.interrupt,
+                loaded: &loaded,
+                source: &source,
+                output: &output,
+                quint: &quint,
+                workers: &workers,
+            };
+            Some(queue::run(&shared, &selected, cpus, out).into_iter())
+        }
+        _ => None,
+    };
     for case in &selected {
         let name = case.fields().name.as_str();
-        let outcome = match &mut callback {
-            Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
-            None => Runner::new(setting.environ, setting.interrupt, out)
+        let outcome = match (&mut callback, &mut queued) {
+            (Some(callback), _) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
+            (None, Some(ends)) => ends
+                .next()
+                .expect("the queue returns an end for each case up to the first that did not pass"),
+            (None, None) => Runner::new(setting.environ, setting.interrupt, out)
                 .cli_case(&loaded, case, &source, &output, &quint, &workers),
         };
         let end = match outcome {

@@ -44,6 +44,8 @@ mod prefix;
 mod preserve;
 mod projection;
 pub mod put;
+#[cfg(target_os = "linux")]
+mod queue;
 pub(crate) mod read;
 mod reclaim;
 mod register;

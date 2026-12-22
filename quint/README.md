@@ -134,6 +134,16 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
+That command runs the cases one at a time. With `--cpus N` the runner starts
+them side by side, in the roster's order, while the CPUs they declare fit `N`:
+a TLC case declares its workers, a replay `N`, and every other case one. The
+progress lines and `results.json` keep the roster's order. A case's deadline
+stays a bound on its wall-clock time: where `N` passes the host's CPUs, or
+`--workers` is below the count the deadlines were set for, a long case can
+pass its deadline and end the run as incomplete. The lane passes no `--cpus`,
+and `judge-quint` refuses a lane command that holds it, so a run under
+`--cpus` is a local run and no lane evidence.
+
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
 pinned Rust toolchain. `quint-check cases` lists the 2,607 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`

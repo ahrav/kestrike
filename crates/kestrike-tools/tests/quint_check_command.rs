@@ -29,7 +29,8 @@
 //!   `check.py: error:`. The tool writes its one usage line and `quint-check: error:` with the script's
 //!   words.
 //! - `help`: the script's help holds its own usage and its module text. The tool's help holds its usage
-//!   line and one sentence, then the script's option table.
+//!   line and one sentence, then the script's option table with the row of `--cpus`, an option the
+//!   script lacks, behind the row of `--workers`.
 //! - `traceback`: the script ends with a Python traceback. The tool writes `quint-check:` and one line,
 //!   the words of the script's `RuntimeError`, or the line [`line`] holds for the row.
 //!
@@ -96,10 +97,13 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// `held` spawns at most `WORKERS` threads for one list of rows.
 const WORKERS: usize = 4;
 
-const USAGE: &str =
-    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]";
+const USAGE: &str = "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--cpus CPUS] [--case SELECTED] [--output OUTPUT]";
 const SENTENCE: &str = "Run the Quint runner's cases and record their results in results.json.";
 const TABLE: &str = "optional arguments:\n";
+/// The table's row of `--workers`, and the row of `--cpus` the tool's table holds behind it.
+const WORKERS_ROW: &str = "  --workers WORKERS\n";
+const CPUS_ROW: &str =
+    "  --cpus CPUS        Start cases side by side while the CPUs they declare fit CPUS\n";
 const FAULT: &str = "check.py: error: ";
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
 const RAISED: &str = "RuntimeError: ";
@@ -651,7 +655,15 @@ fn expected(row: &Row) -> Result<(String, String), String> {
             .stdout
             .find(TABLE)
             .ok_or_else(|| format!("{}: the recorded help holds no option table", row.name))?;
-        format!("{USAGE}\n\n{SENTENCE}\n\n{}", &row.stdout[at..])
+        let table = &row.stdout[at..];
+        if table.matches(WORKERS_ROW).count() != 1 {
+            return Err(format!(
+                "{}: the recorded option table holds other than one row of --workers",
+                row.name
+            ));
+        }
+        let table = table.replacen(WORKERS_ROW, &format!("{WORKERS_ROW}{CPUS_ROW}"), 1);
+        format!("{USAGE}\n\n{SENTENCE}\n\n{table}")
     } else {
         row.stdout.clone()
     };
