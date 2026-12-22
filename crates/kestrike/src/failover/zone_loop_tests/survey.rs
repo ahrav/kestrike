@@ -4386,6 +4386,86 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_sta
 }
 
 #[test]
+fn a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to_another_start() {
+    use crate::failover::serving::State;
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::standby_needs(2);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
+    let reads = |state: Option<State>| owner_entry(1, |entry| entry.serving = state).1;
+    for state in [None, Some(State::Withdrawn)] {
+        let entry = reads(state);
+        scene.reports.get_mut(&12).unwrap().entries.push(entry);
+        let plan = scene.plan_under(&bounds);
+        assert_eq!(plan.shards[0].unit, Unit::Held, "{state:?}");
+        assert_eq!(plan.steps, [record], "{state:?}");
+        assert!(reserved(&plan).is_empty(), "{state:?}");
+        scene.reports.get_mut(&12).unwrap().entries.pop();
+    }
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let stands = reads(Some(state));
+        scene.reports.get_mut(&12).unwrap().entries.push(stands);
+        let plan = scene.plan_under(&bounds);
+        assert_eq!(plan.shards[0].unit, Unit::Absent, "{state:?}");
+        assert_eq!(reserved(&plan), [2], "{state:?}");
+        scene.reports.get_mut(&12).unwrap().entries.pop();
+    }
+    let again = scene.plan_holding(&bounds, &[]);
+    assert_eq!(again.shards[0].unit, Unit::Held);
+    assert_eq!(again.steps, [record]);
+    assert!(reserved(&again).is_empty());
+}
+
+#[test]
+fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request() {
+    use crate::failover::serving::State;
+    let mut recorded = volume_record();
+    live_attach(&mut recorded, 12, false);
+    let arms = [
+        ("no attach", volume_record(), EnrollPhase::Reserved),
+        ("a recorded attach", recorded, EnrollPhase::Recorded),
+    ];
+    for (arm, active, phase) in arms {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, active)]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        let target = Target::of(&scene.shards[0].record);
+        let (shard, host) = (shard(1), host(12));
+        let step = match phase {
+            EnrollPhase::Reserved => Step::RecordAttach {
+                shard,
+                host,
+                target,
+            },
+            _ => Step::Attach {
+                shard,
+                host,
+                target,
+            },
+        };
+        assert_eq!(scene.plan().steps, [step], "{arm}");
+        let enrolling = ShardState::Enrolling {
+            need: Need::Standby,
+            phase,
+            host,
+        };
+        for state in [State::PreBoundary, State::Recovering, State::Serving] {
+            let stands = owner_entry(1, |entry| entry.serving = Some(state)).1;
+            scene.reports.get_mut(&12).unwrap().entries.push(stands);
+            let plan = scene.plan();
+            assert_eq!(plan.steps, [], "{arm}, {state:?}");
+            let held = (enrolling, Some(Blocker::NoEligibleHost));
+            assert_eq!(state_of(&plan, 1), held, "{arm}, {state:?}");
+            scene.reports.get_mut(&12).unwrap().entries.pop();
+        }
+    }
+}
+
+#[test]
 fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
