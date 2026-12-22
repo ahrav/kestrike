@@ -8421,7 +8421,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// none. Behind its `--`, `--list` prints the tests' names, `--bench` runs benchmarks in the
 /// tests' place, and `--help` or `-h` prints the test executable's usage: none of these runs a
 /// test either. The reader takes no such command, also where `--list` stands beside a `--bench`
-/// of Cargo ahead of the `--` or beside `--bench` behind it. Each row holds a command's words
+/// of Cargo ahead of the `--` or beside `--bench` behind it. A command with `--config` is not
+/// taken either: the row's value turns the build into the Loom build, which compiles no test of
+/// these keepers. Each row holds a command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -8463,6 +8465,7 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib --help -- --exact"),
         unrun("-p kestrike --lib -h -- --exact"),
         unrun("-p kestrike --lib -qh -- --exact"),
+        unrun("-p kestrike --lib --config 'build.rustflags=[\"--cfg\",\"loom\"]' -- --exact"),
         ("-p kestrike --lib -j8 -- --exact", vec![], vec![]),
         ("-p kestrike --lib -Fhttp -- --exact", vec![], vec![]),
     ];
@@ -8649,7 +8652,11 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
 /// - a list in the control's place, `+=` on the control, and a plain value added to the filters;
 /// - a substitution among a list's elements, whose `)` would end the list early, and a
 ///   substitution as a plain value;
-/// - a further assignment glued behind the list's closing parenthesis;
+/// - a further assignment glued behind the list's closing parenthesis, which is no statement
+///   that Bash reads as a list and an assignment, so the elements ahead of it are no
+///   declaration either;
+/// - a later word that assigns and holds an operator, as `&` behind its value, which puts the
+///   line's assignments into a command that keeps none of them;
 /// - an element whose quote stays open at its line's end, behind which the reader, which judges
 ///   each line alone, cannot tell where the list closes.
 #[test]
@@ -8683,6 +8690,14 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
         ),
         (
             format!("TSAN_FILTERS+=(index::)TSAN_EXTRA={CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_FILTERS+=({CHURN_CASE} index::)TSAN_EXTRA=x\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_CONTROL={CHURN_CASE} TSAN_EXTRA=x&\n"),
             refused.clone(),
         ),
         (

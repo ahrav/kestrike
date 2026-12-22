@@ -4365,13 +4365,18 @@ const REPLAY: &str = "REPLAY_TEST";
 /// script's lines.
 /// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
 ///   operator, no parenthesis and no quote left open, and every later word of the line is an
-///   assignment: ahead of a command's word Bash sets the value for that command alone.
+///   assignment that is text alone. Ahead of a command's word Bash sets the value for that
+///   command alone; a later assignment that holds an operator or an expansion leaves the line
+///   unread as well, also where Bash would keep the values, since the reader does not tell
+///   those forms apart.
 /// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the
-///   first word whose one mark is a closing `)` at its end, on that line or a later one, behind
-///   which assignments alone may stand on the line; `open` carries a list that its line leaves
+///   first word whose one mark is a closing `)`, on that line or a later one: with the `)` at
+///   the word's end and such assignments alone behind it on the line the list is a declaration,
+///   and with text glued behind the `)` the line declares nothing; `open` carries a list that
+///   its line leaves
 ///   open to the next line. The reader cuts no word and follows no expansion and no quote into
 ///   the next line: a word that holds another mark, an operator, a `$`, a backquote, a brace or
-///   glob character, text behind its `)` or a quote or backslash left open, ends the list
+///   glob character or a quote or backslash left open, ends the list
 ///   ahead of itself, so each path of that word and behind it stands in no declaration.
 ///
 /// Any other form of a row's name declares nothing.
@@ -4380,7 +4385,9 @@ fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(
         let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
         let name = name.strip_suffix('+').unwrap_or(name);
         let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit())
+        let named =
+            name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
+        named && word.shell.is_empty()
     };
     let (row, opened) = match open.take() {
         Some(row) => (row, false),
@@ -4411,11 +4418,12 @@ fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(
         if marks.is_empty() {
             continue;
         }
-        let written = &code[word.range.clone()];
-        if marks != ")" || !written.ends_with(')') || written.ends_with("\\)") {
+        if marks != ")" {
             return Some((row, word.range.start));
         }
-        let alone = words[at + 1..].iter().all(assigns);
+        let written = &code[word.range.clone()];
+        let closed = written.ends_with(')') && !written.ends_with("\\)");
+        let alone = closed && words[at + 1..].iter().all(assigns);
         return alone.then_some((row, word.range.end));
     }
     *open = Some(row);
