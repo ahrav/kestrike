@@ -177,16 +177,39 @@ statements, and what does not:
   mapping, and one run of the walk a bind makes ahead of the driver move, over a fixture file. Beside a process
   that held the file by a shared mapping and no descriptor the walk answered that no process holds it, after it
   had reported the same file held by a descriptor. 0 cases ran on a block device.
-- The readings' budget and labels (step 3): the bound of 300 windows is the check's code, which scripted cases
-  of the bind tests hold with the count of started tasks and the wait supplied by the case. The cause behind
-  each label is the check's code as well, which cases over scripted process tables and over fixture trees
-  shaped as `/proc` hold. 0 binds have run on a host that starts tasks through a reading, and no run has
-  measured a host's rate of task starts, so no run shows which label a loaded host prints or whether 300
-  windows hold a quiet one there. No run has measured the time of a closing pass on a host, so no figure
-  stands behind how long a bind can run beyond its waits. No run has shown the label a caller without
-  `CAP_SYS_PTRACE` prints on a
-  host: that it is `processes-capability` is the check's code, which tests the caller's capability and user
-  namespace ahead of its first reading of the rings, and which a case over a fixture tree holds.
+- The readings' budget and labels (step 3): the bound of 300 windows is the check's code, which scripted cases of
+  the bind tests hold with the count of started tasks and the wait supplied by the case. The cause behind each label
+  is the check's code as well, which cases over scripted process tables and over fixture trees shaped as `/proc`
+  hold. 0 binds have run on a host that starts tasks through a reading. The figures of this item are no bind's: they
+  are the crate's two readings, `Host::registered_through` and `Host::opened_through`, with their closing passes, in
+  a test build, called in the order of `Host::check_unused`, a ring pass, the walk and a ring pass, ended at the
+  first with no answer, on one aarch64 host (Graviton4 with 32 vCPUs, Amazon Linux 2023, Linux 6.12). None ran as
+  root: each timed row read the process table of a PID namespace made for it, planted with sleeping processes whose
+  descriptors stood on `/dev/null` and with no ring, and the capability test was planted to pass for those rows. The
+  host's count of started tasks is one count in every namespace, so each row held that host's own starts, 17 to 25 a
+  second, beside it. The rows read one kernel and one core type, one run a row but for the sets named below, and no
+  row read a cache host's table or the first check, the count or the move of a bind. A pass over the table: the
+  walk's closing pass took about 40 microseconds a process, whatever the descriptors, 4.1 ms at 100 processes, 39.9
+  ms at 1,000 and 83.3 ms at 2,000. A ring pass took about 10 microseconds a process and 4.7 a descriptor, by the
+  descriptors and not by the threads: 5.8 ms at 100 processes with 1,000 descriptors, 46.5 ms at 400 with 8,800, 340
+  ms at 1,000 with 70,000, where the walk's pass took 43 ms, and 672 ms at 2,000 with 140,000. That fit read within
+  5 in a hundred of the row at 12 tables, and the ring pass was the longer at every table. The check on a table of
+  400 processes with 8,800 descriptors, where a ring reading's window lasted 146 to 148 ms: beside the host's own
+  starts alone it answered in 0.6 to 2.0 s, 10 rows of 10; beside one more start each 150 ms it answered in 13.1 to
+  39.1 s, 5 rows; beside one more each 140 ms or closer it was refused, 11 rows of 11, and beside 50 more a second
+  at random, 4 rows of 4; and the 13 refusals timed on that table took 43.8 to 45.0 s, the 30 s of one reading's
+  waits and its 300 ring passes. Beside the host's own starts alone, on 1,000 processes with 70,000 descriptors it
+  answered in 11.5, 24.2 and 39.3 s, 3 rows of 3, and on 2,000 with 140,000 it was refused at 231.5 and 232.7 s, 2
+  rows of 2. Each of the 20 refusals read `rings-moving` and none `processes-moving`: the rings are read first, and
+  their window is the longer. A caller without the access read `processes-capability`, 3 callers of 3, with no
+  plant: a user that is not root, the root of a user namespace in a PID namespace of its own, and the root of a user
+  namespace over the host's own table. For `{bind_wait}`, by the fit of those passes, a check whose three readings
+  each run to their last window takes its 90 s of waits, 600 ring passes and 300 passes of the walk: 122 s at 400
+  processes with 8,800 descriptors, 307 s at 1,000 with 70,000 and 522 s at 2,000 with 140,000, about 18 s for each
+  1,000 processes and 282 s for each 100,000 descriptors above the 90. That is a fit and no run: the longest row
+  that answered took 83.5 s, and the longest refusal 232.7 s. The two counts step 3 names for it,
+  `cat /proc/sys/fs/file-nr` and `ls -d /proc/[0-9]* | wc -l`, ran once each on one aarch64 host (Linux 6.12) as an
+  unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -1129,11 +1152,19 @@ What the read does not see:
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
     window in which the host starts no task, through 300 windows of one pass over the process table and 100 ms each
     (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): the waits alone are 30 seconds for a reading and 90 seconds for the
-    three, and the time of up to 900 passes comes on top, which the check's code does not bound and no run has
-    measured. Leave it running, signal no process, start no new bind and no release, keep the services stopped, take
-    the Timeout's read and escalate to `{escalation_owner}` with its output, the tool's output and the time waited.
-    Where the tool returns behind the escalation, give its output and exit status to `{escalation_owner}`, who rules
-    on the item that follows.
+    three, and the time of up to 900 passes comes on top, which the check's code does not bound. A pass's time
+    follows the host's table: in the rows of What has been run a ring pass, which the first and the third reading
+    make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
+    for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
+    those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. A site sets `{bind_wait}` at or above
+    that fit for the largest table of its hosts, since a shorter wait escalates a bind that can still answer; the
+    fit is no run, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
+    of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
+    on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
+    process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
+    `{escalation_owner}` with its output, the tool's output and the time waited. Where the tool returns behind the
+    escalation, give its output and exit status to `{escalation_owner}`, who rules on the item that follows.
   - A bind ended with no line, as one that a signal or a lost session ended, or returned with no line of the tool
     and an exit status above 128, as a kill or a hangup leaves: its record can stand with the controller still on
     `nvme`, and a new bind then refuses for that record. A tool ended between its device writes can leave
