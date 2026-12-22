@@ -33,8 +33,8 @@ pub use left::LEFT;
 pub use range::{chain, gained, ranged};
 use rule::taken;
 pub use rule::{
-    ENDINGS, Finding, bounded, faults, faults_within, findings, launches, listed, scanned, source,
-    starts,
+    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, scanned,
+    source, starts,
 };
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,

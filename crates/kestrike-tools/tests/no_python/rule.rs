@@ -1,7 +1,7 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, faults, faults_within, launches, listed, scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, listed, scanned, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -1464,8 +1464,7 @@ fn the_fault_lines_of_a_run_are_charged_to_its_room() {
     );
     assert_eq!(room, 0);
     let mut room = charge(lines[0]) + charge(lines[1]) - 1;
-    let spent = faults_within(&found, &[], 64, &mut room).expect_err("the room is spent");
-    assert_eq!(format!("{spent:?}"), "Room");
+    assert_eq!(faults_within(&found, &[], 64, &mut room), Err(Spent::Room));
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in
@@ -1515,8 +1514,7 @@ pub(super) fn dense() -> String {
 #[test]
 fn a_dense_source_whose_lists_pass_the_limit_has_no_list_of_findings() {
     let spent = no_python::findings(b"src/dense.rs", Some(dense().as_bytes()));
-    let spent = spent.expect_err("the lists pass the limit");
-    assert_eq!(format!("{spent:?}"), "Scratch");
+    assert_eq!(spent, Err(Spent::Scratch));
 }
 
 #[test]
