@@ -2351,15 +2351,16 @@ fn judge(
             .filter(|(tenure, _)| !dropped.contains(tenure))
             .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
             .collect();
-        let served = open
-            .iter()
-            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
-        let counted = served.count() <= row.activations;
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
             at.map(|at| open.swap_remove(at)).is_some()
         };
+        let taken = shard.recoveries.iter().all(takes);
+        let served = open
+            .iter()
+            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
+        let counted = shard.recoveries.len() + served.count() <= row.activations;
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
         let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
         let history = match (histories.next(), histories.next()) {
@@ -2385,10 +2386,7 @@ fn judge(
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        counted
-            && shard.recoveries.iter().all(takes)
-            && sweeps.eq(row.sweeps.iter().copied())
-            && accounted
+        taken && counted && sweeps.eq(row.sweeps.iter().copied()) && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,

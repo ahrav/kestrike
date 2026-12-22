@@ -1448,6 +1448,10 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
     assert!(warm.tenure < recorded.tenure && recorded.tenure < behind.tenure);
     assert_eq!((warm.sweep, behind.sweep), (Some((7, 7)), Some((0, 0))));
     assert_eq!(late.unserved, []);
+    let lines = &cleared.duties.lines;
+    let line = |tenure: Tenure| lines.contains(&(recorded.shard.get(), tenure));
+    assert!(line(warm.tenure) && !line(behind.tenure), "{lines:?}");
+    assert_eq!(cleared.evidence.retention[hosts::FAULTED].activations, 2);
     let refused = (recorded.shard, recorded.tenure, behind.host);
     assert!(cleared.evidence.activations.contains(&refused));
     let versions = &cleared.evidence.histories[hosts::FAULTED].1;
@@ -1533,6 +1537,15 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                     let first = first.expect("a version that names the tenure");
                     first.checkpoint = Some(recorded.checkpoint);
                     versions.push(last);
+                },
+                failed.clone(),
+            ),
+            (
+                "a warm boot recovery whose line a serving turn read left out, with its sweep, of a row that counts one activation fewer",
+                &|report| {
+                    report.shards[at].recoveries.remove(0);
+                    report.evidence.retention[at].sweeps.remove(0);
+                    report.evidence.retention[at].activations = 1;
                 },
                 failed,
             ),
