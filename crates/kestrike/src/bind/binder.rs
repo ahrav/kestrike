@@ -227,27 +227,9 @@ impl fmt::Display for BindError {
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::Network(state) => write!(f, "Network({state:?})"),
-            Self::Unrestored(pair) => {
-                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
-            }
+            Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
             Self::VfioGroup(step) => write!(f, "VfioGroup({step:?})"),
-        }
-    }
-}
-
-/// `Nested` prints a refusal that `Unrestored` holds in its derived `Debug`
-/// form, with each `Wc` through `WcError`'s `Display`.
-struct Nested<'a>(&'a BindError);
-
-impl fmt::Display for Nested<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            BindError::Wc(error) => write!(f, "Wc({error})"),
-            BindError::Unrestored(pair) => {
-                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
-            }
-            other => write!(f, "{other:?}"),
         }
     }
 }

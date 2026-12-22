@@ -78,7 +78,7 @@ pub struct WcManifest {
 }
 
 /// `WcError` identifies why verification refused the modules or mapping.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum WcError {
     /// A field is missing, repeated, unknown, empty or malformed, or the
     /// manifest has a non-root owner or grants group or other users write
@@ -122,6 +122,12 @@ impl fmt::Display for WcError {
             Self::Mapping => f.write_str("Mapping"),
             Self::Unverifiable => f.write_str("Unverifiable"),
         }
+    }
+}
+
+impl fmt::Debug for WcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
