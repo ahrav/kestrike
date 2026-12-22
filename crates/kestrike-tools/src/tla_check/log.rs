@@ -52,13 +52,14 @@ pub fn parsed(case: &Case, log: &str) -> bool {
             .any(|line| line.to_str() == Some(processed.as_str()))
 }
 
-/// `COVERAGE` matches behind a line's opening `<`: the action, ` line`, a location that runs to the
-/// first `>`, across line feeds where it reaches one, then `: distinct:generated`, an optional carriage
-/// return and the line's end.
-static COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
+/// `OPENED` matches behind a line's opening `<`: the action, ` line` and the first character of a location.
+static OPENED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!(r"\A({word}+) line[^>]", word = *python::WORD)));
+
+/// `CLOSED` matches at the `>` that ends a location: `: distinct:generated`, an optional carriage return and the line's end.
+static CLOSED: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
-        r"\A({word}+) line[^>]+>: ({digit}+):({digit}+)\r?(?m:$)",
-        word = *python::WORD,
+        r"\A>: {digit}+:({digit}+)\r?(?m:$)",
         digit = *python::DIGIT
     ))
 });
@@ -81,13 +82,8 @@ fn count(digits: &str) -> Result<Integer, Error> {
 /// digits.
 pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
     let lines = format!("\n{log}");
-    let mut generated: HashMap<&str, &str> = HashMap::new();
-    for (at, _) in lines.match_indices("\n<") {
-        if let Some(found) = COVERAGE.captures(&lines[at + 2..]) {
-            let (_, [action, _, states]) = found.extract();
-            generated.insert(action, states);
-        }
-    }
+    let (generated, searched) = generated(&lines);
+    debug_assert!(searched <= lines.len());
     let zero = Integer::from(0u64);
     let mut missing = Vec::new();
     for action in &case.coverage {
@@ -97,6 +93,38 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
         }
     }
     Ok(missing)
+}
+
+/// `generated` maps each action to the last generated-state count reported for it and returns the number of bytes searched for a closing `>`.
+/// Line starts ahead of one `>` share its search, so that number is at most the length of `lines`.
+fn generated(lines: &str) -> (HashMap<&str, &str>, usize) {
+    let mut generated = HashMap::new();
+    let mut searched = 0_usize;
+    let mut closer: Option<(usize, Option<&str>)> = None;
+    for (at, _) in lines.match_indices("\n<") {
+        let start = at + 2;
+        let Some(opened) = OPENED.captures(&lines[start..]) else {
+            continue;
+        };
+        let (_, states) = match closer {
+            Some(found) if found.0 >= start => found,
+            _ => {
+                let Some(offset) = lines[start..].find('>') else {
+                    searched = searched.saturating_add(lines.len() - start);
+                    break;
+                };
+                searched = searched.saturating_add(offset + 1);
+                let end = start + offset;
+                let closed = CLOSED.captures(&lines[end..]);
+                let states = closed.and_then(|closed| closed.get(1));
+                *closer.insert((end, states.map(|states| states.as_str())))
+            }
+        };
+        if let (Some(action), Some(states)) = (opened.get(1), states) {
+            generated.insert(action.as_str(), states);
+        }
+    }
+    (generated, searched)
 }
 
 const REPORT_OPENS: &str = "The coverage statistics at ";
