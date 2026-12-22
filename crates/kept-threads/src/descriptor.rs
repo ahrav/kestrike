@@ -302,6 +302,11 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
     // other code of the process to open a process descriptor for a child
     // whose start has not returned to its owner. The check does not detect
     // that case; the ownership of `fd` rests on no code doing so.
+    // `waits` found through `fd` a process this process may wait on, and
+    // `parented` read this process as that process's parent. The three
+    // readings hold where `root` is the kernel's process file system and
+    // the kernel answered each call the checks made, the module's two
+    // premises.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
