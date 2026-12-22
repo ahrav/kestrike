@@ -1833,7 +1833,7 @@ impl<'a> Zone<'a> {
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
         let full = || !reconcile::mark_room(volume, owner, own, peers, listing);
-        let attached = || reconcile::standby_listed(volume, standby, peers, listing);
+        let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         match event.kind {
             EventKind::Attach if deposes && shared() => {
                 self.refused.push(Step::End { shard, host: owner });
