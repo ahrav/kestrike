@@ -16,13 +16,24 @@
 //! kind and states the outcome, a declined row states its reason, and at
 //! most the table's bound of rows are admitted for a point. Each rule of
 //! both guards has a fixture that fails it alone.
+//!
+//! A build compiles a file outside `src` where a `path` attribute names
+//! one. The attempt guard follows such a path in the one form that the
+//! closed-clients guard's walk follows (`clients_closed_tests`), to a file
+//! of the map that guard reads, and reads the file as it reads the
+//! crate's own. Every other path that leaves `src` is a finding: one in
+//! another form or place, one that names a file outside that map, an
+//! absolute one, and each `include!`. The catalog guard's rules read `src`
+//! alone: the library does not export `chaos!`, so no source of a binary
+//! expands it, and the scan of the built binaries searches each for the
+//! marks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
-use crate::clients_closed_tests::string_fields;
+use crate::clients_closed_tests::{declared_modules, string_fields, walk_files};
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, sources, string_value, tokens,
 };
@@ -650,8 +661,10 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
 }
 
 /// `relative` resolved against `dir`, both `/`-separated paths relative
-/// to the crate's `src`, with `.` and `..` segments applied; `None` for an
-/// absolute path or one whose `..` leaves `src`.
+/// to the crate's `src`, with `.` and `..` segments applied. A `..` with
+/// no directory left to leave is kept, so a path that leaves `src`
+/// resolves to its file's place against `src`, written with leading `..`
+/// segments ([`outside`]); `None` for an absolute path.
 fn resolved(dir: &str, relative: &str) -> Option<String> {
     if relative.starts_with('/') {
         return None;
@@ -660,13 +673,20 @@ fn resolved(dir: &str, relative: &str) -> Option<String> {
     for part in relative.split('/') {
         match part {
             "" | "." => {}
-            ".." => {
-                parts.pop()?;
+            ".." if parts.last().is_some_and(|&last| last != "..") => {
+                parts.pop();
             }
             part => parts.push(part),
         }
     }
     Some(parts.join("/"))
+}
+
+/// Whether `file`, a path relative to the crate's `src`, stands outside
+/// it. No reader gives a key that enters `src` again behind a `..`, so a
+/// path that leaves `src` and returns names no file of the walk.
+fn outside(file: &str) -> bool {
+    file.split('/').next() == Some("..")
 }
 
 /// The directory `name` inside `dir`, both relative to the crate's `src`.
@@ -704,6 +724,13 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// `NAME/mod.rs` in the owned directory below the enclosing inline modules.
 /// An `include!` names a file relative to the file's directory, and the
 /// included file owns its own directory.
+///
+/// A `path` attribute that leaves `src` resolves to a file where the
+/// closed-clients guard's reader of declarations
+/// (`clients_closed_tests::declared_modules`) gives the declaration as one
+/// it follows, so the one form that leaves a `src` tree is stated there
+/// alone. Any other `path` attribute that leaves `src`, and each
+/// `include!` that does, is a finding.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -738,7 +765,13 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                         } else {
                             below()
                         };
-                        match resolved(&base, path) {
+                        let followed = |target: &str| {
+                            !outside(target)
+                                || declared_modules(unit.source).is_ok_and(|declared| {
+                                    declared.contains(&(Vec::new(), name, Some(path)))
+                                })
+                        };
+                        match resolved(&base, path).filter(|target| followed(target)) {
                             Some(target) => Ok((label, parent(&target).to_owned(), vec![target])),
                             None => Err(format!("{file}: {label} names a path outside `src`")),
                         }
@@ -758,14 +791,16 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
             }
             ("include", Some("!"), _) => {
                 let included = literal_after(unit.source, tokens[i]).unwrap_or("");
-                out.push(match resolved(parent(file), included) {
-                    Some(target) => Ok((
-                        "`include!`".to_owned(),
-                        parent(&target).to_owned(),
-                        vec![target],
-                    )),
-                    None => Err(format!("{file}: `include!` names a path outside `src`")),
-                });
+                out.push(
+                    match resolved(parent(file), included).filter(|target| !outside(target)) {
+                        Some(target) => Ok((
+                            "`include!`".to_owned(),
+                            parent(&target).to_owned(),
+                            vec![target],
+                        )),
+                        None => Err(format!("{file}: `include!` names a path outside `src`")),
+                    },
+                );
             }
             ("{", _, _) => depth += 1,
             ("}", _, _) => {
@@ -859,8 +894,9 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
 /// path outside `files`, a declaration that resolves to no file or that
-/// the walk does not read, and a file whose skipped ranges reach their
-/// block's end past an open `<`.
+/// the walk does not read, a followed path out of `src` to a file outside
+/// `files`, and a file whose skipped ranges reach their block's end past
+/// an open `<`.
 ///
 /// The walk follows each declaration outside the skipped ranges as Cargo
 /// does ([`declarations`]), once for each pair of a file and the directory
@@ -914,7 +950,12 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
                         pending.push((target, owns));
                         continue;
                     }
-                    None => format!("{file}: {label} resolves to no file"),
+                    None => match candidates.as_slice() {
+                        [target] if outside(target) => {
+                            format!("{file}: {label} names a path outside `src`")
+                        }
+                        _ => format!("{file}: {label} resolves to no file"),
+                    },
                 },
                 Err(finding) => finding,
             };
@@ -1105,6 +1146,25 @@ fn crate_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&dir, &dir, &mut files);
+    files
+}
+
+/// The files the attempt guard reads: [`crate_sources`], and each Rust
+/// file outside this crate's `src` in the map the closed-clients guard's
+/// walk reads, keyed by its place against this crate's `src`, so with
+/// leading `..` segments ([`outside`]).
+fn attempt_sources() -> Vec<(String, String)> {
+    let name = Path::new(env!("CARGO_MANIFEST_DIR")).file_name().unwrap();
+    let src = ["crates", name.to_str().unwrap(), "src"];
+    let mut files = crate_sources();
+    for (path, text) in walk_files() {
+        let parts: Vec<&str> = path.split('/').collect();
+        let shared = src.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+        if shared < src.len() && path.ends_with(".rs") {
+            let above = "../".repeat(src.len() - shared);
+            files.push((format!("{above}{}", parts[shared..].join("/")), text));
+        }
+    }
     files
 }
 
@@ -1686,7 +1746,7 @@ fn the_declined_table_admits_the_credit_exchange_alone() {
 fn every_attempt_is_cataloged_or_declined() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    let found = attempt_violations(&crate_sources(), &manifest, &CATALOG, &DECLINED);
+    let found = attempt_violations(&attempt_sources(), &manifest, &CATALOG, &DECLINED);
     assert!(found.is_empty(), "{found:#?}");
 }
 
@@ -1932,6 +1992,56 @@ fn each_attempt_fixture_fails_its_own_rule() {
         );
         assert_eq!(
             guarded(&files),
+            [format!("storage/mod.rs: {finding}")],
+            "{declared}"
+        );
+    }
+    // A path that leaves `src` in the closed-clients walk's one form is
+    // followed to a file of the map, which is read for attempts and owns
+    // its directory: its own module stands beside it.
+    let entry = "../benches/probe/entry.rs";
+    let leaves = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
+    let beside = [
+        ("storage/probe.rs", ""),
+        ("../benches/probe/entry/inner.rs", ""),
+    ];
+    let leaving = |declared: &str, extra: &[(&str, &str)]| {
+        guarded(&attempt_crate(declared, &[extra, &beside[..]].concat()))
+    };
+    assert_eq!(leaving(leaves, &[(entry, PROBE)]), [unnamed(entry)]);
+    assert_eq!(
+        leaving(
+            leaves,
+            &[(entry, "mod inner;"), ("../benches/probe/inner.rs", PROBE)]
+        ),
+        [unnamed("../benches/probe/inner.rs")]
+    );
+    // Every other path that leaves `src` keeps its finding, though the
+    // map holds the file the compiler would read.
+    for (declared, finding) in [
+        (
+            "mod inner {\n    #[path = \"../../../benches/probe/entry.rs\"]\n    mod probe;\n}",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\npub mod probe;",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\n#[path = \"x.rs\"]\nmod probe;",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe\\x2Fentry.rs\"]\nmod probe;",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "include!(\"../../benches/probe/entry.rs\");",
+            "`include!` names a path outside `src`",
+        ),
+    ] {
+        assert_eq!(
+            leaving(declared, &[(entry, PROBE), ("storage/x.rs", "")]),
             [format!("storage/mod.rs: {finding}")],
             "{declared}"
         );
