@@ -1004,7 +1004,6 @@ pub struct SuffixBounds {
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
-/// `open_suffix` returns the committed read with `false` and leaves the log unchanged, its inheritance flag included, when the log was opened under a tenure pair other than `possible.tenure`.
 ///
 /// # Errors
 ///

@@ -458,7 +458,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `format` checks for latched device loss before the phase test. A latched loss returns the current outcome and leaves the slots as they are.
     /// Once the attempt is withheld, `format` returns the current outcome and leaves the slots as they are.
     /// Outside the `Unformatted` phase, `format` preserves the slots and returns the current outcome. If the entropy draw fails or returns all zeros, `format` returns `EntropyUnavailable`, sets the outcome to `EntropyUnavailable`, and closes admission.
     pub fn format(&mut self) -> Result<(), MetadataOutcome> {

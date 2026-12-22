@@ -1342,7 +1342,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
         // When `record_basis` falls back to `self.table.single_reach()`, `observe_loss_between_ticks` can detect device loss triggered by that query.
-        // `observe_loss_between_ticks` also follows the clock reading of `authority_deadlines`, so a device loss latched at that reading rejects the renewal.
+        // `observe_loss_between_ticks` also follows the clock reading of `authority_deadlines`, so while the table's admission is `Open` a device loss latched at that reading rejects the renewal.
         let device_lost = self.observe_loss_between_ticks();
         if device_lost || ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();

@@ -307,7 +307,6 @@ fn a_terminals_call_marks_a_read_that_waits_unmarked_while_lent_writes_fill_the_
     drop(writes);
 }
 
-/// A metadata claim ends read-slot lending so new writes cannot prolong the command's wait for a slot.
 #[test]
 fn one_claimed_metadata_slot_of_two_ends_the_lending() {
     let storage = storage_changed(READS, |config| config.metadata_commands = 2).expect("valid");

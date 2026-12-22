@@ -5587,7 +5587,6 @@ struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
-    /// `send` returns the count of frames the batch retires. A retired frame is one the transport took or one the round dropped: a frame whose send, encode or tag failed, a frame with no session of the round's tenure or one `under_session` rejected, a frame whose session's sequence is exhausted, a frame of a round whose reply admission failed, or a frame `round` withheld on a lost volume. The first frame the transport leaves ends the batch.
     #[inline(always)]
     fn send(&mut self, frames: &mut dyn Iterator<Item = Out<'_, 'a>>) -> usize {
         let mut consumed = 0;

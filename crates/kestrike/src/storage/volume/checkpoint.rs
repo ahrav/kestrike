@@ -371,7 +371,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             && self.metadata.is_open()
     }
 
-    /// `Duties::prove` sets `Publish::loss` to the driver's optional `LossWord` before it submits the job to the lane.
     pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
         self.table.loss_word()
     }
@@ -447,7 +446,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
-    /// `stage_delta` ends metadata with `MetadataFailed` if the log's tenure pair differs from `self.tenure_pair()`, a non-idle log lacks a tenure pair, `admits_layout` rejects the log's layout, failed block writes since the last written block exceed `self.metadata.retries`, or a pending log's `block_write()` differs from `self.metadata.area.block_write()`. A taken block also triggers `MetadataFailed` if `log.unit(lsn)` returns `None` or `self.metadata.area.unit_range(unit)` returns `None` for the resulting unit.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;

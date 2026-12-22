@@ -217,7 +217,6 @@ fn staged_history() -> Staged {
     seen
 }
 
-/// A metadata claim ends read-slot lending so new writes cannot prolong the command's wait for a slot.
 #[test]
 fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_its_slot() {
     let seen = staged_history();
