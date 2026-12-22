@@ -17,7 +17,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::fixture::{BDF, Fixture, make_fifo, release};
+use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
 use super::fixture_tests::readable_within;
 use super::lock::{DeviceLock, OwnerLock};
 use super::replay_control::ahead_of;
@@ -205,6 +205,36 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
     );
 }
 
+/// A directory at either lock path is refused as an entry that is no regular file, with `PermissionDenied` and
+/// no OS error behind it: the refusal is the lock's own, read on the pin, where an open of the directory for
+/// writing answers `EISDIR`. It stays a directory.
+#[test]
+fn a_directory_at_a_lock_path_is_refused_with_permission_denied() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let paths = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    for path in &paths {
+        fs::create_dir(path).unwrap();
+    }
+    let refused = [
+        DeviceLock::acquire(&locks, BDF).map(drop),
+        OwnerLock::acquire(&state).map(drop),
+    ]
+    .map(|result| result.map_err(|error| (error.kind(), error.raw_os_error())));
+    let still_directories = paths
+        .each_ref()
+        .map(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()));
+    drop(fixture);
+    assert_eq!(
+        (refused, still_directories),
+        (
+            [Err((io::ErrorKind::PermissionDenied, None)); 2],
+            [true, true]
+        )
+    );
+}
+
 /// A regular lock file whose mode withholds reading, here `0o200`, is taken at either lock path: each lock
 /// opens its file for writing alone. A second acquisition is refused with `WouldBlock` while the first is
 /// held, which shows that the first took the file's lock. Where the caller's capabilities override a file's
@@ -241,7 +271,9 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
 /// `pipe_poll` of the kernel's `fs/pipe.c`). A pin of the entry opens nothing: an `O_PATH` open returns
 /// ahead of the file's own open (`do_dentry_open` of `fs/open.c`). The FIFOs hold no byte, so each reader is
 /// ready at a hang-up alone. The control: a writer the case opens and drops on each FIFO then reads as a
-/// hang-up on the same descriptors.
+/// hang-up on the same descriptors. The hang-up shows an open for writing alone, so an inotify watch of each
+/// FIFO stands while the acquisitions run and reads no open: the kernel queues the watch's event at an open
+/// for reading or for writing and at no pin.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
     let fixture = Fixture::new(4096);
@@ -259,11 +291,16 @@ fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
         })
     };
     let before = hung_up();
-    let refused = [
-        DeviceLock::acquire(&locks, BDF).map(drop),
-        OwnerLock::acquire(&state).map(drop),
-    ]
-    .map(|result| result.map_err(|error| error.kind()));
+    let (mut refused, mut owner_opened) = (None, false);
+    let device_opened = data_opened(&fifos[0], || {
+        owner_opened = data_opened(&fifos[1], || {
+            let acquired = [
+                DeviceLock::acquire(&locks, BDF).map(drop),
+                OwnerLock::acquire(&state).map(drop),
+            ];
+            refused = Some(acquired.map(|result| result.map_err(|error| error.kind())));
+        });
+    });
     let behind = hung_up();
     let writers_came = fifos.each_ref().map(|fifo| {
         let writer = fs::OpenOptions::new()
@@ -281,9 +318,14 @@ fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
          of the case opened each, each hung up behind that writer)"
     );
     assert_eq!(
-        (refused, behind),
-        ([Err(io::ErrorKind::PermissionDenied); 2], [Some(false); 2]),
-        "([the device lock, the owner lock] refused, a writer came to and left each FIFO)"
+        (refused, [device_opened, owner_opened], behind),
+        (
+            Some([Err(io::ErrorKind::PermissionDenied); 2]),
+            [false; 2],
+            [Some(false); 2]
+        ),
+        "([the device lock, the owner lock] refused, a watch read an open of each FIFO, \
+         a writer came to and left each FIFO)"
     );
 }
 
@@ -291,25 +333,28 @@ fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
 /// in its turn and judged as an entry that stood at the first pin. Ahead of each lock's create the case makes
 /// a FIFO at the lock's name and holds a reader on it. The create fails where the FIFO stands, the
 /// acquisition is refused with `PermissionDenied`, and the reader sees no writer come, as in
-/// `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, with the same control.
+/// `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, with the same control. In a second pass the case
+/// writes a regular file there ahead of the create, and the acquisition takes that file: it holds the bytes
+/// the case wrote.
 #[test]
-fn a_fifo_made_between_the_pin_and_the_create_is_refused_with_no_open_for_data() {
+fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
     let device = ("deviceLockMade", locks.join(format!("{BDF}.lock")));
     let owner = ("ownerLockMade", state.join("bind.lock"));
-    let observed = [device, owner].map(|(step, fifo)| {
+    let observed = [device, owner].map(|(step, entry)| {
+        let acquire = || match step {
+            "deviceLockMade" => DeviceLock::acquire(&locks, BDF).map(drop),
+            _ => OwnerLock::acquire(&state).map(drop),
+        };
         let reader = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (held, at) = (std::rc::Rc::clone(&reader), fifo.clone());
+        let (held, at) = (std::rc::Rc::clone(&reader), entry.clone());
         let ahead = ahead_of(step, move || {
             make_fifo(&at);
             *held.borrow_mut() = release(&at);
         });
-        let refused = match step {
-            "deviceLockMade" => DeviceLock::acquire(&locks, BDF).map(drop),
-            _ => OwnerLock::acquire(&state).map(drop),
-        };
+        let refused = acquire().map_err(|error| error.kind());
         drop(ahead);
         let reader = reader.take();
         let hung_up = || {
@@ -320,23 +365,34 @@ fn a_fifo_made_between_the_pin_and_the_create_is_refused_with_no_open_for_data()
         let writer = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo);
+            .open(&entry);
         let writer_came = writer.map(drop).is_ok();
         let control = hung_up();
-        let refused = refused.map_err(|error| error.kind());
-        (refused, behind, writer_came, control)
+        let _ = fs::remove_file(&entry);
+        let at = entry.clone();
+        let ahead = ahead_of(step, move || {
+            fs::write(&at, "made ahead of the create").unwrap()
+        });
+        let taken = acquire().map_err(|error| error.kind());
+        drop(ahead);
+        let kept = fs::read(&entry).is_ok_and(|bytes| bytes == b"made ahead of the create");
+        (refused, behind, writer_came, control, taken, kept)
     });
     drop(fixture);
-    let refused_unopened = (
+    let judged = (
         Err(io::ErrorKind::PermissionDenied),
         Some(false),
         true,
         Some(true),
+        Ok(()),
+        true,
     );
     assert_eq!(
-        observed, [refused_unopened; 2],
-        "for the device lock and for the owner lock: (the acquisition, a writer came to and left the \
-         FIFO behind it, a writer of the case opened the FIFO, the FIFO hung up behind that writer)"
+        observed, [judged; 2],
+        "for the device lock and for the owner lock: (the acquisition over a FIFO made ahead of the create, \
+         a writer came to and left the FIFO behind it, a writer of the case opened the FIFO, the FIFO \
+         hung up behind that writer, the acquisition over a regular file made ahead of the create, the \
+         file holds the bytes the case wrote)"
     );
 }
 

@@ -15,11 +15,12 @@
 //!   entry with the file it locked once, as its last lookup.
 //! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
 //!   `0o600`, so no other user can open it and hold the lock against the
-//!   directory's owner. `acquire` opens the lock entry and makes none: it
-//!   pins an entry that stands without following a link, reads the
-//!   entry's type on the pin, refuses a link and every other entry that
-//!   is no regular file with no open for data, and opens a regular file
-//!   for writing alone through the pin.
+//!   directory's owner. `acquire` makes no entry where one stands: it
+//!   pins that entry without following a link, reads the entry's type on
+//!   the pin, refuses a link and every other entry that is no regular
+//!   file with no open for data, and opens a regular file for writing
+//!   alone through the pin, by the pin's `/proc/thread-self/fd` path, so
+//!   with procfs mounted at `/proc`.
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
@@ -286,9 +287,10 @@ impl OwnerLock {
     ///   owner; and the create's error. A create that finds an entry another acquisition made meanwhile
     ///   pins that entry, with the errors of an entry that stands below.
     /// - `WouldBlock` while another holder has the lock. For an entry that stands, the error of its pin,
-    ///   which follows no final link; then, read on the pin with no open for data, `ELOOP` for a symbolic
-    ///   link and `PermissionDenied` for every other entry that is no regular file, a FIFO with or without
-    ///   a reader among them; then the error of a regular file's open for writing through the pin.
+    ///   which follows no final link, then the error of the pin's metadata read; then, read on the pin
+    ///   with no open for data, `ELOOP` for a symbolic link and `PermissionDenied` for every other entry
+    ///   that is no regular file, a FIFO with or without a reader among them; then the error of a regular
+    ///   file's open for writing through the pin.
     ///   Ahead of the lock's attempt: the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
@@ -361,7 +363,7 @@ impl OwnerLock {
                 ),
             ));
         }
-        // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner. An entry that stands is opened for data only behind the pin's read of its type.
+        // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
         let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_PIN, 0) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 Self::made(&directory, owner)?

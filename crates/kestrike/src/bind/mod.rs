@@ -173,7 +173,11 @@
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/thread-self/fd/<n>`, where
 //!   `<n>` is the device directory's file descriptor in the calling thread's
-//!   own descriptor table. [`Host::in_initial_pid_namespace`]
+//!   own descriptor table. [`OwnerLock::acquire`] reads
+//!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
+//!   where it makes its lock file, and opens a lock file that stands through
+//!   `/proc/thread-self/fd/<n>`, where `<n>` is its pin of the entry.
+//!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is

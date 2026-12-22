@@ -12465,20 +12465,23 @@
     {
       "id": "lock-entries-are-opened-for-data-only-behind-a-pin-that-reads-a-regular-file",
       "property": "O2.47",
-      "transition": "OwnerLock::acquire and DeviceLock::acquire at a lock name that holds a FIFO with a reader the case holds open without waiting, a FIFO with no reader, a FIFO the case makes between the acquisition's pin of an absent entry and its create, a regular file of mode 0o200, a regular file, and a symbolic link to a missing path and to a regular file",
-      "invariant": "an acquisition opens for data no lock entry that is no regular file: for an entry that stands, at the acquisition's first lookup and at the lookup behind a create that found an entry, it pins the entry without following a link, reads the entry's type on the pin, refuses a link with ELOOP and every other entry that is no regular file with PermissionDenied, a FIFO with or without a reader alike, and opens a regular file for writing alone through the pin, without waiting and without taking a terminal, so the reader of a FIFO at a lock's name sees no writer come and a lock file whose mode withholds reading is taken; an absent entry is made by a create that fails where an entry stands by then; the owner, link-count, mount and mode steps of the owner lock and the lock's attempt (locked of bind/lock.rs) run on the opened file as before",
+      "transition": "OwnerLock::acquire and DeviceLock::acquire at a lock name that holds a FIFO with a reader the case holds open without waiting, a FIFO with no reader, a directory, a FIFO and then a regular file the case makes between the acquisition's pin of an absent entry and its create, a regular file of mode 0o200, a regular file, and a symbolic link to a missing path and to a regular file",
+      "invariant": "an acquisition opens for data no lock entry that is no regular file: for an entry that stands, at the acquisition's first lookup and at the lookup behind a create that found an entry, it pins the entry without following a link, reads the entry's type on the pin, refuses a link with ELOOP and every other entry that is no regular file with PermissionDenied, a FIFO with or without a reader and a directory alike, and opens a regular file for writing alone through the pin, so the reader of a FIFO at a lock's name sees no writer come, a watch of the FIFO reads no open, and a lock file whose mode withholds reading is taken; an absent entry is made by a create that fails where an entry stands by then, and a regular file that stands by then is taken; the owner, link-count and mode steps of the owner lock and the lock's attempt (locked of bind/lock.rs) run on the opened file as before",
       "job": "workspace",
       "tests": [
         "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_no_open_for_data",
-        "bind::lock_link_tests::a_fifo_made_between_the_pin_and_the_create_is_refused_with_no_open_for_data",
+        "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood",
         "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader",
+        "bind::lock_link_tests::a_directory_at_a_lock_path_is_refused_with_permission_denied",
         "bind::lock_link_tests::a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path",
         "bind::lock_link_tests::a_regular_file_at_a_lock_path_is_locked_in_place",
         "bind::lock_link_tests::a_device_lock_link_to_a_missing_path_fails_with_eloop_and_creates_nothing",
         "bind::lock_link_tests::a_device_lock_link_to_a_regular_file_fails_with_eloop_and_locks_nothing",
         "bind::lock_link_tests::an_owner_lock_link_to_a_missing_path_fails_with_eloop_and_creates_nothing",
         "bind::lock_link_tests::an_owner_lock_link_to_a_regular_file_fails_with_eloop_and_locks_nothing",
-        "bind::lock_file_tests::a_lock_file_left_at_a_wider_mode_is_taken_and_tightened"
+        "bind::lock_file_tests::a_lock_file_left_at_a_wider_mode_is_taken_and_tightened",
+        "bind::lock_file_tests::a_lock_file_of_another_owner_is_refused_with_its_own_error",
+        "bind::lock_file_tests::a_lock_file_that_is_a_second_name_of_a_record_is_refused_with_the_record_s_mode_as_it_stood"
       ],
       "controls": [
         {
@@ -12486,15 +12489,15 @@
           "violation": "a writer came to and left each FIFO"
         },
         {
-          "test": "bind::lock_link_tests::a_fifo_made_between_the_pin_and_the_create_is_refused_with_no_open_for_data",
-          "violation": "for the device lock and for the owner lock: (the acquisition, a writer came to and left the"
+          "test": "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood",
+          "violation": "a writer came to and left the FIFO behind it"
         },
         {
           "test": "bind::lock_link_tests::a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path",
           "violation": "[the device lock, the owner lock] taken"
         }
       ],
-      "reference": "the reader's own descriptor, polled with no wait (readable_within of bind::fixture_tests): the kernel reports a hang-up to a reader that opened a FIFO without waiting only once a writer has opened the FIFO and left (fifo_open and pipe_poll of fs/pipe.c), and an O_PATH open returns ahead of the file's own open (do_dentry_open of fs/open.c); each FIFO case holds its premise in itself, no hang-up ahead of the acquisition and a hang-up behind a writer the case opens and drops; each control names a case and the text of its assertion, which fails with one step taken out: on the locks as they stood before the pin, the tree of the commit that added the first case, both readers read a hang-up behind acquisitions refused with PermissionDenied; with the owner lock's retry opening the entry by the create's flags and the device lock's create made without its exclusion, in a tree outside the repository, the second case read a hang-up at both locks; with the reopen asking to read as well, in such a tree, the third case read PermissionDenied at both locks, under a user that holds no capability over a file's mode; the standing link cases and the two cases of a regular file pass at the commit that added the first case and at the change alike; the function that holds the lock's attempt is the one the simulation's source guard names (sim::chaos_guard_tests)"
+      "reference": "the reader's own descriptor, polled with no wait (readable_within of bind::fixture_tests): the kernel reports a hang-up to a reader that opened a FIFO without waiting only once a writer has opened the FIFO and left (fifo_open and pipe_poll of fs/pipe.c), and an O_PATH open returns ahead of the file's own open (do_dentry_open of fs/open.c); the hang-up shows an open for writing alone, so the first case also holds an inotify watch on each FIFO across the acquisitions (data_opened of bind::fixture), which reads an open for reading or writing and no pin; the first case asserts no hang-up ahead of the acquisitions, and both FIFO cases assert a hang-up behind a writer the case opens and drops; each control names a case and the text of its assertion, which fails with one step taken out: on the locks as they stood before the pin, the tree of the commit that added the first case, both readers read a hang-up behind acquisitions refused with PermissionDenied; with the owner lock's retry opening the entry by the create's flags and the device lock's create made without its exclusion, in a tree outside the repository, the second case read a hang-up at both locks, and with each retry refusing whatever the create found its second pass read PermissionDenied over the regular file; with the reopen asking to read as well, in such a tree, the third case read PermissionDenied at both locks, under a user that holds no capability over a file's mode, and under a user that holds one the third case does not tell the two reopens; with an open for reading in the pin's place, in such a tree, the first case's watches read an open of each FIFO while its readers read no hang-up; with a type check that refuses FIFOs alone, in such a tree, the directory case read EISDIR at both locks, from the open the check then makes; held by reading and by no case: that the reopen goes through the pin and not by the lock's name again (no case changes the entry between the type's read and the reopen), that the reopen neither waits nor takes a terminal, and the mount step; the standing link cases and the cases of a regular file pass at the commit that added the first case and at the change alike; the function that holds the lock's attempt is the one the simulation's source guard names (sim::chaos_guard_tests)"
     },
     {
       "id": "long-run-churn-failed-terminal-control-fails-by-name",
