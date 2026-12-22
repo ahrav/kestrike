@@ -1,12 +1,18 @@
 //! Test fixtures: a scratch directory per test holding the committed fixture configuration, directory file and
 //! status key, with every `@DIR@` in them replaced by the scratch directory's path.
 //!
-//! A [`Scratch`] removes the entries of the directory its own call made and those of no other: `own_dir`, the
-//! main crate's allocator, makes the directory under a name no entry holds, the fixture holds it open from its
-//! creation, and the drop acts only where the directory at the path is the held one and the process's mount
-//! table names no mount point at it or below it. It removes the held directory's entries through the handle,
-//! and then the directory at the path by a removal that takes an empty directory alone. While the fixture
-//! lives, the held directory keeps its inode, so no other directory has its device and inode numbers.
+//! A [`Scratch`] removes the entries of the directory it holds open and those of no other: `own_dir`, the
+//! main crate's allocator, makes the directory under a name no entry holds and returns its path, the fixture
+//! opens the directory at that path behind the allocator's return and holds it open, and the drop acts only
+//! where the directory at the path is the held one and the process's mount table names no mount point at it
+//! or below it. It removes the held directory's entries through the handle, and then the directory at the
+//! path by a removal that takes an empty directory alone. While the fixture lives, the held directory keeps
+//! its inode, so no other directory has its device and inode numbers.
+//!
+//! The allocator returns a path and no handle, so the held directory is the one the open finds at that path.
+//! An empty directory that a party of the owning account puts at the name between the creation and the open
+//! is held as the fixture's own: the fixture assumes that the owning account puts no other directory at the
+//! name in that window.
 //!
 //! The mount table is read once, behind the root's match, and behind the read the drop matches the root
 //! again: the directory at the path is still the held one, and the held directory's own name, read through
@@ -43,12 +49,15 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 /// code of the tools crate, and this crate has no dependency edge to it.
 pub(crate) struct Scratch {
     path: PathBuf,
-    /// The directory `new` made, open since right behind its creation ([`held`]).
+    /// The directory opened at `path` right behind the allocator's return ([`held`]).
     held: File,
 }
 
-/// Opens the directory at `path`, which `own_dir` made a moment before, and returns it held open, with mode
-/// 0700 set through the handle: a umask that masked the owner's write or search bit at the creation is undone.
+/// Opens the directory at `path`, the path `own_dir` returned a moment before, and returns it held open, with
+/// mode 0700 set through the handle: a umask that masked the owner's write or search bit at the creation is
+/// undone. The allocator returns no handle, so the open names the path: an empty directory that a party of
+/// the owning account puts at `path` between the creation and the open is held as the fixture's own.
+///
 /// The open changes nothing of a directory it refuses. It reads the directory's entries through the handle
 /// ([`through`]) and sets the mode behind that reading, so a directory that holds an entry keeps its mode,
 /// and the directory read is the one opened, whatever `path` names by then.
