@@ -193,8 +193,13 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
     let lookup = Some(instance_of(record.owner));
+    let peers = [crate::failover::attachments::Peer {
+        host: standby,
+        instance: instance_of(standby),
+    }];
+    let shown = [instance_of(standby).as_str().to_owned()];
     steps
-        .end_deposed(&gate, &witness, lookup, &[], &[])
+        .end_deposed(&gate, &witness, lookup, &peers, &shown)
         .unwrap();
     let witness = steps
         .deposition(&gate, shard, target, standby, &[])

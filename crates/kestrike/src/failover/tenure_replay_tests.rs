@@ -1264,7 +1264,13 @@ impl Replay {
             reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
         } else {
             let lookup = Some(takeover_tests::instance_of(record.owner));
-            reconciler.end_deposed(&gate, &witness, lookup, &[], &[])
+            let instance = takeover_tests::instance_of(standby);
+            let peers = [crate::failover::attachments::Peer {
+                host: standby,
+                instance,
+            }];
+            let shown = [instance.as_str().to_owned()];
+            reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown)
         };
         written.map_err(|error| format!("the fence's write: {error:?}"))
     }
