@@ -993,6 +993,10 @@ type Cut = (
 /// is given. A child of the command reports its ID to the case and then stalls ahead of its
 /// `execve`. The child of a run is the one that reported, or the leader of the group the tool
 /// signalled where no report arrived, and a run with neither showed no child.
+///
+/// The returned `Duration` measures the interval from the tool's first signal attempt to the
+/// clock reading `returned`, taken after `supervised` returns. A run with no signal attempt
+/// takes `returned` in the attempt's place, so its interval is zero.
 fn cut(launch: Duration, stop: Option<Stop>) -> (Cut, Duration) {
     let scratch = Scratch::new("lane-supervise");
     let (mark, end) = (scratch.0.join("ran"), scratch.0.join("end"));
