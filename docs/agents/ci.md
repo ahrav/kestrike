@@ -2138,15 +2138,19 @@ with its probability not identified, a row with a missing input reads
 unscored and names it, and the module documentation of
 `crates/kestrike-tools/src/sizing_worksheet/mod.rs` states the rules.
 The row `journal_life` sizes a generation's journal: the blocks its tenures
-consume over the volume's planned service life against `LSN_LIMIT`. A row
+consume over the volume's planned service life against `LSN_LIMIT` less one
+`suffix_margin`. The limit clips the last tenure's bound, so that tenure's
+roll can leave up to one margin unused beyond what the row charges each
+roll, and the row takes that margin out of the blocks it sizes against. A row
 that names a `life`, as that row does, holds `life_days` in the evaluation:
 the value of its `life` input divided by the row's ratio and by 86,400. The
 ratio is the resource's mean consumption over that duration against its
 limit, so `life_days` is the time the resource lasts where that mean rate
-holds. `life_days` reads `unbounded` at a ratio of zero and null for an
+holds. `life_days` reads `unbounded` where that quotient is no finite
+number, as at a ratio of zero, and null for an
 unscored or unbounded row. `check` refuses a row whose `life` input holds a
-recorded value that is not above zero, so `unbounded` states a resource that
-nothing consumes over a positive duration.
+recorded value that is not above zero, so a ratio of zero states no
+consumption over a positive duration.
 
 The worksheet's SHA-256 is pinned twice: by `records.sizing` of
 `verification/measurement/acceptance.json`, and through that record's bytes

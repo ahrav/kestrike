@@ -129,12 +129,17 @@ fn life_days(row: &Object) -> f64 {
     number(row.get("life_days").expect("a scored row holds its life"))
 }
 
+/// `journal_life` reserves one `suffix_margin` for blocks the last tenure can leave unused.
+fn sized(margin: u64) -> f64 {
+    LSN_LIMIT - margin as f64
+}
+
 fn expected_days(mutations_a_second: f64, tenure_changes_a_year: f64) -> f64 {
     let (year, step) = (YEAR_S as f64, STEP as f64);
     let sealed = year * mutations_a_second * PER_MUTATION;
     let rolled = sealed * (1.0 + MARGIN as f64 / (DELTA_BLOCKS - MARGIN) as f64);
     let consumed = rolled + tenure_changes_a_year * step;
-    year / (consumed / LSN_LIMIT) / 86_400.0
+    year / (consumed / sized(MARGIN)) / 86_400.0
 }
 
 fn close(found: f64, expected: f64) -> bool {
@@ -207,7 +212,7 @@ fn each_tenure_change_shortens_the_life_by_the_step_it_abandons() {
     let changes = 1_000_000_u64;
     let still = row(&filled(1_000, 0));
     let churned = row(&filled(1_000, changes));
-    let abandoned = (ratio(&churned) - ratio(&still)) * LSN_LIMIT;
+    let abandoned = (ratio(&churned) - ratio(&still)) * sized(MARGIN);
     assert!(
         close(abandoned, changes as f64 * STEP as f64),
         "{abandoned}"
@@ -372,19 +377,59 @@ fn a_roll_at_the_suffix_bound_is_charged_its_margin_and_not_its_step() {
     let blocks_a_second = (64.0 + 16.0) / 64.0;
     assert!(close(
         ratio(&counted),
-        YEAR_S as f64 * blocks_a_second / LSN_LIMIT
+        YEAR_S as f64 * blocks_a_second / sized(16)
     ));
     assert!(close(
         life_days(&counted),
-        LSN_LIMIT / blocks_a_second / 86_400.0
+        sized(16) / blocks_a_second / 86_400.0
     ));
+}
+
+#[test]
+fn a_plan_past_the_last_full_tenure_does_not_fit_where_the_limit_clips_the_last_bound() {
+    let (region, margin, a_second) = (1_200_000_u64, 200_000_u64, 1_000_u64);
+    let tenures = 4_294_967_294_u64 / region;
+    let left = 4_294_967_294_u64 - tenures * region;
+    assert!(
+        left < margin,
+        "behind {tenures} whole tenures the limit leaves {left} blocks, fewer than the margin"
+    );
+    let held = tenures * (region - margin);
+    let planned = |seconds: u64| {
+        let mut sheet = filled(a_second, 0);
+        valued(
+            &mut sheet,
+            &[
+                ("lsns_per_mutation", Value::Float(1.0)),
+                ("delta_blocks", whole(region)),
+                ("suffix_margin", whole(margin)),
+                ("suffix_step", whole(400_000)),
+                ("planned_service_life", whole(seconds)),
+            ],
+        );
+        row(&sheet)
+    };
+    let past = held / a_second + 100;
+    let charged = (past * a_second) as f64 * (region as f64 / (region - margin) as f64);
+    assert!(
+        charged / LSN_LIMIT < 1.0,
+        "the charge of the rolls alone stands below the limit for a plan of {past} s, which seals \
+         more than the {held} blocks the journal takes"
+    );
+    let row_past = planned(past);
+    assert!(close(ratio(&row_past), charged / sized(margin)));
+    assert!(ratio(&row_past) > 1.0, "{}", ratio(&row_past));
+    assert_eq!(row_past.get("fits"), Some(&Value::Bool(false)));
+    let within = planned(held / a_second - 100);
+    assert!(ratio(&within) < 1.0, "{}", ratio(&within));
+    assert_eq!(within.get("fits"), Some(&Value::Bool(true)));
 }
 
 #[test]
 fn a_roll_a_capture_refusal_sets_is_a_tenure_change_that_adds_one_step() {
     let none = row(&filled(1_000, 0));
     let one = row(&filled(1_000, 1));
-    let added = (ratio(&one) - ratio(&none)) * LSN_LIMIT;
+    let added = (ratio(&one) - ratio(&none)) * sized(MARGIN);
     assert!((added - STEP as f64).abs() < 1e-3, "{added}");
     assert!(life_days(&one) < life_days(&none));
     let conditions = items(one.get("conditions").expect("a scored row's conditions"));
@@ -400,9 +445,10 @@ fn a_roll_a_capture_refusal_sets_is_a_tenure_change_that_adds_one_step() {
 
 #[test]
 fn a_ratio_of_exactly_1_fits_with_a_life_equal_to_the_planned_life() {
-    let mut sheet = filled(0, 2_147_483_647);
+    let mut sheet = filled(0, 2_147_483_631);
     valued(&mut sheet, &[("suffix_step", whole(2))]);
     let row = row(&sheet);
+    assert_eq!(2.0 * 2_147_483_631.0, sized(MARGIN));
     assert_eq!(ratio(&row), 1.0);
     assert_eq!(life_days(&row), 365.0);
     assert_eq!(row.get("fits"), Some(&Value::Bool(true)));
