@@ -353,7 +353,7 @@ fn a_reach_label_or_binding_change_breaks_the_tenure_rule() {
     assert_eq!(prior.succeeds(&prior), Ok(()));
 }
 
-const SINGLE_REACH_GOLDEN: &str = concat!(
+pub(super) const SINGLE_REACH_GOLDEN: &str = concat!(
     "53485244",
     "0004",
     "00000007",
