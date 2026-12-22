@@ -780,6 +780,22 @@ pub(super) fn attach_refusal(
     format!("{line}\nkestrike-soak: attach: {cause}")
 }
 
+/// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
+/// for an error. A failure diagnostic includes a second line when [`SoakFailure::remedy`] returns a remedy.
+pub fn soak_status(outcome: Result<Option<(SoakFailure, Reach)>, String>) -> (u8, Option<String>) {
+    match outcome {
+        Ok(None) => (0, None),
+        Ok(Some((failure, reach))) => {
+            let diagnostic = match failure.remedy(reach) {
+                Some(remedy) => format!("kestrike-soak: {failure:?}\nkestrike-soak: {remedy}"),
+                None => format!("kestrike-soak: {failure:?}"),
+            };
+            (1, Some(diagnostic))
+        }
+        Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
+    }
+}
+
 pub(super) fn composed<'c>(
     reach: Reach,
     client: &'c mut super::store::SoakClient,
@@ -927,14 +943,15 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         state => state,
     };
     let named = state;
-    let refused = |error: &dyn std::fmt::Debug| {
-        format!(
+    let refused = |error: &dyn std::fmt::Debug| match unread(named) {
+        Err(unread) => format!("state directory: {}: {unread}", named.display()),
+        Ok(()) => format!(
             "state directory: {}: {error:?}",
             crate::bind::STATE_DIRECTORY_RULE
-        )
+        ),
     };
     let owner = std::fs::metadata("/proc/self")
-        .map_err(|error| refused(&error.kind()))?
+        .map_err(|error| format!("state directory: /proc/self: {error}"))?
         .uid();
     let proc_mounts = host
         .proc_mounts()
@@ -961,6 +978,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     authority_directory(&state).map_err(|error| refused(&error))?;
     let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
     for kept in lock.take_kept() {
+        let kept = kept.located(&state, crate::bind::KEPT_ACT);
         complain(format_args!("kestrike-soak: owner lock: {kept}"));
     }
     let lock = lock
@@ -969,6 +987,22 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
     Ok(lock)
+}
+
+fn unread(state: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::bind::overflow_uid()?;
+    let mut below = None;
+    for entry in state.ancestors().filter(|at| !at.as_os_str().is_empty()) {
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(entry)?;
+        held.metadata()?;
+        below = Some(held);
+    }
+    drop(below);
+    Ok(())
 }
 
 /// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against

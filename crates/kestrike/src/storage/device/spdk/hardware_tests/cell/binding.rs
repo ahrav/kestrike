@@ -267,6 +267,10 @@ pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::U
     crate::storage::UnitDone::Written { slot, unit, count }
 }
 
+pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u64) {
+    (report.writes_submitted, report.write_members)
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
@@ -939,33 +943,6 @@ pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
 
 fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
-}
-
-pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
-    (lock.0.check_authority_directory())
-        .map(drop)
-        .map_err(|error| format!("{error:?}"))
-}
-
-#[cfg(test)]
-pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
-    bind::fixture::disk_base(base)
-}
-
-#[cfg(test)]
-pub(crate) type Roots = bind::authority_tests::Roots;
-
-#[cfg(test)]
-pub(crate) fn volatile_at(root: PathBuf) -> Roots {
-    Roots::named(vec![root])
-}
-
-#[cfg(test)]
-pub(crate) type Typed = bind::authority_tests::Typed;
-
-#[cfg(test)]
-pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
-    Typed::new(dir, answer)
 }
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {

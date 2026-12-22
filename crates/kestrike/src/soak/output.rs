@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::Kept;
 
+use crate::bind::OwnerLockShare;
 use crate::storage::device::connect::file_size_signal_blocked;
 
 pub(super) static WRITERS: Kept<()> = Kept::new();
@@ -63,16 +64,50 @@ pub(super) fn delivered<W: Output>(
 
 pub(super) struct Descriptor {
     file: std::fs::File,
-    nowait: bool,
+    nowait: Option<bool>,
+    empties: bool,
+    #[cfg(test)]
+    ahead: Option<Ahead>,
+    // Rust drops fields in declaration order, so `file` closes before `_lock` does.
+    _lock: Option<OwnerLockShare>,
+}
+
+#[cfg(test)]
+pub(super) type Ahead = Box<dyn FnMut(bool) -> std::io::Result<()> + Send>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static AHEAD: std::cell::RefCell<Option<Ahead>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Descriptor {
     pub(super) fn new(file: std::fs::File) -> Self {
+        Self {
+            file,
+            nowait: None,
+            empties: false,
+            #[cfg(test)]
+            ahead: AHEAD.take(),
+            _lock: None,
+        }
+    }
+
+    pub(super) fn emptying(file: std::fs::File, lock: Option<OwnerLockShare>) -> Self {
+        Self {
+            empties: true,
+            _lock: lock,
+            ..Self::new(file)
+        }
+    }
+
+    fn prepared(&mut self) -> std::io::Result<()> {
         use std::os::unix::fs::FileTypeExt;
-        let nowait = file
-            .metadata()
-            .is_ok_and(|metadata| metadata.file_type().is_fifo());
-        Self { file, nowait }
+        let kind = self.file.metadata()?.file_type();
+        if self.empties && kind.is_file() {
+            self.file.set_len(0)?;
+        }
+        self.nowait = Some(kind.is_fifo());
+        Ok(())
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -102,7 +137,15 @@ impl Write for Descriptor {
 
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
-        if self.nowait {
+        #[cfg(test)]
+        if let Some(ahead) = &mut self.ahead {
+            ahead(self.nowait.is_some())?;
+        }
+        let Some(nowait) = self.nowait else {
+            self.prepared()?;
+            return Err(std::io::ErrorKind::Interrupted.into());
+        };
+        if nowait {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),
                 iov_len: part.len(),
@@ -125,7 +168,7 @@ impl Output for Descriptor {
             if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS)) {
                 return Err(error);
             }
-            self.nowait = false;
+            self.nowait = Some(false);
         }
         if self.polled(0)? {
             self.file.write(part)
@@ -199,9 +242,38 @@ impl Threaded {
         self.patience
     }
 
+    pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
+        let records = (self.records.as_ref())
+            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
+        let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
+            let unbounded = "the write's bound is past the clock's range";
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
+        })?;
+        let unheard = |_| std::io::Error::other("the writer ended with no result");
+        records.send((record, until)).map_err(unheard)?;
+        Ok(until)
+    }
+
+    pub(super) fn ended(&mut self, until: Instant) -> Option<std::io::Result<()>> {
+        let heard = self.written.recv_timeout(Duration::ZERO);
+        let working = heard
+            .as_ref()
+            .is_err_and(|error| *error == RecvTimeoutError::Timeout)
+            && Instant::now() < until;
+        (!working).then(|| self.judged(heard))
+    }
+
     pub(super) fn heard(&mut self, until: Instant) -> std::io::Result<()> {
         let left = until.saturating_duration_since(Instant::now());
-        match self.written.recv_timeout(left) {
+        let heard = self.written.recv_timeout(left);
+        self.judged(heard)
+    }
+
+    fn judged(
+        &mut self,
+        heard: Result<std::io::Result<bool>, RecvTimeoutError>,
+    ) -> std::io::Result<()> {
+        match heard {
             Ok(Ok(true)) => Ok(()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
@@ -228,14 +300,7 @@ impl Drop for Threaded {
 
 impl Sink for Threaded {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        let records = (self.records.as_ref())
-            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
-        let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
-            let unbounded = "the write's bound is past the clock's range";
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
-        })?;
-        let unheard = |_| std::io::Error::other("the writer ended with no result");
-        records.send((record, until)).map_err(unheard)?;
+        let until = self.begin(record)?;
         self.heard(until)
     }
 }
