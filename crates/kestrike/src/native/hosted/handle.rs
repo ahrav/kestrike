@@ -182,6 +182,110 @@ pub struct Counters {
 /// A deadline is an instant on this runtime's clock, formed by a checked addition of a positive wait to [`now_us`](Self::now_us); it is never a duration, and never read off another clock. A ticket is kept until [`take`](Self::take) or [`wait`](Self::wait) returns [`Taken::Done`] for it, or until [`cancel`](Self::cancel): a ticket let go does neither, so its entry stays occupied until the table is dropped, and a service that loses every ticket reads `Busy` on an idle runtime.
 ///
 /// A ticket is used with the runtime that issued it alone. The handle tells no issuer: it looks a ticket up by its entry and generation alone. Every table starts at generation 1, so the first tickets of any two runs are equal pairs, and a ticket carried from an earlier run, another runtime or another process matches a request of this one as a rule, not by chance. [`take`](Self::take) and [`wait`](Self::wait) then hand over that request's completion, another key's bytes among them, and its rightful ticket then reads [`Taken::Gone`]; [`cancel`](Self::cancel) ends it unread. The runtime neither detects nor refuses this, and [`Taken::Gone`] is certain only where the generations differ. A service that names requests outside the owning process gives them names of its own, bound to its run, and keeps the ticket inside.
+///
+/// # A service's stand-in
+///
+/// [`Runtime::handle`](super::Runtime::handle) alone gives a `Handle`, behind a start, so a service tests its own code against its own stand-in for these calls, behind a seam of its own. A stand-in makes a [`Ticket`], a [`Submitted`] and a [`Refused`], whose fields are public. A [`Lent`] comes from [`lend`](Self::lend) alone and a [`Completion`] from [`take`](Self::take) and [`wait`](Self::wait) alone, since each holds an entry of the runtime's table. So the seam returns a loan and a completion in types of the service's own, a trait in the program below, and its take and its wait return that completion in the place of [`Taken`], whose `Done` holds a `Completion`. The program is such a seam for a get and its wait, with a service's read over it and a stand-in behind it.
+///
+/// ```
+/// use kestrike::native::hosted::{
+///     Completion, Handle, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
+/// };
+///
+/// // The service's seam: the calls it makes, with a completion by a trait of its own.
+/// trait Cache {
+///     type Answer: Answer;
+///     fn now_us(&self) -> u64;
+///     fn get(&self, key: [u8; 32], intended_us: u64, deadline_us: u64) -> Result<Submitted, Refused>;
+///     fn wait(&self, ticket: Ticket) -> Option<Self::Answer>;
+/// }
+/// trait Answer {
+///     fn outcome(&self) -> Outcome;
+///     fn bytes(&self) -> &[u8];
+///     fn metadata_len(&self) -> u32;
+/// }
+///
+/// // In production the hosted client's own types stand behind the seam.
+/// impl Cache for Handle {
+///     type Answer = Completion;
+///     fn now_us(&self) -> u64 {
+///         Handle::now_us(self)
+///     }
+///     fn get(&self, key: [u8; 32], intended_us: u64, deadline_us: u64) -> Result<Submitted, Refused> {
+///         Handle::get(self, key, intended_us, deadline_us)
+///     }
+///     fn wait(&self, ticket: Ticket) -> Option<Completion> {
+///         match Handle::wait(self, ticket) {
+///             Taken::Done(completion) => Some(completion),
+///             Taken::Pending | Taken::Gone => None,
+///         }
+///     }
+/// }
+/// impl Answer for Completion {
+///     fn outcome(&self) -> Outcome {
+///         Completion::outcome(self)
+///     }
+///     fn bytes(&self) -> &[u8] {
+///         Completion::bytes(self)
+///     }
+///     fn metadata_len(&self) -> u32 {
+///         Completion::metadata_len(self)
+///     }
+/// }
+///
+/// // The service's own code, over the seam: a read that splits a hit at its metadata.
+/// fn read<C: Cache>(cache: &C, key: [u8; 32]) -> Option<(Vec<u8>, Vec<u8>)> {
+///     let now = cache.now_us();
+///     let submitted = cache.get(key, now, now.checked_add(1_000_000)?).ok()?;
+///     let answer = cache.wait(submitted.ticket)?;
+///     if answer.outcome() != Outcome::Complete {
+///         return None;
+///     }
+///     let (metadata, body) = answer.bytes().split_at(answer.metadata_len() as usize);
+///     Some((metadata.to_vec(), body.to_vec()))
+/// }
+///
+/// // A test's stand-in: a full table refuses the get, and a wait gives the one scripted answer.
+/// struct StandIn {
+///     full: bool,
+///     answer: Scripted,
+/// }
+/// #[derive(Clone, Copy)]
+/// struct Scripted(Outcome, &'static [u8], u32);
+///
+/// impl Cache for StandIn {
+///     type Answer = Scripted;
+///     fn now_us(&self) -> u64 {
+///         7
+///     }
+///     fn get(&self, _: [u8; 32], _: u64, _: u64) -> Result<Submitted, Refused> {
+///         if self.full {
+///             return Err(Refused { cause: Refusal::Busy, attempted_us: 7 });
+///         }
+///         Ok(Submitted { ticket: Ticket { entry: 0, generation: 1 }, attempted_us: 7 })
+///     }
+///     fn wait(&self, _: Ticket) -> Option<Scripted> {
+///         Some(self.answer)
+///     }
+/// }
+/// impl Answer for Scripted {
+///     fn outcome(&self) -> Outcome {
+///         self.0
+///     }
+///     fn bytes(&self) -> &[u8] {
+///         self.1
+///     }
+///     fn metadata_len(&self) -> u32 {
+///         self.2
+///     }
+/// }
+///
+/// let hit = StandIn { full: false, answer: Scripted(Outcome::Complete, b"mbody", 1) };
+/// assert_eq!(read(&hit, [1; 32]), Some((b"m".to_vec(), b"body".to_vec())));
+/// let miss = StandIn { full: false, answer: Scripted(Outcome::Missing, b"", 0) };
+/// assert_eq!(read(&miss, [1; 32]), None);
+/// assert_eq!(read(&StandIn { full: true, ..hit }, [1; 32]), None);
+/// ```
 #[derive(Clone)]
 pub struct Handle {
     shell: Arc<Shell>,
