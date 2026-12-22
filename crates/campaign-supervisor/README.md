@@ -1278,7 +1278,8 @@ the process in that directory through the handle, and reads the file's
 length, its counts line and its first line through the descriptor it
 created. An output file whose last link is removed counts as past the
 output bound. Once a worker or the merge has ended, the run compares
-`runs/N` beneath the root with the run directory it holds, and once a
+`runs/N` beneath the root with the run directory it holds, which must be
+the directory the run created, and once a
 rerun has ended, `failures/ID.tmp` with the staged directory it holds.
 Another entry at the name ends the run with exit 4: the process's files
 stay where it wrote them, and nothing is counted, filed, adopted or
@@ -1297,15 +1298,20 @@ the same rule, whatever key the rerun gave. A rerun's process starts in
 the staged directory, so once it has ended intake reads the staged
 input, bundle and claim again: a file whose bytes differ from the ones
 intake staged, and a file at a name intake left vacant, end the run with
-exit 4 with no verdict stored and nothing published. The cleanup of a filed failure removes a second hard link
-of a file it removes from the artifact directory.
+exit 4 with no verdict stored and nothing published. A failure that
+waited for another intake's staging of its key is counted as a repeat
+only where each earlier read still stands. The cleanup of a filed failure removes a second hard link
+of a file it removes from the artifact directory, where that link gives
+the status the first removal left.
 
 `findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
 second hard link at its name ends the run with exit 4 and leaves the
 entry as it is, and so does a last record without its newline that
 passes 16 MiB. A publication trims and appends through one open of the
 list, and ends the run with exit 4 where the name gives another file
-behind its append. A start's repair trims, reads and appends through one
+behind its append. Ahead of the append it compares `failures/ID` beneath
+the base with the staged directory once more, so a `failures/` that left
+its name during the rename gets no line. A start's repair trims, reads and appends through one
 such open, and the control's judgment reads through one. A publication
 renames `failures/ID.tmp` only while that name gives the directory intake
 staged. Where a

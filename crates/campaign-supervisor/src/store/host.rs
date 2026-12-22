@@ -1432,6 +1432,11 @@ impl HeldDir {
         })
     }
 
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let status = step::call(Step::Stat, || self.0.metadata())?;
+        Ok((status.dev(), status.ino()))
+    }
+
     pub fn make_dir(&self, name: &super::Name) -> io::Result<Self> {
         let (made, _) = make(&self.0, name.as_c_str(), name.as_str())?;
         self.sync()?;

@@ -118,6 +118,11 @@ impl Opened {
         Ok(status.size() == self.identity.size && modified == self.identity.modified)
     }
 
+    pub(crate) fn current(&self) -> io::Result<Identity> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        Ok(Identity::from(&status))
+    }
+
     /// `shared` takes the file's shared `flock`, which the handle keeps
     /// until it drops.
     ///

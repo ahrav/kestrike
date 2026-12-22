@@ -508,7 +508,8 @@ fn listed(base: &HeldDir) -> Result<BTreeSet<String>, Error> {
 fn ids(list: &ListFile<'_>) -> Result<BTreeSet<String>, Error> {
     let bytes = list.read(LIST_BOUND)?;
     Ok(String::from_utf8_lossy(&bytes)
-        .lines()
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|line| line["id"].as_str().map(str::to_owned))
         .collect())
@@ -522,7 +523,7 @@ fn ids(list: &ListFile<'_>) -> Result<BTreeSet<String>, Error> {
 pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Result<(), Error> {
     let file = entry("findings.jsonl");
     let mut list = base.listed(&file).map_err(held)?;
-    let listed = match list.as_mut() {
+    let mut listed = match list.as_mut() {
         Some(list) => {
             list.trim(LIST_BOUND).map_err(held)?;
             ids(list)?
@@ -551,13 +552,20 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         let key = key.filter(|_| whole).ok_or_else(unread)?.to_owned();
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
-            let line = line(&name, &record);
-            if list.is_none() {
-                list = Some(base.list(&file).map_err(held)?);
+            let list = match &mut list {
+                Some(list) => list,
+                vacant => {
+                    let mut opened = base.list(&file).map_err(held)?;
+                    opened.trim(LIST_BOUND).map_err(held)?;
+                    listed = ids(&opened)?;
+                    vacant.insert(opened)
+                }
+            };
+            if !listed.contains(&*name) {
+                let line = line(&name, &record);
+                list.append(line.as_bytes()).map_err(held)?;
+                printed(&line);
             }
-            let appended = list.as_mut().map(|list| list.append(line.as_bytes()));
-            appended.transpose().map_err(held)?;
-            printed(&line);
         }
         keys.entry(key).or_insert(1);
     }
@@ -789,26 +797,27 @@ fn removed(
     artifacts: &HeldDir,
     file: &OsStr,
     read: Option<Identity>,
-    unlinked: &[Identity],
-) -> Result<Option<Identity>, Error> {
+    unlinked: &[(Identity, Identity)],
+) -> Result<Option<(Identity, Identity)>, Error> {
     let Some(read) = read else {
         return Ok(None);
     };
-    let standing = artifacts
+    let opened = artifacts
         .opened(file)
         .map_err(|error| unread(file, &error))?;
-    let Some(standing) = standing.map(|opened| opened.identity()) else {
+    let Some(opened) = opened else {
         return Ok(None);
     };
+    let standing = opened.identity();
     // Unlinking a hard link updates the shared inode's status-change time,
     // so the comparison permits a status-change time mismatch when this
     // pass has unlinked another link to the same inode.
-    let sibling = unlinked.iter().any(|gone| gone.relinked(&read));
-    if standing != read && !(sibling && standing.relinked(&read)) {
+    let sibling = |(gone, left): &(Identity, Identity)| gone.relinked(&read) && *left == standing;
+    if standing != read && !unlinked.iter().any(sibling) {
         return Ok(None);
     }
     artifacts.unlink(file).map_err(held)?;
-    Ok(Some(read))
+    Ok(Some((read, opened.current().map_err(held)?)))
 }
 
 fn taken(
@@ -925,7 +934,8 @@ fn published(
                 "failures/{id} gives another entry than the directory intake staged"
             )));
         }
-        failures.sync().map_err(held)
+        failures.sync().map_err(held)?;
+        standing_under(base, "failures", &id, staged)
     };
     if let Err(error) = renamed() {
         return (false, Err(error));
@@ -1040,6 +1050,9 @@ impl Filing {
         } else {
             key
         };
+        if self.storing.contains(&entry(key)) {
+            return Ok(Admitted::Staged);
+        }
         if known(base.dir, key)? {
             if self.refused.contains(&entry(key)) {
                 return Err(Error::Held(format!(
@@ -1049,9 +1062,6 @@ impl Filing {
                 )));
             }
             return Ok(Admitted::Known(key.to_owned()));
-        }
-        if self.storing.contains(&entry(key)) {
-            return Ok(Admitted::Staged);
         }
         if let Some(fault) = fault.take() {
             return Err(fault);
@@ -1113,6 +1123,7 @@ impl Session<'_> {
         // the drop of `reserved` can take the lock.
         let mut reserved = None;
         let mut filing = self.filing.lock().expect("no thread panics holding it");
+        let mut waited = false;
         let key = loop {
             match filing.admitted(base, rooted, &found.key, &mut fault)? {
                 Admitted::Known(key) => break key,
@@ -1124,6 +1135,7 @@ impl Session<'_> {
                     break key;
                 }
                 Admitted::Staged => {
+                    waited = true;
                     filing = self
                         .stored
                         .wait(filing)
@@ -1134,6 +1146,9 @@ impl Session<'_> {
         let repeat = reserved.is_none();
         if let Some(fault) = fault.filter(|_| !(repeat && key == OTHER)) {
             return Err(fault);
+        }
+        if waited && repeat && key != OTHER {
+            found.standing(&failure.artifacts)?;
         }
         let rerun = if repeat {
             None
@@ -1457,7 +1472,15 @@ impl Session<'_> {
     ///
     /// As [`standing_under`].
     pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
-        standing_under(self.root, "runs", &self.number.to_string(), run)
+        let number = self.number;
+        standing_under(self.root, "runs", &number.to_string(), run)?;
+        let made = self.run.get().map(crate::store::NewDir::identity);
+        if made == Some(run.identity().map_err(held)?) {
+            return Ok(());
+        }
+        Err(Error::Held(format!(
+            "runs/{number} gives another entry than the directory this run made"
+        )))
     }
 }
 
