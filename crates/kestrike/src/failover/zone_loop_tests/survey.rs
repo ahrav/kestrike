@@ -4338,6 +4338,53 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_h
     assert_eq!(state_of(&held, 1), shut);
 }
 
+/// On a full volume, the planner defers `Step::End` when the census host reports `PreBoundary`, `Recovering`, or
+/// `Serving` for the matching shard and active volume.
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_standing_machine() {
+    use crate::failover::serving::State;
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let reads = |state: Option<State>| owner_entry(1, |entry| entry.serving = state).1;
+    let another_shard = VolumeEntry {
+        shard: shard(2),
+        ..reads(Some(State::Serving))
+    };
+    let another_volume = VolumeEntry {
+        volume: super::observe::volume(2),
+        ..reads(Some(State::Serving))
+    };
+    let open = [
+        ("no serving state", reads(None)),
+        ("withdrawn", reads(Some(State::Withdrawn))),
+        ("closed", reads(Some(State::Closed))),
+        ("serving another shard", another_shard),
+        ("serving another volume", another_volume),
+    ];
+    for (case, entry) in open {
+        slotted.reports.get_mut(&12).unwrap().entries.push(entry);
+        let plan = slotted.plan();
+        assert_eq!(plan.steps, [end], "{case}");
+        assert_eq!(state_of(&plan, 1), shut, "{case}");
+        slotted.reports.get_mut(&12).unwrap().entries.pop();
+    }
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let stands = reads(Some(state));
+        slotted.reports.get_mut(&12).unwrap().entries.push(stands);
+        let plan = slotted.plan();
+        assert_eq!(plan.steps, [], "{state:?}");
+        assert_eq!(state_of(&plan, 1), shut, "{state:?}");
+        slotted.reports.get_mut(&12).unwrap().entries.pop();
+    }
+}
+
 #[test]
 fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);

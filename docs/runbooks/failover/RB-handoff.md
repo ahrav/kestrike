@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -40,7 +40,11 @@
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
   seals behind that turn reads `withdrawn` or `closed`. On a tick that still holds an earlier report, the
   planner reserves another host that passes its filters, and with no such host the shard row reads
-  `NoCandidate` with `NoEligibleHost` until the later report arrives.
+  `NoCandidate` with `NoEligibleHost` until the later report arrives. A census entry at the shard record's
+  target that names the former owner takes no step on such a tick (`Zone::enroll`): the shard row reads
+  `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. Where the volume record
+  closes the former owner's attach the row reads `Closed` with `AttachClosed`, and on a full volume the
+  capacity end for its new attach waits (`Zone::crowded`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by
   `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,
@@ -552,8 +556,12 @@
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
   `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
-  `E` (the Deviation below); `entries.recovery.outcome` `refused` or `entries.hold` `held` halts
-  `restart-refused`; an `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
+  `E` (the Deviation below); `entries.recovery.outcome` `refused`, but under the `entries.recovery.kind` `fresh`
+  on an entry that names no `entries.tenure`, or `entries.hold` `held`, halts `restart-refused` (a refusal of
+  kind `fresh` on an entry with no tenure is a fresh first acquisition's, of the volume the record names now, and
+  grades nothing of the admitted action; the same refusal on an entry that names a tenure halts as every other
+  refusal does); an
+  `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, halts
   `load-damage`. So a target that reads `serving` with a served count and one of these is not released, and neither
