@@ -16143,15 +16143,15 @@
       "controls": [
         {
           "test": "native::pci_tests::negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_config",
-          "violation": "the open under a mount at `config`, then the clear of bus mastering, came to Err((InvalidInput"
+          "violation": "the open under a mount at `config` came to Err((InvalidInput"
         },
         {
           "test": "native::pci_tests::negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_reset",
-          "violation": "the open under a mount at `reset`, then the reset, came to Err((InvalidInput"
+          "violation": "the open under a mount at `reset` came to Err((InvalidInput"
         },
         {
           "test": "native::pci_tests::negative_control_an_opener_that_reads_no_descriptor_takes_ordinary_files",
-          "violation": "the open of ordinary files under a table that shows no cover came to Ok(Ok(()))"
+          "violation": "the open of ordinary files under a table that shows no cover came to Ok(())"
         }
       ],
       "reference": "the bind module's rule of covers (bind/identity.rs Host::shown under the table Mounts::of checked, through Host::function_attributes), whose refusal of a covered entry each cover case reads from the opener's error by its kind and its text; the scratch host's mount table, written in the table format of the bind fixture's mountinfo with a root, a proc and a whole sysfs ahead of the case's mount; the kind the opener's own function refuses a descriptor with (native/pci.rs attribute), which the third case reads from the opener, over a whole config and over one of no bytes, and from that function over each scratch file. The controls run the same three checks over two planted openers of native/pci_tests.rs: open_with_no_door, the port's opener with the call of Host::function_attributes removed, which opens each attribute through the opener's own function and is refused at the scratch config, so each cover case reads that refusal in the rule's place and fails; and open_with_no_descriptor_read, the opener with the read of each descriptor removed, which takes the two ordinary files behind the rule's pass, so the third case reads an open function and fails. The limits: on a scratch host the open ends at config, so no case reaches the opener's open or read of the reset descriptor, nor a FIFO or a terminal at either path; no case opens a real function for writing, so none shows the whole open accepting; and a mount made behind the read of the table, a table that is not the kernel's text and another regular file of sysfs at either path are outside what the two judgments tell"

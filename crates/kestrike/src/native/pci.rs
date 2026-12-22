@@ -75,9 +75,9 @@ impl Function {
     /// The bind module's error, of kind `Other`, where its rule does not show `config` or `reset` as the kernel's own or the mount table cannot be read or does not pass that module's check of it; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
     pub fn open(host: &Host, bdf: &str) -> io::Result<Self> {
         let (config, reset) = host.function_attributes(bdf)?;
-        let config = attribute(OpenOptions::new().read(true).write(true), &config)?;
+        let config = attribute(Access::ReadWrite, &config)?;
         // sysfs exposes `reset` as write-only; requesting read access causes the open to fail.
-        let reset = attribute(OpenOptions::new().write(true), &reset)?;
+        let reset = attribute(Access::Write, &reset)?;
         Self::over(config, reset)
     }
 
@@ -184,15 +184,35 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     Ok(u16::from_le_bytes(bytes))
 }
 
-/// Opens `path` by `options` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a directory, a device node and a FIFO are refused, whatever path led to them.
+/// How [`attribute`] opens a path: the whole of what its caller chooses of the open.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Access {
+    /// For reading alone, as a case reads a real attribute.
+    #[cfg(test)]
+    Read,
+    /// For writing alone, as sysfs exposes `reset`.
+    Write,
+    /// For reading and writing, as the port uses `config`.
+    ReadWrite,
+}
+
+/// Opens `path` for `access` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a directory, a device node and a FIFO are refused, whatever path led to them.
 ///
-/// `options` carries the access mode alone, and the function sets the open's flags itself: the open neither blocks, so the open of a FIFO at `reset` fails where it would wait for a reader, nor makes a terminal the process's controlling terminal. The function judges the descriptor and leaves the path to its caller: [`Function::open`] hands it paths the bind module judged.
+/// The function builds the open's options itself from `access`, so the open creates, truncates and appends nothing and its flags are these alone: the open neither blocks, so the open of a FIFO at `reset` fails where it would wait for a reader, nor makes a terminal the process's controlling terminal. The function judges the descriptor and leaves the path to its caller: [`Function::open`] hands it paths the bind module judged.
 ///
 /// # Errors
 ///
 /// The I/O error of the open, or `InvalidInput`, a kind distinct from that of the bind module's refusal of a covered path, where either read of the descriptor fails or answers otherwise.
-pub(super) fn attribute(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = options
+pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
+    let (read, write) = match access {
+        #[cfg(test)]
+        Access::Read => (true, false),
+        Access::Write => (false, true),
+        Access::ReadWrite => (true, true),
+    };
+    let file = OpenOptions::new()
+        .read(read)
+        .write(write)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
     let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
