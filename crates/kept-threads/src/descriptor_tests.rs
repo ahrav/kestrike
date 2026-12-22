@@ -439,16 +439,16 @@ struct Standing {
 }
 
 fn opened_at(path: &Path, flags: libc::c_int) -> io::Result<RawFd> {
-    returned("openat", open_result(path, flags)?)
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    returned("openat", open_result(&name, flags))
 }
 
 /// `open_result` returns the `openat` result unread, a negative error
 /// value included, so that [`adopted`] can be its first use.
-fn open_result(path: &Path, flags: libc::c_int) -> io::Result<libc::c_long> {
-    let name = CString::new(path.as_os_str().as_bytes())?;
+fn open_result(name: &std::ffi::CStr, flags: libc::c_int) -> libc::c_long {
     // SAFETY: `openat` reads the NUL-terminated `name`, which lives
     // through the call.
-    let number = unsafe {
+    unsafe {
         raw(
             libc::SYS_openat,
             [
@@ -460,8 +460,7 @@ fn open_result(path: &Path, flags: libc::c_int) -> io::Result<libc::c_long> {
                 0,
             ],
         )
-    };
-    Ok(number)
+    }
 }
 
 fn standing(dir: &Path) -> Result<Standing, String> {
@@ -578,8 +577,10 @@ const LOCAL: [&str; 8] = [
 const MOUNTS: &str = "/proc/self/mountinfo";
 
 fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    open_result(path, PREMISE_FLAGS)
-        .and_then(|number| {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(io::Error::from)
+        .and_then(|name| {
+            let number = open_result(&name, PREMISE_FLAGS);
             // SAFETY: `number` is the value `raw` returned for the `openat`
             // of `open_result`, and no call has used it since.
             let held = unsafe { adopted("openat", number) }?;
