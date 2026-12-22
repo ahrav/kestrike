@@ -31,7 +31,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, fills_held, limits};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
@@ -39,6 +39,7 @@ use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
+use crate::storage::PoolKind;
 use crate::storage::owner_fixture::TestPlatform;
 
 const VERSION_BYTES: usize = 8;
@@ -529,10 +530,12 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both: the
-/// workload's acts, beside `streaming` the stream's refills that `crash` counts, and the concurrency that the
-/// workload's admitted bytes state. The exercise's shape keeps its own concurrency, and the sizing reads the width
-/// beside it.
+/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
+/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
+/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
+/// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
+/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
+/// that the tenure's own check would refuse behind its bind.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -567,7 +570,16 @@ pub(crate) fn carried(
     };
     let sized =
         sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
-    sizing::storage(&wide, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
+    let storage = sizing::storage(&wide, pattern, &sized.layout)
+        .map_err(|why| format!("the sizing: {why}"))?;
+    let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
+    fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
     Ok((pattern, width))
 }
 
@@ -1319,7 +1331,8 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. The start observes the
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the workload or the crash. The start
+/// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1360,13 +1373,15 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     )
 }
 
-/// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.
+/// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
 ///
 /// # Errors
 ///
-/// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
-/// refills, and [`instants::same_stream`]'s, where the start stands behind an earlier start of its cycle that was
-/// armed with another stream.
+/// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
+/// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
+/// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
+/// them it returns [`instants::same_stream`]'s, as that function states them, among them a start that stands
+/// behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,
