@@ -3315,9 +3315,14 @@ struct Steps {
     ended: u64,
 }
 
-/// What both cases assert of a reading behind its band, from the third get's terminal: the get ends one ladder of `ladder` rounds behind its admission, and the opening's HELLO leaves one round behind that ending. A band alone passes an opening that comes late inside it. Returns the turns the reading holds.
+/// What both cases assert of a reading behind its band, from the three gets' terminals: each of the two gets in flight ends one ladder of `ladder` rounds behind the round that follows the owner's last datagram, the third get ends one ladder behind its admission, and the opening's HELLO leaves one round behind that ending. A band alone passes an opening that comes late inside it, and a get behind its START that ends later than its ladder. Returns the turns the reading holds.
 fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     let steps = (dark.steps).expect("a reading with an opening holds the three gets' turns");
+    assert_eq!(
+        steps.held,
+        [ladder + 1; 2],
+        "each of the two gets in flight ends one ladder behind the round that follows the owner's last datagram, whose poll folds the fragment that came with its START: {dark:?}"
+    );
     assert_eq!(
         steps.admitted.map(|admitted| steps.ended - admitted),
         Some(ladder),
@@ -3436,7 +3441,7 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
     read.expect("the scene ran")
 }
 
-/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the third get's terminal gives the two steps: its ending one ladder behind its admission, and the HELLO one round behind that ending.
+/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get ends one ladder behind its admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
@@ -3463,7 +3468,7 @@ fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_own
     with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram();
 }
 
-/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the three steps: the third get's admission in the turn that ends the two gets, its ending one ladder behind that admission, and the HELLO one round behind that ending.
+/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get is admitted in the turn that ends them, it ends one ladder behind that admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(Some(2));
