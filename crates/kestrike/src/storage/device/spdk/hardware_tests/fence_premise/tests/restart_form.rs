@@ -622,7 +622,9 @@ fn the_restarts_disable_counts_the_writes_still_held_and_names_a_returned_failur
 
 /// The words that end the line the connect module's hold writes on standard error as it parks.
 const HELD: &str = "custody stays held until the host is contained";
-/// The time a child of the finish case has to report its park.
+/// What a child of the finish case reports as it enters the cases' finish.
+const FINISHING: &str = "the child enters the finish";
+/// The time a child of the finish case has to report its entry into the finish and its park.
 const EXPIRY: Duration = Duration::from_secs(120);
 /// How long behind the last child's park the finish case reads whether each child still runs.
 const PARKED_FOR: Duration = Duration::from_secs(1);
@@ -632,9 +634,12 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// released unconnected, and where no stop stands. A child for each end gives that end to the form's last stop,
 /// over the scripted driver where the end holds one, waits until the watchdog it got back has expired, and
 /// runs the cases' finish under that watchdog, as the form does, over the stand-in environment its
-/// registration stood on. The child's standard error is a pipe, which one of its threads reports by the
-/// line. Each child reports the line of the hold, which the watchdog's supervisor writes as it parks, and
-/// still runs a second behind the last such line: its finish waits on the park and does not reach the guard.
+/// registration stood on. The child's standard error is a pipe from ahead of the last stop, and a thread it
+/// starts behind the last stop reports the pipe by the line: the hold's line is reported whenever the
+/// watchdog's supervisor wrote it, and a hold inside the stop, which parks the child ahead of that thread, is
+/// never reported. Each child reports that it enters the finish and the line of the hold, which the
+/// watchdog's supervisor writes as it parks, and still runs a second behind the last of those lines: its
+/// finish waits on the park and does not reach the guard.
 /// A form that dropped its last stop's watchdog and armed one for the finish whose supervisor unwinds would
 /// report no such line at any end and end each child by the guard's abort.
 #[test]
@@ -647,42 +652,46 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
     let id = format!("{tests}::{name}");
     if is_child(&id) {
         use std::io::BufRead;
-        use std::os::fd::AsRawFd;
+        use std::os::fd::AsFd;
         report(&entered(&id));
-        let (env, arena) = (
-            Environment::detached(),
-            arena_on(TestPlatform::heap(4096), 16, 5),
-        );
-        let attached = || {
-            let mut registration = registration_tests::ready(&env, &arena);
-            script(BDF, SERIAL, 9);
-            let disk = configure(BDF, &mut registration).unwrap();
-            (disk, registration)
-        };
-        let watchdog = match std::env::var(END).as_deref() {
-            Ok("successor") => last_stop(Some(attached()), None),
-            Ok("failed") => {
-                let (disk, registration) = attached();
-                last_stop(None, Some((Release::Driver(disk), registration)))
-            }
-            Ok("unconnected") => {
-                let registration = registration_tests::registered(&env, &arena);
-                last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
-            }
-            Ok("none") => last_stop::<Scripted>(None, None),
-            other => panic!("the child names the end it runs: {other:?}"),
-        };
         let (reader, writer) = std::io::pipe().unwrap();
-        // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
-        assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
-        std::thread::spawn(move || {
-            let lines = std::io::BufReader::new(reader).lines();
-            lines.map_while(Result::ok).for_each(|line| report(&line));
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), move || {
+            let (env, arena) = (
+                Environment::detached(),
+                arena_on(TestPlatform::heap(4096), 16, 5),
+            );
+            let attached = || {
+                let mut registration = registration_tests::ready(&env, &arena);
+                script(BDF, SERIAL, 9);
+                let disk = configure(BDF, &mut registration).unwrap();
+                (disk, registration)
+            };
+            let watchdog = match std::env::var(END).as_deref() {
+                Ok("successor") => last_stop(Some(attached()), None),
+                Ok("failed") => {
+                    let (disk, registration) = attached();
+                    last_stop(None, Some((Release::Driver(disk), registration)))
+                }
+                Ok("unconnected") => {
+                    let registration = registration_tests::registered(&env, &arena);
+                    last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+                }
+                Ok("none") => last_stop::<Scripted>(None, None),
+                other => panic!("the child names the end it runs: {other:?}"),
+            };
+            std::thread::spawn(move || {
+                let lines = std::io::BufReader::new(reader).lines();
+                lines.map_while(Result::ok).for_each(|line| report(&line));
+            });
+            while !watchdog.due() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            report(FINISHING);
+            finish(env, watchdog, AbortOnUnwind, true);
         });
-        while !watchdog.due() {
-            std::thread::sleep(Duration::from_millis(10));
+        if let Err(panic) = ran {
+            std::panic::resume_unwind(panic);
         }
-        finish(env, watchdog, AbortOnUnwind, true);
         return;
     }
     let ends = ["successor", "failed", "unconnected", "none"];
@@ -690,13 +699,16 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
     let mut children = ends.map(spawned);
     let until = Instant::now() + EXPIRY;
     let parked = children.each_mut().map(|child| {
-        loop {
+        let (mut finishing, mut held) = (false, false);
+        while !(finishing && held) {
             match child.next_report(until) {
-                Some(line) if line.ends_with(HELD) => break true,
+                Some(line) if line == FINISHING => finishing = true,
+                Some(line) if line.ends_with(HELD) => held = true,
                 Some(_) => {}
-                None => break false,
+                None => break,
             }
         }
+        finishing && held
     });
     let until = Instant::now() + PARKED_FOR;
     let ended = children.map(|child| child.finish(until));
