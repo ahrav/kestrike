@@ -122,6 +122,13 @@ fn framed(write: BlockWrite, own: usize, rows: &[Row]) -> Vec<usize> {
     plan
 }
 
+/// A stable sort by session keeps slot order inside each session.
+fn by_session(entries: &[CaptureEntry]) -> Vec<CaptureEntry> {
+    let mut ordered = entries.to_vec();
+    ordered.sort_by_key(|entry| entry.session);
+    ordered
+}
+
 fn sorted(entries: &[CaptureEntry]) -> Vec<CaptureEntry> {
     let mut sorted = entries.to_vec();
     sorted.sort_by_key(|entry| {
@@ -368,6 +375,7 @@ fn outside_probe_prints_the_checkpoint_units_of_a_pool_s_capture() {
         for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
             line(&name, label, write, entries);
             line(&name, &format!("{label}-sorted"), write, &sorted(entries));
+            line(&name, &format!("{label}-sessions"), write, &by_session(entries));
         }
     };
     orders("capture", &ran.entries);
