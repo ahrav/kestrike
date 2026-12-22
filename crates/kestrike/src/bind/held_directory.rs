@@ -35,6 +35,8 @@ pub(crate) enum Misplaced {
     /// [`HeldDirectory::shares_mount`] returned `Unsupported`; either descriptor's `statx` result can omit the
     /// mount ID or inode.
     NoMountId(OsString),
+    /// The parent directory's open or a mount ID read failed with the held error.
+    Unread(OsString, io::Error),
 }
 
 impl Misplaced {
@@ -56,6 +58,11 @@ impl std::fmt::Display for Misplaced {
                 "the kernel reports no mount ID for the file {} or for its directory",
                 Path::new(name).display()
             ),
+            Self::Unread(name, error) => write!(
+                f,
+                "the mount of the file {} or of its directory could not be read: {error}",
+                Path::new(name).display()
+            ),
         }
     }
 }
@@ -74,6 +81,9 @@ thread_local! {
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(super) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    /// The next parent-directory open of [`HeldDirectory::regular_placed_at`] on the calling thread fails with
+    /// this errno.
+    pub(crate) static UNOPENED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -228,12 +238,16 @@ impl HeldDirectory {
     /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
+        reopened_regular(&self.pinned(name)?, write)
+    }
+
+    fn pinned(&self, name: &OsStr) -> io::Result<File> {
         let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         #[cfg(test)]
         if let Some(act) = PINNED.take() {
             act();
         }
-        reopened_regular(&pinned, write)
+        Ok(pinned)
     }
 
     /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
@@ -371,25 +385,25 @@ impl HeldDirectory {
         Ok(self.place()?.mount == Place::of(other)?.mount)
     }
 
-    /// `regular_placed` opens `name` as [`regular`](Self::regular) does and requires the opened file to share
-    /// this directory's mount ([`shares_mount`](Self::shares_mount)). A file mounted at `name` stands on a
-    /// different mount.
+    /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
+    /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
+    /// file mounted at `name` stands on a different mount.
     ///
     /// # Errors
     ///
-    /// `regular_placed` propagates errors from [`regular`](Self::regular). It returns `InvalidData` carrying
-    /// [`Misplaced::OtherMount`] when the mounts differ and [`Misplaced::NoMountId`] when
-    /// [`shares_mount`](Self::shares_mount) returns `Unsupported`. It propagates other errors from
-    /// [`shares_mount`](Self::shares_mount).
+    /// `regular_placed` propagates errors from pinning `name`, including `NotFound` for a missing entry, and
+    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] when the mounts
+    /// differ, [`Misplaced::NoMountId`] when [`shares_mount`](Self::shares_mount) returns `Unsupported`, and
+    /// [`Misplaced::Unread`] for every other error of [`shares_mount`](Self::shares_mount).
     pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
-        let file = self.regular(name, write)?;
-        let cause = match self.shares_mount(&file) {
-            Ok(true) => return Ok(file),
+        let pinned = self.pinned(name)?;
+        let cause = match self.shares_mount(&pinned) {
+            Ok(true) => return reopened_regular(&pinned, write),
             Ok(false) => Misplaced::OtherMount(name.to_owned()),
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                 Misplaced::NoMountId(name.to_owned())
             }
-            Err(error) => return Err(error),
+            Err(error) => Misplaced::Unread(name.to_owned(), error),
         };
         Err(io::Error::new(io::ErrorKind::InvalidData, cause))
     }
@@ -399,11 +413,21 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `regular_placed_at` propagates errors from [`containing`](Self::containing) and
-    /// [`regular_placed`](Self::regular_placed).
+    /// `regular_placed_at` propagates errors from [`split`](Self::split) and
+    /// [`regular_placed`](Self::regular_placed). It returns `InvalidData` carrying [`Misplaced::Unread`] for an
+    /// error of the parent directory's open, so `NotFound` from this function means that the entry is missing.
     pub(crate) fn regular_placed_at(path: &Path, write: bool) -> io::Result<File> {
-        let (directory, name) = Self::containing(path)?;
-        directory.regular_placed(name, write)
+        let (parent, name) = Self::split(path)?;
+        #[cfg(test)]
+        let failed = UNOPENED.take().map(io::Error::from_raw_os_error);
+        #[cfg(not(test))]
+        let failed = None;
+        let opened = failed.map_or_else(|| Self::open(parent), Err);
+        let unread = |error| {
+            let cause = Misplaced::Unread(name.to_owned(), error);
+            io::Error::new(io::ErrorKind::InvalidData, cause)
+        };
+        opened.map_err(unread)?.regular_placed(name, write)
     }
 
     /// # Errors

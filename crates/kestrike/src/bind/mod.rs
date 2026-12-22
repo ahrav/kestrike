@@ -403,7 +403,7 @@ pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNOPENED, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub use host::{

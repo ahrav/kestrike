@@ -138,3 +138,45 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
         "control: (the load, the reload) of the same log once the mount ID is reported"
     );
 }
+
+#[test]
+fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_standing() {
+    let root = state("parent-unopened");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    assert_eq!(
+        store.write(&key, &Write::Create(b"a".to_vec())),
+        Outcome::Committed(Version::FIRST),
+        "premise: the record stands"
+    );
+    let unopened = || crate::bind::UNOPENED.set(Some(libc::ENOENT));
+    unopened();
+    let loaded = store.load(&store.path(&key));
+    let loaded = loaded.map_err(|error| (error.kind(), Misplaced::of(&error).is_some()));
+    unopened();
+    let read = store.read(&key);
+    unopened();
+    let created = store.write(&key, &Write::Create(b"b".to_vec()));
+    let consumed = crate::bind::UNOPENED.take().is_none();
+    let stands = store.read(&key).map(|item| item.map(|item| item.value));
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(consumed, "premise: each call met the parent's failed open");
+    assert_eq!(
+        (loaded, read, created),
+        (
+            Err((io::ErrorKind::InvalidData, true)),
+            Err(Unavailable),
+            Outcome::NotCommitted(Refusal::Unsent),
+        ),
+        "(the load, the read, a create) where the parent directory's open returns `NotFound`"
+    );
+    assert_eq!(
+        stands,
+        Ok(Some(b"a".to_vec())),
+        "the record keeps its value"
+    );
+}
