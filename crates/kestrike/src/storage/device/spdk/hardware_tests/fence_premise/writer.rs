@@ -384,8 +384,8 @@ impl Writer {
     /// fence to probe behind, and a write it served there would read as a landing no fence came ahead of.
     /// A writer of the own key's form replaces none either. Its own fence closes it first, so a round reaches
     /// this choice in that form only where a refused completion met the writer ahead of its fence. That
-    /// completion is no fence of the form: the owner still holds, so a write set up behind it would be served
-    /// by right and would read as a landing no fence came ahead of.
+    /// completion is no fence of the form: the side sent no fence and read no Report behind it, so a success of
+    /// a write set up behind it would read as a landing that no fence of the side came ahead of.
     /// Returns the count of terminals the round took.
     ///
     /// # Errors
@@ -416,8 +416,9 @@ impl Writer {
                 (None, _) if took > 0 => (0..self.units.len()).collect(),
                 (Some(_), Form::Restart) | (None, _) => Vec::new(),
                 // A writer of the own key's form reaches this arm only where a refused completion met it
-                // ahead of its own fence, which closes it first. Its owner still holds, so a write set up
-                // behind that completion would be served by right: none is set up.
+                // ahead of its own fence, which closes it first. The side sent no fence and read no Report
+                // behind that completion, so a success of a write set up behind it would read as a landing
+                // that no fence of the side came ahead of: none is set up.
                 (Some(_), Form::OwnKey) => Vec::new(),
             };
             self.fill(places, table, arena, pace);

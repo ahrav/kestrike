@@ -66,8 +66,9 @@
 //! fencer sends at a same-host restart, with no controller disable, detach or connect ahead of it. The fence's
 //! meeting is its start on the side's one clock. A write is in flight there where its setup was read ahead of
 //! the start and no poll had returned its terminal; the trial's notes hold the reading behind the poll that
-//! handed the last write over, which stands between the two. The side sets up no write behind the start: it
-//! still holds behind its own fence, so the device would serve such a write by right. It polls until the
+//! handed the last write over, which stands between the two. The side sets up no write behind the start: the
+//! form reads the writes that were in flight at its fence alone, and a write set up behind it is one the side
+//! expects the device to serve, which would show nothing of the fence. It polls until the
 //! fence's terminal, collects every terminal its writes still owe, takes a confirming Report on the idle
 //! table, and scans the region through its own driver, which that table releases; the next trial takes a new
 //! table over the same driver, and the case's one proven stop, the run's only controller disable, follows the
@@ -97,7 +98,8 @@
 //! the one holder, where a write stays owed its terminal past the collection's thirty seconds, and where it
 //! took no scans. The thirty seconds are the side's patience at its polls and no cutoff of a result: a
 //! terminal of a poll that began inside them is taken, with its time in its write's row, and a write with no
-//! terminal by then fails the trial. A trial that ends with a command still owed its terminal is recorded as
+//! terminal by then fails the trial. The clock is read ahead of each wait, so the last poll can begin one
+//! turn behind them. A trial that ends with a command still owed its terminal is recorded as
 //! it stands; the case's stop ends that command, and what the stop returns for it is not recorded. The form's
 //! record, its
 //! stamps and its lines carry the word `own-key`, its header states the stamp with that form's value, and its

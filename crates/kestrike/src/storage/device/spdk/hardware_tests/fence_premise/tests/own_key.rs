@@ -413,6 +413,10 @@ unsafe impl Disk for Ordered {
         self.disk.pick_completions(sink);
     }
 
+    fn drained(&self) -> bool {
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -436,6 +440,18 @@ unsafe impl Disk for Ordered {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
+}
+
+#[test]
+fn the_ordered_double_forwards_its_simulated_device_s_loss_and_word() {
+    use crate::storage::device::loss_pairing::{Subject, reports};
+    reports::<Ordered>(|| {
+        let config = crate::storage::volume_fixture::config_for(7);
+        let (disk, control) = crate::storage::volume_fixture::attached(config);
+        let disk = crate::storage::gate_fixture::reserving(disk).0;
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        Subject::simulated(Ordered { disk, calls }, control)
+    });
 }
 
 /// A poll stands between the last write the table took and the fence's submit. The trial runs over a double
