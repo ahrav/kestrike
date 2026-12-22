@@ -15,9 +15,12 @@ pub(crate) const AUTHORITY_NAME: &str = "authority";
 pub(crate) const HOST_KEY_NAME: &str = "host.key";
 pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
 
-pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
+/// State directory refusals quote the rule that [`authority_directory`] enforces.
+pub(crate) const STATE_DIRECTORY_RULE: &str = "a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
+
+pub(crate) fn state_file_cause(error: AdmissionError) -> String {
     use crate::failover::assignment::AssignmentError;
-    match error {
+    let cause = match error {
         AdmissionError::HostKey => {
             "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user"
         }
@@ -61,7 +64,9 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
             "authority could not be written and synced in the state directory"
         }
         AdmissionError::StateDirectory => {
-            "the state directory was not shown to meet its rule: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs"
+            return format!(
+                "the state directory was not shown to meet its rule: {STATE_DIRECTORY_RULE}"
+            );
         }
         AdmissionError::OverflowUser => {
             "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged"
@@ -76,7 +81,8 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> &'static str {
             "assignment's delete-on-termination setting disagrees with the attachment's reach"
         }
         AdmissionError::Entropy => "no host ID could be drawn for authority",
-    }
+    };
+    cause.to_owned()
 }
 
 /// Durable assignment/record agreement used by the production driver.

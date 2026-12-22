@@ -775,7 +775,7 @@ pub(super) fn attach_refusal(
                 failed.path, failed.text
             ),
         },
-        (admission, _) => crate::bind::state_file_cause(admission).to_owned(),
+        (admission, _) => crate::bind::state_file_cause(admission),
     };
     format!("{line}\nkestrike-soak: attach: {cause}")
 }
@@ -929,7 +929,8 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let named = state;
     let refused = |error: &dyn std::fmt::Debug| {
         format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
+            "state directory: {}: {error:?}",
+            crate::bind::STATE_DIRECTORY_RULE
         )
     };
     let owner = std::fs::metadata("/proc/self")

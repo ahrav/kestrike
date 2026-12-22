@@ -884,22 +884,27 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 
 fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
-    let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
+    let ruled = |cause: std::fmt::Arguments<'_>| {
+        format!(
+            "soak store: the state directory must be {}: {cause}",
+            crate::bind::STATE_DIRECTORY_RULE
+        )
+    };
     let owner = lock
         .check_authority_directory()
-        .map_err(|error| format!("{rule}: {error:?}"))?;
+        .map_err(|error| ruled(format_args!("{error:?}")))?;
     #[cfg(test)]
     behind(Admission::Rule);
-    let state = HeldDir::open(lock.state_dir()).map_err(|error| format!("{rule}: {error}"))?;
+    let state = HeldDir::open(lock.state_dir()).map_err(|error| ruled(format_args!("{error}")))?;
     #[cfg(test)]
     behind(Admission::Open);
     let meta = state.0.metadata().map_err(failed)?;
     let locked = lock
         .directory()
         .is(&meta)
-        .map_err(|error| format!("{rule}: {error}"))?;
+        .map_err(|error| ruled(format_args!("{error}")))?;
     if !locked || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
-        return Err(format!("{rule}: the opened directory differs"));
+        return Err(ruled(format_args!("the opened directory differs")));
     }
     #[cfg(test)]
     behind(Admission::State);
