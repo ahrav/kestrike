@@ -1087,6 +1087,11 @@ fn cut(launch: Duration, stop: Option<Stop>) -> (Cut, Duration) {
     (run, after)
 }
 
+/// The first pause that finds the child's report records SIGTERM while the child stalls ahead of
+/// its `execve`. The tool attempts its first signal less than `REAP` after that record and
+/// returns 143 less than `REAP` after that attempt and less than `GRACE` after its start. The
+/// child ends by `SIGKILL` ahead of its `execve`, so the end file reads `signal 9` while the
+/// code 143 is that of the recorded SIGTERM.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     let ((code, sends, lines, took, behind, reaped, ran, stated), after) =
