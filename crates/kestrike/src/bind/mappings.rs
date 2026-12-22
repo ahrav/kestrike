@@ -665,7 +665,8 @@ pub(crate) const FORMAT_VERSION: u32 = {
     version
 };
 
-/// One `eni.next_hops` entry at its longest, `255.255.255.255@fe:ff:ff:ff:ff:ff`, with its `;` separator.
+/// One `eni.next_hops` entry at the longest the encoder writes, `255.255.255.255@fe:ff:ff:ff:ff:ff`, with its `;`
+/// separator. A read bounds a file's bytes and counts no entry.
 const NEXT_HOP_BYTES: u64 = 34;
 
 /// The file's byte bound: the next hops of [`MAX_PEERS`] peers at their longest, plus 1 MiB for the other fields.
@@ -1365,7 +1366,9 @@ impl Mappings {
     /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
     /// `Version` for a file without this
     /// format's `format` line, whatever its other lines; `Format` naming a
-    /// missing, repeated or malformed field, `line` or `key` for a line
+    /// missing, repeated or malformed field, `eni.next_hops` as well for a
+    /// well-formed next hop that breaks the rule of
+    /// [`EniBinding::next_hops`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
@@ -1377,11 +1380,13 @@ impl Mappings {
         Self::decoded(bytes)
     }
 
-    /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
-    /// and `Format` errors.
+    /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
+    /// `Format` errors, with one exception: it takes a next hop by its structure alone, under any six-byte MAC
+    /// and any repeat of a peer address. The cell's stop reads a record's devices through it and sends to no
+    /// next hop, and its verdict over a record's bytes is the one its start form's reader gives.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
-        Self::parse(text)
+        Self::parse_under(text, false)
     }
 
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
@@ -1425,6 +1430,12 @@ impl Mappings {
     }
 
     fn parse(text: &str) -> Result<Self, MappingsError> {
+        Self::parse_under(text, true)
+    }
+
+    /// The parse of a record's text. Under `one_station` each next hop must name one station and each peer
+    /// address one MAC, the rule of every read that feeds a start, a bind, a release or a write.
+    fn parse_under(text: &str, one_station: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
         if !text
@@ -1514,8 +1525,10 @@ impl Mappings {
                 .map(|hop| {
                     let (ip, mac) = hop.split_once('@')?;
                     let ip: Ipv4Addr = ip.parse().ok()?;
-                    let mac = parse_mac(mac).filter(|&mac| unicast(mac))?;
-                    (*first_mac.entry(ip).or_insert(mac) == mac).then_some((ip, mac))
+                    let mac = parse_mac(mac)?;
+                    let stands = !one_station
+                        || (unicast(mac) && *first_mac.entry(ip).or_insert(mac) == mac);
+                    stands.then_some((ip, mac))
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;

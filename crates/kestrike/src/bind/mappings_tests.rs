@@ -197,12 +197,13 @@ fn a_next_hop_under_the_all_zero_mac_is_refused_naming_the_field() {
     );
 }
 
-/// A group MAC names every station of its group. `0b:00:00:00:01:00` differs from the valid text's
-/// `0a:00:00:00:01:00` in the group bit alone, the lowest bit of the first byte, and the file that records it
-/// is refused naming the field.
+/// A group MAC names every station of its group. The second peer's `0b:00:00:00:01:01` differs from the valid
+/// text's `0a:00:00:00:01:01` in the group bit alone, the lowest bit of the first byte, and the file that
+/// records it is refused naming the field. The first entry stands as the writer left it, so a decode that
+/// holds the first entry alone to the rule admits the file.
 #[test]
 fn a_next_hop_under_a_group_mac_is_refused_naming_the_field() {
-    let hops = "10.0.1.9@0b:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01";
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0b:00:00:00:01:01";
     let read = read_with_next_hops("group-mac", hops);
     assert!(
         matches!(read, Err(MappingsError::Format("eni.next_hops"))),
@@ -211,11 +212,14 @@ fn a_next_hop_under_a_group_mac_is_refused_naming_the_field() {
 }
 
 /// One peer address recorded under two MACs names two stations for one peer, and the start's stations would
-/// take the first in the file's order with no line said. The second entry of `10.0.1.9` stands behind another
-/// peer's entry, and the file is refused naming the field.
+/// take the first in the file's order with no line said. The first peer's pair repeats as it stood, which the
+/// read admits; the second peer, `10.0.1.10`, then stands under the first peer's MAC, and the file is refused
+/// naming the field. The MAC is one the file already holds and the address is not the first, so a decode that
+/// asks whether it has seen the MAC at all, or that keeps the first address alone, admits the file.
 #[test]
 fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
-    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01;10.0.1.9@0a:00:00:00:01:02";
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01;10.0.1.9@0a:00:00:00:01:00;\
+                10.0.1.10@0a:00:00:00:01:00";
     let read = read_with_next_hops("two-macs", hops);
     assert!(
         matches!(read, Err(MappingsError::Format("eni.next_hops"))),
@@ -225,16 +229,20 @@ fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
 
 /// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
 /// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
-/// order, the repeated pair twice. The gateway's MAC, `00:00:00:00:01:00`, names one station under a first
-/// byte of zero: it differs from the refused all-zero MAC in one byte.
+/// order, each repeat as an entry of its own: the first pair twice side by side, and once more behind the
+/// second peer in another spelling of the same six bytes, `0:0:0:0:1:0`, since the read compares a peer's
+/// MACs as bytes. The gateway's MAC, `00:00:00:00:01:00`, names one station under a first byte of zero: it
+/// differs from the refused all-zero MAC in one byte.
 #[test]
 fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order() {
-    let hops = "10.0.1.9@00:00:00:00:01:00;10.0.1.10@00:00:00:00:01:00;10.0.1.9@00:00:00:00:01:00";
+    let hops = "10.0.1.9@00:00:00:00:01:00;10.0.1.9@00:00:00:00:01:00;10.0.1.10@00:00:00:00:01:00;\
+                10.0.1.9@0:0:0:0:1:0";
     let read = read_with_next_hops("admitted-hops", hops).unwrap();
     let gateway = [0, 0, 0, 0, 1, 0];
     assert_eq!(
         read,
         [
+            ([10, 0, 1, 9].into(), gateway),
             ([10, 0, 1, 9].into(), gateway),
             ([10, 0, 1, 10].into(), gateway),
             ([10, 0, 1, 9].into(), gateway),
@@ -869,10 +877,8 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
 /// never holds a field it later refuses: a record `write` admits reads back
 /// as itself, and any other record refuses as `InvalidInput`. The cases are
 /// a PCI domain above `0xffff`, which Linux prints in five digits, a driver
-/// name outside the reader's token, a value ending in a carriage
-/// return, which the reader's line split drops, and a next hop under a group
-/// MAC and a peer address under two MACs, which the reader's decode of the
-/// next hops refuses.
+/// name outside the reader's token, and a value ending in a carriage
+/// return, which the reader's line split drops.
 #[test]
 fn a_record_the_writer_admits_reads_back_as_itself() {
     let dir = scratch("writer-admits");
@@ -902,19 +908,6 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
             "an instance ending in a carriage return",
             change(|m| m.instance.push('\r')),
         ),
-        (
-            "a next hop under a group MAC",
-            change(|m| m.eni.as_mut().unwrap().next_hops[0].1[0] |= 1),
-        ),
-        (
-            "a peer address under two MACs",
-            change(|m| {
-                let hops = &mut m.eni.as_mut().unwrap().next_hops;
-                let (peer, mut mac) = hops[0];
-                mac[5] ^= 1;
-                hops.push((peer, mac));
-            }),
-        ),
     ];
     assert!(owner.write(&path).is_ok(), "the sample is admitted");
     let mut wrong = Vec::new();
@@ -934,6 +927,49 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     }
     fs::remove_dir_all(dir).unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A write of a record that holds a next hop the read refuses returns `InvalidInput` and leaves the record
+/// that stood at the path byte for byte: the encoder reads each record back through the read ahead of its
+/// install. Each refused record is the valid one with its second next hop changed: to the all-zero MAC, to its
+/// MAC with the group bit set, and to a second entry of its address under the first peer's MAC.
+#[test]
+fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
+    let dir = scratch("refused-hop-write");
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    owner.write(&path).unwrap();
+    let stood = fs::read(&path).unwrap();
+    let change = |edit: fn(&mut Vec<(std::net::Ipv4Addr, [u8; 6])>)| {
+        let mut mappings = owner.clone();
+        edit(&mut mappings.eni.as_mut().unwrap().next_hops);
+        mappings
+    };
+    let refused = [
+        ("the all-zero MAC", change(|hops| hops[1].1 = [0; 6])),
+        ("a group MAC", change(|hops| hops[1].1[0] |= 1)),
+        (
+            "a peer address under two MACs",
+            change(|hops| hops.push((hops[1].0, hops[0].1))),
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (name, mappings) in refused {
+        let written = mappings.write(&path).map_err(|error| error.kind());
+        seen.push((name, written, fs::read(&path).unwrap() == stood));
+    }
+    fs::remove_dir_all(dir).unwrap();
+    let refusal = Err(std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        seen,
+        [
+            ("the all-zero MAC", refusal, true),
+            ("a group MAC", refusal, true),
+            ("a peer address under two MACs", refusal, true),
+        ],
+        "(the changed next hop, the write's answer, the standing record's bytes as they stood)"
+    );
 }
 
 #[test]
