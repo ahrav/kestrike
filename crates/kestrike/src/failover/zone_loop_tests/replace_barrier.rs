@@ -1176,7 +1176,10 @@ fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
         Seen::Rebound => {
             let rebound = instance(9);
             super::super::actuate::plant_stored(cell.store(), lost.active, |held| {
-                let own = held.events.iter_mut().filter(|event| event.host == lost.owner);
+                let own = held
+                    .events
+                    .iter_mut()
+                    .filter(|event| event.host == lost.owner);
                 let attach = own.filter(|event| event.kind == EventKind::Attach).last();
                 attach.unwrap().instance = Some(rebound);
             });
@@ -1220,7 +1223,8 @@ fn a_relisting_a_refused_survey_read_writes_the_barrier() {
 }
 
 #[test]
-fn a_relisting_whose_binding_the_kept_witness_predates_writes_the_barrier_over_a_witness_read_again() {
+fn a_relisting_whose_binding_the_kept_witness_predates_writes_the_barrier_over_a_witness_read_again()
+ {
     barred_ahead_of_the_fence_by(Ahead::Unhealthy, Seen::Rebound, false);
 }
 
@@ -1295,7 +1299,8 @@ fn a_barrier_refused_ahead_of_the_detach_leaves_the_relisting_to_the_tick_s_barr
 }
 
 #[test]
-fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_over_the_kept_witness() {
+fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_over_the_kept_witness()
+ {
     let (mut cell, lost) = flip_tick();
     parked_shard_write(cell.store().clone());
     let owner = instance(lost.owner.get());
@@ -1304,7 +1309,11 @@ fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_ov
     cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
     let before = shard_commits(&cell);
     let unread = turn(&mut cell);
-    assert_eq!(verdict(&unread), None, "the plan holds no step for the shard");
+    assert_eq!(
+        verdict(&unread),
+        None,
+        "the plan holds no step for the shard"
+    );
     assert_eq!(unread.detaches, []);
     assert_eq!(
         shard_commits(&cell),
