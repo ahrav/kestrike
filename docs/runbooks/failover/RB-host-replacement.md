@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -203,9 +203,15 @@
   with no ended entry and no mark, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
-  disabling their supervisor, which otherwise reruns them. The stop closes the window before the edit in which the
-  loop still reads the host live and can start a fence of an owner behind its nomination; a fence the loop started
-  before the stop runs on to its mark, which the read after the stop shows. Use a stop that a start undoes: do not terminate the
+  disabling their supervisor, which otherwise reruns them. The stop ends new nominations of the old host. The loop
+  can still start a fence of an owner from the last report it holds for the host, or from a survey it already
+  admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
+  (`Agent::seal`), and actuation takes an admitted survey for up to one tick. So once the exit is confirmed, wait
+  before the read after the stop: `STALE_US` plus one report period (`report_period_us` of `{config}`) and one tick
+  while the host agent keeps running, or the fresh window (`report_period_us` times `fresh_periods` of `{config}`)
+  plus one tick when the instance stop ended the agent too, and in both cases one tick more for a survey the loop
+  already admitted. A fence the loop started before that wait ends runs on to its mark, which the read after the
+  wait shows. Use a stop that a start undoes: do not terminate the
   instance before this step's read after the stop is clean and the host reads `retired`. The stop:
   `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). Confirm that they have exited:
   for a stopped instance, it reads stopped in
@@ -213,10 +219,10 @@
   and
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].HibernationOptions.Configured'`
   reads `false`, since a hibernated instance keeps its processes and resumes them at its start; for a disabled
-  supervisor, its own status once one ships. Then read every shard record of the zone again,
+  supervisor, its own status once one ships. Then wait as above, and read every shard record of the zone again,
   strongly consistent, and the active volume record of each shard whose record names the old host standby: a
   takeover the old host committed between the target proof's read and its processes' stop shows only in the shard
-  records, and a fence of the owner that the loop started before the stop shows only in the volume record, as an
+  records, and a fence of the owner that the loop started before the wait ended shows only in the volume record, as an
   ended entry or a mark of the owner. With no record naming the old host owner, and the owner's latest entry on each
   such volume record a live attach with no ended entry and no mark, set the old host `retired` as
   [editing the directory file](README.md#editing-the-directory-file) states.
@@ -229,7 +235,7 @@
   the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
   opens, the loop ends the host's remaining live attaches outside the owner and standby roles
   (`TBD - BLOCKS EXECUTION` on this tree).
-- **Timeout:** one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
+- **Timeout:** the wait above, then one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
   `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
   which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and

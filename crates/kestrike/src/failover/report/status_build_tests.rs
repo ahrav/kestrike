@@ -1757,6 +1757,14 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.reclaimed(outcome));
         assert_eq!(counted(RECLAIMS, &events.reclaims), variant(&outcome));
     }
+    for &reason in crate::failover::report::status::ALARMS {
+        let events = fed(&|e| e.alarmed(reason));
+        let counts = &events.alarms;
+        assert_eq!(
+            counted(crate::failover::report::status::ALARMS, counts),
+            variant(&reason)
+        );
+    }
     for (events, quiet) in [
         (fed(&|e| e.refused(ReportError::Duplicate)), "a duplicate"),
         (fed(&|e| e.decided(Decision::Retain)), "a retained volume"),

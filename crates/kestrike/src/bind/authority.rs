@@ -335,7 +335,7 @@ impl OwnerLock {
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_bytes_in(self.directory(), OsStr::new(name), &bytes)
+        Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
             .map_err(|_| AdmissionError::DurableWrite)
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
@@ -775,6 +775,17 @@ impl OwnerLock {
 
 impl crate::failover::restart::LocalSource for OwnerLock {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
+        self.local_where(&|_| Ok(()))
+    }
+
+    /// The stored record, with `live` judged between its decode and the read of its refusal marker. The lock looks
+    /// the marker up under the stored record's own binding and key incarnation and holds no attachment of the
+    /// caller's to compare, so `live` is what ties a retained refusal to the attachment the caller runs for: a
+    /// record `live` refuses returns that error with no marker read.
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), crate::failover::restart::Local>,
+    ) -> Result<LocalRecord, crate::failover::restart::Local> {
         use crate::failover::restart::Local;
         let owner = self
             .check_authority_directory()
@@ -782,6 +793,7 @@ impl crate::failover::restart::LocalSource for OwnerLock {
         match self.read_local(owner) {
             Ok(Some(record)) => {
                 let record = record.map_err(Local::Invalid)?;
+                live(&record)?;
                 if self
                     .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
                     .map_err(|_| Local::Unreadable)?
@@ -838,13 +850,21 @@ impl FreshRecords<'_> {
 
 impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
-        let record = self.lock.local()?;
-        if record.binding() != &self.binding
-            || record.pair().key.incarnation() != self.key.incarnation()
-        {
-            return Err(crate::failover::restart::Local::Binding);
-        }
-        Ok(record)
+        self.local_where(&|_| Ok(()))
+    }
+
+    /// The lock's stored record, held to the binding and the key incarnation these records expect ahead of `live`
+    /// and of the marker's read: a stored record of another attachment refuses `Binding`, whatever marker that
+    /// attachment retained.
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), crate::failover::restart::Local>,
+    ) -> Result<LocalRecord, crate::failover::restart::Local> {
+        self.lock.local_where(&|record| {
+            self.own_record(record)
+                .map_err(|_| crate::failover::restart::Local::Binding)?;
+            live(record)
+        })
     }
 }
 

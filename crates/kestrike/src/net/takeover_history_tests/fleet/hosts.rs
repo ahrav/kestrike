@@ -6791,11 +6791,7 @@ fn taken_behind_bump(
                 })
             })
     });
-    let committed = (periods.iter())
-        .filter(|attempt| attempt.refused.is_none())
-        .count()
-        == 1
-        && periods.iter().all(|attempt| attempt.host == taker);
+    let committed = periods.iter().all(|attempt| attempt.host == taker);
     let successor = super::owners::tenure_at(target);
     let served = super::owners::tenure_at(Target::of(taken));
     let place = |tenure, host| (shard.activated.iter()).position(|&row| row == (tenure, host));

@@ -91,8 +91,13 @@ thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
 }
 
-pub(crate) type RefusedObserver =
-    Box<dyn for<'s, 'a, 'm> FnMut(&mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>)>;
+/// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
+pub(crate) type RefusedObserver = Box<
+    dyn for<'s, 'a, 'm> FnMut(
+        &mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
+        Option<crate::failover::records::NamedCheckpoint>,
+    ),
+>;
 
 thread_local! {
     pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
@@ -476,6 +481,7 @@ fn staged_reading_by<R>(
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
     let tenure = recover(disk, &arena, &*fencing_clock, Box::new(serving));
+    let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
@@ -532,7 +538,7 @@ fn staged_reading_by<R>(
         Err(mut unbrought) => {
             REFUSED.with(|observer| {
                 if let Some(observer) = observer.borrow_mut().as_mut() {
-                    observer(&mut unbrought);
+                    observer(&mut unbrought, given);
                 }
             });
             let Unbrought { exit, custody, .. } = *unbrought;

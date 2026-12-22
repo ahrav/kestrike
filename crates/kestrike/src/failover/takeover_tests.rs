@@ -193,8 +193,18 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
     let lookup = Some(instance_of(record.owner));
+    let peers = [crate::failover::attachments::Peer {
+        host: standby,
+        instance: instance_of(standby),
+    }];
+    let held = crate::storage::store_tests::client(store)
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap()
+        .into_value();
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     steps
-        .end_deposed(&gate, &witness, lookup, &[], &[])
+        .end_deposed(&gate, &witness, lookup, &peers, &shown)
         .unwrap();
     let witness = steps
         .deposition(&gate, shard, target, standby, &[])
@@ -346,6 +356,25 @@ impl LocalSource for Hooked {
 
 pub(crate) fn hooked(stored: Stored, hook: impl FnOnce() + 'static) -> Hooked {
     Hooked(stored, RefCell::new(Some(Box::new(hook))))
+}
+
+/// A local record source that adds one to a shared count at each read of the host-local record and hands the read
+/// on to the stored record.
+struct Counting(Stored, Rc<std::cell::Cell<usize>>);
+
+impl LocalSource for Counting {
+    fn local(&self) -> Result<LocalRecord, Local> {
+        self.1.set(self.1.get() + 1);
+        self.0.local()
+    }
+}
+
+/// `stored` behind a source that counts every read of the host-local record into the returned cell: the count
+/// stays at zero for a takeover that refuses in step 1, and reads one for a takeover whose step 2 read the record
+/// once and no other step read it.
+fn counting(stored: Stored) -> (Counting, Rc<std::cell::Cell<usize>>) {
+    let reads = Rc::new(std::cell::Cell::new(0));
+    (Counting(stored, reads.clone()), reads)
 }
 
 /// The reservation state one controller holds across every host's commands: the registry the `Reserving` device
@@ -3656,9 +3685,12 @@ fn a_chain_that_revisits_an_attached_host_preempts_the_holder_three_takeovers_ba
 }
 
 /// The takeover fences every coverage page under its new session before the capability returns, and carries the
-/// warm source the committed record names; a record whose page cap holds no page refuses `Coverage` after the CAS and
-/// every device step, with the own tenure as the recovery hint and no further command. A record naming certified
-/// suffixes and no checkpoint refuses `SuffixOnly` before the CAS and any device command.
+/// warm source the committed record names. A page that a newer session fenced refuses `Coverage` after the CAS and
+/// every device step, with the own tenure as the recovery hint and no further command. A record whose page cap
+/// lies one byte below the encoded empty page refuses `Coverage` at step 1, before step 2's read of the host-local
+/// record, the CAS and any device command, with no recovery hint and no write, and the takeover's next step is a
+/// stop; a cap at the encoded empty page passes step 1 and the fence.
+/// A record naming certified suffixes and no checkpoint refuses `SuffixOnly` before the CAS and any device command.
 #[test]
 fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refusal_names_the_own_tenure()
  {
@@ -3684,11 +3716,11 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     }
     let source = taken.warm().expect("the record names a checkpoint");
     assert_eq!(*source.layout(), with_c().layout);
-    let narrow = ShardRecord {
-        page_cap: std::num::NonZeroU32::MIN,
-        ..shard_record()
-    };
-    let store = restart_tests::store(narrow, with_c());
+    // A fence of the next generation stands on page 0, above the takeover's own session, so the fencing refuses
+    // behind every device step.
+    let store = restart_tests::store(shard_record(), with_c());
+    let later = shard_record().generation.get() + 1;
+    fence_page_zero_of(&store, shard(), later);
     fence_owner(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let refused = takeover_of(&store, c_host())
@@ -3697,13 +3729,46 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!(
         (refused.check, refused.recovery),
         (
-            Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
-                crate::storage::page_coverage::FencingRefusal::PageCap
+            Check::Coverage(crate::storage::page_coverage::FenceRefused::Fence(
+                crate::storage::page_coverage::Withdraw::NewerFence {
+                    page: 0,
+                    fence: (later << 32) | 2
+                }
             )),
             Some(own_target())
         )
     );
     assert_eq!(card.log, FULL, "every device step ran before the fencing");
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record()
+    };
+    let store = restart_tests::store(narrow, with_c());
+    let unwritten = restart_tests::writes(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
+                crate::storage::page_coverage::FencingRefusal::PageCap
+            )),
+            None
+        )
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
+    a_page_cap_at_the_empty_page_passes_step_one();
     // Certified suffixes with no checkpoint hold the retained set, so the takeover refuses before its CAS.
     let suffix_only = ShardRecord {
         checkpoint: None,
@@ -3718,6 +3783,128 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!((refused.check, refused.recovery), (Check::SuffixOnly, None));
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
+}
+
+/// The passing sibling of the page cap's refusal: a cap at the encoded empty page, one byte above the refused one,
+/// passes step 1 and the fence, so the takeover reads its host-local record once, runs every device step and
+/// returns its capability at the own tenure.
+fn a_page_cap_at_the_empty_page_passes_step_one() {
+    let at = ShardRecord {
+        page_cap: restart_tests::at_the_empty_page(),
+        ..shard_record()
+    };
+    let store = restart_tests::store(at, with_c());
+    fence_owner(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &local, &mut card)
+        .expect("a cap that holds the empty page passes step 1 and the fence");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+}
+
+/// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
+/// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
+/// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its
+/// tenure and its reservation.
+/// The fixture's own checkpoint, at slot 1,
+/// is the warm source of the takeovers that complete.
+#[test]
+fn a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_compare_and_swap()
+ {
+    let outside = ShardRecord {
+        checkpoint: shard_record().checkpoint.map(|named| NamedCheckpoint {
+            slot: with_c().layout.slots,
+            ..named
+        }),
+        ..shard_record()
+    };
+    let store = restart_tests::store(outside, with_c());
+    let unwritten = restart_tests::writes(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let result = path.run(&mut client(&store), &local, &mut card);
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
+    let refused = result.expect_err("the layout holds no slot of that number");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Named, None)
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+}
+
+/// Step 1's two last checks hold the layout's unit bound and stand in their order behind the standing ones. A named
+/// checkpoint of one unit past a slot's units, in a slot the layout holds, refuses `Named`. Over a record with both
+/// defects, a checkpoint at the layout's slot count and a page cap one byte below the encoded empty page, the
+/// takeover refuses `Named`: the checkpoint's check stands ahead of the page cap's. Over that record beside a live
+/// predecessor with no enrolled pair it refuses `Predecessor`, step 1's last standing check. Each refusal stands
+/// ahead of step 2's read of the host-local record, the compare-and-swap and any device command, names no recovery
+/// tenure and leaves the takeover's next step a stop.
+#[test]
+fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_order_behind_the_standing_ones()
+ {
+    let layout = with_c().layout;
+    let named = |slot, units| {
+        shard_record().checkpoint.map(|named| NamedCheckpoint {
+            slot,
+            units,
+            ..named
+        })
+    };
+    let wide = ShardRecord {
+        checkpoint: named(layout.slots - 1, layout.slot_units + 1),
+        ..shard_record()
+    };
+    let both = ShardRecord {
+        checkpoint: named(layout.slots, layout.slot_units),
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record()
+    };
+    let mut unenrolled = with_c();
+    unenrolled.fence = (3 << 32) | 10;
+    unenrolled.pairs.retain(|p| p.host != owner_host());
+    let bound = [crate::failover::attachments::Peer {
+        host: owner_host(),
+        instance: holder_of(owner_host()).instance,
+    }];
+    let rows: [(ShardRecord, VolumeRecord, &[_], Check); 3] = [
+        (wide, with_c(), &[], Check::Named),
+        (both, with_c(), &[], Check::Named),
+        (both, unenrolled, &bound, Check::Predecessor),
+    ];
+    for (at, (record, volume, peers, check)) in rows.into_iter().enumerate() {
+        let store = restart_tests::store(record, volume);
+        let unwritten = restart_tests::writes(&store);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let (local, reads) = counting(stored_c());
+        let mut path = takeover_of(&store, c_host());
+        path.restart.peers = peers;
+        let refused = path
+            .run(&mut client(&store), &local, &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (check, None),
+            "row {at}"
+        );
+        assert!(matches!(path.next(&refused), Next::Stop), "row {at}");
+        assert_eq!(reads.get(), 0, "row {at}: step 1 refuses ahead of step 2");
+        assert!(card.log.is_empty(), "row {at}: {:?}", card.log);
+        assert_eq!(
+            restart_tests::writes(&store),
+            unwritten,
+            "row {at}: no compare-and-swap and no page write is sent"
+        );
+    }
 }
 
 /// C's live entry in `volume` set to `kind`.
@@ -5106,4 +5293,118 @@ fn a_transfer_and_a_takeover_over_one_version_commit_exactly_one() {
     );
     assert_eq!(commits(&store), before + 1, "one ownership write");
     assert_eq!(shard_now(&store), won);
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the takeover, over one shard record that names C standby and one retained volume. A
+/// volume record that names another shard refuses at step 1 as a volume contradiction with no recovery tenure, before
+/// the read of the local record, the takeover's compare-and-swap and every device command, with the shard record at
+/// its version and the volume record as it was. The same volume with no shard named, as a shard's first volume has
+/// it, and with its own shard named is taken over: the shard record names C at `E + 1` and the device takes the
+/// full sequence.
+#[test]
+fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = marked(VolumeRecord {
+            shard: named,
+            ..with_c()
+        });
+        let store = restart_tests::store(shard_record(), held.clone());
+        let before = stored(&store);
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+        let local_read = Rc::new(std::cell::Cell::new(false));
+        let flag = local_read.clone();
+        let local = hooked(stored_c(), move || flag.set(true));
+        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &local, &mut card);
+        assert_eq!(
+            local_read.get(),
+            takes_over,
+            "naming {named:?}: step 1 judges the volume ahead of the local record's read"
+        );
+        assert_eq!(volume_now(&store), held, "naming {named:?}");
+        if takes_over {
+            let taken_over = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));
+            let expected = taken(&shard_record(), c_host());
+            assert_eq!(shard_now(&store), expected, "naming {named:?}");
+            assert_eq!(
+                taken_over.session().target(),
+                Target::of(&expected),
+                "naming {named:?}"
+            );
+            assert_eq!(card.log, FULL, "naming {named:?}");
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::Volume(Trigger::VolumeState), None)
+        );
+        assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+        assert_eq!(stored(&store), before, "the shard record takes no write");
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the takeover's rereads behind its compare-and-swap. Another shard's name written on the
+/// volume record during Report #1 or during Report #2, with nothing else of the record changed, refuses
+/// `Check::Volume(Trigger::VolumeState)` at the reread after that Report, with the own tenure as the hint and no
+/// capability: behind Report #1 the device takes no Register and no preempt, and behind Report #2 the preempt
+/// stands and the sequence returns nothing. The same write of no name or of the shard's own name takes over.
+#[test]
+fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its_reread() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let rows = [(None, true), (Some(shard()), true), (Some(another), false)];
+    for (second, (named, takes_over)) in [false, true]
+        .into_iter()
+        .flat_map(|second| rows.map(|row| (second, row)))
+    {
+        let case = format!("second: {second}, naming {named:?}");
+        let store = restart_tests::store(shard_record(), marked(with_c()));
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let st = store.clone();
+        let hook = Box::new(move || {
+            let mut writer = client(&st);
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..read.value().clone()
+            };
+            writer.replace(&read, next).unwrap();
+        });
+        if second {
+            card.on_second = Some(hook);
+        } else {
+            card.on_report = Some(hook);
+        }
+        let ran = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+        let held = VolumeRecord {
+            shard: named,
+            ..marked(with_c())
+        };
+        assert_eq!(volume_now(&store), held, "{case}: the name alone moved");
+        assert_eq!(
+            shard_now(&store),
+            taken(&shard_record(), c_host()),
+            "{case}"
+        );
+        if takes_over {
+            let taken_over = ran.unwrap_or_else(|refused| panic!("{case}: {refused:?}"));
+            assert_eq!(taken_over.session().target(), own_target(), "{case}");
+            assert_eq!(card.log, FULL, "{case}");
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::Volume(Trigger::VolumeState), Some(own_target())),
+            "{case}"
+        );
+        let log = if second {
+            FULL.to_vec()
+        } else {
+            TO_REPORT.to_vec()
+        };
+        assert_eq!(card.log, log, "{case}");
+    }
 }

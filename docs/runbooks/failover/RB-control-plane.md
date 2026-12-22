@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -418,10 +418,33 @@
   this step starts nothing and repairs nothing, whatever the exit status reads; the hold is
   [the restore section's](RB-store-degraded.md#store-restore). Read the hold and its end from step R1's evidence,
   which names each unit, its state before the stop and, where the rollback ran, its time and what it did with
-  each unit. A unit the rollback returned or left as it was is held no longer, and this step applies to it. The
+  each unit. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback returned
+  or left as it was is held no longer by that run, this step applies to it only where no record of another run
+  of step R1 still holds it, and a unit that such a record still holds stays held. The
   unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
   `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
-  last run. For every unit not under the hold, by exit status:
+  last run. Read step R1's evidence again immediately ahead of each repair, among which the rules for making,
+  acting on and recording this read count each removal of a second name of the watermark file, and of each start
+  that a responder
+  issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
+  start for exit 1 or a stop, each start behind a repair, the start of a retry and the `Log` start of exit 3 are
+  among them. Where a record of step R1 holds the unit at that read, start
+  nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
+  follows it. Where no record that was read holds the unit, but the read does not show the unit free of the
+  hold, because step R1's evidence cannot be read, at the first read or at that read, or its records do not
+  show that none of them holds the unit: start nothing and repair nothing; a repair that this step made ahead
+  of the read stays as it was made, and no start follows it; record that step R1's disposition of the unit is
+  unknown, and never that none was recorded, with the unit's exit status and each record of step R1 that was
+  read, and escalate to `{escalation_owner}`. That read shows the records of
+  step R1 that it finds for the unit and none that is written later: a record that is written between the read
+  and the repair or the start that it stands ahead of is not seen, and that repair or that start then stands
+  behind that record. The run of step R1 that wrote the
+  record reads the unit's state once more behind its stops, and that later read, the Action's last read of the
+  unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
+  `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
+  and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
+  by no read of this step ahead of that start and by no read of that run's Action. For every
+  unit not under the hold, by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -643,7 +666,9 @@
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
-- **Retry or reconcile:** one start per repair.
+- **Retry or reconcile:** at most one start per repair, and no repair and no start without the Action's read of
+  step R1's evidence immediately ahead of it: where a record of step R1 holds the unit at that read, or the read
+  does not show that none does, start nothing and repair nothing.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file). A mode that granted the group or others a permission of a key file is never put
@@ -662,7 +687,11 @@
   file found readable by its group or others, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
-  count after.
+  count after. For each intended repair and each intended start, the time of the Action's read of step R1's
+  evidence immediately ahead of it; where that read found the unit held, the record of step R1 that holds it,
+  each repair that this step made ahead of the read and the words that neither a repair nor a start followed;
+  where no record that was read holds the unit but a read did not show the unit free of the hold, the words that
+  step R1's disposition of the unit is unknown, each record of step R1 that was read and the escalation.
 
 ### Step 4: Reconcile provider operations left unknown
 

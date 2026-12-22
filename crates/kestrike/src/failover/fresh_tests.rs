@@ -1408,14 +1408,39 @@ fn cases() -> Vec<Case> {
         },
         Case {
             shard: ShardRecord {
-                page_cap: std::num::NonZeroU32::new(1).unwrap(),
+                page_cap: restart::tests::below_the_empty_page(),
+                ..shard_record(0)
+            },
+            ..case("page cap", Check::PageCap, Flip::None, 0)
+        },
+        // The page cap's check stands behind the last standing record check, whose refusal requests the flip.
+        Case {
+            shard: ShardRecord {
+                generation: crate::net::ownership::ShardGeneration::new(u64::from(u32::MAX))
+                    .unwrap(),
+                page_cap: restart::tests::below_the_empty_page(),
                 ..shard_record(0)
             },
             ..case(
-                "page cap",
-                Check::Fencing(FencingRefusal::PageCap),
+                "exhausted generation over a page cap below the empty page",
+                Check::Exhausted(SessionRefusal::GenerationExhausted),
+                Flip::Read,
+                0,
+            )
+        },
+        // The passing sibling of the page cap's refusal: a cap at the encoded empty page passes the record checks,
+        // so the sequence lays its local record and sends its bump.
+        Case {
+            shard: ShardRecord {
+                page_cap: restart::tests::at_the_empty_page(),
+                ..shard_record(0)
+            },
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a bump that returns Unsent over a page cap at the empty page",
+                Check::Bump(StoreError::Refused(Refusal::Unsent)),
                 Flip::None,
-                8,
+                1,
             )
         },
         Case {
@@ -1621,6 +1646,7 @@ fn refuses_at_each_check_with_no_later_command() {
         let mut monitor = Refusals::default();
         let mut local = records(&log);
         let mut traced = fresh_client(&store, &mut local);
+        let seeded = restart::tests::writes(&store);
         let refused = fresh()
             .run(
                 &mut traced,
@@ -1662,9 +1688,9 @@ fn refuses_at_each_check_with_no_later_command() {
         }
         if case.log.is_empty() {
             assert_eq!(
-                store.0.borrow().commit_count(&Key::Shard(shard())),
-                1,
-                "{}",
+                restart::tests::writes(&store),
+                seeded,
+                "{}: no enrollment, no bump and no page write",
                 case.name
             );
         }
@@ -3159,4 +3185,67 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let layout = unactivated_record().layout;
     let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the fresh first acquisition, over one shard record and one volume. A volume record that
+/// names another shard refuses at the record checks as a volume contradiction, before the local record, the
+/// enrollment write, the bump and every device command, with the volume record and the shard record at their one
+/// commit. It requests the flip at the read tenure, as each volume contradiction does; the reconciler's flip refuses
+/// a displaced volume whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`). The same
+/// volume with no shard named, as a shard's first volume has it, and with its own shard named activates.
+#[test]
+fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_its_enrollment() {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    for (named, activates) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = VolumeRecord {
+            shard: named,
+            ..unactivated_record()
+        };
+        let store = store(shard_record(0), held.clone());
+        let log = Log::default();
+        let mut local = records(&log);
+        let ran = run(&store, &mut plane(), &mut local, &mut Card::new(&log));
+        let stored = client(&store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap()
+            .into_value();
+        if activates {
+            let activated = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));
+            assert_eq!(*log.borrow(), FULL, "naming {named:?}");
+            assert_eq!(
+                activated.session().target(),
+                Target::of(&shard_record(1)),
+                "naming {named:?}"
+            );
+            assert_eq!(
+                (stored.shard, stored.enrolled(host())),
+                (named, Some(own())),
+                "naming {named:?}: the enrollment keeps the name"
+            );
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip),
+            (
+                Check::Volume(Trigger::VolumeState),
+                Some(Target::of(&shard_record(0)))
+            )
+        );
+        assert!(
+            log.borrow().is_empty(),
+            "no local record, bump or device command: {:?}",
+            log.borrow()
+        );
+        assert_eq!(stored, held, "the volume record takes no enrollment");
+        let commits = |key| store.0.borrow().commit_count(&key);
+        assert_eq!(
+            (
+                commits(Key::Volume(volume_id())),
+                commits(Key::Shard(shard()))
+            ),
+            (1, 1),
+            "neither record takes a write"
+        );
+    }
 }

@@ -42,9 +42,10 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
+use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
-use crate::failover::retire::Target;
+use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
     self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
@@ -123,8 +124,14 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
+    /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
+    /// `Stale(Target)`, with no write, where the record names another shard than `read`'s. A record that names no
+    /// shard passes, as it passes every reader of the rule. A name that lands behind the volume read is read at
+    /// the target's role read, which parks on it (`host::recover`).
     Transfer {
         gate: StandbyGate,
         read: Read<ShardRecord>,
@@ -210,7 +217,8 @@ pub enum Done {
         certified: Result<Read<ShardRecord>, WriteRefused>,
     },
     /// The gate the job carried and [`Client::transfer`]'s result, or the enrollment read's refusal with no write:
-    /// `Stale(Target)` for a target the volume record leaves unenrolled and the read's error for a failed read.
+    /// `Stale(Target)` for a target the volume record leaves unenrolled or a volume record that names another shard
+    /// than the job's read, and the read's error for a failed read.
     Transfer {
         gate: StandbyGate,
         transferred: Result<Transferred, StoreError>,
@@ -369,12 +377,14 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let enrolled = match skips {
                 true => Ok(()),
                 false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |held| {
-                        let (held, owner) = (held.value(), read.value().owner);
+                    |volume| {
+                        let (held, owner) = (volume.value(), read.value().owner);
+                        let foreign =
+                            volume_state(read.value(), held) == Err(VolumeMismatch::ForeignShard);
                         let deposing = held.ended(owner) && held.deposed(owner).is_none();
-                        (held.enrolled(target).is_some() && !deposing)
+                        (!foreign && held.enrolled(target).is_some() && !deposing)
                             .then_some(())
-                            .ok_or(StoreError::Stale(crate::failover::retire::Stale::Target))
+                            .ok_or(StoreError::Stale(Stale::Target))
                     },
                 ),
             };

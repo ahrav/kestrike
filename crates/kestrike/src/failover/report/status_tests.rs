@@ -65,6 +65,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         creates: core::array::from_fn(from(160)),
         attaches: core::array::from_fn(from(170)),
         reclaims: core::array::from_fn(from(180)),
+        alarms: core::array::from_fn(from(190)),
     };
     let classes = [
         Class::Recovering,
@@ -213,6 +214,7 @@ pub(crate) fn tables() -> Value {
         "events.creates": of(CREATES),
         "events.attaches": of(ATTACHES),
         "events.reclaims": of(RECLAIMS),
+        "events.alarms": of(ALARMS),
         "flags": [
             "reports", "instances", "volumes", "store", "warm-up", "zone-host", "operator", "cap-below",
         ],
@@ -291,6 +293,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
             "creates": named(t, "events.creates", &e.creates),
             "attaches": named(t, "events.attaches", &e.attaches),
             "reclaims": named(t, "events.reclaims", &e.reclaims),
+            "alarms": named(t, "events.alarms", &e.alarms),
         },
         "omitted": p.omitted,
         "gate": {
@@ -456,18 +459,17 @@ fn status_fields_and_fixtures() {
     );
 }
 
-/// `StatusReader::accept` returns `Schema { found: 2 }` for the contract's sealed schema-2 status before key lookup,
-/// and preserves its state. The reader rejects a schema-2 copy that carries the boot's next sequence and seal time
-/// with the same error: the reader preserves the boot's high-water marks and accepts the schema-3 status at that
-/// sequence.
+/// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
+/// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
+/// boot's high-water marks and accepts the schema-4 status at that sequence.
 #[test]
-fn a_sealed_schema_2_status_refuses_by_schema() {
+fn a_sealed_schema_3_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
-    let bytes = unhex(contract["refusals"]["schema-2"]["bytes"].as_str().unwrap());
-    // Each schema-2 zone contributes a 570-byte fixed part. The two zones contain 35 rows in total.
+    let bytes = unhex(contract["refusals"]["schema-3"]["bytes"].as_str().unwrap());
+    // Each schema-3 zone contributes a 587-byte fixed part. The two zones contain 35 rows in total.
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"RSTS\0\x02"[..], 48 + 2 * 570 + 35 * ROW_LEN + 32)
+        (&b"RSTS\0\x03"[..], 48 + 2 * 587 + 35 * ROW_LEN + 32)
     );
     assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
     let mut writer = writer();
@@ -487,13 +489,38 @@ fn a_sealed_schema_2_status_refuses_by_schema() {
         });
         assert_eq!(
             (refused, calls.get()),
-            (Err(ReportError::Schema { found: 2 }), 0),
+            (Err(ReportError::Schema { found: 3 }), 0),
             "{why}"
         );
         assert_eq!(format!("{reader:?}"), kept, "{why}");
     }
     let accepted = reader.accept(&next, key_of).unwrap();
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (2, SEALED + 1));
+}
+
+#[test]
+fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_reads_both() {
+    let mut part = sample(1, 3);
+    part.events.alarms = [7, 9];
+    let bytes = sealed(core::slice::from_ref(&part));
+    let calls = std::cell::Cell::new(0);
+    let three = crate::failover::report::authenticated(
+        &bytes,
+        (b"RSTS", 3, b"ebs-recon-status"),
+        |_| Ok(()),
+        |host| {
+            calls.set(calls.get() + 1);
+            key_of(host).map(|key| key.0)
+        },
+    );
+    assert_eq!(
+        (three.err(), calls.get()),
+        (Some(ReportError::Schema { found: 4 }), 0)
+    );
+    let read = StatusReader::default().accept(&bytes, key_of).unwrap();
+    assert_eq!(read.zones, [part]);
+    let alarms = &part_view(&read.zones[0])["events"]["alarms"];
+    assert_eq!(*alarms, json!({"foreign": 7, "fence": 9}));
 }
 
 /// The field at the dotted `path` of `scope`, `None` when a key is missing.
@@ -716,7 +743,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_640);
+    assert_eq!(bytes.len(), 16_768);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -771,7 +798,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 * ALARMS.len() - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -796,7 +823,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 4] {
+    for found in [1, 2, 3, 5] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -973,8 +1000,9 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let generation = attempts + 17;
     let lsn = generation + 17;
     let row = part + PART_LEN;
-    let omitted = row - 15;
-    let gate = row - 11;
+    let alarms = row - 1 - 4 * ALARMS.len();
+    let omitted = alarms - 14;
+    let gate = alarms - 10;
     let edited = |edits: &[(usize, u8)], cut: usize| {
         let mut edited = bytes.clone();
         for &(at, byte) in edits {
@@ -987,8 +1015,8 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     type Edit<'a> = (&'a str, &'a [(usize, u8)], usize, ReportError);
     let states = crate::failover::rollout::State::COUNT as u8;
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
-    let ended = row - 9;
-    let enrolling = row - 5;
+    let ended = alarms - 8;
+    let enrolling = alarms - 4;
     let cases: [Edit<'_>; 28] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (

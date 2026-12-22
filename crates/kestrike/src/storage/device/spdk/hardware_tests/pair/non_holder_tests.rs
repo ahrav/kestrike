@@ -1,0 +1,940 @@
+//! The non-holder's runs over the scripted native layer: each line's form in both forms of the withheld run, the
+//! wait for a kill, the registration, and each refusal by its place.
+//!
+//! Each case binds a scripted controller (`connect_tests::bound`) and writes, into the fixture host's sysfs
+//! directory of the bound function, the attributes the run reads ahead of its attach and the mark that a withheld
+//! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
+//! case reads both what the seam counted and what reached the layer below it.
+
+use std::path::Path;
+use std::time::Duration;
+
+use spdk_sys as sys;
+
+use super::super::super::attach_tests::CONFIG;
+use super::super::super::checks::IdentityPart;
+use super::super::super::connect_tests::{bound, reservation_calls};
+use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
+use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
+use super::super::super::native::Native;
+use super::super::super::withheld::{Pending, StopCause};
+use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
+use super::found::Found;
+use super::inputs::{End, Form, Run};
+use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
+use super::seam::{self, Counts, Seam};
+use super::seam_tests::ignored;
+use super::station::{Station, limits, scripted};
+use crate::bind::authority_tests::{Placement, Setup};
+use crate::bind::fixture::data_opened;
+use crate::bind::{INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::failover::admission::AdmissionError;
+use crate::failover::restart::LocalSource;
+use crate::native::{Environment, registration_tests};
+use crate::storage::BufferArena;
+use crate::storage::gate_fixture::arena;
+use crate::storage::owner_fixture::TestPlatform;
+
+/// The mark of the bound instance that each case's device entry carries and its host shows for the function.
+const MARK: u64 = 0x5eed;
+
+/// A bound scripted controller with the environment and the arena of one case.
+struct Rig {
+    setup: Setup,
+    env: Environment,
+    arena: BufferArena<TestPlatform>,
+}
+
+/// Binds a scripted controller at `bdf`, whose function shows in sysfs what `function` writes there and the mark.
+fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
+    let setup = bound(bdf);
+    function(&setup.host().pci(bdf));
+    std::fs::write(
+        setup.host().pci(bdf).join(INSTANCE_MARK),
+        format!("{MARK}\n"),
+    )
+    .unwrap();
+    Rig {
+        setup,
+        env: Environment::detached(),
+        arena: arena(),
+    }
+}
+
+impl Rig {
+    fn station(&self) -> Station<'_, '_, '_> {
+        Station {
+            host: self.setup.host(),
+            lock: &self.setup.lock,
+            arena: &self.arena,
+            registration: registration_tests::registered(&self.env, &self.arena),
+            config: CONFIG,
+            limits: limits(),
+        }
+    }
+
+    /// What the fixture host's sysfs shows of the bound function.
+    fn found(&self) -> Found {
+        let entry = self.setup.lock.mappings().unwrap().nvme.unwrap();
+        Found::read(&self.setup.host().pci(&entry.bdf))
+    }
+
+    /// The bound claim of the device entry the locked mappings file holds, whose bind recorded the mark the
+    /// fixture host shows: what a withheld run's caller takes ahead of its environment.
+    fn claim(&self) -> BoundClaim {
+        let entry = self.setup.lock.mappings().unwrap().nvme.unwrap();
+        BoundClaim::acquire(self.setup.host(), &entry, Some(InstanceMark::of(MARK))).unwrap()
+    }
+}
+
+/// Writes the attributes of a function in `state` whose command register is `command` and whose first region
+/// holds the words `cc` and `csts`.
+fn function(dir: &Path, state: &str, command: u16, (cc, csts): (u32, u32)) {
+    std::fs::write(dir.join("power_state"), format!("{state}\n")).unwrap();
+    std::fs::write(dir.join("reset_method"), "pm\n").unwrap();
+    let mut config = [0; 64];
+    config[4..6].copy_from_slice(&command.to_le_bytes());
+    std::fs::write(dir.join("config"), config).unwrap();
+    let mut region = [0; 0x40];
+    region[0x14..0x18].copy_from_slice(&cc.to_le_bytes());
+    region[0x1c..0x20].copy_from_slice(&csts.to_le_bytes());
+    std::fs::write(dir.join("resource0"), region).unwrap();
+}
+
+/// A function in D0 that decodes memory, whose controller the last user left enabled and ready.
+fn left_enabled(dir: &Path) {
+    function(dir, "D0", 0x0406, (0x0046_0001, 1));
+}
+
+/// The kinds of call a withheld run's seam bars, as the scripted layer logs them.
+const BARRED: [Call; 8] = [
+    Call::GetFeature,
+    Call::SetFeature,
+    Call::Register,
+    Call::Report,
+    Call::Acquire,
+    Call::Submit,
+    Call::LogPage,
+    Call::ChangedList,
+];
+
+/// Whether a barred call reached the scripted layer.
+fn reached() -> bool {
+    calls().iter().any(|call| BARRED.contains(call))
+}
+
+/// The lines every withheld run of a function `left_enabled` opens with, for the run word `word` at `bdf`.
+fn opening(word: &str, bdf: &str) -> [String; 5] {
+    [
+        format!("non-holder run: {word} unix-ms 1700000000000"),
+        format!(
+            "non-holder identity: instance i-0123456789abcdef0 boot 6f2a9a1c-0000-4000-8000-000000000001 volume \
+             vol-0123456789abcdef0 address {bdf} kind ebs pci 1d0f:8061"
+        ),
+        "non-holder found: power-state D0 reset-method pm command 0x0406 cc 0x00460001 csts 0x00000001 en 1 rdy 1"
+            .to_owned(),
+        "non-holder library: enabled-ahead yes; what the library read of the controller at its connect, and \
+         whether it took the disable, are unseen: the pinned install compiles the library's debug lines out"
+            .to_owned(),
+        "non-holder attached: at-ms 100 serial vol0123456789abcdef0 namespace 1 controller 0x0021 model Amazon \
+         Elastic Block Store"
+            .to_owned(),
+    ]
+}
+
+/// A `counts` line with every counted kind at zero.
+fn zero_counts(at: u32, calls: u32) -> String {
+    format!(
+        "non-holder counts: at-ms {at} register 0 report 0 acquire 0 read 0 write 0 set-features 0 get-features 0 \
+         log-page 0 refused 0 calls {calls}"
+    )
+}
+
+/// Scripts the controller ID the bound controller's Identify data carries.
+fn controller_id(id: u16) {
+    SCRIPT.with_borrow_mut(|script| script.controller.as_mut().unwrap().cntlid = id);
+}
+
+/// NO-COMMAND-OF-ITS-OWN, FORMS: the pending form says exactly these lines, stops the pending handle and ends
+/// detached, and no command of a barred kind reached the layer below the seam.
+#[test]
+fn the_pending_form_says_every_line_in_its_form_and_hands_the_library_no_command() {
+    let bdf = "0000:d1:11.0";
+    let rig = rig(bdf, left_enabled);
+    controller_id(0x21);
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let mut park = || panic!("a stop run does not wait");
+            let run = (Form::Pending, End::Stop);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                PATIENCE,
+                console,
+                &mut park,
+            )
+        },
+    );
+    let mut expected = opening("pending-stop", bdf).to_vec();
+    expected.extend([
+        "non-holder checked: at-ms 200".to_owned(),
+        zero_counts(300, 10),
+        "non-holder unread: this form makes no driver, so it reads neither the witness nor the controller event"
+            .to_owned(),
+        "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
+        "non-holder detached: at-ms 500".to_owned(),
+        zero_counts(600, 17),
+        "non-holder verdict: passed".to_owned(),
+    ]);
+    assert_eq!(lines, expected);
+    assert!(matches!(ended, Ok(Ok(()))));
+    assert!(!reached(), "{:?}", calls());
+    assert_eq!(seam::tally().judged(Counts::default()), Ok(()));
+    assert!(!attached().contains(bdf));
+}
+
+fn no_wait() {
+    panic!("a stop run does not wait");
+}
+
+/// FORMS: the driver form says the pending form's lines and, behind the check's counts, the conversion with the
+/// native calls counted on both sides of it, the witness and what the driver recorded; it then stops the driver.
+#[test]
+fn the_driver_form_adds_the_conversion_the_witness_and_the_event_to_the_pending_form_s_lines() {
+    let bdf = "0000:d1:12.0";
+    let rig = rig(bdf, left_enabled);
+    controller_id(0x21);
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let run = (Form::Driver, End::Stop);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                PATIENCE,
+                console,
+                &mut no_wait,
+            )
+        },
+    );
+    let mut expected = opening("driver-stop", bdf).to_vec();
+    expected.extend([
+        "non-holder checked: at-ms 200".to_owned(),
+        zero_counts(300, 10),
+        "non-holder driver: made by the test-only conversion, native calls before 10 after 10"
+            .to_owned(),
+        "non-holder witness: accepted 0 staged 0 certified 0 strays 0 leased 1 stop none"
+            .to_owned(),
+        "non-holder event: event none timeouts 0 last none gone 0".to_owned(),
+        "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
+        "non-holder detached: at-ms 500".to_owned(),
+        zero_counts(600, 17),
+        "non-holder verdict: passed".to_owned(),
+    ]);
+    assert_eq!(lines, expected);
+    assert!(matches!(ended, Ok(Ok(()))));
+    assert!(!reached(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
+}
+
+/// The conversion the driver form rests on hands the native layer nothing: the seam's tally and the scripted
+/// layer's call log read the same on both sides of it.
+#[test]
+fn the_conversion_of_a_pending_handle_into_its_driver_makes_no_native_call() {
+    let bdf = "0000:d1:13.0";
+    let rig = rig(bdf, left_enabled);
+    let Station {
+        host,
+        lock,
+        mut registration,
+        config,
+        limits,
+        ..
+    } = rig.station();
+    seam::open(Counts::default());
+    let inventory = lock.mappings().unwrap();
+    let mut pending = Pending::<Seam<Scripted>>::attach(
+        host,
+        lock,
+        &mut registration,
+        config,
+        &inventory,
+        (limits, rig.claim()),
+    )
+    .unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    pending.check(&registration).unwrap();
+    let (tally, logged) = (seam::tally(), calls());
+    let mut disk = pending.into_disk();
+    assert_eq!(
+        seam::tally(),
+        tally,
+        "the seam counted no call across the conversion"
+    );
+    assert_eq!(
+        calls(),
+        logged,
+        "no call reached the layer below across the conversion"
+    );
+    let witness = disk.witness();
+    assert_eq!(
+        (witness.accepted, witness.staged, witness.strays),
+        (0, 0, 0)
+    );
+    assert_eq!(seam::tally(), tally, "the witness's read is no native call");
+    super::super::stop(&mut disk);
+    super::super::teardown(registration, disk);
+    assert!(!attached().contains(bdf));
+}
+
+/// WAITS-FOR-A-KILL: in both forms a kill run says that it waits, with its process ID, behind the check and its
+/// counts and ahead of any stop: at the wait the controller is attached and no disable was asked.
+#[test]
+fn a_kill_run_says_it_waits_with_the_controller_attached_and_no_stop_asked() {
+    for (form, word, bdf) in [
+        (Form::Pending, "pending-kill", "0000:d1:14.0"),
+        (Form::Driver, "driver-kill", "0000:d1:15.0"),
+    ] {
+        let rig = rig(bdf, left_enabled);
+        let mut waited = 0;
+        let (lines, ended) = scripted(
+            |_| {},
+            |console| {
+                let mut park = || {
+                    waited += 1;
+                    assert!(attached().contains(bdf), "{word}: attached at the wait");
+                    assert!(
+                        !calls().contains(&Call::Disconnect),
+                        "{word}: no stop asked yet"
+                    );
+                };
+                let run = (form, End::Kill);
+                withheld::<Scripted>(
+                    rig.station(),
+                    &rig.found(),
+                    rig.claim(),
+                    run,
+                    PATIENCE,
+                    console,
+                    &mut park,
+                )
+            },
+        );
+        assert_eq!(waited, 1, "{word}");
+        assert_eq!(
+            lines[0],
+            format!("non-holder run: {word} unix-ms 1700000000000")
+        );
+        let waiting = lines
+            .iter()
+            .position(|line| line.starts_with("non-holder waiting:"));
+        let waiting = waiting.unwrap_or_else(|| panic!("{word}: {lines:?}"));
+        assert_eq!(
+            lines[waiting],
+            format!(
+                "non-holder waiting: at-ms 400 pid {} attached behind the check; kill this process",
+                std::process::id()
+            )
+        );
+        let stop = lines
+            .iter()
+            .position(|line| line.starts_with("non-holder stop:"));
+        assert!(
+            stop.is_some_and(|stop| stop == waiting + 1),
+            "{word}: {lines:?}"
+        );
+        let before = match form {
+            Form::Pending => "non-holder unread:",
+            Form::Driver => "non-holder event:",
+        };
+        assert!(lines[waiting - 1].starts_with(before), "{word}: {lines:?}");
+        assert!(matches!(ended, Ok(Ok(()))), "{word}");
+        assert!(
+            !attached().contains(bdf),
+            "{word}: the scripted run ends detached"
+        );
+    }
+}
+
+/// Hands the seam one call of each counted kind and returns their results. Each call carries what its contract
+/// asks of a caller: handles the scripted layer treats as opaque, a payload of the call's length and a callback.
+/// A withheld run's seam refuses each call ahead of the layer below; one that let a call through would hand
+/// that layer nothing it cannot read, so the case would fail at its assertions.
+fn barred_calls() -> [i32; 8] {
+    let (ns, qpair, ctrlr) = (
+        std::ptr::without_provenance_mut(0x1000),
+        std::ptr::without_provenance_mut(0x2000),
+        std::ptr::without_provenance_mut(0x3000),
+    );
+    let mut block = [0u8; 4096];
+    let payload = block.as_mut_ptr().cast::<std::ffi::c_void>();
+    let (mut register, mut acquire) = (
+        sys::spdk_nvme_reservation_register_data::default(),
+        sys::spdk_nvme_reservation_acquire_data::default(),
+    );
+    let done: sys::spdk_nvme_cmd_cb = Some(ignored);
+    let arg = std::ptr::null_mut();
+    // SAFETY: the handles are opaque to the scripted layer, each payload is live and writable for the length its
+    // call names through the call, and the callback reads neither of its arguments.
+    unsafe {
+        [
+            Seam::<Scripted>::reservation_register(ns, qpair, &mut register, 0, 0, done, arg),
+            Seam::<Scripted>::reservation_report(ns, qpair, payload, 640, done, arg),
+            Seam::<Scripted>::reservation_acquire(ns, qpair, &mut acquire, 0, 2, done, arg),
+            Seam::<Scripted>::read(ns, qpair, payload, 0, 8, done, arg),
+            Seam::<Scripted>::write(ns, qpair, payload, 0, 8, done, arg),
+            Seam::<Scripted>::set_feature(ctrlr, 0x81, 1, payload, 16, done, arg),
+            Seam::<Scripted>::get_feature(ctrlr, 0x81, 1, payload, 16, done, arg),
+            Seam::<Scripted>::get_log_page(ctrlr, 0xd0, 1, payload, 4096, done, arg),
+        ]
+    }
+}
+
+/// NO-COMMAND-OF-ITS-OWN: a command of a barred kind is refused at the seam, where the driver would hand it to
+/// the library, and never reaches the layer below; the run still stops and detaches, and its verdict fails on
+/// each kind's count and on the refused calls.
+#[test]
+fn a_barred_command_is_refused_at_the_seam_and_fails_the_run_behind_its_detach() {
+    let bdf = "0000:d1:16.0";
+    let rig = rig(bdf, left_enabled);
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let mut park = || {
+                let logged = calls().len();
+                assert_eq!(barred_calls(), [-libc::EPERM; 8]);
+                assert_eq!(
+                    calls().len(),
+                    logged,
+                    "no barred call reached the layer below"
+                );
+            };
+            let run = (Form::Pending, End::Kill);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                PATIENCE,
+                console,
+                &mut park,
+            )
+        },
+    );
+    let why = "register 1 where the run makes 0, report 1 where the run makes 0, acquire 1 where the run makes 0, \
+               read 1 where the run makes 0, write 1 where the run makes 0, set-features 1 where the run makes 0, \
+               get-features 1 where the run makes 0, log-page 1 where the run makes 0, 8 calls refused at the seam";
+    assert!(
+        matches!(&ended, Ok(Err(failed)) if failed == why),
+        "{:?}",
+        ended.as_ref().ok()
+    );
+    let tail: Vec<&str> = lines[lines.len() - 4..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            "non-holder stop: at-ms 500 proven 1 cc 0x00000000 csts 0x00000000 reads 2",
+            "non-holder detached: at-ms 600",
+            "non-holder counts: at-ms 700 register 1 report 1 acquire 1 read 1 write 1 set-features 1 \
+             get-features 1 log-page 1 refused 8 calls 25",
+            &format!("non-holder verdict: failed: {why}"),
+        ]
+    );
+    assert!(!reached(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
+}
+
+/// STOPS-BEFORE-IT-JUDGES: a stop that stays unproven says so with its cause and gives no verdict. It then says
+/// that the process keeps the controller and its memory, and that on a host with no IOMMU the process is not
+/// killed before the host is contained, and waits with both: at the wait the controller is attached and nothing
+/// was detached. Only where the wait returns, as a scripted one does, does the run hand back what it held with
+/// the registration, which still counts the controller's lease.
+#[test]
+fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
+    let bdf = "0000:d1:17.0";
+    let rig = rig(bdf, left_enabled);
+    let mut waited = 0;
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let mut park = || {
+                waited += 1;
+                assert!(attached().contains(bdf), "attached at the wait");
+                assert!(!calls().contains(&Call::Detach), "nothing detached");
+            };
+            let run = (Form::Pending, End::Stop);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                Duration::ZERO,
+                console,
+                &mut park,
+            )
+        },
+    );
+    assert_eq!(waited, 1, "the run waits once, behind the unproven stop");
+    let Err(unstopped) = ended else {
+        panic!("a stop with no patience stays unproven: {lines:?}");
+    };
+    assert_eq!(unstopped.held.cause, StopCause::Disable);
+    assert_eq!(
+        unstopped.registration.devices(),
+        1,
+        "the lease stays counted"
+    );
+    assert!(attached().contains(bdf), "the controller stays attached");
+    let tail: Vec<&str> = lines[lines.len() - 3..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            "non-holder stop: at-ms 400 proven 0 unread cause: the controller's stop stayed unproven",
+            &zero_counts(500, 11),
+            &format!(
+                "non-holder held: at-ms 600 pid {} the stop stayed unproven; this process keeps the controller \
+                 and its memory and waits; on a host with no IOMMU do not kill it: contain the host first",
+                std::process::id()
+            ),
+        ]
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("non-holder verdict:"))
+    );
+    assert!(!calls().contains(&Call::Detach));
+}
+
+/// A function outside D0 is not mapped: the `found` line says why the bits are unread, the `library` line says
+/// the enable bit is unread, and the run goes on to its attach.
+#[test]
+fn a_function_outside_d0_prints_why_its_bits_are_unread_and_the_run_goes_on() {
+    let bdf = "0000:d1:18.0";
+    let rig = rig(bdf, |dir| {
+        function(dir, "D3hot", 0x0400, (u32::MAX, u32::MAX))
+    });
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let run = (Form::Pending, End::Stop);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                PATIENCE,
+                console,
+                &mut no_wait,
+            )
+        },
+    );
+    assert_eq!(
+        lines[2],
+        "non-holder found: power-state D3hot reset-method pm command - bits unread: the function stands in D3hot, \
+         not in D0"
+    );
+    assert!(
+        lines[3].starts_with("non-holder library: enabled-ahead unread; "),
+        "{}",
+        lines[3]
+    );
+    assert!(matches!(ended, Ok(Ok(()))));
+    assert!(!attached().contains(bdf));
+}
+
+/// ONE-REGISTRATION: the registration says exactly these lines. The connect carries the pair's host identifier,
+/// the driver hands the seam one Get Features and one Register of the pair's key and nothing else, and the run
+/// ends detached behind the Register's end.
+#[test]
+fn the_registration_hands_the_library_one_get_features_and_one_register_of_its_key() {
+    let bdf = "0000:d1:19.0";
+    let rig = rig(bdf, left_enabled);
+    controller_id(0x22);
+    let own = rig.setup.lock.local().unwrap().pair();
+    let (lines, judged) = scripted(
+        |_| {},
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    let pair = "host 09090909090909090909090909090909 key 0x0000000100000001";
+    let counts = |at: u32, calls: u32| {
+        format!(
+            "non-holder counts: at-ms {at} register 1 report 0 acquire 0 read 0 write 0 set-features 0 \
+             get-features 1 log-page 0 refused 0 calls {calls}"
+        )
+    };
+    let mut expected = opening("register", bdf).to_vec();
+    expected[4] = format!(
+        "non-holder attached: at-ms 100 serial vol0123456789abcdef0 namespace 1 controller 0x0022 model Amazon \
+         Elastic Block Store {pair}"
+    );
+    expected.extend([
+        "non-holder end: n 1 at-ms 300 op register block - status 0x0000 end success".to_owned(),
+        counts(400, 21),
+        "non-holder stop: at-ms 600 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
+        "non-holder detached: at-ms 700".to_owned(),
+        counts(800, 28),
+        format!(
+            "non-holder left: {pair} as the Register's end shows; the run acquired nothing, read no Report and \
+             wrote nothing to the medium"
+        ),
+        "non-holder verdict: passed".to_owned(),
+    ]);
+    assert_eq!(lines, expected);
+    assert_eq!(judged, Ok(()));
+    assert_eq!(seam::tally().judged(REGISTRATION), Ok(()));
+    assert_eq!(reservation_calls(), [(Call::Register, 0)]);
+    SCRIPT.with_borrow(|script| {
+        assert_eq!(
+            script.connected,
+            Some((own.exhid.bytes(), bdf.to_owned())),
+            "the connect's options carry the pair's host identifier"
+        );
+        assert!(
+            script.set_host_ids.is_empty(),
+            "the driver sets no identifier of its own"
+        );
+        assert!(script.media.is_empty(), "nothing was written");
+        let keys = script.reservation_calls[0].4;
+        assert_eq!(keys[..8], [0; 8], "no current key");
+        assert_eq!(
+            keys[8..],
+            own.key.encode().to_le_bytes(),
+            "the pair's key as the new key"
+        );
+    });
+    let logged = calls();
+    let count = |call| logged.iter().filter(|logged| **logged == call).count();
+    assert_eq!((count(Call::GetFeature), count(Call::Submit)), (1, 1));
+    assert!(!logged.iter().any(|call| {
+        [Call::SetFeature, Call::Report, Call::Acquire, Call::LogPage].contains(call)
+    }));
+    assert!(!attached().contains(bdf));
+}
+
+/// A Register that ends in a reservation conflict prints its status, and the registration fails behind its
+/// stop and its detach.
+#[test]
+fn a_register_that_ends_in_a_conflict_fails_the_registration_behind_its_detach() {
+    let bdf = "0000:d1:1a.0";
+    let rig = rig(bdf, left_enabled);
+    SCRIPT.with_borrow_mut(|script| script.status.push_back(0x83 << 1));
+    let (lines, judged) = scripted(
+        |_| {},
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    assert!(lines.contains(
+        &"non-holder end: n 1 at-ms 300 op register block - status 0x0106 end conflict".to_owned()
+    ));
+    assert_eq!(judged, Err("the Register ended in conflict".to_owned()));
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("non-holder verdict: failed: the Register ended in conflict")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("non-holder detached:"))
+    );
+    assert!(!attached().contains(bdf));
+}
+
+/// A Register the table refuses to submit fails the registration behind its stop and its detach, with the
+/// refusal in the verdict and no line of a Register's end. The driver's request pool is exhausted for the run's
+/// one submit to the I/O queue, which is the Register.
+#[test]
+fn a_register_the_table_refuses_fails_the_registration_behind_its_detach() {
+    let bdf = "0000:d2:07.0";
+    let rig = rig(bdf, left_enabled);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    let (lines, judged) = scripted(
+        |_| {},
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    let refused = "the table refused the Register: Device(SubmitRefusal { reason: QueueFull, code: Some(12) })";
+    assert_eq!(judged, Err(refused.to_owned()));
+    assert_eq!(
+        lines.last(),
+        Some(&format!("non-holder verdict: failed: {refused}"))
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("non-holder end:")),
+        "{lines:?}"
+    );
+    let detached = (lines.iter()).position(|line| line.starts_with("non-holder detached:"));
+    assert!(
+        detached.is_some_and(|at| at + 1 < lines.len()),
+        "the verdict stands behind the detach: {lines:?}"
+    );
+    assert_eq!(reservation_calls(), [(Call::Register, 0)]);
+    assert!(!attached().contains(bdf));
+}
+
+/// A Register whose wait ended ahead of its terminal still prints its end. The device finishes nothing for the
+/// Register's whole wait, so the run says the Register did not end; the stop's polls then deliver its end, which
+/// prints as the Register's, and the run fails behind its detach.
+#[test]
+fn a_register_that_ends_behind_its_wait_still_prints_its_end() {
+    let bdf = "0000:d1:1b.0";
+    let rig = rig(bdf, left_enabled);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 400]));
+    let (lines, judged) = scripted(
+        |reading| {
+            if reading == 110 {
+                SCRIPT.with_borrow_mut(|script| script.finished.clear());
+            }
+        },
+        |console| register::<Scripted>(rig.station(), &rig.found(), &Placement, console),
+    );
+    assert_eq!(judged, Err("the Register did not end".to_owned()));
+    let ends: Vec<&String> = (lines.iter())
+        .filter(|line| line.starts_with("non-holder end:"))
+        .collect();
+    assert_eq!(ends.len(), 1, "{lines:?}");
+    assert!(
+        ends[0].starts_with("non-holder end: n 1 at-ms ")
+            && ends[0].contains(" op register block - status "),
+        "{ends:?}"
+    );
+    assert!(!attached().contains(bdf));
+}
+
+/// A state directory's records are held to the attach entry a run attaches as. The fixture's records are entry
+/// 0's, whose key carries incarnation 1, so a run that attaches as entry 1 refuses them where it would
+/// register entry 0's pair as its own.
+#[test]
+fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
+    let rig = rig("0000:d1:1c.0", left_enabled);
+    let own = rig.setup.lock.local().unwrap().pair();
+    assert_eq!(
+        own.key.incarnation().get(),
+        1,
+        "premise: the fixture's records are entry 0's"
+    );
+    assert_eq!(held_to_entry(&rig.setup.lock, 0), Ok(()));
+    assert_eq!(
+        held_to_entry(&rig.setup.lock, 1),
+        Err(
+            "the state directory's records carry key incarnation 1, and this run attaches as entry 1, whose key \
+             incarnation is one above its number"
+                .to_owned()
+        )
+    );
+}
+
+/// The records helper leaves a directory's standing records as they are, another attach entry's among them: the
+/// production attach case shares the helper and attaches under the pair its directory records. The fixture's
+/// records are entry 0's. Called for entry 1, the helper writes nothing over them and refuses nothing; the hold
+/// to an entry is a pair's case's own, behind the helper, and refuses the directory there.
+#[test]
+fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_the_pair_s_own() {
+    let mut rig = rig("0000:d2:02.0", left_enabled);
+    let host = rig.setup.host().clone();
+    let standing = rig.setup.lock.local().unwrap().pair();
+    recorded(&mut rig.setup.lock, &host, &Placement, 1);
+    assert_eq!(
+        rig.setup.lock.local().unwrap().pair(),
+        standing,
+        "the standing records are entry 0's still"
+    );
+    assert!(held_to_entry(&rig.setup.lock, 1).is_err());
+}
+
+/// WAITS-FOR-A-KILL: a kill run whose verdict already failed at the wait does not wait. A barred command reaches
+/// the seam behind the attach, at the clock reading of the `checked` line; the run says no `waiting` line, never
+/// parks, and stops, detaches and fails as a stop run does.
+#[test]
+fn a_kill_run_that_already_failed_its_verdict_does_not_wait() {
+    let bdf = "0000:d1:1d.0";
+    let rig = rig(bdf, left_enabled);
+    let mut waited = 0;
+    let (lines, ended) = scripted(
+        |reading| {
+            if reading == 2 {
+                assert_eq!(barred_calls(), [-libc::EPERM; 8]);
+            }
+        },
+        |console| {
+            let mut park = || waited += 1;
+            let run = (Form::Pending, End::Kill);
+            withheld::<Scripted>(
+                rig.station(),
+                &rig.found(),
+                rig.claim(),
+                run,
+                PATIENCE,
+                console,
+                &mut park,
+            )
+        },
+    );
+    assert_eq!(waited, 0, "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("non-holder waiting:")),
+        "{lines:?}"
+    );
+    assert!(matches!(&ended, Ok(Err(failed)) if failed.ends_with("8 calls refused at the seam")));
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("non-holder verdict: failed: ")),
+        "{lines:?}"
+    );
+    assert!(!reached(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
+}
+
+/// CLAIMS-BEFORE-IT-READS: a run that refuses ahead of its environment leaves the function's registers unopened.
+/// A withheld run's entry carries no mark here, as an entry read from the mappings file carries none, so its
+/// claim refuses; a registration run's function shows another PCI pair than its entry records. Under the mark the
+/// host shows, the withheld run claims and then reads, which the same watch sees.
+#[test]
+fn a_run_that_refuses_ahead_of_its_environment_leaves_the_function_unread() {
+    let bdf = "0000:d1:1e.0";
+    let rig = rig(bdf, left_enabled);
+    let host = rig.setup.host();
+    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    let region = host.pci(bdf).join("resource0");
+    let pending = Run::Withheld(Form::Pending, End::Stop);
+    let mut refused = None;
+    let opened = data_opened(&region, || {
+        refused = ahead(host, &entry, pending, None).err();
+    });
+    assert!(
+        matches!(
+            refused,
+            Some(SpdkAttachError::Identity(IdentityPart::Unmarked))
+        ),
+        "{refused:?}"
+    );
+    assert!(!opened, "a refused claim leaves the registers unopened");
+    let other = NvmeBinding {
+        pci: (entry.pci.0, entry.pci.1 ^ 1),
+        ..entry.clone()
+    };
+    let opened = data_opened(&region, || {
+        refused = ahead(host, &other, Run::Register, None).err();
+    });
+    assert!(
+        matches!(
+            &refused,
+            Some(SpdkAttachError::Identity(IdentityPart::Pci { read })) if *read == Some(entry.pci)
+        ),
+        "{refused:?}"
+    );
+    assert!(!opened, "another PCI pair leaves the registers unopened");
+    let mut taken = None;
+    let opened = data_opened(&region, || {
+        taken = ahead(host, &entry, pending, Some(InstanceMark::of(MARK))).ok();
+    });
+    let (claim, found) = taken.expect("the claim under the mark the host shows");
+    assert!(
+        claim.is_some() && opened,
+        "premise: a claimed run reads the registers, and the watch sees the read"
+    );
+    assert_eq!(found.enabled(masks().0), Some(true));
+}
+
+/// CLAIMS-BEFORE-IT-READS: a record whose kind and pair are no reservation device's leaves the function unopened,
+/// though the host shows the recorded pair at the address: the mappings file's format admits any pair. One record
+/// names a pair the identity table holds no row for; the other names the kind `hdd` over the controller's own
+/// pair, a row whose ownership mechanism is single reach. For neither does the registration run, or a withheld
+/// run behind its claim, open the configuration space or the first region.
+#[test]
+fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
+    let bdf = "0000:d2:04.0";
+    let rig = rig(bdf, left_enabled);
+    let host = rig.setup.host();
+    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    let function = host.pci(bdf);
+    let shows = |pci: (u16, u16)| {
+        std::fs::write(function.join("device"), format!("{:#06x}\n", pci.1)).unwrap();
+        assert_eq!(
+            host.pci_id(bdf),
+            Some(pci),
+            "premise: the host shows the pair"
+        );
+    };
+    let unrowed = NvmeBinding {
+        pci: (entry.pci.0, entry.pci.1 ^ 1),
+        ..entry.clone()
+    };
+    let single = NvmeBinding {
+        kind: crate::bind::DeviceKind::Hdd,
+        ..entry.clone()
+    };
+    let runs = [Run::Register, Run::Withheld(Form::Pending, End::Stop)];
+    let files = ["config", "resource0"];
+    for (record, row) in [(&unrowed, false), (&single, true)] {
+        shows(record.pci);
+        for (run, file) in runs.iter().flat_map(|run| files.map(|file| (*run, file))) {
+            let mut refused = None;
+            let opened = data_opened(&function.join(file), || {
+                refused = ahead(host, record, run, Some(InstanceMark::of(MARK))).err();
+            });
+            // The identity table refuses a pair with no row; a row of another ownership mechanism refuses as the
+            // withheld attach refuses it.
+            let named = match &refused {
+                Some(SpdkAttachError::Identity(IdentityPart::Row)) => !row,
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)) => row,
+                _ => false,
+            };
+            assert!(named, "{run:?} over {record:?}: {refused:?}");
+            assert!(!opened, "{run:?} over {record:?} opened {file}");
+        }
+    }
+    shows(entry.pci);
+    let opened = data_opened(&function.join("config"), || {
+        ahead(host, &entry, Run::Register, None).expect("a reservation device's record");
+    });
+    assert!(
+        opened,
+        "premise: the watch sees the read of a reservation device"
+    );
+}
+
+/// The mappings a case read ahead of its owner lock are held to the ones the lock reads: the environment's
+/// address, a claim and a read of the function come from the first, the records and the attach from the second.
+/// Mappings that name another address than the lock's refuse the case.
+#[test]
+fn mappings_read_ahead_of_the_lock_are_held_to_the_ones_the_lock_reads() {
+    let rig = rig("0000:d1:1f.0", left_enabled);
+    let locked = rig.setup.lock.mappings().unwrap();
+    assert_eq!(locked_as_read(&rig.setup.lock, &locked), Ok(()));
+    let mut other = locked.clone();
+    other.nvme.as_mut().unwrap().bdf = "0000:d1:00.0".to_owned();
+    assert_eq!(
+        locked_as_read(&rig.setup.lock, &other),
+        Err(
+            "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+             state directory's own mappings file, and nothing changes it between the two reads"
+                .to_owned()
+        )
+    );
+}
+
+/// A kill run registers its arena only under an IOMMU: its process dies with its controller enabled, which in
+/// no-IOMMU mode leaves the controller's DMA unproven. Every run that stops its controller keeps the no-IOMMU
+/// posture of the other volume cases.
+#[test]
+fn a_kill_run_registers_only_under_an_iommu() {
+    for form in [Form::Pending, Form::Driver] {
+        assert!(!dma(Run::Withheld(form, End::Kill)).allow_no_iommu);
+        assert!(dma(Run::Withheld(form, End::Stop)).allow_no_iommu);
+    }
+    assert!(dma(Run::Register).allow_no_iommu);
+}

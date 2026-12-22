@@ -2723,6 +2723,21 @@ pub(super) fn plant_stored(
     assert!(matches!(written, Written::Committed(_)), "{written:?}");
 }
 
+/// Stores shard `number`'s record with `change` applied, by a store write that asks no successor rule.
+pub(super) fn plant_shard(cell: &Cell, number: u32, change: impl FnOnce(&mut ShardRecord)) {
+    let key = Key::Shard(shard(number));
+    let mut store = cell.store().clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut planted = cell.shard(number);
+    change(&mut planted);
+    let write = Write::Exact {
+        expect: item.version,
+        value: planted.encoded(&key).unwrap(),
+    };
+    let written = store.write(&key, &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+}
+
 #[test]
 fn an_unfenced_record_step_leaves_the_write_to_a_later_shard() {
     let mut config = config_of(8);

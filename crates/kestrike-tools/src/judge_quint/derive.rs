@@ -7,6 +7,8 @@
 //! constants, and a second-turn refusal replaces the first turn's. The receipt takes each digest
 //! from the rule's single read of the file, so the digest covers the bytes judged.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::cases::Reads;
@@ -21,6 +23,7 @@ use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal};
 use crate::json::{self, Object, Value};
 use crate::ownership::{is_dir, is_file};
+use crate::paths::pure_bytes;
 use crate::python::hexdigest;
 use crate::quint_check::Case;
 use crate::text::Text;
@@ -160,9 +163,11 @@ fn variable(environ: &Environ, name: &str) -> Option<Text> {
     environ::get(environ, name).map(|value| Text::from_os(value))
 }
 
-/// `Bound` computes the listing of the bound files at most once per [`derive`] call.
+/// `Bound` computes the listing of the bound files at most once per [`derive`] call. `registry` is
+/// the base directory of [`REGISTRY`].
 struct Bound<'a> {
     top: &'a Path,
+    registry: &'a Path,
     environ: &'a Environ,
     listed: Option<Result<Listing, Error>>,
 }
@@ -211,7 +216,7 @@ fn first_turn(
         registry: None,
     };
     let result = (|| -> Result<Object, Error> {
-        let (registry, digest) = read_json(bound.top, Path::new(REGISTRY))?;
+        let (registry, digest) = read_json(bound.registry, Path::new(REGISTRY))?;
         let registry = &judged.registry.insert((registry, digest));
         let shards = evidence.join("shards");
         if is_dir(&shards).map_err(|error| Error::Os(error.into_error()))? {
@@ -275,15 +280,13 @@ struct Inputs {
     constants: Value,
 }
 
-fn digest_of(directory: &Path, below: &Path, reads: &Reads) -> Result<String, Error> {
-    match reads.digest(below) {
-        Some(digest) => Ok(digest.to_owned()),
-        None => Ok(read_below(directory, below)?.digest().to_owned()),
-    }
-}
-
 fn regular(path: &Path) -> Result<bool, Error> {
     is_file(path).map_err(|error| Error::Os(error.into_error()))
+}
+
+fn regular_below(directory: &Path, below: &Path) -> Result<bool, Error> {
+    let pure = pure_bytes(directory.as_os_str().as_bytes());
+    regular(&Path::new(OsStr::from_bytes(&pure)).join(below))
 }
 
 fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
@@ -306,35 +309,42 @@ fn second_turn(
     let mut pins = None;
     for name in EVIDENCE_FILES {
         let below = Path::new(name);
-        if !regular(&evidence.join(below))? {
-            continue;
-        }
-        if name == "pins.txt" {
-            let read = read_below(evidence, below)?;
-            named.insert(name, Value::String(Text::from(read.digest())));
-            pins = Some(read);
-        } else {
-            let digest = digest_of(evidence, below, reads)?;
-            named.insert(name, Value::String(Text::from(digest)));
-        }
+        let saved = reads.digest(below).filter(|_| name != "pins.txt");
+        let digest = match saved {
+            Some(digest) => digest.to_owned(),
+            None if !regular_below(evidence, below)? => continue,
+            None if name == "pins.txt" => {
+                let read = read_below(evidence, below)?;
+                let digest = read.digest().to_owned();
+                pins = Some(read);
+                digest
+            }
+            None => read_below(evidence, below)?.digest().to_owned(),
+        };
+        named.insert(name, Value::String(Text::from(digest)));
     }
     taken.inputs = named;
-    let top = bound.top;
+    let (top, registry) = (bound.top, bound.registry);
     let listing = bound.listing()?;
     for record in RECORDS {
         let below = Path::new(record);
-        if regular(&top.join(below))? {
+        if regular_below(top, below)? {
             let digest = read_below(top, below)?.digest().to_owned();
             taken
                 .inputs
                 .insert(record, Value::String(Text::from(digest)));
         }
     }
-    if regular(&top.join(REGISTRY))? {
-        let digest = match &judged.registry {
-            Some((_, digest)) => digest.clone(),
-            None => read_below(top, Path::new(REGISTRY))?.digest().to_owned(),
-        };
+    let digest = match &judged.registry {
+        Some((_, digest)) => Some(digest.clone()),
+        None if regular_below(registry, Path::new(REGISTRY))? => Some(
+            read_below(registry, Path::new(REGISTRY))?
+                .digest()
+                .to_owned(),
+        ),
+        None => None,
+    };
+    if let Some(digest) = digest {
         taken
             .inputs
             .insert(REGISTRY, Value::String(Text::from(digest)));
@@ -344,16 +354,19 @@ fn second_turn(
             .to_os()
             .map(PathBuf::from)
             .ok_or_else(|| Error::Value(format!("{} names no file", name.repr())))?;
-        if regular(&top.join(path))? {
-            let digest = read.map_err(rebuilt)?;
-            taken
-                .inputs
-                .insert(name.clone(), Value::String(Text::from(digest)));
+        match read {
+            Ok(digest) => {
+                taken
+                    .inputs
+                    .insert(name.clone(), Value::String(Text::from(digest)));
+            }
+            Err(error) if regular_below(top, &path)? => return Err(rebuilt(error)),
+            Err(_) => {}
         }
     }
     for path in judge_files() {
         let name = Text::from_os(path.as_os_str());
-        if !listing.holds(&name) && regular(&top.join(&path))? {
+        if !listing.holds(&name) && regular_below(top, &path)? {
             let digest = read_below(top, &path)?.digest().to_owned();
             taken.inputs.insert(name, Value::String(Text::from(digest)));
         }
@@ -418,7 +431,7 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 }
 
 /// `derive` judges the evidence directory `evidence` of the checkout at `top` and returns the report
-/// and the receipt. `run` is a run the caller made for a join, or `None` for the run that
+/// and the receipt. `derive` reads [`REGISTRY`] under `registry`. `run` is a run the caller made for a join, or `None` for the run that
 /// [`shard_run`] reads from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN` of
 /// `environ`; the receipt's `ci` takes `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from
 /// `environ`, or three nulls beside `host` where the run is a host run. `environ` is also the
@@ -439,6 +452,7 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 pub fn derive(
     view: &impl RunnerView,
     top: &Path,
+    registry: &Path,
     evidence: &Path,
     revision: Option<&Text>,
     pinned: Pinned,
@@ -449,6 +463,7 @@ pub fn derive(
 ) -> Result<(Value, Value), Error> {
     let mut bound = Bound {
         top,
+        registry,
         environ,
         listed: None,
     };
@@ -588,9 +603,11 @@ pub fn derive(
 /// `pins` calls [`derive`] with the registry's `cases` map unchecked and returns its errors. A
 /// report code other than 0 gives [`Error::Refusal`] with that code and reason, and a case the
 /// runner lacks or a passing TLC case's bounds without `distinct` give [`Error::Key`].
+#[allow(clippy::too_many_arguments)]
 pub fn pins(
     view: &impl RunnerView,
     top: &Path,
+    registry: &Path,
     evidence: &Path,
     revision: Option<&Text>,
     runner: Runner<'_>,
@@ -600,6 +617,7 @@ pub fn pins(
     let (report, _) = derive(
         view,
         top,
+        registry,
         evidence,
         revision,
         Pinned::Unchecked,
