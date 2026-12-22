@@ -114,7 +114,7 @@ declaration `index.json` anchors in it under `sections` for a cited line the
 runbook links, the pairs in ascending order of anchor and then symbol and one
 NUL byte after the path, each anchor and each symbol, and then by the 32-byte
 SHA-256 of the file. The entry so records those files and the declaration each linked section
-names in them as its own rehearsal met them, and reads `STALE` when one of
+names in them as the tree held them when the entry was recorded, and reads `STALE` when one of
 them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
 prints the digest of a runbook as it stands. An entry takes its
 `verified_sha256` from that command when the rehearsal is recorded, behind
@@ -227,14 +227,17 @@ entry then takes these members:
   stated outcome from the runbook's text alone. `PARTIAL`: a path of `paths`
   reached its outcome and another did not, or an answer of the author filled
   a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
-  rehearsal does not count, as where its executor was the author or its
-  environment was not the one its rung names.
+  rehearsal does not count, as where its environment was not the one its rung
+  names. A run by the runbook's author is no rehearsal and enters no entry:
+  `check` refuses an entry whose executor is its author.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
 
 A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a
 mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
 in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
-`paths` leave out the anchor of a `### Step` heading of its file. An entry
+`paths` leave out the anchor of a `### Step` heading of its file. A step
+heading opens with `Step` and a label that holds a digit, as `### Step G2`
+does; a heading such as `### Step-down of a host` is none. An entry
 with limitations lists the paths its rehearsal exercised, so a runbook whose
 branches one rehearsal cannot all reach stays recordable. The rule runs on an
 entry whose recorded digests still cover its files: a step added after the
@@ -286,7 +289,7 @@ names the member at fault as a path from the index's top.
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
   source file its runbook cites by path; a test file needs no anchor. The
-  anchor's digest covers the whole file, so after a rehearsal a change
+  anchor's digest covers the whole file, so after the entry is recorded a change
   anywhere in a cited source reads the entry `STALE`. `check` anchors no other
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises

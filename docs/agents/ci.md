@@ -2257,7 +2257,7 @@ changed after verification as STALE, and so one whose linked sections of
 gone, since the verified digest covers the runbook and the README sections it
 links. The digest also holds the SHA-256 of each production source file those
 sections cite, with the declaration each such section anchors in it, so a
-change to such a file after an entry's rehearsal, or a declaration moved to
+change to such a file after an entry's digest was recorded, or a declaration moved to
 another section, reads that entry STALE; `check` refuses a README that cites a production source the
 `sections` list does not anchor, and a listed source its section does not
 cite. The digest covers the whole README for a link that names no section.
@@ -2282,7 +2282,7 @@ outside ASCII).
 A tabletop alone lifts no gate for such an entry.
 A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
-against the runbook and operator-procedures items. It lists each null
+against the runbook items, `runbook-coverage` and operator-procedures. It lists each null
 `max_age_days` as POLICY UNDEFINED under `evidence-age`, each not-applicable
 item without an approver under `authority`, and, while the alarm catalog is
 absent, `monitors` open with the alarm cross-check skipped. While the catalog
@@ -2455,7 +2455,9 @@ not the digest the entry records, with both digests. The item
 `runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
 while the alarm catalog is absent, holds no row or holds a row whose runbook
 has no index entry, naming each such row, and otherwise as the worst of the
-index entries the catalog's rows name. `operator-procedures` cites no source
+index entries the catalog's rows name, each aged by the item's `max_age_days`,
+with every other runbook that keeps the item down named behind the worst
+one's reason. `operator-procedures` cites no source
 and reads MISSING: its criterion speaks of every operator action, and no
 inventory of those actions exists to grade it against. `--output` names a new
 path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads

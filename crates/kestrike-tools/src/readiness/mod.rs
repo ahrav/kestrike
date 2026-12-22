@@ -63,7 +63,9 @@
 //!     the alarm catalog, `MISSING` while the catalog is absent, holds no row or holds a row whose
 //!     runbook has no index entry, and otherwise as the worst of the entries its rows name, each
 //!     aged by the item's `max_age_days`; a `VERIFIED` item holds the earliest of their rehearsal
-//!     dates under `oldest_rehearsal`, which bounds the receipt's `valid_until`. The item
+//!     dates under `oldest_rehearsal`, which bounds the receipt's `valid_until`, and an item of
+//!     another grade names, behind the worst entry's reason, each other runbook that keeps it
+//!     down. A lift of the `runbooks` gate is contradicted while this item is unresolved. The item
 //!     `operator-procedures` cites no source: its criterion speaks of every operator action, and
 //!     the repository holds no inventory of them;
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
@@ -135,8 +137,9 @@
 //!
 //! `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
 //! anchor of the file ([`anchors`]). `check` refuses an entry that reads VERIFIED while its `paths`
-//! leave out the anchor of a step heading of its file, a heading of level three whose anchor
-//! opens with `step-`; an entry that reads VERIFIED WITH LIMITATIONS may leave steps out. The rule
+//! leave out the anchor of a step heading of its file, a heading of level three whose text opens
+//! with `Step` and a label that holds a digit, as `### Step G2: <name>`; an entry that reads
+//! VERIFIED WITH LIMITATIONS may leave steps out. The rule
 //! runs on an entry with no stale reason: a step added after the rehearsal reads the entry STALE.
 //! The rule reads the step headings the scan of the page reads ([`marks`]). A page that scan reads
 //! only in part holds a plain VERIFIED: `check` refuses such an entry over a page with a comment
@@ -148,7 +151,8 @@
 //! several slugs, one entry each, and entries that share a file carry equal [`SHARED`] fields: one
 //! list of actions, one verification and one rehearsal.
 //!
-//! `verified_sha256` is the digest of what the rehearsal ran ([`rested_digest`]): the SHA-256 of
+//! `verified_sha256` is the digest of the runbook and what it cites as the tree held them when the
+//! entry was recorded ([`rested_digest`]): the SHA-256 of
 //! the runbook's bytes when the runbook names no README.md; otherwise the SHA-256 of the 32-byte
 //! SHA-256 digests of the runbook's bytes and of each section of
 //! `docs/runbooks/failover/README.md` it cites, in the README's order ([`cited_anchors`],
@@ -170,7 +174,7 @@
 //! columns.
 //!
 //! A byte change of the file, of a README section it links, of a source such a section cites (the
-//! digest's input holds each such source's SHA-256 at the rehearsal) or of an action's source
+//! digest's input holds each such source's SHA-256 at the recording) or of an action's source
 //! after its digest was recorded reads STALE, as does a linked README anchor that the README no
 //! longer holds. Where the README stays one that [`sectioned`] reads and every cited anchor still
 //! resolves to the same section, an edit confined to a README section outside every rehearsed
