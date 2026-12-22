@@ -25,7 +25,9 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder};
 use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
 use super::fake_disk::{Reference, hold_open, soft_size};
-use super::fixture::{Action, BDF, FakeKernel, Fixture, Journal, Live, VOLUME, host_at, temp_base};
+use super::fixture::{
+    Action, BDF, FakeKernel, Fixture, Journal, Live, VOLUME, host_at, temp_base, with_non_utf8_base,
+};
 use super::identity::IdentityError;
 use crate::exact_child::{self, ExactChild, Outcome};
 
@@ -236,20 +238,15 @@ fn a_bind_killed_at_each_call_of_the_count_leaves_the_next_bind_an_unused_device
 /// The child must preserve the root's exact path bytes to reach the tree its parent created.
 #[test]
 fn a_child_under_a_base_with_a_component_outside_utf_8_binds_over_the_tree_its_parent_made() {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::DirBuilderExt;
-    let base = crate::scratch::own_dir(&temp_base(), "count-cut-base", 0o700);
-    let named = base.join(OsStr::from_bytes(b"base-\xff"));
-    fs::DirBuilder::new().mode(0o700).create(&named).unwrap();
-    let fixture = fixture_under(&named);
-    assert!(
-        fixture.root.to_str().is_none(),
-        "premise: the root is outside UTF-8"
-    );
-    let log = killed_at(&fixture, 0);
-    left_by_the_kill(&fixture, 0, &CALLS, &log, 4096);
-    drop(fixture);
-    fs::remove_dir_all(&base).unwrap();
+    with_non_utf8_base(|base| {
+        let fixture = fixture_under(base);
+        assert!(
+            fixture.root.to_str().is_none(),
+            "premise: the root is outside UTF-8"
+        );
+        let log = killed_at(&fixture, 0);
+        left_by_the_kill(&fixture, 0, &CALLS, &log, 4096);
+    });
 }
 
 /// A bind killed at each call of the count beside an open file that no

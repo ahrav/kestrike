@@ -406,7 +406,7 @@ pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
     command
 }
 
-/// Owns the private trace directory from creation through the replay.
+/// `ReplayScratch` owns a private scratch directory and removes it on drop.
 #[cfg(test)]
 pub(crate) struct ReplayScratch(PathBuf);
 
@@ -441,6 +441,18 @@ impl Drop for ReplayScratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.path());
     }
+}
+
+/// `with_non_utf8_base` gives `run` a private base containing a non-UTF-8 component and removes it on return or unwind.
+#[cfg(test)]
+pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let root = ReplayScratch::create(&temp_base(), "bind-paths");
+    let base = root.path().join(OsStr::from_bytes(b"base-\xff"));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    run(&base);
 }
 
 /// `temp_base` supplies the root for test scratch trees.

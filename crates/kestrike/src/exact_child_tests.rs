@@ -6,10 +6,11 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
+use crate::bind::fixture::with_non_utf8_base;
 use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
@@ -55,14 +56,14 @@ fn a_control_child() {
             std::process::exit(4);
         }
         Ok("locks") => {
-            let dir = std::env::var(LOCKS).unwrap();
-            let lock = fs::canonicalize(format!("{dir}/0000:00:1f.0.lock")).unwrap();
+            let dir = PathBuf::from(std::env::var_os(LOCKS).unwrap());
+            let lock = fs::canonicalize(dir.join("0000:00:1f.0.lock")).unwrap();
             let held = fs::read_dir("/proc/self/fd")
                 .unwrap()
                 .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
                 .filter(|target| *target == lock)
                 .count();
-            let refused = DeviceLock::acquire(dir.as_ref(), "0000:00:1f.0")
+            let refused = DeviceLock::acquire(&dir, "0000:00:1f.0")
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
@@ -823,24 +824,24 @@ fn released_reads_each_lookup_outcome_and_parent() {
 
 #[test]
 fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "exact-child-locks", 0o700);
-    let lock = DeviceLock::acquire(&dir, "0000:00:1f.0").unwrap();
-    let outcome = ExactChild::spawn(
-        CONTROL,
-        &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
-    )
-    .unwrap()
-    .finish(Instant::now() + DEADLINE);
-    drop(lock);
-    fs::remove_dir_all(&dir).unwrap();
-    let Outcome::Completed { reports } = &outcome else {
-        panic!("{outcome:?}");
-    };
-    assert_eq!(
-        reports.last().map(String::as_str),
-        Some("lock descriptors 0 refused true"),
-        "the parent's lock stays held by the parent alone"
-    );
+    with_non_utf8_base(|dir| {
+        let lock = DeviceLock::acquire(dir, "0000:00:1f.0").unwrap();
+        let outcome = ExactChild::spawn(
+            CONTROL,
+            &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
+        )
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+        drop(lock);
+        let Outcome::Completed { reports } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            reports.last().map(String::as_str),
+            Some("lock descriptors 0 refused true"),
+            "the parent's lock stays held by the parent alone"
+        );
+    });
 }
 
 #[test]

@@ -41,7 +41,7 @@ use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::bind_eni;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, ROUTE_READ, VOLUME,
-    euid, host_at, neighbor_entry, temp_base,
+    euid, host_at, neighbor_entry, temp_base, with_non_utf8_base,
 };
 use super::host::Kernel;
 use super::mappings::{Mappings, MappingsError};
@@ -596,7 +596,11 @@ struct Episode {
 
 impl Episode {
     fn new() -> Self {
-        let fixture = Fixture::new(4096).unlisted();
+        Self::under(&temp_base())
+    }
+
+    fn under(base: &Path) -> Self {
+        let fixture = Fixture::under(base, 4096).unlisted();
         // Both next hops start stale, so the bind's neighbor batch flushes
         // two entries and a cut can fall between them.
         fixture.file(
@@ -1166,6 +1170,15 @@ fn a_bind_killed_at_its_record_rename_leaves_no_record() {
 #[test]
 fn a_bind_killed_after_its_record_rename_leaves_a_record_release_restores() {
     witness("bind/record-renamed");
+}
+
+#[test]
+fn a_bind_reaches_its_cut_on_the_parents_tree_under_a_base_outside_utf_8() {
+    with_non_utf8_base(|base| {
+        let mut episode = Episode::under(base);
+        episode.kill_at(cut_named("bind/record-renamed"));
+        episode.names_the_snapshot(&fs::read(episode.record()).unwrap());
+    });
 }
 
 #[test]

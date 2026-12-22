@@ -53,9 +53,10 @@ use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::cut_tests::handed;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, status_quiet, temp_base, tools,
+    host_at, status_quiet, temp_base, tools, with_non_utf8_base,
 };
 use super::kind::DeviceRequest;
+use super::lock::LOCK_NAME;
 use super::mappings::Mappings;
 use super::replay_control::{self, Command, ROLLED_BACK, Report};
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -165,7 +166,7 @@ fn the_supervised_binder_child_runs_its_call() {
         .filter(|device| !device.is_empty())
         .map(|device| device.parse().unwrap())
         .collect();
-    replay_control::connect(root.clone(), &env(SOCKET), &mode);
+    replay_control::connect(root.clone(), &handed(SOCKET), &mode);
     let host = host_at(&root);
     let kernel = FakeKernel::new(&host);
     let state_dir = root.join(format!("owner-{owner}"));
@@ -378,15 +379,19 @@ impl Replay {
 
     /// Starts `owner`'s child for `mode` and waits for its connection.
     fn start(&mut self, owner: usize, mode: &'static str) -> Result<(), String> {
+        let socket = format!("socket-{}", self.spawned + 1);
+        self.start_on(owner, mode, Path::new(&socket))
+    }
+
+    fn start_on(&mut self, owner: usize, mode: &'static str, socket: &Path) -> Result<(), String> {
         if self.processes[owner].is_some() {
             return Err(format!("binder {owner} still runs its last call"));
         }
         self.spawned += 1;
-        let socket = format!("socket-{}", self.spawned);
         let journal = self.fixture.root.join(format!("journal-{}", self.spawned));
         let io = |error: io::Error| error.to_string();
         let tree = File::open(&self.fixture.root).map_err(io)?;
-        let listener = UnixListener::bind(replay_control::address(&tree, &socket)).map_err(io)?;
+        let listener = UnixListener::bind(replay_control::address(&tree, socket)).map_err(io)?;
         listener.set_nonblocking(true).map_err(io)?;
         let request: Vec<String> = self.requests[owner].iter().map(usize::to_string).collect();
         let child = ExactChild::spawn(
@@ -396,7 +401,7 @@ impl Replay {
                 (OWNER, OsStr::new(&owner.to_string())),
                 (MODE, OsStr::new(mode)),
                 (REQUEST, OsStr::new(&request.join(","))),
-                (SOCKET, OsStr::new(&socket)),
+                (SOCKET, socket.as_os_str()),
                 (JOURNAL, journal.as_os_str()),
             ],
         )
@@ -411,7 +416,10 @@ impl Replay {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(error) => {
-                    return Err(format!("binder {owner}'s child did not connect: {error}"));
+                    let outcome = child.finish(Instant::now());
+                    return Err(format!(
+                        "binder {owner}'s child did not connect: {error}\n{outcome:?}"
+                    ));
                 }
             }
         };
@@ -974,6 +982,27 @@ fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
     assert!(replay.spawned > 0 && actions > 0);
     drop(replay);
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_release_reports_its_result_under_a_base_and_socket_name_outside_utf_8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    with_non_utf8_base(|base| {
+        let mut replay = Replay::under(base);
+        let socket = Path::new(OsStr::from_bytes(b"socket-\xff"));
+        replay.start_on(0, "release", socket).unwrap();
+        replay.operate(0, "owner", None, true).unwrap();
+        assert_eq!(
+            replay.lock_holder(&replay.state_dir(0).join(LOCK_NAME)),
+            Ok(0)
+        );
+        let (ok, result) = replay.operate(0, "readRecord", None, true).unwrap();
+        assert!(
+            !ok && result.starts_with("Err(Mappings(Io(") && result.contains("NotFound"),
+            "{result}"
+        );
+    });
 }
 
 /// Quint regenerates each trace; the committed fixture must equal it, so
