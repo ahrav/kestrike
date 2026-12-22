@@ -161,7 +161,7 @@ pub struct Unproven;
 pub struct PortCounts {
     /// The host's five allowance-exceeded counts, in [`ALLOWANCES`](super::ALLOWANCES)' order.
     pub allowances: [Option<u64>; 5],
-    /// The frames the device missed for want of a receive buffer, as the device statistics' member `imissed` gives them.
+    /// The frames the device missed for want of a receive buffer, where the port reads such a count. The native port reads none and answers this member absent at every read, which is no sign of zero missed frames.
     pub rx_missed: Option<u64>,
 }
 
@@ -242,7 +242,7 @@ pub unsafe trait Port {
     fn egress_exceeded(&self) -> Option<u64> {
         None
     }
-    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
+    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
     fn counts(&self) -> PortCounts {
         PortCounts::default()
     }

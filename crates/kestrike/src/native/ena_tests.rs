@@ -1129,7 +1129,7 @@ fn a_re_initialization_leaves_no_allowance_id_of_the_one_before_it_whether_or_no
     }
 }
 
-/// A port whose ID names no device reads each of the six counts absent, and none as a zero: the name lookups and the statistics call each refuse the detached port's ID, as `rte_eth_tx_done_cleanup` does above. The read of all five allowances or none, which stands over the same read, gives none.
+/// A port whose ID names no device reads each of the six counts absent, and none as a zero: each name's lookup refuses the detached port's ID, as `rte_eth_tx_done_cleanup` does above, so no allowance ID is found and none is fetched, and the port reads no count of missed frames. The read of all five allowances or none, which stands over the same lookups, gives none.
 #[test]
 fn a_port_whose_id_names_no_device_reads_every_count_absent() {
     let (env, arena) = (Environment::detached(), new_arena());

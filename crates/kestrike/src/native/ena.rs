@@ -794,13 +794,6 @@ impl<'e> EnaPort<'e> {
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
-    /// The frames the device missed for want of a receive buffer: the device statistics' member `imissed`, which the driver writes from the drop counts of the device's last keep-alive and starts from zero at each start of the port, so a read ahead of the first keep-alive behind a start gives the driver's zero. Absent where the statistics call fails. The call costs the device one admin-queue command.
-    fn missed(&self) -> Option<u64> {
-        let mut stats = sys::rte_eth_stats::default();
-        // SAFETY: `stats` is a valid output the call fills; an ID that names no port is refused by the call. The driver copies into it its count of the last keep-alive's drops, one aligned 64-bit word that its interrupt thread writes.
-        (unsafe { sys::rte_eth_stats_get(self.id, &mut stats) } == 0).then_some(stats.imissed)
-    }
-
     /// Why the last restart failed.
     pub fn restart_error(&self) -> Option<PortError> {
         self.restart_error
@@ -945,7 +938,8 @@ unsafe impl Port for EnaPort<'_> {
     fn counts(&self) -> PortCounts {
         PortCounts {
             allowances: self.allowance_counts(),
-            rx_missed: self.missed(),
+            // This port reads no count of missed frames: it makes no call of the device's statistics, and nothing stands in for that count.
+            rx_missed: None,
         }
     }
 
