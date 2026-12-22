@@ -2863,8 +2863,17 @@ pub(super) fn control_write(path: &Path, value: &str) -> Option<std::io::Result<
 fn names_the_test_module(line: &str) -> bool {
     line.match_indices("tests::").any(|(at, _)| {
         let ahead = line[..at].chars().next_back();
-        !ahead.is_some_and(|ahead| matches!(ahead, ':' | '_') || ahead.is_alphanumeric())
+        !ahead.is_some_and(|ahead| ahead == '_' || ahead.is_alphanumeric())
     })
+}
+
+fn ungated(source: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = source.lines().collect();
+    (0..lines.len())
+        .filter(|&at| names_the_test_module(lines[at]))
+        .filter(|&at| at == 0 || lines[at - 1].trim() != "#[cfg(test)]")
+        .map(|at| (at + 1, lines[at].trim()))
+        .collect()
 }
 
 /// `spdk/mod.rs` compiles `hardware_tests` under `any(test, feature = "measure")`, and `kinds.rs` declares `tests` under `#[cfg(test)]`. `#[cfg(test)]` keeps references to `tests` in builds where the module exists.
@@ -2874,12 +2883,8 @@ fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line()
     let naming: Vec<usize> = (0..lines.len())
         .filter(|&at| names_the_test_module(lines[at]))
         .collect();
-    let ungated: Vec<(usize, &str)> = (naming.iter())
-        .filter(|&&at| at == 0 || lines[at - 1].trim() != "#[cfg(test)]")
-        .map(|&at| (at + 1, lines[at].trim()))
-        .collect();
     assert_eq!(
-        ungated,
+        ungated(include_str!("kinds.rs")),
         Vec::<(usize, &str)>::new(),
         "a line names the test module in a build that holds none"
     );
@@ -2903,10 +2908,24 @@ fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line()
             "    \"storage::device::spdk::hardware_tests::cell::commands::owner\";",
             false,
         ),
-        ("    super::kinds::tests::after_resolution();", false),
+        ("    super::kinds::tests::after_resolution();", true),
+        ("    self::tests::after_resolution();", true),
+        ("    super::kinds_tests::after_resolution();", false),
         ("mod tests;", false),
     ] {
         assert_eq!(names_the_test_module(line), names, "{line}");
+    }
+}
+
+/// In `kinds.rs`, `self::tests` and `super::kinds::tests` both resolve to `tests`, so references through either path require `#[cfg(test)]` on the preceding line.
+#[test]
+fn a_path_to_the_test_module_through_self_or_the_entries_name_needs_its_cfg_test_line() {
+    for path in ["self::tests::", "super::kinds::tests::"] {
+        let call = format!("        {path}after_resolution();");
+        let bare = format!("fn resolved() {{\n{call}\n}}\n");
+        assert_eq!(ungated(&bare), [(2, call.trim())], "{path}");
+        let gated = format!("fn resolved() {{\n        #[cfg(test)]\n{call}\n}}\n");
+        assert_eq!(ungated(&gated), [], "{path}");
     }
 }
 
