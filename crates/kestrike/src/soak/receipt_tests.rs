@@ -2928,7 +2928,7 @@ fn a_receipt_keeps_an_earlier_receipt_until_its_first_record_and_opens_with_its_
     let mut file = receipt(&path, Duration::from_secs(20));
     file.flush().unwrap();
     let flushed = fs::read(&path).unwrap();
-    writeln!(file, "{} {}", "record", 1).unwrap();
+    writeln!(file, "record {}", 1).unwrap();
     let first = fs::read_to_string(&path).unwrap();
     writeln!(file, "record 2")
         .and_then(|()| file.flush())
