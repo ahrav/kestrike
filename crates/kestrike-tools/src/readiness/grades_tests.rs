@@ -894,9 +894,21 @@ fn coverage_graded(rows: Option<&str>, entries: &str, age: &str, today: &str) ->
     .expect("the item is graded")
 }
 
+/// A row of [`coverage_holds`]: the catalog's rows, the entries in index order, the item's age,
+/// the judging day, and the grade, the reason and the receipt's last day they give.
+type Coverage<'a> = (
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
 /// `coverage_holds` grades each row with [`coverage_graded`] and holds its grade, its reason and
 /// the day [`valid_until`](crate::readiness::valid_until) gives a receipt of that one item.
-fn coverage_holds(rows: &[(Option<&str>, &str, &str, &str, &str, &str, Option<&str>)]) {
+fn coverage_holds(rows: &[Coverage<'_>]) {
     for (catalog, entries, age, today, grade, reason, until) in rows {
         let row = format!("{catalog:?} over {entries} at {age} on {today}");
         let mut graded = coverage_graded(*catalog, entries, age, today);
