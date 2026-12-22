@@ -114,8 +114,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   active volume at the request's `(g, E)`, or at `E + 1` for a recovering request. Two requests are recovering
   (`Refused::retirement` in `failover/fresh.rs`): a fresh acquisition's `bump` with store class `unknown`, and its
   `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure. For a serving owner's
-  request with no alarm, take the series from its report. Before service, use the Action's source for this request's
-  target and hold the record of this incarnation's shard to the same comparison.
+  request with no alarm, take the series from its report. Confirm the target only if `writer.boot` matches the writer
+  boot known for the run under check and the record for `entries.shard` names `writer.host` as owner and
+  `entries.volume` as the active volume, with `entries.tenure` equal to the record's `(g, 2E)`. Before service, use
+  the Action's source for this request's target and hold the record of this incarnation's shard to the same
+  comparison.
 - **Action:** For a serving owner's request, read `entries.flip`, `entries.withdrawal`, `entries.role` and
   `entries.phase` ([reading a host report](README.md#reading-a-host-report)). Treat a captured `Exit::Retire` or
   parked status labelled `retire` as unread unless its source ties it to this owner, boot, volume and incarnation. For
