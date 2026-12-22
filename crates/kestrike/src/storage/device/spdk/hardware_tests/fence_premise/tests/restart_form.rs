@@ -383,8 +383,8 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 }
 
 /// A trial of the restart's form that would read `counted` over a table that read a loss reads `failure`.
-/// Each history runs a ready writer over the scripted driver through the earlier incarnation's end, with two
-/// writes outstanding unless it says otherwise, and each stop is proven.
+/// Each history runs a writer over the scripted driver through the earlier incarnation's end, ready in a
+/// round ahead of the stop and with two writes outstanding unless it says otherwise, and each stop is proven.
 ///
 /// In the first two the stop's first poll runs one write's callback, under generic status 0x05, an abort for
 /// a power loss notification, or under 0x08, a submission queue's deletion, and answers an error: the driver
@@ -396,36 +396,56 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 /// and by itself reads `counted`; the table read the loss in that round, so the trial takes the fault.
 ///
 /// A meeting that reads `apart` keeps its word. In the fourth the stop's first poll delivers 0x08 and answers
-/// no error: the table read a loss, the meeting holds the event, and the trial reads `apart` with no fault. In
-/// the fifth that poll delivers 0x05, from which the table reads no loss, and the trial reads `apart`. In the
-/// control it runs no callback and answers no error: the table read no loss and the trial reads `counted`. A
-/// stop that did not read its table would count the first three, and one that gave every table that read a
-/// loss the fault would fail the fourth.
+/// no error: the table read a loss, the delivered write ended ahead of the disable and is its veto, the
+/// meeting holds the other write alone, with no end, and the trial reads `apart` with no fault. In the fifth
+/// that poll delivers 0x05, from which the table reads no loss, and the trial reads `apart` by its veto the
+/// same way. In the control it runs no callback and answers no error: the table read no loss and the trial
+/// reads `counted`. A stop that did not read its table would count the first three, and one that gave every
+/// table that read a loss the fault would fail the fourth. The abort request of the third history, which a
+/// round ahead of the stop delivered, is in no veto.
+///
+/// The seventh and the eighth stand on the second history's stop: its first poll runs one write's callback
+/// under 0x08 and answers an error, so the table read the loss, the meeting holds two writes with no end and
+/// the veto is empty. In the seventh no round ran ahead of the stop, so the writer was not ready in an
+/// earlier round and the trial's first two writes are the ones outstanding: the meeting reads `apart` by
+/// itself, and the trial takes no fault from the loss and reads `apart`. In the eighth the trial enters the
+/// end with a fault of its writing, a deadline its writer passed: it reads `failure`, and its fault is that
+/// earlier one and not the loss. An end that read the veto alone, and not the writer's reading of the
+/// trial as apart, would give the seventh the loss as its fault, and one that set the loss over a fault the
+/// trial held would name the loss in the eighth.
 #[test]
 fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure() {
     let lost = "the earlier incarnation's table read a loss of its device behind its proven stop";
-    // A history's name; the status that a round ahead of the stop delivers for one write; and the status of
-    // the one callback the stop's first poll runs, with whether that poll then answers an error.
+    // The fault of a writing that passed its deadline.
+    let passed = "the writer passed its deadline";
+    // A history's name; whether a round ahead of the stop left the writer ready, and whether the trial holds
+    // that fault of its writing as it enters the end; the status that a round ahead of the stop delivers for
+    // one write; and the status of the one callback the stop's first poll runs, with whether that poll then
+    // answers an error.
     let histories = [
-        ("failed-0x05", None, Some((0x05, true))),
-        ("failed-0x08", None, Some((0x08, true))),
-        ("earlier-0x07", Some(0x07), None),
-        ("delivered-0x08", None, Some((0x08, false))),
-        ("delivered-0x05", None, Some((0x05, false))),
-        ("quiet", None, None),
+        ("failed-0x05", (true, false), None, Some((0x05, true))),
+        ("failed-0x08", (true, false), None, Some((0x08, true))),
+        ("earlier-0x07", (true, false), Some(0x07), None),
+        ("delivered-0x08", (true, false), None, Some((0x08, false))),
+        ("delivered-0x05", (true, false), None, Some((0x05, false))),
+        ("quiet", (true, false), None, None),
+        ("unready-0x08", (false, false), None, Some((0x08, true))),
+        ("faulted-0x08", (true, true), None, Some((0x08, true))),
     ];
     // What each history's line holds: its word, its fault, whether its side ended at status 0, and its
-    // meeting's count in flight with its endings under `event`, `none` and `other`.
+    // meeting's count in flight with its endings under `event`, `none` and `other` and the trial's veto.
     let expected = json!([
-        ["failed-0x05", "failure", lost, false, [2, [0, 2, 0]]],
-        ["failed-0x08", "failure", lost, false, [2, [0, 2, 0]]],
-        ["earlier-0x07", "failure", lost, false, [1, [0, 1, 0]]],
-        ["delivered-0x08", "apart", null, true, [2, [1, 1, 0]]],
-        ["delivered-0x05", "apart", null, true, [2, [0, 1, 1]]],
-        ["quiet", "counted", null, true, [2, [0, 2, 0]]],
+        ["failed-0x05", "failure", lost, false, [2, [0, 2, 0], []]],
+        ["failed-0x08", "failure", lost, false, [2, [0, 2, 0], []]],
+        ["earlier-0x07", "failure", lost, false, [1, [0, 1, 0], []]],
+        ["delivered-0x08", "apart", null, true, [1, [0, 1, 0], [2]]],
+        ["delivered-0x05", "apart", null, true, [1, [0, 1, 0], [2]]],
+        ["quiet", "counted", null, true, [2, [0, 2, 0], []]],
+        ["unready-0x08", "apart", null, true, [2, [0, 2, 0], []]],
+        ["faulted-0x08", "failure", passed, false, [2, [0, 2, 0], []]],
     ]);
     let mut read = Vec::new();
-    for (history, ahead, first) in histories {
+    for (history, (ready, faulted), ahead, first) in histories {
         let (env, arena) = (
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
@@ -439,13 +459,15 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         let mut trial = Trial::new(0, side.inputs.region_of(0));
         let mut writer = side.writer(0, 2);
         writer.start(&mut table, &arena, &rig.pace);
-        let rounded = writer.round(&mut table, &arena, &rig.pace);
-        assert_eq!(
-            rounded,
-            Ok(2),
-            "{history}: the first round ends both writes"
-        );
-        assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        if ready {
+            let rounded = writer.round(&mut table, &arena, &rig.pace);
+            assert_eq!(
+                rounded,
+                Ok(2),
+                "{history}: the first round ends both writes"
+            );
+            assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        }
         if let Some(code) = ahead {
             SCRIPT.with_borrow_mut(|script| {
                 script.finished.push_back(1);
@@ -468,6 +490,8 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
             None if ahead.is_some() => {}
             None => script.poll.push_back((0, false)),
         });
+        // A fault of the writing stands on the trial as it enters the end.
+        trial.fault = faulted.then(|| passed.to_owned());
         let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
         assert_eq!(stop, None, "{history}: the stop and the detach are clean");
         side.record.trial(&trial);
@@ -486,8 +510,107 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         assert!(notes.iter().any(noted), "{history}: {notes:?}");
         let met = &line["writes"]["fence_met"];
         let ends = ["event", "none", "other"].map(|end| &met["endings"][end]);
-        let held = (&met["in_flight"], ends);
+        let held = (&met["in_flight"], ends, &line["writes"]["veto"]);
         read.push(json!([history, line["word"], line["fault"], clean, held]));
+    }
+    assert_eq!(Value::Array(read), expected);
+}
+
+/// The census of the restart's disable holds the writes still held behind the stop's first poll, and a write
+/// that this poll returned with a failure that is not the fence's is the disable's veto, a fact apart from
+/// the census. Each history runs a ready writer over the scripted driver through the earlier incarnation's
+/// end, with its third and fourth writes outstanding, sequence numbers 2 and 3, and the stop's first poll
+/// answers no error.
+///
+/// In the first, that poll returns the third write with a data transfer error, generic status 0x04, and the
+/// proven disable ends the fourth with no status. The stop ended one write: the meeting holds one in flight,
+/// under `none`, and nothing under `event` or `other`; the third write's row reads `failed` with its status,
+/// and the veto names it; the `TRIAL` line counts one write failed and one in flight; and the trial reads
+/// `apart`, where the witness alone would count it. In the second the poll returns both writes with that
+/// status, so the stop ended none: the meeting holds none in flight and no witness, both rows read `failed`,
+/// the veto names both, and the trial reads `apart`.
+///
+/// A disable that counted a returned write as in flight would hold two writes in flight in each history, one
+/// of them under `other` in the first and both in the second, with each returned write's row `in-flight`. A
+/// disable that left the returned write out and kept no veto would read the first history `counted`.
+#[test]
+fn the_restarts_disable_counts_the_writes_still_held_and_names_a_returned_failure_as_its_veto() {
+    let error = format!("{:?}", status(0x04));
+    // A history's name, and the count of its two outstanding writes that the stop's first poll returns,
+    // each with a data transfer error.
+    let histories = [("mixed", 1), ("all-returned", 2)];
+    // What each history's line holds: its word and its fault; its meeting's count in flight with its endings
+    // under `event`, `none` and `other`; its veto; and the sequence number, the class and the status of its
+    // third and of its fourth write's row. Behind them, the counts its `TRIAL` line says.
+    let expected = json!([
+        [
+            "mixed",
+            ["apart", null],
+            [1, [0, 1, 0]],
+            [2],
+            [[2, "failed", error], [3, "in-flight", null]],
+            "writes=4 not-submitted=0 success=2 failed=1 in-flight=1"
+        ],
+        [
+            "all-returned",
+            ["apart", null],
+            [0, [0, 0, 0]],
+            [2, 3],
+            [[2, "failed", error], [3, "failed", error]],
+            "writes=4 not-submitted=0 success=2 failed=2 in-flight=0"
+        ],
+    ]);
+    let mut read = Vec::new();
+    for (history, returned) in histories {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let address = format!("scripted:restart-veto-{history}");
+        let mut table = scripted_table(&arena, &mut registration, &address);
+        let (rig, _) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        side.form = Form::Restart;
+        let mut trial = Trial::new(0, side.inputs.region_of(0));
+        let mut writer = side.writer(0, 2);
+        writer.start(&mut table, &arena, &rig.pace);
+        let rounded = writer.round(&mut table, &arena, &rig.pace);
+        assert_eq!(
+            rounded,
+            Ok(2),
+            "{history}: the first round ends both writes"
+        );
+        assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.push_back(returned);
+            let errors = std::iter::repeat_n(0x04 << 1, returned);
+            script.status.extend(errors);
+        });
+        let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
+        assert_eq!(stop, None, "{history}: the stop and the detach are clean");
+        side.record.trial(&trial);
+        let (_, lines) = rig.record("holder");
+        let [_, line] = lines.as_slice() else {
+            panic!("a header and the trial's line: {lines:?}");
+        };
+        let met = &line["writes"]["fence_met"];
+        let ends = ["event", "none", "other"].map(|end| &met["endings"][end]);
+        let rows = [2, 3].map(|row| &line["writes"]["rows"][row]);
+        let rows = rows.map(|row| json!([row[0], row[4], row[5]]));
+        let said = rig.said();
+        let mut trials = said.lines().filter(|line| line.starts_with("TRIAL "));
+        let counts = trials.next().and_then(|line| line.split_once(" writes="));
+        let counts = counts.map(|(_, counts)| format!("writes={counts}"));
+        assert!(trials.next().is_none(), "{history}: one `TRIAL` line");
+        read.push(json!([
+            history,
+            [line["word"], line["fault"]],
+            [met["in_flight"], ends],
+            line["writes"]["veto"],
+            rows,
+            counts
+        ]));
     }
     assert_eq!(Value::Array(read), expected);
 }

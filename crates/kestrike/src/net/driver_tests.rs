@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod invalidates;
 mod owners;
 mod session_limits;
 mod sessions;
@@ -124,6 +125,8 @@ pub(super) enum Plant {
     OfferedAgain,
     /// A peer that leaves up leaves the records of its slot's other peers as they were.
     NoReset,
+    /// A deferral test reads every entry of the table to its mark, in place of the chain the index gives it.
+    TableRead,
 }
 
 thread_local! {
@@ -1884,9 +1887,10 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
     });
 }
 
-/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field.
-fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) {
+/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
+fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -> u64 {
     let _planted = plant(Plant::OldestAcknowledged);
+    let mut read = 0;
     scene(0x1A8, |mut scene| {
         scene.open(1);
         let rule = Rule::new(Selector::Kind(Kind::Invalidate), Effect::Drop).window(0, 1);
@@ -1907,8 +1911,10 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) {
         );
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the INVALIDATED that named no invalidate");
+        read = scene.driver.deferral_reads();
         scene.drain();
     });
+    read
 }
 
 /// An acknowledgment names its invalidate's key and its whole interval beside the request field: an INVALIDATED of another high bound, below and above the invalidate's own, of another low bound and of another key each acknowledge nothing, and each invalidate stays pending to its deadline.
