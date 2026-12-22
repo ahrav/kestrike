@@ -327,13 +327,13 @@ pub(in super::super) fn restart() {
 /// The last stop of the restart's form, and the watchdog the form's finish runs under. `successor` is the
 /// driver the last trial's restart released and `failed` the release of a restart that failed, each with its
 /// registration. The form's end holds one of the two at most: a trial takes the stop of the successor before
-/// it ahead of its own restart, and no trial follows a restart that failed. Either ends through the shared
-/// proven stop, which returns its teardown watchdog armed; given both, this stops the successor first and
-/// returns the watchdog of the later stop. A fencer that never attached leased no device, so its registration
-/// ends with no stop to prove, under a teardown watchdog of its own. With neither, where the last trial ended
-/// behind its earlier incarnation's own stop or at a successor's registration that failed and kept nothing,
-/// this arms a teardown watchdog for the finish alone. Each watchdog returned parks where it expires, so one
-/// deadline bounds the form's last stop and its finish.
+/// it ahead of its own restart, and no trial follows a restart that failed. Given both, an end the form's loop
+/// does not reach, this parks at its entry with both still held. Either ends through the shared proven stop,
+/// which returns its teardown watchdog armed. A fencer that never attached leased no device, so its
+/// registration ends with no stop to prove, under a teardown watchdog of its own. With neither, where the
+/// last trial ended behind its earlier incarnation's own stop or at a successor's registration that failed
+/// and kept nothing, this arms a teardown watchdog for the finish alone. Each watchdog returned parks where it
+/// expires, so one deadline bounds the form's last stop and its finish.
 ///
 /// # Panics
 ///
@@ -343,6 +343,9 @@ pub(in super::super) fn last_stop<N: Native>(
     successor: Option<(SpdkDisk<'_, N>, ArenaRegistration<'_>)>,
     failed: Option<(Release<'_, SpdkDisk<'_, N>>, ArenaRegistration<'_>)>,
 ) -> Watchdog {
+    if successor.is_some() && failed.is_some() {
+        connect::hold("the restart's form ended with a successor and a failed release");
+    }
     let stopped =
         successor.map(|(disk, registration)| connect::stop(disk, registration, STOP).unwrap());
     let released = failed.map(|(released, registration)| match released {
