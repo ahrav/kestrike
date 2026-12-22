@@ -28,7 +28,13 @@
 //!   [`fall_back`](super::fallback::fall_back). Otherwise, [`bring_up`] attempts [`hand_over`] to the incarnation's
 //!   status cell before returning.
 //!   A hand-over that failed on every try comes back
-//!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//!   in [`Unbrought::unpublished`].
+//! - EARLY-END: two more ends of a bring-up hand a final status over to the incarnation's status cell, with the
+//!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
+//!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
+//!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
+//!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
+//!   nothing.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -64,7 +70,9 @@ use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
-use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
+use super::recover::{
+    Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
+};
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
@@ -147,10 +155,10 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    /// A final status of HELD-LOAD that awaits its hand-over by the supervisor that receives the incarnation's end,
-    /// before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status whose hand-over failed
-    /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
-    /// commit.
+    /// A final status of HELD-LOAD or of EARLY-END that awaits its hand-over by the supervisor that receives the
+    /// incarnation's end, before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status
+    /// whose hand-over failed on every try, or the status [`fall_back`](super::fallback::fall_back) released after
+    /// a clear that did not commit.
     pub unpublished: Option<Box<Status>>,
     /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. It stays
     /// where the unused authority unwound as it dropped behind that refusal, beside the exit [`Rerun::Unwound`].
@@ -180,8 +188,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
     }
 }
 
-/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD), and what
-/// that status names beside the load.
+/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD) or of an
+/// end of EARLY-END, and what that status names beside what its end observed.
 pub struct Handover<'w> {
     /// The holder of the tenure's volume, which the status and its entry name.
     pub holder: Holder,
@@ -193,8 +201,8 @@ pub struct Handover<'w> {
     pub status: &'w StatusCell,
     /// The volume's recovery status as [`recover`](super::recover::recover) or
     /// [`stand_by`](super::recover::stand_by) left it for the sequence that acquired the tenure
-    /// (STATUS-FOLLOWS-SEQUENCE). The final entry's recovery part is what it reads at the bring-up's last reading
-    /// of its turn clock.
+    /// (STATUS-FOLLOWS-SEQUENCE). A final entry's recovery part is what it reads at the bring-up's last reading
+    /// of its turn clock; a setup fault's entry, which no reading dates, carries none.
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
@@ -312,7 +320,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// LENT-DROPS in [`super`] lists those paths among the drops the host contains, and every other value the caller
 /// lends here (the driver, the transport, the clock inside a volume on its other paths) drops without unwinding.
 /// [`Unbrought::unpublished`] holds the
-/// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
+/// final status of HELD-LOAD or of EARLY-END if all `held.tries` hand-over attempts fail: a setup fault hands its
+/// status over ahead of the first turn, and a hold over a root of an unsupported version behind the last one. A
+/// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
 #[expect(clippy::too_many_arguments)]
@@ -331,14 +341,25 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut owner = start_up(
+    let started = start_up(
         gate,
         tenure,
         attachment,
         endpoint,
         budget,
         records.as_deref_mut(),
-    )?;
+    );
+    let mut owner = match started {
+        Ok(owner) => owner,
+        // A setup fault hands its final status over here, ahead of its caller's fallback and release (EARLY-END).
+        Err(mut refused) => {
+            let key = (&held.holder, held.shard, held.run);
+            let last = setup_fault_status(key, &refused.exit);
+            refused.unpublished =
+                last.and_then(|status| hand_over(held.status, status, held.tries).err());
+            return Err(refused);
+        }
+    };
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
     let ended = contain(|| {
@@ -368,7 +389,10 @@ where
 /// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
 /// reading of its turn clock. Under a verdict of [`Verdict::Drop`] it retains that status for the fallback;
 /// otherwise it calls [`hand_over`] on `held.status` and stores any status that [`hand_over`] returns in
-/// [`Unbrought::unpublished`] (HELD-LOAD). If the verdict unwinds, `ended_short` returns
+/// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
+/// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
+/// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
+/// root. If the verdict unwinds, `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
@@ -414,12 +438,16 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
-    let last = held_load_status(
-        (&held.holder, held.shard, held.run),
-        (&unbrought.exit, load),
-        held.recovery,
-        at,
-    );
+    let key = (&held.holder, held.shard, held.run);
+    let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
+        // Where no held load's status is built, the owner in custody of a hold states its authority and its
+        // root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
+        let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
+            return None;
+        };
+        let risen = (owner.authority_state(), owner.volume_metadata_outcome());
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+    });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
     } else {
