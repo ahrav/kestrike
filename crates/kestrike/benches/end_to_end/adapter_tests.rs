@@ -235,9 +235,9 @@ fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline()
     assert_eq!(turn(&mut adapter), []);
     assert_eq!(submits(&double).len(), 8);
 
-    // The handle reads its own clock behind the adapter's. The clock steps 10 at each reading:
+    // The handle reads its own clock behind the adapter's. The clock steps 5 at each reading:
     // the turn reads 95, under the deadline of 100, the handle refuses the submit as it stands
-    // at its deadline, and the reading behind that refusal is 105.
+    // at its deadline, and the reading behind that refusal is 100, the deadline itself.
     let (mut adapter, double) = rig(2, 8);
     let late = [
         unsent(Outcome::OwnerUnavailable),
@@ -247,8 +247,8 @@ fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline()
     assert_eq!(adapter.get(0, 1), Admission::Admitted);
     at(&double, 10);
     assert_eq!(turn(&mut adapter), []);
-    at(&double, 85);
-    double.0.borrow_mut().tick_us = 10;
+    at(&double, 90);
+    double.0.borrow_mut().tick_us = 5;
     assert_eq!(turn(&mut adapter), [own(0, Decision::Refused)]);
 }
 

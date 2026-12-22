@@ -204,23 +204,29 @@ fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
 
 /// A value out of its form is refused under its name: a number that is not its own digits or
 /// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
-/// nor 1, and a credential, a peer and a node set out of their forms. The credential's
-/// refusal states its form and no byte of the value, so a key that is one digit short, in
-/// uppercase or behind a second space reaches no log. A reader that answered the key as it
-/// answers a peer, with the text it does not take, fails those three rows.
+/// nor 1, and a credential, a peer and a node set out of their forms. NO VALUE IN A SENTENCE:
+/// each refusal names the setting and no byte of the value, so a key that is one digit short,
+/// in uppercase or behind a second space reaches no log, and neither does a key whose line is
+/// joined to the line of the number ahead of it. A reader that answered with the text it does
+/// not take fails each of those rows.
 #[test]
 fn a_value_out_of_its_form_is_refused_under_its_name() {
     let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    let formed = "key is not 64 lowercase hexadecimal digits";
+    let (whole, formed) = ("entries is no whole number", "key is out of its form");
     for (name, value, refusal) in [
-        ("entries", "-1", "entries holds \"-1\", no whole number"),
-        ("entries", "+1", "entries holds \"+1\", no whole number"),
-        ("entries", "1.5", "entries holds \"1.5\", no whole number"),
-        ("entries", " 1", "entries holds \" 1\", no whole number"),
+        ("entries", "-1", whole),
+        ("entries", "+1", whole),
+        ("entries", "1.5", whole),
+        ("entries", " 1", whole),
+        (
+            "principal",
+            &format!("7 key {key}"),
+            "principal is no whole number",
+        ),
         (
             "dataplane.port",
             "65536",
-            "dataplane.port holds 65536, outside its width",
+            "dataplane.port is outside its width",
         ),
         (
             "dataplane.page_bytes",
@@ -238,17 +244,17 @@ fn a_value_out_of_its_form_is_refused_under_its_name() {
         (
             "dataplane.peers",
             "owner:9001",
-            "dataplane.peers does not take \"owner:9001\"",
+            "dataplane.peers is out of its form",
         ),
         (
             "dataplane.peers",
             "10.0.0.2",
-            "dataplane.peers does not take \"10.0.0.2\"",
+            "dataplane.peers is out of its form",
         ),
         (
             "dataplane.nodes",
             "0,",
-            "dataplane.nodes does not take \"0,\"",
+            "dataplane.nodes is out of its form",
         ),
     ] {
         let lines = LINES.map(|(line, held)| (line, if line == name { value } else { held }));

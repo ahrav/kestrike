@@ -9,9 +9,10 @@
 //!   under its name, and the file holds each name of this reader once and no other, so no
 //!   judged reading rests on a setting its file does not state. A name that is missing, a name
 //!   the reader does not know and a name that stands twice are each refused.
-//! - NO VALUE IN A SENTENCE OF THE KEY: a refusal of the principal's key, and of a line that
-//!   holds no space, names the setting or the line's number and no byte of the line, so no
-//!   sentence this reader hands to the error stream holds the credential.
+//! - NO VALUE IN A SENTENCE: a refusal names the setting, or the line's number where a line
+//!   holds no space, and no byte of a value. So no sentence this reader hands to the error
+//!   stream holds the credential, also where the credential's line is joined to the line
+//!   ahead of it.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -77,15 +78,15 @@ impl<'t> Lines<'t> {
         let text = self.text(name)?;
         let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
         let whole = digits.then(|| text.parse::<u64>().ok()).flatten();
-        let whole = whole.ok_or_else(|| format!("{name} holds {text:?}, no whole number"))?;
+        let whole = whole.ok_or_else(|| format!("{name} is no whole number"))?;
         self.members.insert(name.to_owned(), whole);
-        T::try_from(whole).map_err(|_| format!("{name} holds {whole}, outside its width"))
+        T::try_from(whole).map_err(|_| format!("{name} is outside its width"))
     }
 
     /// Takes the value of `name` as `read` gives it.
     fn read<T>(&mut self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
         let text = self.text(name)?;
-        read(text).ok_or_else(|| format!("{name} does not take {text:?}"))
+        read(text).ok_or_else(|| format!("{name} is out of its form"))
     }
 }
 
@@ -216,7 +217,7 @@ impl Settings {
             dataplane,
             mappings: PathBuf::from(lines.text("mappings")?),
             principal,
-            key: key(lines.text("key")?).ok_or("key is not 64 lowercase hexadecimal digits")?,
+            key: lines.read("key", key)?,
             key_epoch: lines.number("key_epoch")?,
             clients: vec![client],
             slots: vec![slot],
