@@ -2748,6 +2748,7 @@
             "host::incarnation::tests::a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_starting",
             "host::incarnation::tests::a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status",
             "host::incarnation::tests::a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park",
+            "host::incarnation::tests::a_retired_role_s_park_over_a_name_ends_when_the_name_leaves_and_hands_no_parked_status_back",
             "host::incarnation::tests::a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect",
             "host::incarnation::tests::a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance",
             "host::incarnation::tests::a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_refused_open",
