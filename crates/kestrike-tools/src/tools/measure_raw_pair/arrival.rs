@@ -34,8 +34,11 @@
 //! unanswered beside the part's rows, and the first sentence says that the part may hold a command the rows
 //! do not show. A file whose failed page lines hold no `state` is read for its rows: the reader reads no
 //! reading from it and states no part of it as begun behind such a reading, also where the run's opening
-//! reading did not return. So the first sentence of such a file says that its failed page lines hold no
-//! state and were not read, and that a page command may have stood unanswered beside the part's rows. In
+//! reading did not return. The part's open reading is the run's first page request, and the case asks a
+//! page between two parts alone. So where that reading of such a file is a failed line, the first sentence
+//! says that the file's failed page lines hold no state and were not read, and that a page command may have
+//! stood unanswered beside the part's rows; where it returned a page, no page command was outstanding
+//! beside the part's rows, and the sentence names none. In
 //! every file the first sentence says what `none in flight` holds: that no sampled request, a row of the
 //! part, was in flight. The
 //! figures are an observation. They enter no `MEASURE` line and no record, and nothing compares them with
@@ -116,15 +119,16 @@ fn figure(value: Option<u64>) -> String {
 /// the part: that read is no row and stands in no form, so the first sentence then says that the forms are of
 /// the rows alone and that none of them says the volume was idle. Where the part's readings state it as
 /// `unanswered`, begun while a page command of the case could still be outstanding, the first sentence says
-/// the same of that command. `stateless` says that the file's failed page lines hold no `state`: the reader
-/// read no reading from such a file and states no part of it as `unanswered`, so the first sentence then
-/// says that those lines were not read and that a page command may have stood unanswered beside the
+/// the same of that command. `unread` says that the file's failed page lines hold no `state` and that the
+/// part's open reading is one of them, as [`Raw::open_unread`](super::raw::Raw::open_unread) states it: the
+/// reader read no reading from such a file and states no part of it as `unanswered`, so the first sentence
+/// then says that those lines were not read and that a page command may have stood unanswered beside the
 /// part's rows.
 ///
 /// # Panics
 ///
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
-pub fn notes(bodies: &[u64], open: &Part, held: bool, stateless: bool) -> Vec<String> {
+pub fn notes(bodies: &[u64], open: &Part, held: bool, unread: bool) -> Vec<String> {
     let mut sizes: Vec<Size> = Vec::new();
     // Each class's place among the distinct body sizes, which stand in the order of each size's first class.
     let mut places = Vec::with_capacity(bodies.len());
@@ -174,7 +178,7 @@ pub fn notes(bodies: &[u64], open: &Part, held: bool, stateless: bool) -> Vec<St
              stands in no form: each form is of the rows alone and none says that the volume was idle",
         );
     }
-    if stateless {
+    if unread {
         what.push_str(
             "; the file's failed page lines hold no state and were not read, so a page command may have \
              stood unanswered beside the part's rows, which is no row and stands in no form: each form is \

@@ -153,7 +153,7 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     let bodies = workload().object_bytes().to_vec();
     let first = |text: &str| {
         let raw = taken(Which::Volume, text).unwrap();
-        notes(&bodies, raw.open(), false, raw.stateless())[0].clone()
+        notes(&bodies, raw.open(), false, raw.open_unread())[0].clone()
     };
     let plain = samples(Which::Volume, 3);
     let late = "the reading asked at 994 did not return inside 1000000 microseconds";

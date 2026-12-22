@@ -187,7 +187,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, PATCHES, WORKLOAD, armed, held_open, overdue, plan_text, samples, samples_at,
-        silent, tape_sha256, unstated, workload,
+        silent, silent_from, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -816,6 +816,12 @@ mod on_files {
     /// file with its states keeps the warning of the known timeout and names no unread line. The common
     /// sentence says that none in flight is said of the sampled requests. A print that read the file with
     /// no state as a run with no page command gives the common sentence alone.
+    ///
+    /// The clause is of the open part's own open reading, the run's first page request. In the file whose
+    /// fourth reading came out of sequence, with its states taken out, that reading returned a page, at
+    /// line 2, so no page command stood beside the open part's rows and the first sentence is the common
+    /// one alone. A print that names the unread lines for every file with no state gives that file the
+    /// clause.
     #[test]
     fn the_arrival_s_first_sentence_names_the_unread_page_lines_of_a_file_with_no_state() {
         let (scratch, mut paths) = planted("raw-pair-stateless-arrival");
@@ -844,6 +850,17 @@ mod on_files {
                        is no row and stands in no form: each form is of the rows alone and none says that \
                        the volume was idle";
         assert_eq!(first(&timed_out), format!("{common}{command}"));
+        let stray = "the reading came out of sequence, as number 7 behind number 5";
+        let later = ["not ended", "not ended", "ended"];
+        let fourth = silent_from(
+            &samples(Which::Volume, 3),
+            3,
+            ("out-of-sequence", stray),
+            &later,
+        );
+        let returned = unstated(&fourth);
+        assert!(returned != fourth && returned.lines().nth(1).unwrap().contains("\"returned_us\""));
+        assert_eq!(&first(&returned), common);
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting

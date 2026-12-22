@@ -153,9 +153,10 @@ no form: for such a file the first sentence says that each form is of the rows a
 volume was idle. The first sentence says the same of a page command of the case where the open part began
 behind a page reading that is unanswered or out-of-sequence: that command may have stood unanswered beside
 the part's rows. A volume's file whose failed page lines hold no state is read for its rows and no reading
-is read from it, also where its run's opening reading did not return: for such a file the first sentence
-says that those lines were not read and that a page command may have stood unanswered beside the part's
-rows. For each form the sentence gives the count of the reads that
+is read from it, also where its run's opening reading did not return: for such a file whose open part's
+open reading is a failed line the first sentence says that those lines were not read and that a page
+command may have stood unanswered beside the part's rows. For each form the sentence gives the count of the
+reads that
 ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
 the successful reads whose form is known, a successful read being a read that ended ok, as a decimal of
 three places rounded down, ahead of the count of those reads, or the words that no form is known, the
@@ -484,7 +485,7 @@ pub fn judged(
         workload.object_bytes(),
         device.open(),
         device.held_read().is_some(),
-        device.stateless(),
+        device.open_unread(),
     ));
     notes.extend(derive::occupancy(workload, &transport));
     notes.push(format!(

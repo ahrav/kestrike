@@ -102,7 +102,9 @@
 //!   is refused, and from the file's first look on each later part holds its look, no look reads
 //!   `not ended` behind one that read `ended`, and no reading returns a page. The reader reads no
 //!   reading and no look from such a file: each reading of it is stated as [`STATELESS`], and
-//!   [`Raw::stateless`] names the file. A file that holds failed lines of both forms is refused, and a line
+//!   [`Raw::stateless`] names the file. Of its open part's open reading, the run's first page request, it
+//!   keeps one fact, in [`Raw::open_unread`]: whether that reading is a failed line. A file that holds
+//!   failed lines of both forms is refused, and a line
 //!   out of form refuses a file of either. The reader compares two readings in one member alone, the
 //!   sequence number: the driver numbers its readings upward, so a returned page whose number does not rise
 //!   above that of the returned page before it in the file is refused, and a failed line holds no number
@@ -449,6 +451,7 @@ pub struct Raw {
     parts: Vec<Part>,
     held_read: Option<HeldRead>,
     stateless: bool,
+    open_unread: bool,
 }
 
 impl Raw {
@@ -494,6 +497,15 @@ impl Raw {
     /// holds a look: the file is taken for its rows.
     pub fn stateless(&self) -> bool {
         self.stateless
+    }
+
+    /// Whether the file is [`stateless`](Self::stateless) and the open reading of its open part is a failed
+    /// line. That reading is the run's first page request, and the case asks a page between two parts
+    /// alone. A failed line with no `state` does not say whether its page command ended, so that command
+    /// may have stood unanswered beside the open part's rows. Where that reading returned a page, no page
+    /// command was outstanding while the open part ran.
+    pub fn open_unread(&self) -> bool {
+        self.open_unread
     }
 }
 
@@ -1104,6 +1116,10 @@ impl<R: BufRead> Opened<R> {
         }
         // No reading and no look is read from a file whose failed page lines hold no state.
         let stateless = self.latch.stated == Some(false);
+        // The open part's open reading is the run's first page request: whether it is a failed line is
+        // kept of such a file, ahead of the readings' replacement.
+        let opened = parts[0].pages.as_ref();
+        let open_unread = stateless && opened.is_some_and(|pages| pages.open.is_err());
         if stateless {
             for part in &mut parts {
                 let unread = || Err(STATELESS.to_owned());
@@ -1123,6 +1139,7 @@ impl<R: BufRead> Opened<R> {
                 parts,
                 held_read,
                 stateless,
+                open_unread,
             }),
         }
     }
