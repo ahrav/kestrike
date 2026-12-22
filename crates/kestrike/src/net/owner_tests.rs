@@ -3133,7 +3133,7 @@ fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
     (seen, object)
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect. A second GET of the stranger key ends the same way and counts a second false positive.
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted among the owner report's `false_positives` and not among its `defects`. A second GET of the stranger key ends the same way and counts a second false positive. The report entry's `read_defects` counts each of the two GETs as one failed read.
 #[test]
 fn a_fingerprint_false_positive_answers_missing() {
     let (gets, _) = key_reads(KeyRead::FirstExtentStranger, 2);

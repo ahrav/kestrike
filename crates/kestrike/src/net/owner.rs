@@ -3876,8 +3876,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         read.done = true;
                     }
                     // `info` is present once the first extent's header
-                    // verified, so a key mismatch without it is the lookup's
-                    // false positive and one with it a later extent's.
+                    // verified, so a key mismatch without it is the first
+                    // extent's, a fingerprint's collision or another key's
+                    // record there, and one with it a later extent's.
                     let verified = info.is_some();
                     report.false_positives += u64::from(
                         status == ReadStatus::HeaderMismatch(HeaderMismatch::Key) && !verified,
