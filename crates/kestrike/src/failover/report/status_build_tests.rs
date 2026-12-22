@@ -1050,7 +1050,12 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
         (class, vec![row])
     };
     type Shape = fn(&mut VolumeEntry);
-    let shapes: [Shape; 3] = [|_| {}, |e| e.phase = None, |e| e.serving = None];
+    let shapes: [Shape; 4] = [
+        |_| {},
+        |e| e.phase = None,
+        |e| e.serving = None,
+        |e| e.withheld = true,
+    ];
     for (at, shape) in shapes.into_iter().enumerate() {
         assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
     }
@@ -1066,16 +1071,29 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
                 "{refusal:?}, shape {at}"
             );
         }
-        let held = read(&|e| {
-            e.phase = Some(Phase::Held);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(held, excepted(Class::Blocked), "{refusal:?}");
-        let withdrawn = read(&|e| {
-            e.serving = Some(State::Withdrawn);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(withdrawn, excepted(Class::Withdrawn), "{refusal:?}");
+        let beside: [(Shape, Class); 8] = [
+            (|e| e.phase = Some(Phase::Held), Class::Blocked),
+            (|e| e.phase = Some(Phase::Parked), Class::Blocked),
+            (|e| e.hold = Some(Hold::Held), Class::Blocked),
+            (|e| e.metadata = Some(Metadata::Unloadable), Class::Blocked),
+            (|e| e.serving = Some(State::Withdrawn), Class::Withdrawn),
+            (|e| e.serving = Some(State::Closed), Class::Withdrawn),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Withdrawn)),
+                Class::Withdrawn,
+            ),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Closing)),
+                Class::Withdrawn,
+            ),
+        ];
+        for (at, (reading, class)) in beside.into_iter().enumerate() {
+            let read = read(&|e| {
+                reading(e);
+                e.refusal = Some(refusal);
+            });
+            assert_eq!(read, excepted(class), "{refusal:?}, reading {at}");
+        }
     }
 }
 
