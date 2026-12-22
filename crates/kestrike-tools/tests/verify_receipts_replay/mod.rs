@@ -142,6 +142,14 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 /// How the line of a crash opens on standard error.
 const CRASH: &str = "verify-receipts: crash: ";
 
+/// `noticed` is the admission's `saved-join-only` notice over one Quint record that no gate
+/// withholds.
+fn noticed() -> String {
+    format!(
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
+    )
+}
+
 /// `unlisted` puts the join's report in the place of the directory of the shard runs in the
 /// path list of the `evidence-quint` upload, in the workflow of the pointer cases' fixture at
 /// `top`.
@@ -176,17 +184,8 @@ fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_whil
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
     pointer::fixture(&top);
-    let read = |path: &str| fs::read_to_string(top.join(path)).expect("the planted file reads");
-    let Ok(json::Value::Object(declared)) = json::parse(&read(pointer::EXPECTED)) else {
-        panic!("the Quint declaration is an object");
-    };
     let declare = |blocked: &str| {
-        let mut declared = declared.clone();
-        declared.insert(
-            "blocked",
-            json::parse(blocked).expect("the mapping is JSON"),
-        );
-        let declared = json::line(&json::Value::Object(declared));
+        let declared = declaration::declaration(&[("blocked", blocked)]);
         pointer::write(&top, pointer::EXPECTED, &declared);
     };
     let admitted = || {
@@ -205,17 +204,14 @@ fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_whil
     };
     declare("{}");
     assert_eq!(admitted(), (0, Some("[]".to_owned()), Vec::new()));
-    let crash = format!("{CRASH}the blocked mapping names an undeclared case or empty gate");
+    let crash = format!("{CRASH}{}", declaration::EMPTY_GATE);
     declare(r#"{"binder-no-such-case": "an external gate"}"#);
     assert_eq!(admitted(), (2, None, vec![crash.clone()]));
     unlisted(&top);
     assert_eq!(admitted(), (2, None, vec![crash]));
     declare("{}");
-    let notice = format!(
-        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
-    );
     let listed = format!(r#"["{}"]"#, pointer::RECORD);
-    assert_eq!(admitted(), (0, Some(listed), vec![notice]));
+    assert_eq!(admitted(), (0, Some(listed), vec![noticed()]));
 }
 
 const CREDIT: &str = include_str!("credit_replay_recorded.json");

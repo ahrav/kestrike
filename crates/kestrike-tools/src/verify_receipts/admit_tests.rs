@@ -1007,3 +1007,57 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
     }
 }
+
+/// [`saved_join_only`] judges the parse its command lends, whatever stands at the
+/// declaration's path by then, under an upload that lists the shards directory and under one
+/// that does not. The parse is taken first here, as the catalog's lookup takes it, and the
+/// file is changed behind it. A declaration whose mapping withholds no record is replaced by
+/// one whose mapping withholds the catalog's one record behind a gate: the check still names
+/// that record where the upload does not list the directory, where a check that chose the ids
+/// from a read of its own would name none. It is then replaced by one whose mapping holds an
+/// empty gate, and the check still passes, where a check that held a read of its own to the
+/// lane's validation would end in that gate's fault. A declaration whose mapping holds an empty
+/// gate is then lent and its file removed: the check ends in that gate's fault under either
+/// upload, where a check that looked at the path again would find no declaration under the
+/// upload that lists the directory and pass. No step depends on when the command first asks
+/// Git.
+#[test]
+fn the_saved_join_check_judges_the_lent_parse_whatever_stands_at_its_path_by_then() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let record = r#"{"id": "joined", "property": "p", "transition": "t", "invariant": "i", "job": "quint", "tests": ["unit::a_case"], "controls": [], "reference": "r"}"#;
+    let catalog = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
+    let passed = r#"{"tests": ["unit::a_case"], "blocked": {}}"#;
+    let withheld = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": "a gate"}}"#;
+    let refused = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": ""}}"#;
+    let lent = |text: &str| {
+        fs::write(&declaration, text).expect("the declaration is written");
+        let lent = QuintDeclaration::new(&scratch.0);
+        lent.value().expect("the declaration is read");
+        lent
+    };
+    let uploads: [(&[&str], &[&str]); 2] = [
+        (&["receipt.json", "shards"], &[]),
+        (&["receipt.json"], &["joined"]),
+    ];
+    for (paths, named) in uploads {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let read = lent(passed);
+        for second in [withheld, refused] {
+            fs::write(&declaration, second).expect("the declaration is replaced");
+            let ids = saved_join_only(&scratch.0, &read, &catalog, &[]);
+            assert_eq!(ids.expect("the lent parse passes"), named, "{paths:?}");
+        }
+        let read = lent(refused);
+        fs::remove_file(&declaration).expect("the declaration is removed");
+        let fault = saved_join_only(&scratch.0, &read, &catalog, &[]);
+        assert_eq!(
+            fault.map_err(|fault| fault.to_string()),
+            Err("Crash: the blocked mapping names an undeclared case or empty gate".to_owned()),
+            "{paths:?}"
+        );
+    }
+}

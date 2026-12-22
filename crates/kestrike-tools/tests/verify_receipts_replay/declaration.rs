@@ -1,11 +1,15 @@
-//! The admission's one parse of the Quint declaration, at the command line. Each case builds
+//! The admission's one parse of the Quint declaration, at the command line: the catalog's
+//! lookup of the names a Quint record may cite and the check of the declaration's `blocked`
+//! mapping judge one version of the file. Each case builds
 //! the pointer cases' fixture, whose catalog holds one Quint record, with the case's text as
 //! the Quint declaration, commits it as a repository's one commit under the name `origin/main` and
 //! runs the built tool's `admit --base origin/main` on it. The catalog's lookup of the names
 //! that record may cite reads the declaration ahead of the admission's first question to Git,
 //! which asks for the base, and the check of the declaration's `blocked` mapping stands behind
 //! that question. A stand-in for Git, first on the tool's search path, therefore changes the
-//! file between those two uses at its first call, and hands every question on to Git.
+//! file between those two uses at its first call, and hands every question on to Git. The
+//! pointer rule reads the same file on its own where a ledger's entry asks it to; the fixture's
+//! ledgers hold no such entry, so no case here runs that read.
 
 use std::ffi::OsString;
 use std::fs;
@@ -14,13 +18,14 @@ use std::path::Path;
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED};
 use super::runner::{Seam, committed};
-use super::{CRASH, CommandLine};
+use super::{CRASH, CommandLine, NOTICE};
 
 /// A case that the fixture's Quint record cites and the checkout's declaration lists.
 const CITED: &str = "binder-reach-guarded-unlink";
 
-/// The lane's fault for a `blocked` mapping that holds an empty gate.
-const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
+/// The lane's fault for a `blocked` mapping that holds an empty gate or names a case the
+/// declaration does not list.
+pub(super) const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
 
 /// What the stand-in for Git does to the declaration at its first call.
 enum Between<'a> {
@@ -30,9 +35,10 @@ enum Between<'a> {
     Removed,
 }
 
-/// `declaration` is the checkout's Quint declaration on one line, with each value of `members`
-/// in the place of the member of its name.
-fn declaration(members: &[(&str, &str)]) -> String {
+/// `declaration` is the checkout's own Quint declaration, which the pointer cases' fixture
+/// plants unchanged, on one line, with each value of `members` in the place of the member of
+/// its name.
+pub(super) fn declaration(members: &[(&str, &str)]) -> String {
     let text = fs::read_to_string(Path::new(pointer::REAL).join(EXPECTED));
     let text = text.expect("the checkout holds its Quint declaration");
     let Ok(Value::Object(mut declared)) = json::parse(&text) else {
@@ -54,7 +60,8 @@ fn refused() -> String {
 /// `admitted` runs the admission over the fixture with `first` as its Quint declaration, under
 /// a workflow whose `evidence-quint` upload lists the directory of the shard runs where
 /// `listed` holds and the join's report in its place otherwise, and returns the run's exit
-/// status with the crash lines of its standard error. With a change `between`, Git's stand-in
+/// status with the lines of its standard error that are a crash or the `saved-join-only`
+/// notice. With a change `between`, Git's stand-in
 /// makes it at its first call, and the declaration's path is held to the change behind the
 /// run, so a run that asked Git nothing fails the case.
 fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
@@ -102,11 +109,14 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
         None => assert_eq!(stands.as_deref(), Some(first), "the file stands"),
     }
     let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
-    let crashes = stderr.lines().filter(|line| line.starts_with(CRASH));
-    (code, crashes.map(str::to_owned).collect())
+    let said = stderr
+        .lines()
+        .filter(|line| line.starts_with(CRASH) || line.starts_with(NOTICE));
+    (code, said.map(str::to_owned).collect())
 }
 
-/// One admission judges one version of the declaration. The second version, put in the
+/// The catalog's lookup and the check of the `blocked` mapping judge one version of the
+/// declaration. The second version, put in the
 /// first's place between the lookup and the check, holds a valid empty mapping and lists no
 /// case: an admission that read the file once for each use would pass the lookup on the first
 /// version and the check on the second, and end at exit 0. The run ends in the first
@@ -123,9 +133,12 @@ fn the_admission_judges_one_version_of_a_declaration_that_is_replaced_behind_its
 /// the one the check passes. The first version here holds a valid empty mapping, and the
 /// second, put in its place between the lookup and the check, the empty gate: an admission
 /// that held the mapping it had read to the lane's validation and then opened the path again,
-/// as for the records that no gate withholds, would end in the second version's fault. The run
-/// ends at exit 0 with no crash, whether or not the upload lists the directory of the shard
-/// runs.
+/// as for the records that no gate withholds, would end in the second version's fault, and one
+/// that chose those records from a second read without that validation would find the
+/// fixture's record withheld and print no notice. The run ends at exit 0 with no crash under
+/// either upload: with no line where the upload lists the directory of the shard runs, and with
+/// the `saved-join-only` notice of the one record, which the first version does not withhold,
+/// where it does not.
 #[test]
 fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup()
 {
@@ -133,7 +146,7 @@ fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_
     let replaced = |listed| admitted(&first, listed, Some(Between::Replaced(&refused())));
     assert_eq!(
         [true, false].map(replaced),
-        [(0, Vec::new()), (0, Vec::new())]
+        [(0, Vec::new()), (0, vec![super::noticed()])]
     );
 }
 
