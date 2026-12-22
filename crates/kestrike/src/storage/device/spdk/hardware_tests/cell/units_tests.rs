@@ -3595,6 +3595,40 @@ fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
 }
 
 #[test]
+fn of_two_stopped_names_the_one_that_leaves_the_listing_and_returns_is_read_again() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (left, stayed) = (unit_name(&base, 1), unit_name(&base, 2));
+    let held = launched_at(STATE);
+    let listings: [&[&String]; 4] = [&[&left, &stayed], &[&stayed], &[&left, &stayed], &[]];
+    let launches = [
+        (&left, held.as_str()),
+        (&stayed, held.as_str()),
+        (&left, held.as_str()),
+    ];
+    let mut units = Scripted::of(&listings, &launches);
+    assert_eq!(units.ended(&base), Ok(true));
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let (read, stop) = (format!("read {left}"), format!("stop {left}"));
+    let log = [
+        &list,
+        &read,
+        &stop,
+        &format!("read {stayed}"),
+        &format!("stop {stayed}"),
+        &pause,
+        &list,
+        &pause,
+        &list,
+        &read,
+        &stop,
+        &pause,
+        &list,
+    ];
+    assert_eq!(*units.log.borrow(), log.map(String::clone));
+}
+
+#[test]
 fn ended_sleeps_one_poll_between_two_listings() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
