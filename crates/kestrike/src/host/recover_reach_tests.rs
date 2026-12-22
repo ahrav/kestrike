@@ -1211,6 +1211,57 @@ fn a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write() {
 }
 
 #[test]
+fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and_no_device_command()
+{
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::{FormatId, LSN_LIMIT};
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let record = ShardRecord {
+        label: Some(committed),
+        ..single(restart::tests::shard_record(3), Reach::Instance)
+    };
+    let store = restart_store(record);
+    let past = ending_at(record, LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&store, (&device, true), &arena);
+    let exit = ended(recovery);
+    assert_eq!(
+        exit,
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::PastLimit(
+            past_limit(3)
+        )))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(medium(&control), 0, "no device command");
+
+    plant_chain(&store, &ending_at(record, LSN_LIMIT + 1));
+    let (recovery, _control) = recovered(&store, (&device, true), &arena);
+    let taken = tenure(recovery);
+    assert_eq!(
+        (
+            taken.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (4, 4),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+}
+
+#[test]
 fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::{Device, Statement};

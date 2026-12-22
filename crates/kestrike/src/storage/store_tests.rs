@@ -112,6 +112,57 @@ pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
 }
 
+pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
+    let session = crate::net::ownership::session_of(record.generation.get() as u32, 2);
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 1,
+    };
+    let cut = match record.attempts {
+        0 => end,
+        _ => crate::storage::LSN_LIMIT - 7,
+    };
+    let suffix = Suffix {
+        session,
+        start: cut,
+        certified: cut,
+        end,
+    };
+    let chain = &[suffix][..usize::from(record.attempts != 0)];
+    ShardRecord {
+        checkpoint: Some(named),
+        cut,
+        ancestry: Ancestry::new(chain).unwrap(),
+        ..record
+    }
+}
+
+pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
+    let mut bytes = record.encode();
+    if ShardRecord::decode(&bytes).is_err() {
+        bytes[4..6].copy_from_slice(&5u16.to_be_bytes());
+    }
+    assert_eq!(
+        ShardRecord::decode(&bytes),
+        Ok(*record),
+        "premise: the planted bytes decode"
+    );
+    let key = Key::Shard(record.shard);
+    let mut raw = store.clone();
+    let held = raw.read(&key).expect("premise: the store answers");
+    let expect = held.expect("premise: a stored shard record").version;
+    let planted = raw.write(
+        &key,
+        &Write::Exact {
+            expect,
+            value: bytes,
+        },
+    );
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
         generation: session.generation(),
@@ -812,6 +863,51 @@ fn flip_clears_named_checkpoint() {
         (flipped.shard(), flipped.generation()),
         (shard(), after.generation)
     );
+}
+
+#[test]
+fn a_write_over_a_stored_format_5_record_refuses_before_any_request_and_a_flip_stores_format_2() {
+    let key = Key::Shard(shard());
+    let store = seeded();
+    attempt(&mut client(&store), OWNER).unwrap();
+    let past = ending_at(stored(&store).1, crate::storage::LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let version = || {
+        let value = store.0.borrow().current(&key).unwrap().value.clone();
+        u16::from_be_bytes([value[4], value[5]])
+    };
+    assert_eq!(version(), 5, "premise: the stored record is in format 5");
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    assert_eq!(*read.value(), past);
+    let sent = store.0.borrow().received();
+    let field = Err(StoreError::Codec(CodecError::Field));
+    let target = crate::failover::retire::Target::of(read.value());
+    let standby = Host::new(13).unwrap();
+    assert_eq!(writer.bump(&read).map(drop), field, "the bump");
+    assert_eq!(
+        writer.replace(&read, *read.value()).map(drop),
+        field,
+        "a replace that keeps every field"
+    );
+    assert_eq!(
+        writer.designate(&read, target, standby).map(drop),
+        field,
+        "the designation"
+    );
+    assert_eq!(
+        (store.0.borrow().received(), version()),
+        (sent, 5),
+        "no write reached the store"
+    );
+    writer.flip(&read).unwrap();
+    let after = stored(&store).1;
+    assert_eq!(
+        (version(), after.generation.get(), after.cut),
+        (2, 4, 0),
+        "the flip's record holds no cut and no suffix, and is stored in format 2"
+    );
+    assert_eq!(after.ancestry, Ancestry::default());
 }
 
 /// A client that creates a shard record naming a checkpoint adopts that checkpoint at the record's generation: a

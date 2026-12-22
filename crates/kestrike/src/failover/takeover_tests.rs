@@ -3393,6 +3393,44 @@ fn a_page_cap_at_the_empty_page_passes_step_one() {
     assert_eq!(card.log, FULL);
 }
 
+#[test]
+fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = restart_tests::store(shard_record(), with_c());
+    let past = ending_at(shard_record(), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = restart_tests::writes(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::PastLimit(restart_tests::past_limit(4)), None)
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(), LSN_LIMIT + 1));
+    let (local, reads) = counting(stored_c());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &local, &mut card)
+        .expect("a chain that ends at the last LSN's successor passes step 1");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+}
+
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
 /// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its

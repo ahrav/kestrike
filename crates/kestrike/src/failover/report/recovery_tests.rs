@@ -602,6 +602,29 @@ fn each_check_variant_reads_the_label_of_its_name() {
             (RecoveryCheck::Records, None)
         );
     }
+    let past = crate::failover::restart::tests::past_limit(2);
+    let past_limits = [
+        RecoveryRefusal::from(&restart::Refused {
+            check: restart::Check::PastLimit(past),
+            flip: None,
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&takeover::Refused {
+            check: takeover::Check::PastLimit(past),
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&fresh::Refused {
+            check: fresh::Check::PastLimit(past),
+            flip: None,
+        }),
+    ];
+    for refusal in past_limits {
+        assert_eq!(
+            (refusal.check, refusal.next, refusal.store),
+            (RecoveryCheck::Records, RecoveryNext::Stop, None),
+            "a record past the last LSN reads records and stops"
+        );
+    }
 }
 
 fn census<C: core::fmt::Debug>(
@@ -953,7 +976,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
         let (label, store) = match &check {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
-            C::Reach(_) => (RecoveryCheck::Records, None),
+            C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),

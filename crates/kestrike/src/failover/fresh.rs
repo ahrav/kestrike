@@ -82,7 +82,8 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
@@ -153,6 +154,7 @@ pub enum Check {
     /// The step-1 shard record names this reach, which the single-reach fresh sequence serves; the refusal requests no
     /// flip and comes before any write.
     Reach(Reach),
+    PastLimit(PastLimit),
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
@@ -245,6 +247,7 @@ impl Check {
             | Check::Deposed
             | Check::Restart
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
@@ -611,6 +614,9 @@ impl Fresh {
         }
         if record.active != self.holder.volume || record.owner != self.holder.host {
             return Err(quiet(Check::Deposed));
+        }
+        if let Err(past) = record.within_limit() {
+            return Err(quiet(Check::PastLimit(past)));
         }
         let listed = plane.attachments(&self.holder.volume).ok();
         let reads = Reads {

@@ -3351,11 +3351,12 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Unconfirmed => 27,
         C::Hold(_) => 28,
         C::Release(_) => 29,
+        C::PastLimit(_) => 30,
     }
 }
 
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
-pub(crate) const VARIANTS: usize = 30;
+pub(crate) const VARIANTS: usize = 31;
 
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
@@ -3367,6 +3368,10 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         ),
         (SingleReachCheck::Deposed, "deposed"),
         (SingleReachCheck::Reach(Reach::Shared), "records"),
+        (
+            SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
+            "parks",
+        ),
         (SingleReachCheck::Fresh, "records"),
         (SingleReachCheck::Restart, "records"),
         (SingleReachCheck::Volume(Trigger::VolumeState), "parks"),
@@ -4099,6 +4104,87 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
     );
     assert_eq!(script.calls(), ["start"]);
     assert_eq!(shard_now(&store), at, "no bump");
+}
+
+#[test]
+fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call()
+ {
+    use crate::failover::records::LabelState;
+    use crate::host::{Exit, Role};
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::{FormatId, LSN_LIMIT};
+    let parks = |refused: &Refused, role| {
+        crate::host::recover::single_exit(refused, role).0
+            == Exit::Refused(crate::host::Refusal::SingleReach(refused.check.clone()))
+    };
+
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let restart = ShardRecord {
+        label: Some(committed),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(restart);
+    let past = ending_at(restart, LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = restart_fixture::writes(&store);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
+            None
+        ),
+        "restart, a chain that ends past the last LSN's successor"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
+    assert_eq!(shard_now(&store), past, "no bump");
+    assert!(parks(&refused, Role::Restart));
+    let at = ending_at(restart, LSN_LIMIT + 1);
+    plant_chain(&store, &at);
+    let mut script = Script {
+        stop: Some("start"),
+        ..restart_script()
+    };
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Driver(Driver::LiveQueues),
+        "restart, a chain that ends at the last LSN's successor: the record step passes and the connect is next"
+    );
+    assert_eq!(script.calls(), ["start"]);
+
+    let fresh = single(fresh_fixture::shard_record(0), instance());
+    let store = fresh_store(fresh);
+    let past = ending_at(fresh, LSN_LIMIT + 2);
+    plant_chain(&store, &past);
+    let unwritten = restart_fixture::writes(&store);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            SingleReachCheck::PastLimit(restart_fixture::past_limit(0)),
+            None
+        ),
+        "fresh, a cut past the last LSN's successor"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
+    assert_eq!(shard_now(&store), past, "no bump");
+    assert!(parks(&refused, Role::Fresh));
+    plant_chain(&store, &ending_at(fresh, LSN_LIMIT + 1));
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "fresh, a cut at the last LSN's successor: the limit check passes and the named checkpoint refuses"
+    );
 }
 
 #[test]

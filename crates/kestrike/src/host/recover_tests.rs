@@ -654,6 +654,62 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
     }
 }
 
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(4), with_c());
+    let past = ending_at(shard_record(4), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (exit, device, class) = ended_with_class(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        exit,
+        Exit::Refused(Refusal::Restart(Check::PastLimit(past_limit(4))))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(
+        class,
+        Some((RecoveryCheck::Records, RecoveryNext::Stop)),
+        "the refusal's class"
+    );
+    assert_eq!(commands(&registry), [""; 0], "no device command");
+    assert!(matches!(device, Release::Unconnected));
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(4), LSN_LIMIT + 1));
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        (
+            next.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (5, 5),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+}
+
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
 /// host owner, so the restart issues the lineage preempt naming C's key, takes Report #2 with the own pair as the one
 /// holder, leaves the record at the bumped `E` and returns a tenure at that `E`. The order of the bump before the

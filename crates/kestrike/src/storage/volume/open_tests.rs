@@ -389,6 +389,10 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Records", "single_reach_check_records_reruns_on_an_unread_record"),
     ("SingleReachCheck::Deposed", "single_reach_check_deposed_on_another_owner"),
     ("SingleReachCheck::Reach", "single_reach_check_reach_on_a_record_of_another_reach"),
+    (
+        "SingleReachCheck::PastLimit",
+        "a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call",
+    ),
     ("SingleReachCheck::Fresh", "single_reach_check_fresh_at_e_zero"),
     ("SingleReachCheck::Restart", "single_reach_check_restart_above_e_zero"),
     ("SingleReachCheck::Volume", "single_reach_check_volume_on_a_retired_volume"),
@@ -751,6 +755,10 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         metadata(MetadataOutcome::ForeignFormat { slot: Slot::A, version: 2 }, "MetadataOutcome::ForeignFormat slot=A version=2"),
         single(Check::Records(StoreError::Unavailable), "SingleReachCheck::Records error=Unavailable"),
         single(Check::Reach(Reach::Shared), "SingleReachCheck::Reach reach=Shared"),
+        single(
+            Check::PastLimit(crate::failover::restart::tests::past_limit(3)),
+            "SingleReachCheck::PastLimit shard=7 generation=3 session=12884901894 version=5 limit=4294967294",
+        ),
         single(Check::Volume(Trigger::VolumeState), "SingleReachCheck::Volume trigger=VolumeState"),
         single(Check::Exhausted(SessionRefusal::AttemptsExhausted), "SingleReachCheck::Exhausted refusal=AttemptsExhausted"),
         single(Check::Local(Local::Absent), "SingleReachCheck::Local local=Absent"),

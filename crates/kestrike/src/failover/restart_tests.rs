@@ -6,7 +6,7 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::record::Binding;
 use crate::failover::records::{
     ATTEMPTS_MAX, AttachmentEvent, ERA, EventKind, Host, Layout, LayoutRefusal, Modification,
-    RecordedPair, VolumeId, VolumeState,
+    PastLimit, RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
 use crate::failover::takeover::tests::{b_host, b_pair, lineage};
@@ -1384,6 +1384,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unheld,
         Check::Fresh,
         Check::Reach(crate::failover::records::Reach::Instance),
+        Check::PastLimit(past_limit(2)),
         Check::SuffixOnly,
         Check::Named,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
@@ -1475,6 +1476,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             | Check::Deposed
             | Check::Fresh
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::SuffixOnly
             | Check::Named
             | Check::Local(_) => Class::Neither,
@@ -3365,6 +3367,53 @@ fn a_page_cap_below_the_empty_page_refuses_before_any_command() {
         writes(&store),
         unwritten,
         "no bump and no page write is sent"
+    );
+}
+
+pub(crate) fn past_limit(attempts: u32) -> PastLimit {
+    PastLimit {
+        shard: Shard::new(7).unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(3).unwrap(),
+        session: (3 << 32) | (2 * u64::from(attempts)),
+        version: 5,
+        limit: 0xFFFF_FFFE,
+    }
+}
+
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_device_command() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(2), volume_record());
+    let past = ending_at(shard_record(2), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::PastLimit(past_limit(2)), None, None)
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    let at_the_bound = ending_at(shard_record(2), LSN_LIMIT + 1);
+    plant_chain(&store, &at_the_bound);
+    let restarted = reach_fb(&store, &mut card, &sample());
+    assert_eq!(
+        (
+            shard_now(&store).attempts,
+            restarted.session().target().attempts
+        ),
+        (3, 3),
+        "a chain that ends at the last LSN's successor bumps and reaches the fencing boundary"
     );
 }
 

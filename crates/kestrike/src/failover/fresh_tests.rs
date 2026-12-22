@@ -1721,6 +1721,52 @@ fn own_target() -> Target {
     Target::of(&shard_record(1))
 }
 
+#[test]
+fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_and_any_write() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(0), volume_record());
+    let past = ending_at(shard_record(0), LSN_LIMIT + 2);
+    plant_chain(&store, &past);
+    let seeded = restart::tests::writes(&store);
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut monitor = Refusals::default();
+    let mut local = records(&log);
+    let mut unlisted = Plane { down: 1, ..plane() };
+    let refused = run_with(&store, &mut unlisted, &mut local, &mut card, &mut monitor).unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.flip),
+        (Check::PastLimit(restart::tests::past_limit(0)), None)
+    );
+    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(unlisted.down, 1, "the control plane's listing was not read");
+    assert!(
+        log.borrow().is_empty(),
+        "no local record, no bump and no device command: {:?}",
+        log.borrow()
+    );
+    assert_eq!(
+        restart::tests::writes(&store),
+        seeded,
+        "no enrollment, no bump and no page write"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+    assert_eq!(
+        (monitor.before_commands, monitor.flip_requests),
+        (1, 0),
+        "the refusal counts ahead of the device commands and requests no flip"
+    );
+
+    plant_chain(&store, &ending_at(shard_record(0), LSN_LIMIT + 1));
+    let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+    assert_eq!(
+        (refused.check, shard_now(&store).attempts),
+        (Check::Named, 1),
+        "a cut at the last LSN's successor passes the record checks, and the bump commits"
+    );
+}
+
 fn reconcile(store: &Shared, request: Option<Retirement>) {
     let Some(request) = request else {
         return;

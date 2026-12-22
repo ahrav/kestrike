@@ -84,8 +84,8 @@ use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, Reach, Record, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, PastLimit, Reach, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -141,6 +141,7 @@ pub enum SingleReachCheck {
     Records(StoreError),
     Deposed,
     Reach(Reach),
+    PastLimit(PastLimit),
     Fresh,
     Restart,
     Volume(Trigger),
@@ -425,6 +426,9 @@ fn records<S: Store, L: WatermarkLog>(
     }
     if reach == Reach::Shared || record.reach != reach {
         return Err(refuse(SingleReachCheck::Reach(record.reach)));
+    }
+    if let Err(past) = record.within_limit() {
+        return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
     Ok((shard, volume))
 }

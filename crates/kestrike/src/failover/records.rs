@@ -125,7 +125,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::{FormatId, LSN_READ_LIMIT};
+use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -1196,6 +1196,38 @@ fn wide(cut: u64, ancestry: &Ancestry) -> bool {
     ends.chain([cut]).any(|end| end > NARROW_END)
 }
 
+/// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
+/// issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PastLimit {
+    pub shard: Shard,
+    pub generation: ShardGeneration,
+    /// `ShardRecord::current_session()` supplies the session from the record's generation and attempt count.
+    pub session: u64,
+    /// The format version the record's bytes carry.
+    pub version: u16,
+    pub limit: u64,
+}
+
+impl core::fmt::Display for PastLimit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (shard, generation) = (self.shard.get(), self.generation.get());
+        let Self {
+            session,
+            version,
+            limit,
+            ..
+        } = self;
+        write!(
+            f,
+            "shard={shard} generation={generation} session={session} version={version} limit={limit}"
+        )
+    }
+}
+
+// A value past `LSN_LIMIT + 1` lies past `NARROW_END`, so the record that holds it is stored under `WIDE_VERSION`.
+const _: () = assert!(NARROW_END <= LSN_LIMIT + 1);
+
 impl ShardRecord {
     pub(crate) fn single_reach(&self) -> bool {
         self.reach != Reach::Shared
@@ -1212,6 +1244,23 @@ impl ShardRecord {
 
     pub(crate) fn creatable(&self) -> bool {
         self.format().0 <= SHARD_CREATE_MAX
+    }
+
+    /// # Errors
+    ///
+    /// [`PastLimit`] for a record whose cut or a suffix end lies past `LSN_LIMIT + 1`.
+    pub(crate) fn within_limit(&self) -> Result<(), PastLimit> {
+        let ends = self.ancestry.as_slice().iter().map(|suffix| suffix.end);
+        if ends.chain([self.cut]).all(|end| end <= LSN_LIMIT + 1) {
+            return Ok(());
+        }
+        Err(PastLimit {
+            shard: self.shard,
+            generation: self.generation,
+            session: self.current_session(),
+            version: WIDE_VERSION,
+            limit: LSN_LIMIT,
+        })
     }
 
     fn current_session(&self) -> u64 {
@@ -2198,7 +2247,6 @@ fn first_change(changed: &[(bool, SuccessorRule)]) -> Result<(), SuccessorRule> 
 mod tests {
     use super::*;
     use crate::failover::identity::{Epoch, Incarnation};
-    use crate::storage::LSN_LIMIT;
 
     const G: u64 = 3;
     const NAMESPACE: Namespace = Namespace::new([0x11; 16]).unwrap();

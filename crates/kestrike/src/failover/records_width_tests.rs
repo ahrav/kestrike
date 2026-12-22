@@ -234,3 +234,37 @@ fn the_encoder_writes_a_wide_record_under_its_length_s_version_and_those_bytes_r
         assert_eq!(ShardRecord::decode(&written), Err(CodecError::Field));
     }
 }
+
+#[test]
+fn a_record_is_within_the_limit_up_to_two_to_the_32_less_one_and_past_it_from_two_to_the_32() {
+    const NARROW: u64 = 0xFFFF_FFFF;
+    let past = PastLimit {
+        shard: Shard::new(7).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        session: (3 << 32) | 10,
+        version: 5,
+        limit: 0xFFFF_FFFE,
+    };
+    for (golden, narrow) in goldens() {
+        let cases = [
+            ("a cut at 2^32 - 1", narrow, NARROW, None, Ok(())),
+            ("a cut at 2^32", 5, NARROW + 1, None, Err(past)),
+            ("an end at 2^32 - 1", narrow, 100, Some(NARROW), Ok(())),
+            ("an end at 2^32", 5, 100, Some(NARROW + 1), Err(past)),
+        ];
+        for (what, version, cut, end, expected) in cases {
+            let chain: Vec<[u64; 4]> = (end.iter()).map(|&end| [SESSION, 150, 150, end]).collect();
+            let record = ShardRecord::decode(&planted(&golden, version, cut, &chain));
+            assert_eq!(
+                record.map(|record| record.within_limit()),
+                Ok(expected),
+                "{what} at {} bytes",
+                golden.len()
+            );
+        }
+    }
+    assert_eq!(
+        past.to_string(),
+        "shard=7 generation=3 session=12884901898 version=5 limit=4294967294"
+    );
+}
