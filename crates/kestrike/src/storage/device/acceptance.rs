@@ -339,6 +339,7 @@ impl LossState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
+    #[cfg(test)]
     Supplies,
     Label,
 }
@@ -355,7 +356,7 @@ fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(test)]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
@@ -365,20 +366,21 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(any(test, feature = "measure")))]
+#[cfg(not(test))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
 #[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
-    !assumed(DeviceKind::Ebs)
-        && !assumed(DeviceKind::Nvme)
-        && !assumed(DeviceKind::Hdd)
-        && !unjudged(DeviceKind::Ebs)
-        && !unjudged(DeviceKind::Nvme)
-        && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests and the measure build select a kind whose supplies are assumed"
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests and a build with the feature `measure` select a kind whose label is assumed"
+);
+
+#[cfg(not(test))]
+const _: () = assert!(
+    !unjudged(DeviceKind::Ebs) && !unjudged(DeviceKind::Nvme) && !unjudged(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are accepted unjudged"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
