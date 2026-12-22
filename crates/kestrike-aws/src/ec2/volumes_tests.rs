@@ -2016,7 +2016,7 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
 /// identify different layouts, even if one row also contains an
 /// unreadable item.
 #[test]
-fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unlisted() {
+fn a_copy_with_an_unreadable_item_conflicts_only_through_a_readable_layout_item() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
     let unlaid = tag("Name", "64/3/2/2");
     let short = tag(LAYOUT_TAG, "64/3/2");
