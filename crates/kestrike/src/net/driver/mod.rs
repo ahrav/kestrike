@@ -430,12 +430,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                         && new.interval().is_some_and(|(key, first, last)| {
                             // ONE LOOKUP: every sent pending invalidate of the waiting one's key and interval stands in the one chain the index gives for them, so the test reads that chain's records and no other.
                             let filed = self.invalidates.filed(key, first, last);
-                            // A negative control's planted defect: the test reads every entry of the table to its mark.
+                            // A negative control's planted defect: the test reads every entry of the table to its mark. With the plant off the range it adds is empty.
                             #[cfg(test)]
                             let filed = {
                                 let whole = planted(Plant::TableRead);
-                                (filed.filter(move |_| !whole))
-                                    .chain((0..self.operations.high_water()).filter(move |_| whole))
+                                let mark = if whole {
+                                    self.operations.high_water()
+                                } else {
+                                    0
+                                };
+                                (filed.filter(move |_| !whole)).chain(0..mark)
                             };
                             filed.filter_map(live).any(|out| {
                                 #[cfg(test)]
