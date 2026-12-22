@@ -7941,3 +7941,165 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
         );
     }
 }
+
+/// The store client's designation and takeover writes over the record `setup`'s last tenure left: the
+/// shard record names host 2 owner at the next `E`, with no standby.
+fn taken_over_by_host_2(setup: &Setup) {
+    use crate::failover::retire::Target;
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let (target, successor) = (Target::of(read.value()), Host::new(2).unwrap());
+    let read = client.designate(&read, target, successor).unwrap();
+    client.take_over(&read, target, successor).unwrap();
+}
+
+/// [`taken_over_by_host_2`], and then the successor's designation of the store's own host as its standby.
+fn named_standby_behind_a_takeover(setup: &Setup) {
+    use crate::failover::retire::Target;
+    taken_over_by_host_2(setup);
+    let (mut client, (shard, host, _)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let target = Target::of(read.value());
+    client.designate(&read, target, host).unwrap();
+}
+
+/// The store client's flip write over the record `setup`'s last tenure left: the shard record names a spare
+/// of host 2 as its active volume at the next generation, and the bound volume's record stands.
+fn flipped_to_a_spare(setup: &Setup) {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let spare = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    let spared = ShardRecord {
+        spare: Some((spare, Host::new(2).unwrap())),
+        ..*read.value()
+    };
+    let read = client.replace(&read, spared).unwrap();
+    client.flip(&read).unwrap();
+}
+
+/// A start of the gated owner behind two tenures of its own and a record write that deposes it. Each row is
+/// the write and the code of the refused open. The start runs no driver, sends no reservation command, writes
+/// no store record and changes no byte of the medium.
+#[test]
+fn a_start_behind_a_takeover_a_standby_naming_or_a_flip_is_refused_and_writes_nothing() {
+    type Deposed = fn(&Setup);
+    let rows: [(Deposed, &str); 3] = [
+        (taken_over_by_host_2, "Recovery::Waits"),
+        (named_standby_behind_a_takeover, "Exit::Stopped"),
+        (flipped_to_a_spare, "Exit::Retired"),
+    ];
+    for (deposed, code) in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        for ordinal in 1..=2 {
+            let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+            assert_ne!(tenured.open, Opened::Refused, "premise: {tenured:?}");
+        }
+        deposed(&setup);
+        let (records, medium) = (store_records(&setup), rig.media.borrow().clone());
+        let (made, sent) = (drivers.get(), doubled.registry.borrow().log.len());
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, 3);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.reason),
+            (Opened::Refused, code, &None),
+            "{tenured:?}"
+        );
+        assert_eq!(
+            store_records(&setup),
+            records,
+            "{code}: the store's records"
+        );
+        assert_eq!(
+            (drivers.get(), doubled.registry.borrow().log.len()),
+            (made, sent),
+            "{code}: drivers and reservation commands"
+        );
+        assert!(*rig.media.borrow() == medium, "{code}: the medium");
+        let open = record(&setup, "cell-open.3");
+        assert_eq!(
+            (&open["open"], &open["reason_code"]),
+            (&"refused".into(), &code.into())
+        );
+    }
+}
+
+/// A stop requested at one reading of the turn clock inside the bring-up of the record's own owner. Every
+/// such start is refused, and at the later readings the refused open is coded `Exit::Stopped`, the code of
+/// a start whose record names its host standby, behind a driver the start ran and a bump of the record's `E`.
+#[test]
+fn a_stop_inside_the_bring_up_of_the_record_s_owner_is_coded_as_a_named_standby_s_start() {
+    let stopped_at = |reading: u32| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
+        assert_eq!(first.open, Opened::Cold, "premise: {first:?}");
+        let (attempts, made) = (shard_record(&setup).attempts, drivers.get());
+        let (requested, read) = (AtomicBool::new(false), Cell::new(0_u32));
+        let ticks = || {
+            read.set(read.get() + 1);
+            if read.get() == reading {
+                requested.store(true, Ordering::Release);
+            }
+            boot_ticks()
+        };
+        let run = Run {
+            ticks_ns: &ticks,
+            requested: Some(&requested),
+            ..Run::of(2)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        assert_eq!(
+            tenured.open,
+            Opened::Refused,
+            "reading {reading}: {tenured:?}"
+        );
+        let bumped = shard_record(&setup).attempts - attempts;
+        (tenured.code, bumped, drivers.get() - made)
+    };
+    let ends: Vec<_> = [8, 24, 40, 56].map(stopped_at).into();
+    let stopped = ("Exit::Stopped".to_owned(), 1, 1);
+    assert!(ends.contains(&stopped), "{ends:?}");
+}
+
+/// The connect reads the host-local record again, behind the preflight's read. A record that holds another
+/// pair by then, or an entry that is gone, refuses the tenure under the record's own code with no driver
+/// started. Each row is what stands at the record's name at the connect and the code of the refused open.
+#[test]
+fn a_host_local_record_replaced_or_removed_at_the_connect_refuses_the_tenure_with_no_driver() {
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let other = super::authority::record(binding, gate_fixture::foreign());
+    let other = other.encode().unwrap();
+    let rows: [(Option<&[u8]>, &str); 2] = [(Some(&other), "pair"), (None, "local")];
+    for (stands, code) in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let entry = setup.state.join("authority");
+        let stands = stands.map(<[u8]>::to_vec);
+        let mut doubled = Doubled {
+            at_connect: Some(Box::new(move || match &stands {
+                Some(bytes) => std::fs::write(&entry, bytes).unwrap(),
+                None => std::fs::remove_file(&entry).unwrap(),
+            })),
+            ..Doubled::new()
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        assert!(doubled.issues.get() >= 2, "{code}: the connect ran");
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (0, 0, 0),
+            "{code}"
+        );
+    }
+}
