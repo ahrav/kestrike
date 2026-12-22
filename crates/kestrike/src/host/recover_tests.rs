@@ -1399,7 +1399,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
         assert_eq!(
             bumped,
             parked.is_some(),
-            "fresh {parked:?}: a coverage refusal that parks follows the acknowledged bump, so its park waits \
+            "fresh {parked:?}: a fence refusal that parks follows the acknowledged bump, so its park waits \
              as the restart role the record names"
         );
         assert!(matches!(device, Release::Driver(_)));
@@ -1443,6 +1443,50 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
             "{parked:?}: the page is unchanged"
         );
     }
+}
+
+/// A fresh first acquisition over a record whose page cap lies one byte below the encoded empty page ends through
+/// `recover` parked on the sequence's `PageCap` check with its bump read as not acknowledged, where the fence's
+/// refusals that park read it acknowledged (`each_coverage_page_refusal_ends_both_sequences_in_its_one_exit`): the
+/// client sends its two record reads and no write, no host-local record is laid, no command reaches the device and
+/// the record stays at `E = 0`.
+#[test]
+fn a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump() {
+    let narrow = ShardRecord {
+        page_cap: restart_seq::tests::below_the_empty_page(),
+        ..fresh_tests::shard_record(0)
+    };
+    let store = fresh_tests::store(narrow, fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let (disk, control) = fresh_driver(&registry);
+    let driving = super::fencer_tests::Driving::new(&control, []);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::records(&log);
+    let arena = arena_with(16, 9);
+    let fencer = fencer_of(disk, fresh_tests::own(), &arena, &driving);
+    let (recovery, requests) = traced_recovery(
+        Role::Fresh,
+        &store,
+        fencer,
+        (&mut local, &[], &mut Refusals::default()),
+    );
+    let bumped = match &recovery {
+        Recovery::Ended(ended) => ended.bumped,
+        _ => panic!("a page cap below the empty page ends the recovery"),
+    };
+    let (exit, device) = ended(recovery);
+    assert_eq!(exit, Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)));
+    assert!(exit.parks());
+    assert!(!bumped, "the refusal stands ahead of the bump");
+    assert!(matches!(device, Release::Unconnected));
+    assert!(commands(&registry).is_empty());
+    assert!(log.borrow().is_empty(), "no host-local record");
+    assert_eq!(
+        requests,
+        reads_of(inputs().holder().volume),
+        "the two record reads and no write"
+    );
+    assert_eq!(fresh_tests::shard_now(&store), narrow);
 }
 
 /// A host-local source that cannot read its record.
@@ -1572,8 +1616,10 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 
 /// Each refusal class maps to the one exit the host's table names, independently of the sequence's own split: a
 /// later tenure's page fence deposes, a failed read and an unreadable host-local record rerun, a page whose record
-/// or entries do not decode and a `C_page` below the encoded empty page park, an unresolved page and a failed page
-/// read hold or rerun, and a fresh refusal whose retention release failed takes the exit of the refusal it wraps.
+/// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
+/// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
+/// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
+/// release failed takes the exit of the refusal it wraps.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1660,9 +1706,10 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        Check::Named,
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_))).then_some(at);
+        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1735,6 +1782,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::Fence(absent),
         wrapped(wrapped(fresh::Check::Fence(malformed))),
         fresh::Check::Fencing(page_cap),
+        fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
     ];
@@ -1874,11 +1922,6 @@ pub(super) fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
     }
 }
 
-fn commit_total(store: &Shared) -> usize {
-    let held = store.0.borrow();
-    held.keys().map(|key| held.commit_count(key)).sum()
-}
-
 #[test]
 fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_reserving_fencer_with_no_bump()
  {
@@ -1903,7 +1946,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     ..record
                 });
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
-                let commits = commit_total(&store);
+                let commits = restart_seq::tests::commits(&store);
                 let shard_commits = store.0.borrow().commit_count(&key);
                 let (mut client, recorder) = traced_client(&store);
                 let read = role(&mut client, shard(), inputs().holder()).unwrap();
@@ -1968,7 +2011,11 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                     "{context}: no bump"
                 );
                 let volume_writes = usize::from(fresh);
-                assert_eq!(commit_total(&store), commits + volume_writes, "{context}");
+                assert_eq!(
+                    restart_seq::tests::commits(&store),
+                    commits + volume_writes,
+                    "{context}"
+                );
                 let now = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(
                     (now.version, now.value),
@@ -2333,6 +2380,227 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
             assert_eq!(status, found, "{role:?}");
         }
     }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the role read, over one volume that A, C and B attach. Where its record names another
+/// shard, the read returns `Retired` for the owner at `E = 0` and at `E > 0`, for the record's standby and for an
+/// attached host the record names in no role, so the host runs no sequence and its wait enrolls nothing on that
+/// volume. Where the record names no shard, as a shard's first volume has it, or its own shard, each host reads the
+/// role the shard record gives it. Each read is the volume read followed by the shard read. The holder of a fresh
+/// volume the shard record names in no place reads `Retired` the same way where that volume's record names another
+/// shard, and `Unnamed` where it names none or its own.
+#[test]
+fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let named = ShardRecord {
+        standby: Some(c_host()),
+        ..shard_record(4)
+    };
+    let standby = Role::Standby {
+        target: Target::of(&named),
+    };
+    let cases = [
+        (shard_record(0), owner_host(), Role::Fresh),
+        (shard_record(4), owner_host(), Role::Restart),
+        (named, c_host(), standby),
+        (named, b_host(), Role::Unnamed),
+    ];
+    for stamp in [None, Some(shard()), Some(another)] {
+        for (record, host, by_the_shard_record) in cases {
+            let held = VolumeRecord {
+                shard: stamp,
+                ..with_c_and_b()
+            };
+            let expected = match stamp == Some(another) {
+                true => Role::Retired,
+                false => by_the_shard_record,
+            };
+            let (read, calls) = traced_role(&store(record, held), &holder_of(host));
+            assert_eq!(read, Ok(expected), "naming {stamp:?}: {host:?} {record:?}");
+            assert_eq!(calls, two_reads(), "naming {stamp:?}: {host:?}");
+        }
+        let elsewhere = VolumeId::new("vol-0c").unwrap();
+        assert_ne!(elsewhere, named.active);
+        let held = VolumeRecord {
+            volume: elsewhere,
+            state: VolumeState::Fresh,
+            shard: stamp,
+            ..with_c_and_b()
+        };
+        let holder = Holder {
+            volume: elsewhere,
+            ..holder_of(b_host())
+        };
+        let expected = match stamp == Some(another) {
+            true => Role::Retired,
+            false => Role::Unnamed,
+        };
+        let (read, calls) = traced_role(&store(named, held), &holder);
+        assert_eq!(read, Ok(expected), "naming {stamp:?}: an unnamed volume");
+        assert_eq!(calls, reads_of(elsewhere), "naming {stamp:?}");
+    }
+}
+
+/// `retirement-parked-fresh` and `fresh-refused`: the fresh first acquisition gives each row's control pair. An
+/// acquisition whose first check refuses a volume of foreign creation, ahead of its bump, ends with a request to
+/// retire that names the record's `E = 0`, with the stored record still at `E = 0`; its label reads `retire`, and
+/// its recovery part reads the first row's control. One that acquires its tenure reads the clean twin's. An
+/// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
+/// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
+/// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
+/// carries for its state, built here from those values, since no production code seals that entry: the request's
+/// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
+/// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
+/// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
+/// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
+/// record read failed, which reads `next` `stop`, the first row stays silent beside the label. The second row
+/// counts consecutive reports: a refusal that stands for one report fewer than three raises nothing, and a report
+/// that reads the next attempt in flight, outcome `running`, ends the run, so three more refused reports behind it
+/// fire and two do not. An acquisition whose record checks refuse a page cap below the encoded empty page parks
+/// with no request ahead of its bump, at `E = 0` with no restart to name: it reads check `fencing` with `next`
+/// `stop`, so the second row fires on its third consecutive parked report and not on its second.
+#[test]
+fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows() {
+    use crate::failover::records::{CoveragePage, CreationSource};
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
+    use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
+    use crate::failover::report::{RecoveryOutcome, StoreClass};
+    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
+    let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let clock = Ticking::default();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let foreign_creation = VolumeRecord {
+        source: CreationSource::Foreign,
+        ..fresh_tests::volume_record()
+    };
+    let created = fresh_tests::store(fresh_tests::shard_record(0), foreign_creation);
+    let idle = fresh_driver(&shared_table(Vec::new()));
+    let (ending, retire) = marked(Role::Fresh, &created, idle, &clock, &mut status);
+    let request = Exit::Retire(Target::of(&fresh_tests::shard_record(0)));
+    assert_eq!(ending, Ending::Exit(request.clone()), "a request at E = 0");
+    assert_eq!(shard_now(&created).attempts, 0, "ahead of the bump");
+    let acquires = |records: &Shared| {
+        let (disk, control) = fresh_driver(&shared_table(Vec::new()));
+        let driving = super::fencer_tests::Driving::new(&control, []);
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        marked(Role::Fresh, records, (disk, control), &driving, &mut status)
+    };
+    let (ending, acquired) = acquires(&plain());
+    assert!(matches!(ending, Ending::Tenure(_)), "{ending:?}");
+    let parked = controls::retirement_parked_fresh();
+    assert_eq!(
+        (labels(&retire), labels(&acquired)),
+        (labels(&parked.fault), labels(&parked.clean)),
+        "retirement-parked-fresh"
+    );
+    let outage = plain();
+    outage.schedule(Arm::Unavailable);
+    let (ending, stopped) = acquires(&outage);
+    let rerun = Exit::Rerun(Rerun::Records);
+    assert_eq!(ending, Ending::Exit(rerun.clone()));
+    let capped = ShardRecord {
+        page_cap: std::num::NonZeroU32::new(1).unwrap(),
+        ..fresh_tests::shard_record(0)
+    };
+    let narrow = fresh_tests::store(capped, fresh_tests::volume_record());
+    let (ending, ahead) = acquires(&narrow);
+    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    assert_eq!(
+        ending,
+        Ending::Exit(capped.clone()),
+        "a page cap the record checks refuse parks with no request"
+    );
+    assert_eq!(shard_now(&narrow).attempts, 0, "ahead of the bump");
+    let stop_at_the_record_checks = (
+        Some(RecoveryKind::Fresh),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Fencing),
+        Some(RecoveryNext::Stop),
+        None::<StoreClass>,
+    );
+    assert_eq!(labels(&ahead), stop_at_the_record_checks, "the narrow cap");
+    let fenced = plain();
+    let mut seeder = client(&fenced);
+    let page = seeder.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    let short = CoveragePage {
+        entries: vec![0; 7],
+        ..page.value().clone()
+    };
+    seeder.replace(&page, short).unwrap();
+    let (ending, behind) = acquires(&fenced);
+    let malformed = Exit::Refused(Refusal::Fresh(fresh::Check::Fence(Withdraw::Malformed {
+        page: 0,
+    })));
+    assert_eq!(
+        ending,
+        Ending::Exit(malformed.clone()),
+        "a malformed page behind the bump parks with no request"
+    );
+    assert_eq!(
+        shard_now(&fenced).attempts,
+        1,
+        "behind the acknowledged bump"
+    );
+    let refused = controls::fresh_refused();
+    assert_eq!(
+        (labels(&stopped), labels(&behind)),
+        (labels(&refused.fault), labels(&refused.clean)),
+        "fresh-refused"
+    );
+    let entry = |recovery: Part, phase: Phase, exit: &Exit| VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery,
+        phase: Some(phase),
+        ended: Some(Ended::from(exit)),
+        ..VolumeEntry::unobserved(fresh_tests::holder().volume, shard())
+    };
+    let parked = entry(retire, Phase::Parked, &request);
+    assert_eq!(fired_on_entries("retirement-parked-fresh", &[parked]), 1);
+    let successor = entry(acquired, Phase::Serving, &request);
+    assert_eq!(
+        fired_on_entries("retirement-parked-fresh", &[successor]),
+        0,
+        "a successor that acquired its tenure behind the label"
+    );
+    let successor = entry(stopped, Phase::Starting, &request);
+    assert_eq!(
+        fired_on_entries("retirement-parked-fresh", &[successor]),
+        0,
+        "a successor whose record read failed behind the label"
+    );
+    let window = 3;
+    assert_eq!(window_of("fresh-refused"), window, "the row's window");
+    assert_eq!(fired_on_entries("fresh-refused", &vec![parked; window]), 0);
+    let refused = entry(stopped, Phase::Starting, &rerun);
+    let reruns = vec![refused; window];
+    assert_eq!(fired_on_entries("fresh-refused", &reruns), 1);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &reruns[..window - 1]),
+        0,
+        "one report short of the window"
+    );
+    assert_eq!(fired_on_entries("retirement-parked-fresh", &reruns), 0);
+    let mut next = RecoveryStatus::NO_ATTEMPT;
+    next.start(RecoveryKind::Fresh, STARTED_US);
+    let running = entry(next.recovery(STARTED_US + AGE_US), Phase::Starting, &rerun);
+    let mut in_flight = vec![refused, running];
+    in_flight.extend([refused; 2]);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &in_flight),
+        0,
+        "an attempt in flight ends the run"
+    );
+    in_flight.push(refused);
+    assert_eq!(fired_on_entries("fresh-refused", &in_flight), 1);
+    let bumped = vec![entry(behind, Phase::Parked, &malformed); window];
+    assert_eq!(fired_on_entries("fresh-refused", &bumped), 0);
+    let unbumped = vec![entry(ahead, Phase::Parked, &capped); window];
+    assert_eq!(fired_on_entries("fresh-refused", &unbumped), 1);
+    assert_eq!(
+        fired_on_entries("fresh-refused", &unbumped[..window - 1]),
+        0,
+        "the narrow cap, one report short of the window"
+    );
 }
 
 /// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the

@@ -1674,7 +1674,7 @@ when the step's test selection or the nightly pin changes.
   filter passes no case. A pull request that changes the controller has its
   author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
-  `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
+  `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
 The Rust gate requires every selected lane except the advisory ASan lane to
 succeed and checks that unselected heavy lanes are skipped on pull requests and
@@ -1897,8 +1897,9 @@ sanitizer cannot see is a harness result. Change no code ahead of the
 decision on a stand-in or a named skip beside the filters: decide each
 yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
 to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
-request that first rests on it, where the reviewers of "Landing" read it
-before it lands. Every invocation of the step, a refused one included,
+request that first rests on it, where the review that "Landing" has a
+landing wait for reads it before it lands. Every invocation of the step, a
+refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -2168,8 +2169,8 @@ inconclusive, and either keeps the column from passing. Lane credit runs
 `verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
-reads each cited Python source through `python3`, so they need the pinned Rust
-toolchain and `python3`. The module documentation of
+starts no Python interpreter: it refuses a cited source whose path ends in `.py`. They need the pinned Rust
+toolchain. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
@@ -2199,7 +2200,7 @@ for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
-acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
+acceptance check, which calls `cargo` and starts no Python interpreter, so it needs the pinned Rust toolchain.
 Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
 `crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
@@ -4597,7 +4598,11 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. At the
+its `recorded` header and run that command from the revision that holds the named inputs. The
+judge's replay document, `crates/kestrike-tools/src/judge_tlc/replay_recorded.json`, is the
+exception: its header names a recorder case that the tree no longer holds, and no code records
+the document again, so a row of it that must change takes an expectation worked by hand, and
+that change states the difference. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
@@ -5375,7 +5380,9 @@ pull request that cites a mutation report, follow
   ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
   lane makes `EVIDENCE` at its start, behind the refusals above, and its
   `fail` and its signal handler write `failure.txt` and `exit.txt` there
-  from then on.
+  from then on. A single `rust-lane.sh quint` run or a shard also ends at an
+  `EVIDENCE` that holds `shards`, a join's directory, and writes its refusal
+  into `failure.txt` there.
   [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
