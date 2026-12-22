@@ -17,11 +17,13 @@
 //! The mount table is read once, behind the root's match, and behind the read the drop matches the root
 //! again: the directory at the path is still the held one, and the held directory's own name, read through
 //! the handle, is the canonical path the table is judged against. The table is a snapshot, and a mount or a
-//! move made behind the read is not excluded. The removal of the acquired directory is not atomic. Its last
-//! step names the path: it removes an empty directory that took the path behind the drop's read, and it
-//! cannot empty one that holds an entry. Where the mount table, the root's canonical path or the handle's
-//! name cannot be read, the drop removes nothing; where the handle's entries cannot be read, it removes none
-//! of them, and the directory at the path only where it is empty.
+//! move made behind the read is not excluded. A tree that is moved aside and put back ahead of the second
+//! match is not seen, so a mount point it holds can stand in the table under the other name. The removal of
+//! the acquired directory is not atomic. Its last step names the path: it removes an empty directory that
+//! took the path behind the drop's read, and it cannot empty one that holds an entry. Where the mount table,
+//! the root's canonical path or the handle's name cannot be read, the drop removes nothing; where the
+//! handle's entries cannot be read, it removes none of them, and the directory at the path only where it is
+//! empty.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
@@ -247,10 +249,10 @@ impl Scratch {
     /// The table is read once, behind the root's match and ahead of the first removal, and it is judged
     /// against the root's canonical path as read ahead of it. Behind the read the root is matched again: the
     /// entry at the path is still the held directory, and the held directory's own name, read through the
-    /// handle, is that canonical path. A tree that was moved while the table was read stands in the table
-    /// under its new name, with each mount point it holds; it fails the second match, and nothing is removed.
-    /// Nor is anything where the handle's name cannot be read. The table is a snapshot: a mount or a move
-    /// made behind the read is not excluded.
+    /// handle, is that canonical path. A tree that stands moved at the second match fails it, and nothing is
+    /// removed. Nor is anything where the handle's name cannot be read. The table is a snapshot: a mount or a
+    /// move made behind the read is not excluded. A tree that is moved aside and put back ahead of the second
+    /// match is not seen, so a mount point it holds can stand in the table under the other name.
     pub(crate) fn cleanup(&self, mounts: &Path) {
         if !self.stands() {
             return;
