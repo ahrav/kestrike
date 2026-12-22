@@ -581,8 +581,14 @@ fn the_verifier_refuses_archive_rows_changed_behind_the_envelope_and_names_an_ol
     let measured = fx.lane.bytes(&rows);
     let named = fx.rows_digest();
     assert_eq!(hexdigest(&measured), named);
-    let mut changed = measured.clone();
-    changed.extend_from_slice(format!("Archive: {}  libother.a\n", "0".repeat(64)).as_bytes());
+    let listed = String::from_utf8(measured.clone()).expect("the rows are UTF-8");
+    let row = listed
+        .lines()
+        .find(|row| row.ends_with("  libisal.a"))
+        .expect("the rows hold the row of libisal.a");
+    let other = format!("Archive: {}  libisal.a", "0".repeat(64));
+    let changed = listed.replacen(row, &other, 1).into_bytes();
+    assert_eq!(changed.len(), measured.len());
     replaced(&rows, &changed);
     let credit = fx.credit("qemu", 1, &env);
     refusal_codes(&credit, &["unqualified"], "changed archive rows");
