@@ -255,6 +255,18 @@ fn wait(path: &Path) {
     let exists = within_ten_seconds(|| path.exists());
     assert!(exists, "missing {}", path.display());
 }
+fn wait_for_line(path: &Path) {
+    let mut read = Ok(Vec::new());
+    let whole = within_ten_seconds(|| {
+        read = fs::read(path);
+        matches!(&read, Ok(text) if text.ends_with(b"\n"))
+    });
+    let path = path.display();
+    assert!(
+        whole,
+        "no whole line in {path} inside ten seconds: {read:?}"
+    );
+}
 
 /// A thread's `stat` file under `/proc` gives its name in parentheses
 /// ahead of its state letter, and the name may hold `)`.
@@ -735,15 +747,15 @@ fn the_member_takes_its_groups_sigterm_and_ends_ahead_of_its_controller() {
         let kill = Command::new("/bin/kill")
             .args([signal, "--", target])
             .status();
-        kill.unwrap().success()
+        kill.is_ok_and(|status| status.success())
     };
     let (controller, group) = (lane.id().to_string(), format!("-{}", lane.id()));
     wait(&run.join("ready"));
     let member = fs::read_to_string(run.join("member-id")).unwrap();
     let member: u32 = member.parse().unwrap();
     assert!(sent("-TERM", &group));
-    wait(&run.join("signals"));
-    wait(&run.join("member-signals"));
+    wait_for_line(&run.join("signals"));
+    wait_for_line(&run.join("member-signals"));
     let stopped = sent("-STOP", &group);
     let order = (|| {
         if !stopped {
