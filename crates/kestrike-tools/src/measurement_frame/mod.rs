@@ -74,8 +74,10 @@
 //! producer's must be one the lister tags `production`
 //! and stand in a production file; `check` refuses a Rust file that does not parse. A Python
 //! source declares the symbol by a `def` or a `class` at module level or in a class body, in the
-//! syntax tree that the Python command of [`Sources`] parses in a child. `check` accepts Rust and
-//! Python sources only.
+//! syntax tree that the Python command of [`Sources`] parses in a child. The `Sources` of the built
+//! tool name no Python command: its `check` starts no interpreter and refuses a source whose path
+//! ends in `.py`, and only a case that sets a stand-in command reaches the parse. `check` accepts
+//! Rust and Python sources only.
 //!
 //! A producer's Rust file must also be a module of a build without `test`: a chain of ungated
 //! `mod name;` lines leads from a crate root down to the file. `check` recognizes these crate
