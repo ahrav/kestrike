@@ -285,6 +285,194 @@ fn the_sweep_keeps_and_names_a_whole_staging_file_of_another_user_than_the_owner
 }
 
 #[test]
+fn the_sweep_keeps_and_names_a_device_node_of_the_owner_at_a_staging_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let dir = scratch("device-node");
+    let node = dir.join("authority.tmp");
+    let name = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    let made = unsafe { libc::mknod(name.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(0, 0)) };
+    if made != 0 {
+        let refused = std::io::Error::last_os_error();
+        fs::remove_dir_all(&dir).unwrap();
+        return super::fixture::not_run(&format!(
+            "the directory takes no character device node 0:0 from this user: {refused}"
+        ));
+    }
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &OWNER_RECORDS);
+    let stands = fs::symlink_metadata(&node).map(|meta| meta.file_type().is_char_device());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        reports(&kept),
+        ["kept the staging entry \"authority.tmp\": a special file"]
+    );
+    assert_eq!(stands.ok(), Some(true), "the node stands");
+}
+
+#[test]
+fn the_owner_sweep_s_user_is_the_one_filesystem_uid_of_a_status_s_uid_line() {
+    use super::mappings::filesystem_uid;
+    let rows = [
+        ("Uid:\t1000\t1001\t1002\t1003\n", Some(1003)),
+        ("Uid:\t0\t0\t0\t4294967295\n", Some(u32::MAX)),
+        ("Uid:\t1000\t1001\t1002\n", None),
+        ("Uid:\t1000\t1001\t1002\t1003\t1004\n", None),
+        ("Uid:\t1000\t1001\t1002\t01003\n", None),
+        ("Uid:\t1000\t1001\t1002\t-1\n", None),
+        ("Uid:\t1000\t1001\t1002\t4294967296\n", None),
+        ("Uid:\t1000\tx\t1002\t1003\n", None),
+        ("Uid:\t1\t1\t1\t1\nUid:\t2\t2\t2\t2\n", None),
+        ("", None),
+    ];
+    let seen = rows.map(|(uid, _)| {
+        let status = format!("Name:\tkestrike\nUmask:\t0022\n{uid}Gid:\t7\t7\t7\t8\n");
+        (uid, filesystem_uid(status.as_bytes()))
+    });
+    assert_eq!(seen, rows, "(the status's Uid lines, the filesystem UID)");
+    let named = b"Name:\t\xff\xfe-worker\nUid:\t1000\t1001\t1002\t1003\nGid:\t7\t7\t7\t8\n";
+    assert_eq!(
+        filesystem_uid(named),
+        Some(1003),
+        "a name that is no UTF-8 beside a whole Uid line"
+    );
+    let own = fs::read("/proc/thread-self/status").unwrap();
+    assert_eq!(
+        filesystem_uid(&own),
+        Some(fs::metadata("/proc/thread-self").unwrap().uid()),
+        "this thread set no filesystem UID of its own, so it reads as the thread's effective UID"
+    );
+}
+
+#[test]
+fn the_owner_sweep_holds_a_staging_file_to_the_filesystem_uid_of_its_status_and_removes_none_where_that_read_fails()
+ {
+    use super::mappings::{STAND_IN_STATUS, filesystem_user_at, sweep};
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    enum Status {
+        Holding(Vec<u8>),
+        Absent,
+        Directory,
+        Fifo,
+    }
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let other = user.checked_add(1).unwrap();
+    let uid = |[real, effective, saved, filesystem]: [u32; 4]| {
+        format!("Uid:\t{real}\t{effective}\t{saved}\t{filesystem}\n").into_bytes()
+    };
+    let own = uid([other, other, other, user]);
+    let long = |bytes: usize| {
+        let name = vec![b'n'; bytes - own.len() - b"Name:\t\n".len()];
+        [b"Name:\t", &name[..], b"\n", &own[..]].concat()
+    };
+    let bound = usize::try_from(super::host::STATUS_BYTES).unwrap();
+    assert_eq!(
+        (long(bound).len(), long(bound + 1).len()),
+        (bound, bound + 1)
+    );
+    let rows = [
+        (
+            "the filesystem UID alone is the file's user",
+            Status::Holding(own.clone()),
+            Ok(user),
+        ),
+        (
+            "the filesystem UID alone is another user",
+            Status::Holding(uid([user, user, user, other])),
+            Ok(other),
+        ),
+        (
+            "a status of the bound's length",
+            Status::Holding(long(bound)),
+            Ok(user),
+        ),
+        (
+            "a status one byte past the bound",
+            Status::Holding(long(bound + 1)),
+            Err(InvalidData),
+        ),
+        (
+            "a Uid line of three numbers",
+            Status::Holding(format!("Uid:\t{user}\t{user}\t{user}\n").into_bytes()),
+            Err(InvalidData),
+        ),
+        (
+            "two Uid lines",
+            Status::Holding([&own[..], &own[..]].concat()),
+            Err(InvalidData),
+        ),
+        ("no status", Status::Absent, Err(NotFound)),
+        ("a directory", Status::Directory, Err(InvalidData)),
+        ("a FIFO", Status::Fifo, Err(InvalidData)),
+    ];
+    for (name, status, read) in rows {
+        let (dir, aside) = (scratch("status-stage"), scratch("status"));
+        let at = aside.join("status");
+        match status {
+            Status::Holding(bytes) => private(&at, &bytes),
+            Status::Absent => {}
+            Status::Directory => fs::create_dir(&at).unwrap(),
+            Status::Fifo => super::fixture::make_fifo(&at),
+        }
+        private(&dir.join("mappings.tmp"), b"");
+        STAND_IN_STATUS.set(Some(at.clone()));
+        let kept = reports(&sweep(&HeldDirectory::open(&dir).unwrap(), &OWNER_RECORDS));
+        STAND_IN_STATUS.set(None);
+        let seen = filesystem_user_at(&at).map_err(|error| error.kind());
+        let names = listed(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&aside).unwrap();
+        assert_eq!(seen, read, "{name}");
+        let stands = vec!["mappings.tmp".to_owned()];
+        match read {
+            Ok(owner) if owner == user => {
+                assert_eq!((kept, names), (vec![], vec![]), "{name}");
+            }
+            Ok(_) => {
+                let another =
+                    format!("kept the staging entry \"mappings.tmp\": a file of user {user}");
+                assert_eq!((kept, names), (vec![another], stands), "{name}");
+            }
+            Err(_) => {
+                let unread = format!("the staging sweep read no owner: {}", at.display());
+                assert!(
+                    matches!(&kept[..], [line] if line.starts_with(&unread)),
+                    "{name}: {kept:?}"
+                );
+                assert_eq!(names, stands, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_owner_sweep_reads_its_user_on_a_thread_whose_name_is_no_utf_8() {
+    std::thread::spawn(|| {
+        let name = b"\xff\xfe-worker\0";
+        // SAFETY: `PR_SET_NAME` reads a NUL-terminated name of at most 16 bytes through the pointer, which refers
+        // to a live array, and names the calling thread alone.
+        let named = unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+        assert_eq!(named, 0, "{}", std::io::Error::last_os_error());
+        let status = fs::read("/proc/thread-self/status").unwrap();
+        assert!(
+            status.starts_with(b"Name:\t\xff\xfe-worker\n"),
+            "the status holds the name's bytes"
+        );
+        let dir = scratch("named-thread");
+        private(&dir.join("mappings.tmp"), b"");
+        let held = HeldDirectory::open(&dir).unwrap();
+        let kept = reports(&super::mappings::sweep(&held, &OWNER_RECORDS));
+        let names = listed(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, Vec::<String>::new());
+        assert_eq!(names, Vec::<String>::new(), "the sweep removed the file");
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn a_sweep_whose_listing_fails_reports_it_and_removes_nothing() {
     if super::fixture::euid() == 0 {
         return super::fixture::not_run("root reads a directory whatever its mode");
@@ -419,8 +607,8 @@ fn an_acquire_the_lock_s_holder_refuses_leaves_the_staging_files_as_they_stand()
     assert_eq!(names, ["bind.lock", "mappings.tmp"]);
 }
 
-/// The record writers create a staging file as the calling thread's effective user, which can differ from the user
-/// that `/proc/self` reports for the thread group's leader.
+/// A file takes its owner from the creating thread's filesystem UID, which can differ from the owner UID of
+/// `/proc/self`.
 #[test]
 fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_where_the_leader_s_differs()
  {

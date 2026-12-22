@@ -27,12 +27,19 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
-  first removes a `watermark.tmp` of the service's user that holds no bytes,
-  the empty watermark, or a whole watermark beside a `watermark` that loads,
-  the file a crash between the record writer's link and its rename leaves,
-  and refuses with exit 4 and a line that names the entry where another
-  `watermark.tmp` stands, a whole one that holds marks beside a missing or
-  unreadable `watermark` among them. With the service stopped, the operator
+  first removes a `watermark.tmp` of the service's user that holds no bytes or
+  the empty watermark. It removes one that holds marks where its bytes are the
+  table a whole record writes for those marks, the file a crash between the
+  record writer's link and its rename leaves, or the marks of the `watermark`
+  beside it in key order in that file's slot count, the file a stop inside a
+  converting reload leaves. Before that removal the open reads the
+  `watermark`, writes its bytes back and syncs it. The open
+  refuses with exit 4 and a line that names the entry and its directory
+  where another `watermark.tmp` stands: one in another layout, or a whole one
+  that holds marks beside a `watermark` that is missing, fails to load, or
+  fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
+  open, so a write-back past the process's file size limit returns `EFBIG`
+  and the open refuses with that line. With the service stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.

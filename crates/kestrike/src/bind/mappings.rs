@@ -40,7 +40,7 @@ use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
 use super::held_directory::HeldDirectory;
-use super::host::serial_of;
+use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -48,6 +48,8 @@ use super::wc::{WcManifest, WcModule};
 use crate::net::MAX_PEERS;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
+
+pub const KEPT_ACT: &str = "see RB-bind-volume step 3";
 
 /// [`Mappings::write_kept`] links the synced file at the record's path plus this suffix and renames it over the
 /// record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so a
@@ -138,6 +140,8 @@ thread_local! {
     /// to model a thread whose effective UID differs from its group leader's.
     pub(crate) static PROCFS_USER: std::cell::Cell<Option<(&'static str, u32)>> =
         const { std::cell::Cell::new(None) };
+    pub(crate) static STAND_IN_STATUS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn procfs_user(entry: &str) -> io::Result<u32> {
@@ -151,10 +155,55 @@ fn procfs_user(entry: &str) -> io::Result<u32> {
     fs::metadata(entry).map(|meta| meta.uid())
 }
 
-/// `sweep` uses the owner UID of `/proc/thread-self` as the required staging-file owner.
+/// `filesystem_user` reads the calling thread's filesystem UID from `/proc/thread-self/status` with a
+/// [`STATUS_BYTES`] (1 MiB) read limit.
+fn filesystem_user() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(("/proc/thread-self", user)) = PROCFS_USER.get() {
+        return Ok(user);
+    }
+    #[cfg(test)]
+    if let Some(status) = STAND_IN_STATUS.with_borrow(Clone::clone) {
+        return filesystem_user_at(&status);
+    }
+    filesystem_user_at(Path::new("/proc/thread-self/status"))
+}
+
+pub(super) fn filesystem_user_at(status: &Path) -> io::Result<u32> {
+    let unread =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", status.display()));
+    let bytes = Mappings::read_bytes(status, STATUS_BYTES, |_| true).map_err(unread)?;
+    filesystem_uid(&bytes).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} holds no one Uid line of four numbers", status.display()),
+        )
+    })
+}
+
+/// `filesystem_uid` returns the fourth number of the `Uid:` line, the filesystem UID, when `status` holds exactly one
+/// such line of exactly four canonical `u32` numbers. Other lines may hold any bytes.
+pub(super) fn filesystem_uid(status: &[u8]) -> Option<u32> {
+    let mut lines = status
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Uid:"));
+    let (ids, None) = (lines.next()?, lines.next()) else {
+        return None;
+    };
+    let ids: Vec<u32> = ids
+        .split(u8::is_ascii_whitespace)
+        .filter(|id| !id.is_empty())
+        .map(canonical_number::<u32>)
+        .collect::<Option<_>>()?;
+    match ids[..] {
+        [_real, _effective, _saved, filesystem] => Some(filesystem),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family<'_>]) -> Vec<KeptStaging> {
-    match procfs_user("/proc/thread-self") {
+    match filesystem_user() {
         Ok(user) => swept(directory, user, families),
         Err(error) => vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
     }
@@ -329,16 +378,41 @@ enum Failure {
 }
 
 impl KeptStaging {
-    /// `StateError::Staging` and `HeldLog::in_dir` share this report format.
-    pub fn joined(kept: &[Self]) -> String {
-        let lines: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
+        let lines: Vec<String> = kept
+            .iter()
+            .map(|kept| kept.located(directory, act).to_string())
+            .collect();
         lines.join("; ")
+    }
+
+    /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
+    /// failure of the sweep uses [`KeptStaging`]'s display format.
+    pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
+        Located {
+            kept: self,
+            directory,
+            act,
+        }
     }
 
     pub fn entry(&self) -> Option<&OsStr> {
         match &self.0 {
             Kept::Entry(name, _) => Some(name),
             Kept::Sweep(_) => None,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        let step = |cause: &Keeping| {
+            matches!(
+                cause,
+                Keeping::Unopened(_) | Keeping::Unexamined(_) | Keeping::Unlinked(_)
+            )
+        };
+        match &self.0 {
+            Kept::Entry(_, cause) => step(cause),
+            Kept::Sweep(_) => true,
         }
     }
 }
@@ -360,18 +434,44 @@ impl std::fmt::Display for KeptStaging {
                 );
             }
         };
-        write!(f, "kept the staging entry {name:?}: ")?;
-        match cause {
-            Keeping::Spelling => f.write_str("another spelling of a record's staging name"),
-            Keeping::Type(kind) => f.write_str(kind),
-            Keeping::User(user) => write!(f, "a file of user {user}"),
-            Keeping::Linked(names) => write!(f, "a file of {names} names"),
-            Keeping::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
-            Keeping::Unproved => f.write_str("bytes its record's proof refuses"),
-            Keeping::Replaced => f.write_str("its name links another file than the one opened"),
-            Keeping::Unopened(error) => write!(f, "its open failed: {error}"),
-            Keeping::Unexamined(error) => write!(f, "its read failed: {error}"),
-            Keeping::Unlinked(error) => write!(f, "its unlink failed: {error}"),
+        write!(f, "kept the staging entry {name:?}: {cause}")
+    }
+}
+
+impl std::fmt::Display for Keeping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spelling => f.write_str("another spelling of a record's staging name"),
+            Self::Type(kind) => f.write_str(kind),
+            Self::User(user) => write!(f, "a file of user {user}"),
+            Self::Linked(names) => write!(f, "a file of {names} names"),
+            Self::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
+            Self::Unproved => f.write_str("bytes its record's proof refuses"),
+            Self::Replaced => f.write_str("its name links another file than the one opened"),
+            Self::Unopened(error) => write!(f, "its open failed: {error}"),
+            Self::Unexamined(error) => write!(f, "its read failed: {error}"),
+            Self::Unlinked(error) => write!(f, "its unlink failed: {error}"),
+        }
+    }
+}
+
+struct Located<'a> {
+    kept: &'a KeptStaging,
+    directory: &'a Path,
+    act: &'a str,
+}
+
+impl std::fmt::Display for Located<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (directory, act) = (self.directory.display(), self.act);
+        match &self.kept.0 {
+            Kept::Entry(name, cause) => {
+                write!(
+                    f,
+                    "kept the staging entry {name:?} in {directory}: {cause}; {act}"
+                )
+            }
+            Kept::Sweep(_) => self.kept.fmt(f),
         }
     }
 }
@@ -1142,7 +1242,24 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes, false, None)?;
+        Self::written_in(directory, name, bytes, false)
+    }
+
+    pub(crate) fn write_private_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        Self::written_in(directory, name, bytes, true)
+    }
+
+    fn written_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<()> {
+        let file = Self::installed_in(directory, name, bytes, private, None)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
