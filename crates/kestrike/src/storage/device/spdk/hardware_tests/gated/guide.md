@@ -1009,7 +1009,9 @@ the one that requires its bytes.
 The case runs the cell's own check and prints:
 
 - one `RESULT` line: the object of the cell's check with its six members, `ok`, `open`, `reason_code`,
-  `format_version`, `first_hit_ms` and `refill_s`, with `format_version` as its decimal text;
+  `format_version`, `first_hit_ms` and `refill_s`, with `format_version` as its decimal text, and with the
+  cell's seventh member `order` beside a passed return alone: a result that the case's own fact fails holds
+  the six;
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 

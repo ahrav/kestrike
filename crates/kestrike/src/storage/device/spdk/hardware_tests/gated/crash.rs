@@ -2568,7 +2568,7 @@ fn judged(
             _ => None,
         };
         if let Some(rule) = rule {
-            (result["ok"], result["reason_code"]) = (false.into(), rule.into());
+            super::check::failed_as(&mut result, rule);
         }
         Ok((result, clock, reported(exercise, last, handed)?))
     };
@@ -2878,7 +2878,7 @@ pub(super) fn ruled(
         (false, false) => None,
     };
     if let Some(rule) = rule {
-        (result["ok"], result["reason_code"]) = (false.into(), rule.into());
+        super::check::failed_as(&mut result, rule);
     }
     report["result"] = match &cut {
         None => result.clone(),
