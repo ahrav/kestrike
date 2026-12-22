@@ -3363,8 +3363,12 @@ repair, lay no part of the file out by hand.
 
 That rule runs `check` as well for a list of further changes. In the next
 paragraph, "each such case" is a case `id` or a package's `case` of
-`scripts/hardware-profiles.json`, and "the other changes" are the rest of
-that list.
+`scripts/hardware-profiles.json`, "the lane script" is
+`scripts/rust-lane.sh`, "the keyops driver" is
+`crates/kestrike-tools/src/quint_check/keyops.rs`, and "the other changes"
+are the changes of that list outside
+`crates/kestrike-tools/src/quint_check/`, a hardware-profile case among
+them.
 
 `check` holds each such case under `storage::` to the
 library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
