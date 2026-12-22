@@ -5407,7 +5407,7 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
     let name = record_name("open", 2);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-    let superseded = super::super::cell::rules::superseded();
+    let superseded = super::super::cell::rules::WAITS.to_owned();
     (open["open"], open["reason_code"]) = ("refused".into(), superseded.as_str().into());
     (open["generation"], open["session"]) = (Value::Null, Value::Null);
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();

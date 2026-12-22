@@ -18,8 +18,8 @@ use super::ops::{Local, Op, Ops, Outcome, Request};
 use super::owner::{Opened, Shape, Storages, clean_stop, open, stop};
 use super::owner_tests::Scratch;
 use super::pattern::{DEFAULT_KEYS, Fate};
-use super::rules::{Event, Opening, Peer, filled, superseded, unjudged};
-use super::rules_tests::{KEYS, SEED, classes, pattern};
+use super::rules::{Arm, Event, Opening, Peer, filled, unjudged};
+use super::rules_tests::{KEYS, SEED, STALE, classes, pattern};
 use super::sim::Sim;
 use super::state;
 use crate::storage::device::sim::QuiesceMode;
@@ -282,6 +282,25 @@ impl Cycle {
         self.judged(Event::Plain, None, Some(call))
     }
 
+    fn judged_under(&self, event: Event, arm: Arm) -> Result<Value, String> {
+        let pattern = self.pattern.clone();
+        let dir = self.dir();
+        let last = last_start(dir).unwrap();
+        let noted = self.noted();
+        let scene = Scene {
+            pattern: &pattern,
+            open: &noted,
+            clean: clean(dir, last, &noted, &self.base).unwrap(),
+            event,
+            peer: None,
+            start_us: None,
+        };
+        let (ledger, mut book) = self.ledger();
+        let held = (ledger, &mut book);
+        super::exercise::judged_under(&scene, held, None, &mut || None, arm)
+            .map(|(result, _)| result)
+    }
+
     fn judged(
         &self,
         event: Event,
@@ -532,14 +551,13 @@ impl Call for Hitting {
 fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_5() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
-    cycle.filled(&mut rig, End::Clean);
-    rig.store_refuses = true;
-    let (refused, _) = cycle.checked(&mut rig, Event::Return, None, plain);
-    assert_eq!(refused.open, Opened::Refused);
-    let returned = Opening {
-        reason_code: superseded(),
-        ..refused
-    };
+    superseded_by_a_later_generation(&cycle, &mut rig, End::Clean);
+    let (returned, result) = cycle.checked(&mut rig, Event::Return, None, plain);
+    assert_eq!(
+        (returned.open, returned.reason_code.as_str()),
+        (Opened::Refused, STALE)
+    );
+    assert_eq!(verdict(&result), (true, STALE.to_owned()));
     let pattern = pattern();
     let scene = Scene {
         pattern: &pattern,
@@ -551,7 +569,7 @@ fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_
     };
     let (ledger, mut book) = cycle.ledger();
     let absent = check(&scene, (ledger, &mut book), None, &mut || Some(9));
-    assert_eq!(verdict(&absent), (true, "Superseded".to_owned()));
+    assert_eq!(verdict(&absent), (true, STALE.to_owned()));
     drop(book);
 
     let (ledger, mut book) = cycle.ledger();
@@ -815,24 +833,30 @@ fn a_refused_open_passes_only_as_a_returned_device_refused_as_superseded() {
     let (_, result) = cycle.checked(&mut rig, Event::Return, None, plain);
     assert_eq!(verdict(&result), (false, "check:5".to_owned()));
 
-    let pattern = pattern();
-    let returned = Opening {
-        reason_code: superseded(),
-        ..refused
-    };
-    assert_eq!(returned.reason_code, "Superseded");
-    let scene = Scene {
-        pattern: &pattern,
-        open: &returned,
-        clean: true,
-        event: Event::Return,
-        peer: None,
-        start_us: Some(0),
-    };
-    let (ledger, mut book) = cycle.ledger();
-    let value = check(&scene, (ledger, &mut book), None, &mut || Some(9)).unwrap();
-    assert_eq!(verdict(&Ok(value.clone())), (true, "Superseded".to_owned()));
+    rig.store_refuses = false;
+    let own = rig.generation;
+    rig.generation = own + 1;
+    let (newer, ()) = cycle.tenure(&mut rig, End::Clean, |_| ());
+    assert_ne!(newer.open, Opened::Refused, "premise: {newer:?}");
+    assert_eq!(newer.generation, Some(own + 1), "premise: {newer:?}");
+    rig.generation = own;
+    let (returned, result) = cycle.checked(&mut rig, Event::Return, None, plain);
+    assert_eq!(
+        (returned.open, returned.reason_code.as_str()),
+        (Opened::Refused, STALE)
+    );
+    let value = result.unwrap();
+    assert_eq!(verdict(&Ok(value.clone())), (true, STALE.to_owned()));
     assert!(value["first_hit_ms"].is_null() && value["refill_s"].is_null());
+    assert_eq!(value["order"], "unshown", "{value}");
+    let (again, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+    assert_eq!(again.reason_code, STALE);
+    let value = result.unwrap();
+    assert_eq!(
+        verdict(&Ok(value.clone())),
+        (false, "check:open".to_owned())
+    );
+    assert_eq!(value.get("order"), None, "{value}");
 }
 
 #[test]
@@ -1483,7 +1507,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start",
         "Where stop ended no unit now and the last start's end record claims no clean stop, stop makes a final scan. In its final scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.",
         "a check with no event, of a cut or of a replace finds its open under a session below the ledger's last line's",
-        "a check of a cut or of a replace finds a pattern line under its open's session",
+        "a check of a cut or of a replace finds a pattern line under its accepted open's session",
+        "The control arm of a check of a return or of a successor exits 1 for such an owner too.",
+        "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
@@ -2090,6 +2116,20 @@ fn dropped_then_admitted(cycle: &Cycle, rig: &mut Sim<'_>) {
     let (dropped, ()) = cycle.tenure(rig, End::Dropped, |_| ());
     assert_eq!(dropped.open, Opened::Warm);
     state::remove(cycle.dir(), state::OWNER).unwrap();
+}
+
+fn superseded_by_a_later_generation(cycle: &Cycle, rig: &mut Sim<'_>, end: End) -> Opening {
+    let own = rig.generation;
+    let first = cycle.filled(rig, end);
+    rig.generation = own + 1;
+    let (newer, ()) = cycle.tenure(rig, End::Clean, |_| ());
+    assert_eq!(
+        (newer.open, newer.generation),
+        (Opened::Cold, Some(own + 1)),
+        "premise: the later generation opens the medium"
+    );
+    rig.generation = own;
+    first
 }
 
 #[test]
@@ -4170,17 +4210,13 @@ fn the_owner_s_limit_leaves_an_eighth_at_or_above_its_rig_s_patience_for_a_close
 fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fails_rule_5() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);
-    let first = cycle.filled(&mut rig, End::Clean);
-    rig.store_refuses = true;
-    let (refused, _) = cycle.checked(&mut rig, Event::Return, None, plain);
-    assert_eq!(refused.open, Opened::Refused);
-    let noted = first.session.unwrap() + 2;
-    let returned = Opening {
-        reason_code: superseded(),
-        generation: Some(noted >> 32),
-        session: Some(noted),
-        ..refused
-    };
+    superseded_by_a_later_generation(&cycle, &mut rig, End::Clean);
+    let (returned, _) = cycle.checked(&mut rig, Event::Return, None, plain);
+    assert_eq!(
+        (returned.open, returned.reason_code.as_str()),
+        (Opened::Refused, STALE)
+    );
+    let noted = (returned.session).expect("the refused record names the session its open drew");
     let pattern = pattern();
     let scene = Scene {
         pattern: &pattern,
@@ -4203,7 +4239,7 @@ fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fai
             Some(u64::MAX)
         });
         let expected = match hits {
-            false => (true, superseded()),
+            false => (true, STALE.to_owned()),
             true => (false, "check:5".to_owned()),
         };
         assert_eq!(verdict(&answered), expected, "hits: {hits}");
@@ -4541,5 +4577,74 @@ fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_dir
     });
     for name in [record_name("open", 1), record_name("tenure", 1)] {
         assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
+    }
+}
+
+#[test]
+fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() {
+    let rows = [
+        (true, 1, false),
+        (true, 1, true),
+        (true, 2, false),
+        (true, 2, true),
+        (false, 1, false),
+        (false, 1, true),
+        (false, 2, false),
+        (false, 2, true),
+    ];
+    for (clean, later, checked) in rows {
+        let row = format!("clean {clean}, later {later}, checked {checked}");
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        let own = rig.generation;
+        let end = if clean { End::Clean } else { End::Dropped };
+        let first = cycle.filled(&mut rig, end);
+        rig.generation = own + later;
+        let newer = match checked {
+            true => cycle.checked(&mut rig, Event::Plain, None, plain).0,
+            false => cycle.tenure(&mut rig, End::Clean, |_| ()).0,
+        };
+        assert_eq!(
+            (newer.open, newer.generation),
+            (Opened::Cold, Some(own + later)),
+            "premise: the later generation opens the medium, {row}"
+        );
+        let last = cycle.ledger().0.lines.last().map(|line| line.session);
+        assert_eq!(
+            last == newer.session,
+            checked && !clean,
+            "premise: the later generation's refills alone put its session on the ledger's last line, {row}"
+        );
+        rig.generation = own;
+        let (returned, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+        assert_eq!(
+            (returned.open, returned.reason_code.as_str()),
+            (Opened::Refused, "StaleSession"),
+            "{row}"
+        );
+        assert_eq!(returned.generation, first.generation, "{row}");
+        let value = result.as_ref().expect("a check with no event");
+        assert_eq!(value.get("order"), None, "{row}");
+        assert_eq!(verdict(&result), (false, "check:open".to_owned()), "{row}");
+        let (again, result) = cycle.checked(&mut rig, Event::Return, None, plain);
+        assert_eq!(
+            (again.open, again.reason_code.as_str()),
+            (Opened::Refused, "StaleSession"),
+            "{row}"
+        );
+        let value = result.expect("a check of a return");
+        assert_eq!(
+            verdict(&Ok(value.clone())),
+            (true, "StaleSession".to_owned()),
+            "{row}"
+        );
+        let order = if checked && !clean {
+            "shown"
+        } else {
+            "unshown"
+        };
+        assert_eq!(value["order"], order, "{row}");
+        let control = cycle.judged_under(Event::Return, Arm::Control);
+        assert_eq!(verdict(&control), (false, "check:open".to_owned()), "{row}");
     }
 }

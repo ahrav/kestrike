@@ -4175,7 +4175,11 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), tenured.record),
-        (Opened::Refused, "Exit::Retire", Recorded::Written),
+        (
+            Opened::Refused,
+            "Exit::Retire fresh::Check::Persist",
+            Recorded::Written
+        ),
         "{tenured:?}"
     );
     let persist = "RecoveryRefusal { check: Persist, next: Flip, store: None, lineage: false, unsent: false }";
@@ -4202,7 +4206,10 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let names: Vec<String> = reference.keys().cloned().collect();
     assert_eq!(seeded, names, "{start}");
     let refused = record_in(&stand_in.held, "cell-open.1");
-    assert_eq!(refused["reason_code"], "Exit::Retire", "{refused}");
+    assert_eq!(
+        refused["reason_code"], "Exit::Retire fresh::Check::Persist",
+        "{refused}"
+    );
     assert_eq!(store_in(&stand_in.held), reference, "the store's entries");
     assert_eq!(
         stand_in.names(),
@@ -7940,4 +7947,357 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             "{fault:?}: the next tenure makes the clear the unwound attempt did not: {successor:?}"
         );
     }
+}
+
+/// The store client's designation and takeover writes over the record `setup`'s last tenure left: the
+/// shard record names host 2 owner at the next `E`, with no standby.
+fn taken_over_by_host_2(setup: &Setup) {
+    use crate::failover::retire::Target;
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let (target, successor) = (Target::of(read.value()), Host::new(2).unwrap());
+    let read = client.designate(&read, target, successor).unwrap();
+    client.take_over(&read, target, successor).unwrap();
+}
+
+/// [`taken_over_by_host_2`], and then the successor's designation of the store's own host as its standby.
+fn named_standby_behind_a_takeover(setup: &Setup) {
+    use crate::failover::retire::Target;
+    taken_over_by_host_2(setup);
+    let (mut client, (shard, host, _)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let target = Target::of(read.value());
+    client.designate(&read, target, host).unwrap();
+}
+
+/// The store client's flip write over the record `setup`'s last tenure left: the shard record names a spare
+/// of host 2 as its active volume at the next generation, and the bound volume's record stands.
+fn flipped_to_a_spare(setup: &Setup) {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let spare = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    let spared = ShardRecord {
+        spare: Some((spare, Host::new(2).unwrap())),
+        ..*read.value()
+    };
+    let read = client.replace(&read, spared).unwrap();
+    client.flip(&read).unwrap();
+}
+
+/// A start of the gated owner behind two tenures of its own and a record write that deposes it. Each row is
+/// the write and the code of the refused open. The start runs no driver, sends no reservation command, writes
+/// no store record and changes no byte of the medium.
+#[test]
+fn a_start_behind_a_takeover_a_standby_naming_or_a_flip_is_refused_and_writes_nothing() {
+    type Deposed = fn(&Setup);
+    let rows: [(Deposed, &str); 3] = [
+        (taken_over_by_host_2, "Recovery::Waits"),
+        (named_standby_behind_a_takeover, "Exit::Stopped"),
+        (flipped_to_a_spare, "Exit::Retired"),
+    ];
+    for (deposed, code) in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        for ordinal in 1..=2 {
+            let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+            assert_ne!(tenured.open, Opened::Refused, "premise: {tenured:?}");
+        }
+        deposed(&setup);
+        let (records, medium) = (store_records(&setup), rig.media.borrow().clone());
+        let (made, sent) = (drivers.get(), doubled.registry.borrow().log.len());
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, 3);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.reason),
+            (Opened::Refused, code, &None),
+            "{tenured:?}"
+        );
+        assert_eq!(
+            store_records(&setup),
+            records,
+            "{code}: the store's records"
+        );
+        assert_eq!(
+            (drivers.get(), doubled.registry.borrow().log.len()),
+            (made, sent),
+            "{code}: drivers and reservation commands"
+        );
+        assert!(*rig.media.borrow() == medium, "{code}: the medium");
+        let open = record(&setup, "cell-open.3");
+        assert_eq!(
+            (&open["open"], &open["reason_code"]),
+            (&"refused".into(), &code.into())
+        );
+    }
+}
+
+/// A stop requested at one reading of the turn clock inside the bring-up of the record's own owner. Every
+/// such start is refused, and at the later readings the refused open is coded `Exit::Stopped`, the code of
+/// a start whose record names its host standby, behind a driver the start ran and a bump of the record's `E`.
+#[test]
+fn a_stop_inside_the_bring_up_of_the_record_s_owner_is_coded_as_a_named_standby_s_start() {
+    let stopped_at = |reading: u32| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
+        assert_eq!(first.open, Opened::Cold, "premise: {first:?}");
+        let (attempts, made) = (shard_record(&setup).attempts, drivers.get());
+        let (requested, read) = (AtomicBool::new(false), Cell::new(0_u32));
+        let ticks = || {
+            read.set(read.get() + 1);
+            if read.get() == reading {
+                requested.store(true, Ordering::Release);
+            }
+            boot_ticks()
+        };
+        let run = Run {
+            ticks_ns: &ticks,
+            requested: Some(&requested),
+            ..Run::of(2)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        assert_eq!(
+            tenured.open,
+            Opened::Refused,
+            "reading {reading}: {tenured:?}"
+        );
+        let bumped = shard_record(&setup).attempts - attempts;
+        (tenured.code, bumped, drivers.get() - made)
+    };
+    let ends: Vec<_> = [8, 24, 40, 56].map(stopped_at).into();
+    let stopped = ("Exit::Stopped".to_owned(), 1, 1);
+    assert!(ends.contains(&stopped), "{ends:?}");
+}
+
+/// The connect reads the host-local record again, behind the preflight's read. A record that holds another
+/// pair by then, or an entry that is gone, refuses the tenure under the record's own code with no driver
+/// started. Each row is what stands at the record's name at the connect and the code of the refused open.
+#[test]
+fn a_host_local_record_replaced_or_removed_at_the_connect_refuses_the_tenure_with_no_driver() {
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let other = super::authority::record(binding, gate_fixture::foreign());
+    let other = other.encode().unwrap();
+    let rows: [(Option<&[u8]>, &str); 2] = [(Some(&other), "pair"), (None, "local")];
+    for (stands, code) in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let entry = setup.state.join("authority");
+        let stands = stands.map(<[u8]>::to_vec);
+        let mut doubled = Doubled {
+            at_connect: Some(Box::new(move || match &stands {
+                Some(bytes) => std::fs::write(&entry, bytes).unwrap(),
+                None => std::fs::remove_file(&entry).unwrap(),
+            })),
+            ..Doubled::new()
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        assert!(doubled.issues.get() >= 2, "{code}: the connect ran");
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (0, 0, 0),
+            "{code}"
+        );
+    }
+}
+
+fn held_by_a_foreign_pair(doubled: &Doubled) {
+    let mut registry = doubled.registry.borrow_mut();
+    for entry in &mut registry.entries {
+        entry.holder = false;
+    }
+    registry
+        .entries
+        .push(crate::failover::evidence::Registrant {
+            cntlid: 20,
+            pair: gate_fixture::foreign(),
+            holder: true,
+        });
+}
+
+fn held_by_nobody(doubled: &Doubled) {
+    let mut registry = doubled.registry.borrow_mut();
+    registry.entries.clear();
+    registry.rtype = 0;
+}
+
+type Judged = (
+    (String, Option<u64>, Option<u64>),
+    (bool, String, Option<String>),
+    [(bool, String); 2],
+);
+
+fn judged_return(setup: &Setup, ordinal: u64) -> Judged {
+    use super::super::cell::rules::{Arm, Event};
+    use super::commands_tests::{judge_refused, opening};
+    let open = opening(&setup.state, ordinal);
+    assert_eq!(open.open, Opened::Refused, "{open:?}");
+    let judged = |event: Event, arm: Arm| {
+        let (result, _) = judge_refused(&setup.state, &open, (event, arm)).unwrap();
+        let (ok, code) = (
+            result["ok"].as_bool().unwrap(),
+            result["reason_code"].clone(),
+        );
+        let order = result
+            .get("order")
+            .map(|order| order.as_str().unwrap().to_owned());
+        (ok, code.as_str().unwrap().to_owned(), order)
+    };
+    let plain = |(ok, code, order): (bool, String, Option<String>)| {
+        assert_eq!(order, None, "{code}: no order outside a passed return");
+        (ok, code)
+    };
+    let others = [
+        plain(judged(Event::Return, Arm::Control)),
+        plain(judged(Event::Plain, Arm::Event)),
+    ];
+    let record = (open.reason_code.clone(), open.generation, open.session);
+    (record, judged(Event::Return, Arm::Event), others)
+}
+
+#[test]
+fn rule_5_passes_a_gated_start_behind_a_takeover_a_flip_or_a_foreign_holder_and_fails_other_refusals()
+ {
+    type Deposed = fn(&Setup, &Doubled);
+    let rows: [(Deposed, &str, bool); 5] = [
+        (
+            |setup, _| taken_over_by_host_2(setup),
+            "Recovery::Waits",
+            true,
+        ),
+        (|setup, _| flipped_to_a_spare(setup), "Exit::Retired", true),
+        (
+            |_, doubled| held_by_a_foreign_pair(doubled),
+            "Exit::Retire restart::Check::NotHolding",
+            true,
+        ),
+        (
+            |setup, _| named_standby_behind_a_takeover(setup),
+            "Exit::Stopped",
+            false,
+        ),
+        (
+            |_, doubled| held_by_nobody(doubled),
+            "Exit::Refused Restart(Unheld)",
+            false,
+        ),
+    ];
+    let mut read = Vec::new();
+    for (deposed, code, passes) in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        for ordinal in 1..=2 {
+            let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+            assert_ne!(tenured.open, Opened::Refused, "premise: {tenured:?}");
+        }
+        deposed(&setup, &doubled);
+        let named = shard_record(&setup);
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, 3);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, code),
+            "{tenured:?}"
+        );
+        let (generation, attempts) = (named.generation.get(), u64::from(named.attempts));
+        let session = (generation << 32) | (2 * attempts);
+        let members = match attempts {
+            0 => (None, None),
+            _ => (Some(generation), Some(session)),
+        };
+        let (record, judged, others) = judged_return(&setup, 3);
+        assert_eq!(record, (code.to_owned(), members.0, members.1), "{code}");
+        let expected = match passes {
+            true => (true, code.to_owned(), Some("unshown".to_owned())),
+            false => (false, "check:5".to_owned(), None),
+        };
+        assert_eq!(judged, expected, "{code}");
+        let open = (false, "check:open".to_owned());
+        assert_eq!(others, [open.clone(), open], "{code}");
+        read.push((generation, attempts));
+    }
+    assert_eq!(
+        read,
+        [(1, 3), (2, 0), (1, 2), (1, 3), (1, 2)],
+        "the tenure each row's record named: a takeover and a standby's naming behind it at E = 3, a flip at \
+         the next generation with E = 0, and the own second tenure at E = 2"
+    );
+}
+
+#[test]
+fn rule_5_passes_a_gated_start_of_a_new_store_over_a_used_medium_once_and_the_next_start_opens() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let used = owner_setup();
+    let first = tenure_of(&mut rig, &mut doubled, &used, 1);
+    assert_eq!(first.open, Opened::Cold, "premise: {first:?}");
+    let setup = owner_setup();
+    let code = "MetadataOutcome::StaleSession";
+    let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, code),
+        "{tenured:?}"
+    );
+    let (record, judged, others) = judged_return(&setup, 1);
+    assert_eq!(record, (code.to_owned(), None, None));
+    let passed = (true, code.to_owned(), Some("unshown".to_owned()));
+    assert_eq!(judged, passed);
+    let open = (false, "check:open".to_owned());
+    assert_eq!(others, [open.clone(), open]);
+    let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    assert_eq!(second.open, Opened::Cold, "{second:?}");
+}
+
+/// Seeding writes the shard record before the volume record. If the volume record write fails, the store holds
+/// the shard record alone, the next start reads `StoreError::Absent`, and rule 5 fails that start.
+#[test]
+fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fails_rule_5() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let volume = format!("volume-{}", binding.volume);
+    let obstacle = setup.state.join(crate::soak::STORE_DIR).join(&volume);
+    let placed = AtomicBool::new(false);
+    let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        if name.starts_with("cell-gated.") && !placed.swap(true, Ordering::AcqRel) {
+            std::fs::create_dir(&obstacle).unwrap();
+        }
+        put(dir, name, bytes, form)
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let cut = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert_eq!(cut.open, Opened::Refused, "{cut:?}");
+    assert!(
+        placed.load(Ordering::Acquire),
+        "premise: the start reached its seeding"
+    );
+    std::fs::remove_dir(&obstacle).unwrap();
+    let names: Vec<String> = store_records(&setup).into_keys().collect();
+    let shards = names.iter().filter(|name| name.starts_with("shard-"));
+    assert_eq!(shards.count(), 1, "the shard record stands: {names:?}");
+    assert!(!names.contains(&volume), "{names:?}");
+    refused_with_no_driver(&setup, Run::of(2), "StoreError::Absent");
+    let (record, judged, _) = judged_return(&setup, 2);
+    assert_eq!(record, ("StoreError::Absent".to_owned(), None, None));
+    assert_eq!(judged, (false, "check:5".to_owned(), None));
 }

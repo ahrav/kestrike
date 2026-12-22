@@ -38,8 +38,8 @@ use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
 use super::pattern::Pattern;
 use super::record::{Binding, Released};
-use super::rules::{Event, Opening, superseded};
-use super::rules_tests::{KEYS, SEED, pattern};
+use super::rules::{Event, Opening};
+use super::rules_tests::{KEYS, SEED, STALE, pattern};
 use super::state;
 use super::units::{
     Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
@@ -9256,7 +9256,7 @@ fn opened(open: Opened) -> OpenRecord {
         reason_code: if accepted {
             "Open".to_owned()
         } else {
-            superseded()
+            STALE.to_owned()
         },
         reason: None,
         generation: accepted.then_some(OWN >> 32),
@@ -10528,7 +10528,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
     assert_eq!(exit, 0, "{out}");
     let result = tagged(&out, "RESULT").unwrap();
     assert_eq!(result["open"], "refused");
-    assert_eq!(result["reason_code"], superseded().as_str());
+    assert_eq!(result["reason_code"], STALE);
     let clean = end_record(&cell.exercise.base, 1, Ended::Clean);
     std::fs::write(cell.dir().join(&end), clean).unwrap();
     let mut out = Vec::new();
