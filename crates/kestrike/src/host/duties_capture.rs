@@ -724,6 +724,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// pass whose last view failed to read this tenure's shard record, or whose lane holds a job, waits here with
     /// its stage: the Publish goes to an idle lane, as the open's writes and the page jobs do, so a view that falls
     /// due waits behind at most one lane job (POLL-WITHIN-WINDOW).
+    /// `Duties::prove` sets `Publish::loss` to the driver's optional `LossWord` before submitting the job to the lane.
     fn prove<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,

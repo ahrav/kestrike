@@ -363,6 +363,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The admission a capture's unit command and encode share: the volume is neither lost nor closed, its
     /// readiness admits metadata work, and its metadata is open.
+    /// `is_lost` applies `Event::Withdraw` to `storage.readiness` before returning `true`.
     fn metadata_admits(&self) -> bool {
         !self.is_lost()
             && !self.closed
@@ -444,6 +445,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;

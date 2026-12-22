@@ -208,6 +208,7 @@ pub enum MetadataOutcome {
     /// A warm bootstrap's setup, allocator rebuild, worker, pool or capture gate, or index publication failed, its recovery helpers could not start, or one of its helper jobs panicked, with no device or record write; or a pending suffix block of a log packed under another block-write verdict than the metadata area's, or a suffix log opened under another shard or session than the volume's attached authority, or one that holds a record and no shard and session. The delta writer also reports `MetadataFailed` for a suffix log whose recorded layout the volume does not admit (`Volume::admits_layout`), before it applies a block's result or takes the next block. Admission closed.
     /// A RESET root write whose `Failed` terminals exceed `metadata_retries`, or whose submit the table refused for good while the device stayed live, ends the metadata `MetadataFailed`.
     /// A suffix block whose failed writes exceed `metadata_retries`, or a taken block whose unit maps to no range the metadata area qualifies, ends the metadata `MetadataFailed`. A log over a layout whose delta units lie outside the metadata area is refused for its layout, ahead of the take.
+    /// Warm bootstrap ends with `MetadataFailed` when `SlotDecode::finish` returns `None` because a helper failed a job or the allocator refused a decode allocation.
     MetadataFailed,
     /// Two restored keys share one fingerprint under this storage's hasher.
     Collided,

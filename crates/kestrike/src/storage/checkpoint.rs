@@ -723,6 +723,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
+    /// When `LossWord::is_lost` returns `true` on the lane thread, `Job::Publish` returns `Lost` with `possible` and `staged` unchanged. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain.
     Lost,
 }
 

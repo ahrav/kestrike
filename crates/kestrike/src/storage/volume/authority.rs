@@ -1256,6 +1256,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let loss_read =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observe_driver_loss()));
         let device_lost = !matches!(loss_read, Ok(false));
+        // A Report can renew the window only when `loss_read` is `Ok(false)`. If `device_lost` is set and `trigger` is `None`, a current Report closes the window at the latest deadline sample.
         match (trigger, refusal, own) {
             (Some(_), ..) if let Some(cause) = hold => {
                 self.authority_apply(Event::Withdraw(cause));
@@ -1340,6 +1341,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let renews = a.machine.renews_on_reads();
         let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
+        // When `record_basis` falls back to `self.table.single_reach()`, `observe_loss_between_ticks` can detect device loss triggered by that query.
+        // `observe_loss_between_ticks` also follows the clock reading of `authority_deadlines`, so while the table's admission is `Open` a device loss latched at that reading rejects the renewal.
         let device_lost = self.observe_loss_between_ticks();
         if device_lost || ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
