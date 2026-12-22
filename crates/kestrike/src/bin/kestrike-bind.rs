@@ -1346,15 +1346,24 @@ fn main() -> ExitCode {
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
+    let report = located(&kept, &arguments.state_dir);
+    ExitCode::from(reported(result, report, &arguments, approved.as_ref()))
+}
+
+fn reported(
+    result: Result<String, BindError>,
+    kept: impl IntoIterator<Item = impl std::fmt::Display>,
+    arguments: &Arguments,
+    approved: Option<&WcManifest>,
+) -> u8 {
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
             error,
-            slip: bind_slip(error, &arguments, approved.as_ref()),
+            slip: bind_slip(error, arguments, approved),
         }),
     };
-    let report = located(&kept, &arguments.state_dir);
-    ExitCode::from(ended(outcome, report, one_pipe))
+    ended(outcome, kept, one_pipe)
 }
 
 fn located<'a>(
@@ -3309,13 +3318,27 @@ mod tests {
     }
 
     fn refused_in_the_child() -> ! {
-        let arguments = release_request(&[]);
-        let error = BindError::Mappings(MappingsError::Boot);
-        let refusal = Refusal {
-            error: &error,
-            slip: bind_slip(&error, &arguments, None),
+        let status = match std::env::var(REPORT_CHILD).as_deref() {
+            Ok("a release over a record of another boot") => {
+                let error = BindError::Mappings(MappingsError::Boot);
+                reported(Err(error), KEPT, &release_request(&[]), None)
+            }
+            Ok("a bind whose module file differs from its line") => {
+                let manifest = approving("module=vfio_pci:/m/vfio_pci.ko:ab12:CD34\n");
+                let error = BindError::Wc(WcError::Module("vfio_pci".into()));
+                reported(Err(error), [""; 0], &bind_request(&[]), Some(&manifest))
+            }
+            other => panic!("premise: a scenario of this case: {other:?}"),
         };
-        std::process::exit(i32::from(ended(Err::<String, _>(refusal), KEPT, one_pipe)))
+        std::process::exit(i32::from(status))
+    }
+
+    fn refused(id: &str, scenario: &str) -> (Option<i32>, String, String) {
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, scenario, writer);
+        let mut printed = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut printed).unwrap();
+        (status.code(), stdout, printed)
     }
 
     #[test]
@@ -3324,12 +3347,9 @@ mod tests {
             refused_in_the_child();
         }
         let id = "tests::a_refused_release_prints_its_first_line_its_cause_and_its_remedy_behind_the_kept_lines";
-        let (reader, writer) = pipe();
-        let (status, stdout) = child(id, "slip", writer);
-        let mut printed = String::new();
-        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut printed).unwrap();
+        let (status, stdout, printed) = refused(id, "a release over a record of another boot");
         let lines: Vec<&str> = printed.lines().collect();
-        assert_eq!(status.code(), Some(1), "{status}: {printed}");
+        assert_eq!(status, Some(1), "{printed}");
         assert!(!stdout.contains("released"), "{stdout}");
         assert_eq!(lines.len(), 5, "{printed}");
         assert_eq!(
@@ -3345,6 +3365,36 @@ mod tests {
         );
         assert!(
             lines[4].starts_with("kestrike-bind: remedy: ") && printed.ends_with("in place\n"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_refused_bind_prints_the_cause_that_the_line_of_its_manifest_gives() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            refused_in_the_child();
+        }
+        let id = "tests::a_refused_bind_prints_the_cause_that_the_line_of_its_manifest_gives";
+        let scenario = "a bind whose module file differs from its line";
+        let (status, stdout, printed) = refused(id, scenario);
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(status, Some(1), "{printed}");
+        assert!(!stdout.contains("bound"), "{stdout}");
+        assert_eq!(
+            lines.first().copied(),
+            Some("kestrike-bind: Wc(Module(\"vfio_pci\"))"),
+            "{printed}"
+        );
+        assert_eq!(lines.len(), 3, "{printed}");
+        assert!(
+            lines[1].starts_with(
+                "kestrike-bind: cause: the file /m/vfio_pci.ko of the module=vfio_pci: line of \
+                 /etc/kestrike/wc.manifest could not be read, its SHA-256 is not ab12"
+            ),
+            "{printed}"
+        );
+        assert!(
+            lines[2].starts_with("kestrike-bind: remedy: install the approving deployment's file"),
             "{printed}"
         );
     }
