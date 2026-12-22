@@ -76,6 +76,23 @@ fn the_caps_and_the_thresholds_follow_the_given_rates_and_the_workload_s_byte_co
     let hit = [121_297_395, 181_946_093, 90_973_046];
     let fill = [120_895_207, 181_342_811, 90_671_405];
     assert_eq!([terms(&hits, &slower), terms(&fills, &slower)], [hit, fill]);
+    // A rate that is no multiple of 8 is carried whole: 3,750,000,007 bits a second carry 453,357,030.09
+    // body bytes a second of fills, where 468,750,000 whole bytes a second on the wire carry 453,357,029.25.
+    assert_eq!(fills.carried(3_750_000_007), 453_357_030);
+    // The quotient holds where both sums are scaled alike: the four classes at a weight of 2^30 each carry the
+    // same caps and thresholds, by products that pass 64 bits.
+    let scaled = sized(
+        r#""object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1073741824,1073741824,1073741824,1073741824],"large_object_bytes":241011"#,
+    );
+    let wide = [Mix::of(&scaled, false), Mix::of(&scaled, true)];
+    assert_eq!(wide[0].body, 273_022 << 30);
+    assert_eq!(
+        wide.map(|mix| terms(&mix, &given())),
+        [
+            [454_865_233, 1_819_460_932, 909_730_466],
+            [453_357_029, 1_813_428_116, 906_714_058]
+        ]
+    );
     // The first class at twice its weight: 8,192 body bytes more, and one object of 8,240 bytes in two
     // frames more toward the client; five requests toward the owner.
     let doubled = sized(
@@ -171,6 +188,17 @@ fn a_part_whose_count_rose_and_whose_tenths_stand_on_one_side_names_its_regime()
     assert_eq!(baseline, Ok(Regime::Baseline));
     let peak = hit(ahead, behind, 1_000_000_000, [1_000_000_000; 10]);
     assert_eq!(peak, Ok(Regime::Peak));
+    // The rule reads the count of the part's direction alone: a hit whose outbound count stands lower behind
+    // the part than ahead of it, and a fill whose inbound count does, name their words.
+    let other = hit(counts(7, 9), counts(12, 3), 600_000_000, [600_000_000; 10]);
+    assert_eq!(other, Ok(Regime::Baseline));
+    let fills = Mix::of(&workload(), true);
+    let reset = bounds(counts(9, 7), counts(3, 12));
+    let rate = Some((600_000_000, [600_000_000; 10]));
+    assert_eq!(
+        named(true, &reset, rate, &given(), &fills),
+        Ok(Regime::Baseline)
+    );
 }
 
 /// A part names no regime, and gives the reason in words, where the client port's inbound bandwidth count did
@@ -216,7 +244,7 @@ fn tenths_that_straddle_the_threshold_or_spread_past_the_share_name_no_regime() 
     let straddling = hit(ahead, behind, 909_730_466, tenths);
     assert_eq!(straddling, unnamed(&[straddle]));
     let mut tenths = [600_000_000; 10];
-    (tenths[0], tenths[9]) = (580_000_000, 610_000_000);
+    (tenths[0], tenths[9]) = (585_000_000, 615_000_000);
     let limit = hit(ahead, behind, 600_000_000, tenths);
     assert_eq!(limit, Ok(Regime::Baseline), "the share itself");
     tenths[9] += 1;
@@ -233,12 +261,23 @@ fn tenths_that_straddle_the_threshold_or_spread_past_the_share_name_no_regime() 
         let rate = Some((600_000_000, tenths));
         named(false, &bounds(ahead, behind), rate, &sevenths, &mix)
     };
-    (tenths[0], tenths[9]) = (400_000_000, 657_142_857);
+    (tenths[0], tenths[9]) = (471_428_572, 728_571_429);
     assert_eq!(wider(tenths), Ok(Regime::Baseline), "under three sevenths");
     tenths[9] += 1;
     let spread = "the tenths differ by 257142858 bytes a second, more than 3/7 of the part's rate of \
                   600000000";
     assert_eq!(wider(tenths), unnamed(&[spread]));
+    // A division by the share's first number would lose a remainder: seven times a spread of 257,142,859 is
+    // 1,800,000,013, one above three times a rate of 600,000,004, the mean of these tenths rounded down.
+    let mut tenths = [600_000_005; 10];
+    (tenths[0], tenths[9]) = (471_428_572, 728_571_431);
+    let rate = Some((600_000_004, tenths));
+    let spread = "the tenths differ by 257142859 bytes a second, more than 3/7 of the part's rate of \
+                  600000004";
+    assert_eq!(
+        named(false, &bounds(ahead, behind), rate, &sevenths, &mix),
+        unnamed(&[spread])
+    );
     // Each reason that holds: a count that did not rise, tenths that spread and tenths that straddle.
     let mut tenths = [909_730_466; 10];
     tenths[0] = 1_000_000_000;
@@ -279,6 +318,17 @@ fn a_tenth_is_held_to_the_unrounded_threshold() {
     let at = |tenth: u128| named(false, &risen, Some((tenth, [tenth; 10])), &whole, &mix);
     assert_eq!(at(2_560_000_000), Ok(Regime::Peak));
     assert_eq!(at(2_559_999_999), Ok(Regime::Baseline));
+    // Half of an odd peak rate is no whole number: under 42,130,000,001 bits a second the threshold stands a
+    // fraction above 2,560,000,000, which a test that halves the rate first, rounded down, would not tell.
+    let odd = Given {
+        peak_bits: 42_130_000_001,
+        ..given()
+    };
+    let under = Some((2_560_000_000, [2_560_000_000; 10]));
+    assert_eq!(
+        named(false, &risen, under, &odd, &mix),
+        Ok(Regime::Baseline)
+    );
     let fills = Mix::of(&workload(), true);
     let risen = bounds(counts(0, 3), counts(0, 4));
     let at = |tenth: u128| named(true, &risen, Some((tenth, [tenth; 10])), &given(), &fills);
@@ -290,6 +340,45 @@ fn a_tenth_is_held_to_the_unrounded_threshold() {
         "the client port's bw_out_allowance_exceeded did not rise between the part's bounds";
     let read = named(true, &inbound, Some((1, [1; 10])), &given(), &fills);
     assert_eq!(read, unnamed(&[still]));
+}
+
+/// The rule tells the two regimes apart only where the threshold, half the peak's term, stands above the cap:
+/// where the peak rate is more than twice the sustained rate. Under 3,750,000,000 and 7,500,000,000 bits a
+/// second the hits' threshold is the cap itself, 454,865,233.01, and a part whose count rose and whose tenths
+/// all stand at 600,000,000, which every other test of the rule passes, names no regime, with that one reason
+/// in words. One bit a second more of peak rate puts the threshold at 454,865,233.07, above the cap, and the
+/// part, whose tenths stand above it, names `peak`.
+#[test]
+fn a_pair_whose_peak_rate_is_at_or_under_twice_the_sustained_rate_names_no_regime() {
+    let mix = Mix::of(&workload(), false);
+    let risen = bounds(counts(7, 0), counts(12, 0));
+    let rate = Some((600_000_000, [600_000_000; 10]));
+    let twice = Given {
+        peak_bits: 7_500_000_000,
+        ..given()
+    };
+    let level = "the peak rate of 7500000000 bits a second is not more than twice the sustained rate of \
+                 3750000000, so the threshold does not stand above the cap and the rule tells no regime \
+                 apart";
+    assert_eq!(named(false, &risen, rate, &twice, &mix), unnamed(&[level]));
+    let above = Given {
+        peak_bits: 7_500_000_001,
+        ..given()
+    };
+    assert_eq!(named(false, &risen, rate, &above, &mix), Ok(Regime::Peak));
+    // Twice a sustained rate of 64 bits does not wrap: the greatest peak rate stands under it.
+    let wide = Given {
+        sustained_bits: u64::MAX,
+        peak_bits: u64::MAX,
+        ..given()
+    };
+    let level = "the peak rate of 18446744073709551615 bits a second is not more than twice the sustained \
+                 rate of 18446744073709551615, so the threshold does not stand above the cap and the rule \
+                 tells no regime apart";
+    let none = named(false, &risen, None, &wide, &mix);
+    let unrated = "the part holds no counting row that ends inside its saturation_s, so it has no rate \
+                   and no tenths";
+    assert_eq!(none, unnamed(&[level, unrated]));
 }
 
 /// A control takes no word, whatever its readings: with one exchange in flight its depth can hold its rate.

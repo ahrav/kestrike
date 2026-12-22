@@ -707,7 +707,7 @@ fn a_part_s_rate_and_tenths_stand_over_the_workload_s_span() {
         owner: None,
     };
     let risen = [bound(port(7)), bound(port(12))];
-    let made = counted(tenthed("hit", false, [250; 10]), risen);
+    let made = counted(tenthed("hit", 4, false, [250; 10]), risen);
     let record = super::text(
         &longer,
         &volume,
@@ -733,10 +733,14 @@ fn a_part_s_rate_and_tenths_stand_over_the_workload_s_span() {
 /// each tenth, above the hits' cap of 454,865,233 and under their threshold; one of 400 counts 964,364,110, at
 /// or above the threshold; and tenths of 377 and of 378 large rows, 908,931,580 and 911,341,690, straddle it.
 /// With the client port's inbound bandwidth count risen from 7 to 12 the first part names `baseline` and the
-/// second `peak`; the third names none. A count that stands lower behind the part, and a snapshot that holds
-/// none of a port, are written as missing, in the snapshot and in the differences, and never as zero. A
-/// control names none and says that its rate stands above the cap, and a part of fills reads the outbound
-/// count and the fills' cap.
+/// second `peak`; the third names none. A count that stands lower behind the part has no difference, beside
+/// both of its snapshots as read, and a snapshot that holds none of a port is written as missing with each
+/// difference of that port: no difference is written as zero for either. A
+/// control, made at its depth of 1, names none and says that its rate stands above the cap, and no more than
+/// its one reason where its rate stands under the cap and its greatest tenth above it; a part of fills reads
+/// the outbound count and the fills' cap. A control is told by its place: in a record of files run at a
+/// concurrency of 1, whose four rate parts all have the depth 1, `hit-1` and `fill-1` alone carry the
+/// control's reason, and `hit` and `fill` the reason of a count that did not rise.
 #[test]
 fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
     let (volume, wire) = fixture();
@@ -756,7 +760,7 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
         r#"{"client":[5,0,0,0,0],"owner":[null,null,null,null,null]}"#,
     ];
     let tenths = |rate: u64| format!("{:?}", [rate; 10]).replace(' ', "");
-    let hit = |large: [u64; 10]| tenthed("hit", false, large);
+    let hit = |large: [u64; 10]| tenthed("hit", 4, false, large);
     let (record, rate) = made(2, hit([250; 10]), risen);
     let read = readings(
         stated,
@@ -816,7 +820,7 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
          hold its rate",
         "its rate stands 147982377 bytes a second above the cap of 454865233, which refutes nothing",
     ];
-    let (record, rate) = made(1, tenthed("hit-1", false, [250; 10]), risen);
+    let (record, rate) = made(1, tenthed("hit-1", 1, false, [250; 10]), risen);
     let read = readings(
         stated,
         &tenths(602_847_610),
@@ -825,13 +829,42 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
     );
     assert!(record.contains(&read), "{read}");
     assert_eq!(rate, Value::Integer(602_847_610));
+    // A control whose rate stands under the cap and whose greatest tenth above it: nine tenths of 100 large
+    // rows, 241,331,110 bytes a second each, and one of 250 give a rate of 277,482,760, and no excess.
+    let mut uneven = [100; 10];
+    uneven[0] = 250;
+    let (record, rate) = made(1, tenthed("hit-1", 1, false, uneven), risen);
+    let rates = "[602847610,241331110,241331110,241331110,241331110,241331110,241331110,241331110,\
+                 241331110,241331110]";
+    let read = readings(stated, rates, 454_865_233, ("null", &control[..1]));
+    assert!(record.contains(&read), "{read}");
+    assert_eq!(rate, Value::Integer(277_482_760));
+    // At a concurrency of 1 every rate part has the depth 1, and the first of each operation is its control.
+    let single = workload_at(1, 1);
+    let run = |which| read_for(which, &samples_at(which, 3, (1, 1)), &single).unwrap();
+    let record = super::text(
+        &single,
+        &run(Which::Volume),
+        &run(Which::Wire),
+        &given(),
+        (COMMIT, PATCHES),
+    );
+    let count = |text: &str| record.matches(text).count();
+    assert_eq!(count(" is a control: "), 2);
+    for (control, counter) in [("hit-1", "bw_in"), ("fill-1", "bw_out")] {
+        assert_eq!(count(&format!("the part {control} is a control: ")), 1);
+        let still = format!(
+            "the client port's {counter}_allowance_exceeded did not rise between the part's bounds"
+        );
+        assert_eq!(count(&still), 1, "{counter}");
+    }
     let outbound = [bound(port(7, 0), port(0, 0)), bound(port(7, 2), port(0, 0))];
     let texts = [
         r#"{"client":[7,0,1,2,3],"owner":[0,0,1,2,3]}"#,
         r#"{"client":[7,2,1,2,3],"owner":[0,0,1,2,3]}"#,
         r#"{"client":[0,2,0,0,0],"owner":[0,0,0,0,0]}"#,
     ];
-    let (record, _) = made(4, tenthed("fill", true, [250; 10]), outbound);
+    let (record, _) = made(4, tenthed("fill", 4, true, [250; 10]), outbound);
     let read = readings(
         texts,
         &tenths(602_847_610),

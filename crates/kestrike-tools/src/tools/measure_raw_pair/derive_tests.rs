@@ -1393,11 +1393,12 @@ fn the_first_note_names_the_arm_of_the_volume_s_run() {
     assert!(plain.iter().all(|note| !note.contains("an arm of")));
 }
 
-/// A rate part named `name` at depth 4, of the write or the fill where `above` is set, that spans one second
+/// A rate part named `name` at the depth `depth`, of the write or the fill where `above` is set, that spans
+/// one second
 /// and holds in its tenth `k` `large[k]` counting rows of the large object and one of each other class, each
 /// started and ended inside the tenth. A tenth of `n` large rows counts `n * 241,011 + 32,011` body bytes, ten
 /// times that a second.
-pub(crate) fn tenthed(name: &'static str, above: bool, large: [u64; 10]) -> Part {
+pub(crate) fn tenthed(name: &'static str, depth: u64, above: bool, large: [u64; 10]) -> Part {
     let mut rows = Vec::new();
     for (tenth, large) in large.into_iter().enumerate() {
         let classes = [0, 1, 3].into_iter().chain((0..large).map(|_| 2));
@@ -1408,7 +1409,7 @@ pub(crate) fn tenthed(name: &'static str, above: bool, large: [u64; 10]) -> Part
                 .map(|(class, end_us)| sample(end_us, 0, class, above, true)),
         );
     }
-    part(name, 4, (BEGIN_US, BEGIN_US + 1_000_000), rows)
+    part(name, depth, (BEGIN_US, BEGIN_US + 1_000_000), rows)
 }
 
 /// A throughput line prints no figure above its row's cap, whichever file's part is the slower, and a note
@@ -1431,8 +1432,8 @@ fn a_throughput_line_prints_no_figure_above_its_row_s_cap() {
             },
             2 + 2 * usize::from(above),
         );
-        let volume = with_part(volume.clone(), at, tenthed(names[0], above, device));
-        let wire = with_part(wire.clone(), at, tenthed(names[1], above, transport));
+        let volume = with_part(volume.clone(), at, tenthed(names[0], 4, above, device));
+        let wire = with_part(wire.clone(), at, tenthed(names[1], 4, above, transport));
         let verdict = derive(&workload(), &volume, &wire);
         let line = figures(&verdict)[5 + usize::from(above)];
         let notes: Vec<String> = verdict.notes().to_vec();
@@ -1484,8 +1485,8 @@ fn a_throughput_line_prints_no_figure_above_its_row_s_cap() {
     };
     let (mut volume, mut wire) = (volume.clone(), wire.clone());
     for (at, names, above) in [(2, ["read", "hit"], false), (4, ["write", "fill"], true)] {
-        volume = with_part(volume, at, tenthed(names[0], above, [300; 10]));
-        wire = with_part(wire, at, tenthed(names[1], above, [100; 10]));
+        volume = with_part(volume, at, tenthed(names[0], 4, above, [300; 10]));
+        wire = with_part(wire, at, tenthed(names[1], 4, above, [100; 10]));
     }
     let verdict = super::derive(&workload(), &volume, &wire, &slower);
     assert_eq!(figures(&verdict)[5], ("hit-throughput", [121_297_395; 3]));

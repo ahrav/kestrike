@@ -2280,7 +2280,8 @@ fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
 
 /// A line of a rate part of the wire that names another part is no line of the part, whatever it holds behind
 /// the name: the opening line and the closing line of `hit-1`, each made to name `fill`, are refused in the
-/// part's own words, with the member and in the stamps' form alone. The member's fault is for a line that
+/// part's own words, with the member, with a member out of form and in the stamps' form alone. The member's
+/// faults are for a line that
 /// names the part: the same two lines under their own name and without the member are refused for it.
 #[test]
 fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_part() {
@@ -2308,6 +2309,13 @@ fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_pa
         let other = (at, own.to_owned());
         let with_member = changed(&text, at, |held| Some(renamed(held)));
         assert_eq!(refusal(Which::Wire, &with_member), other, "{line}");
+        let out_of_form = changed(&text, at, |held| {
+            let four = r#","counters":{"client":[0,0,0,0],"owner":null}"#;
+            let formed = held.replace(bound(Which::Wire), four);
+            assert_ne!(formed, held, "the line holds the member");
+            Some(renamed(&formed))
+        });
+        assert_eq!(refusal(Which::Wire, &out_of_form), other, "{line}");
         let stamps_alone = changed(&text, at, |held| Some(bare(&renamed(held))));
         assert_eq!(refusal(Which::Wire, &stamps_alone), other, "{line}");
         let named = changed(&text, at, |held| Some(bare(held)));
