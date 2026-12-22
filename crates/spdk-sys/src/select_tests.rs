@@ -2352,21 +2352,17 @@ fn the_build_reaches_git_clone_for_an_absent_or_empty_prefix_and_refuses_every_o
 
 /// `/proc/self/mem` opens as a regular file, and a read at its start fails with `EIO` in a process
 /// whose address 0 is unmapped.
-#[track_caller]
-fn unreadable_file() -> &'static Path {
+fn unreadable_file() -> Option<&'static Path> {
     use std::io::Read;
     let memory = Path::new("/proc/self/mem");
     let fails = std::fs::File::open(memory).is_ok_and(|mut opened| {
         opened.metadata().is_ok_and(|found| found.is_file()) && opened.read(&mut [0]).is_err()
     });
-    assert!(
-        fails,
-        "this case needs a procfs at /proc whose `self/mem` opens as a regular file and fails a \
-         read at its start"
-    );
-    memory
+    fails.then_some(memory)
 }
 
+/// The stand-in supplies a fixed `prefix` reply and delegates `arm-part` to the project's
+/// `scripts/tool.sh` to exercise the register reader.
 #[test]
 fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     use std::os::unix::fs::symlink;
@@ -2375,49 +2371,71 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
     let called = recording_git(&stub);
+    let copy = under_a_stand_in_launcher(root);
+    executable(
+        &root.join("checkout/scripts"),
+        "tool.sh",
+        "case $2 in\n  arm-part) printf '%s\\n' \"$3\" >> \"$REPLIES/read\"; exec bash \"$LAUNCHER\" \"$@\" ;;\n  \
+         *) cat \"$REPLIES/$2\" ;;\nesac\n",
+    );
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let replies = root.join("replies");
+    std::fs::create_dir(&replies).unwrap();
+    let prefix = "/kestrike-stand-in/prefix";
+    std::fs::write(
+        replies.join("prefix"),
+        std::format!("{prefix}\nparent 2049 131\n"),
+    )
+    .unwrap();
     symlink("link-to-itself", root.join("link-to-itself")).unwrap();
     symlink("nowhere", root.join("link-to-nothing")).unwrap();
-    let prefix = root.join("prefix");
-    let memory = unreadable_file();
-    let registers = [
-        root.join("link-to-itself"),
-        root.join("link-to-nothing"),
-        memory.to_path_buf(),
+    let mut registers = std::vec![
+        (root.join("link-to-itself"), ""),
+        (root.join("link-to-nothing"), ""),
     ];
-    for register in registers {
+    match unreadable_file() {
+        Some(memory) => registers.push((memory.to_path_buf(), "(os error 5)")),
+        None => std::eprintln!(
+            "the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails: the row of a read \
+             that fails behind its open is skipped: this host gives no /proc/self/mem that opens \
+             as a regular file and fails a read at its start"
+        ),
+    }
+    for (register, ending) in registers {
         let name = register.display();
         let output = bash(&stub)
             .args([
                 "-c",
                 r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
             ])
-            .arg(script())
+            .arg(&copy)
             .arg(&register)
-            .arg(&prefix)
+            .arg(prefix)
+            .env("REPLIES", &replies)
+            .env("LAUNCHER", &launcher)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{name}: {stderr}");
-        let line = std::format!("native-install: reading {} failed: ", register.display());
-        let listed = !unlisted(root, &stderr);
+        let read = replies.join("read");
+        assert_eq!(
+            read_if_present(&read),
+            Some(std::format!("{name}\n")),
+            "{name}: the build starts one read, of this register: {stderr}"
+        );
+        std::fs::remove_file(&read).unwrap();
+        let line = std::format!("native-install: reading {name} failed: ");
         let reason = stderr
             .split_once(&line)
             .and_then(|(_, reason)| reason.lines().next());
-        assert!(!listed || reason.is_some(), "{name}: {stderr}");
         assert!(
-            !listed
-                || register != memory
-                || reason.is_some_and(|read| read.ends_with("(os error 5)")),
-            "{name}: the tool's read of its own process's file gave another error than EIO: {stderr}"
+            reason.is_some_and(|read| read.ends_with(ending)),
+            "{name}: the tool's refusal of the read ends in {ending:?}: {stderr}"
         );
         assert_eq!(
             read_if_present(&called),
             None,
             "{name}: the refused build called git"
-        );
-        assert!(
-            !prefix.exists(),
-            "{name}: the refused build made its prefix"
         );
     }
 }
@@ -3267,55 +3285,75 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let called = recording_git(&stub);
+    build_stubs(&stub, "", "");
     let copy = under_a_stand_in_launcher(root);
     executable(
         &root.join("checkout/scripts"),
         "tool.sh",
         "printf '%s\\n' \"$*\" >> \"$REPLIES/started\"\ncat \"$REPLIES/$2\"\n",
     );
-    let replies = root.join("replies");
-    std::fs::create_dir(&replies).unwrap();
     let prefix = "/kestrike-stand-in/prefix";
-    for (word, answer) in [
-        ("prefix", std::format!("{prefix}\nparent 2049 131\n")),
-        ("arm-part", String::new()),
-        ("cleared", "stand-in cc 1.0\n".to_string()),
-        ("scratch", String::new()),
-    ] {
-        std::fs::write(replies.join(word), answer).unwrap();
-    }
-    let output = bash(&stub)
-        .arg(&copy)
-        .args(["build", prefix, "--enable-asan"])
-        .env("REPLIES", &replies)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    // The stub's `git clone` fails, so `build` exits nonzero.
-    assert!(!output.status.success(), "{stderr}");
-    let started = read_if_present(&replies.join("started")).unwrap_or_default();
-    let started: Vec<&str> = started.lines().collect();
     let judged = [
         "native-install prefix /kestrike-stand-in/prefix",
         "native-install arm-part /sys/devices/system/cpu/cpu0/regs/identification/midr_el1",
     ];
-    assert_eq!(started.get(..2), Some(&judged[..]), "{stderr}");
-    let lookups: Vec<&str> = started
-        .iter()
-        .filter(|line| line.split(' ').nth(1) == Some("arm-part"))
-        .copied()
-        .collect();
-    assert_eq!(
-        lookups,
-        [judged[1]],
-        "the build starts one register lookup, of cpu0's file: {stderr}"
-    );
-    let words = read_if_present(&called).unwrap_or_default();
-    assert!(
-        words.starts_with("clone ") && words.lines().count() == 1,
-        "git was called with {words:?}: {stderr}"
-    );
+    for (case, part, platform) in [
+        ("no-part", "", ""),
+        ("neoverse-v3", "0x41 0xd84\n", " -Dplatform=v2"),
+    ] {
+        let replies = root.join(case);
+        std::fs::create_dir(&replies).unwrap();
+        for (word, answer) in [
+            ("prefix", std::format!("{prefix}\nparent 2049 131\n")),
+            ("arm-part", part.to_string()),
+            ("cleared", "stand-in cc 1.0\n".to_string()),
+            ("scratch", String::new()),
+            ("apply", String::new()),
+        ] {
+            std::fs::write(replies.join(word), answer).unwrap();
+        }
+        let output = bash(&stub)
+            .arg(&copy)
+            .args(["build", prefix, "--enable-asan"])
+            .env("REPLIES", &replies)
+            .env("STUB_WORDS", &replies)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{case}: {stderr}");
+        let started = read_if_present(&replies.join("started")).unwrap_or_default();
+        let started: Vec<&str> = started.lines().collect();
+        assert_eq!(started.get(..2), Some(&judged[..]), "{case}: {stderr}");
+        let lookups: Vec<&str> = started
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some("arm-part"))
+            .copied()
+            .collect();
+        assert_eq!(
+            lookups,
+            [judged[1]],
+            "{case}: the build starts one register lookup, of cpu0's file: {stderr}"
+        );
+        let words = read_if_present(&replies.join("git")).unwrap_or_default();
+        assert!(
+            words.starts_with("clone "),
+            "{case}: git was called with {words:?}: {stderr}"
+        );
+        let make = std::format!(
+            "native-install cleared -- make -j1 DPDKBUILD_FLAGS=-Denable_driver_sdk=true{platform} \
+             DPDK_DRIVERS="
+        );
+        let made: Vec<&str> = started
+            .iter()
+            .filter(|line| line.starts_with("native-install cleared -- make -j"))
+            .copied()
+            .collect();
+        assert!(
+            made.len() == 1 && made[0].starts_with(&make),
+            "{case}: behind the clone the build starts one make, with {make:?}: {started:?}"
+        );
+        std::fs::remove_file(stub.join("cloned")).unwrap();
+    }
 }
 
 /// The installed headers hold the prefix `configure` gets, and a record's header digest follows
