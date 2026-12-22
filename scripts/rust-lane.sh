@@ -621,7 +621,8 @@ native_identity() {
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
   nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
   [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
-  output=$(sed -n 's/^Output: //p' "${records[0]}")
+  output=$(bash scripts/tool.sh native-install named-output "${records[0]}") \
+    || fail "${records[0]} names no output that the tool native-install takes"
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
   measured=$(crates/spdk-sys/native/install.sh measure "$libdir" "$includedir" "$EVIDENCE" 2> "$EVIDENCE/measure.txt") \

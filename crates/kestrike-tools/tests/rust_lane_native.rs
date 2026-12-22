@@ -372,6 +372,16 @@ fn preflight_under(
     patches: Option<&[(&str, &str)]>,
     pins: &[(&str, &str)],
 ) -> (Run, PathBuf, PathBuf) {
+    let head = record_head(machine, &"1".repeat(64));
+    preflight_over(lane, &format!("{head}{lineage}"), patches, pins)
+}
+
+fn preflight_over(
+    lane: &Lane,
+    text: &str,
+    patches: Option<&[(&str, &str)]>,
+    pins: &[(&str, &str)],
+) -> (Run, PathBuf, PathBuf) {
     let root = lane.path("root");
     let evidence = lane.path("evidence");
     removed(&root);
@@ -397,8 +407,7 @@ fn preflight_under(
     made(&generated.join("outputs/0123456789abcdef"));
     made(&generated.join("installs"));
     let record = generated.join("installs/stub");
-    let head = record_head(machine, &"1".repeat(64));
-    written(&record, format!("{head}{lineage}"));
+    written(&record, text);
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["preflight"]);
     command
         .env("STUB_EXIT", "0")
@@ -474,6 +483,35 @@ fn measured_install(archives: &[&str]) -> Measured {
 
 const ONE_BUILD: &str =
     "holds a Build inputs, Compilers, Configure or Archive line, which measures one build";
+
+#[test]
+fn preflight_takes_the_output_of_a_record_as_the_tool_s_word_names_it() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    recorded_inputs(&install);
+    let head = record_head(&machine(), &"1".repeat(64));
+    let output = "Output: 0123456789abcdef\n";
+    assert!(head.ends_with(output), "{head}");
+    let returned = head.replace(output, "Output: 0123456789abcdef\r\n");
+    let (step, _, evidence) = preflight_over(&lane, &returned, None, &[]);
+    let run = "an Output line that ends in a carriage return and a line feed";
+    let native = kept(&evidence.join("native.txt"), &step, run);
+    let generated = "with generated crates/spdk-sys/src/generated/outputs/0123456789abcdef for";
+    assert!(native.contains(generated), "{native:?}");
+    let twice = format!("{head}{output}");
+    let (step, record, evidence) = preflight_over(&lane, &twice, None, &[]);
+    let line = format!(
+        "native-install: {} is no install record: a record holds one `Output: ` line",
+        record.strip_prefix(lane.path("root")).unwrap().display()
+    );
+    refused(&step, &line);
+    let failure = kept(&evidence.join("failure.txt"), &step, "two Output lines");
+    let reason = "names no output that the tool native-install takes";
+    assert!(failure.contains(reason), "{failure}");
+    assert!(!evidence.join("native.txt").exists(), "{}", step.stderr);
+}
 
 #[test]
 fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measure() {
@@ -618,7 +656,7 @@ fn preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_amo
 }
 
 #[test]
-fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
+fn preflight_ends_at_a_record_with_a_lone_carriage_return_by_the_word_s_refusal() {
     let set = measured_install(&ARCHIVES);
     let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
     let inputs = set
@@ -626,19 +664,24 @@ fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
         .lines()
         .find(|line| line.starts_with("Build inputs: "));
     let inputs = inputs.expect("the measurement holds its build inputs");
-    let behind = format!("{lineage}Note: n\r{inputs}\n");
-    let (step, _, evidence) = preflight_in(lane, machine, &behind, None);
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
-    let failure = kept(&evidence.join("failure.txt"), &step, "a measurement field");
-    assert!(failure.contains(ONE_BUILD), "{failure}");
-    let behind = lineage.replacen("Patches: ", "Note: n\rPatches: ", 1);
-    assert_ne!(&behind, lineage, "{lineage}");
-    let (step, record, evidence) = preflight_in(lane, machine, &behind, None);
-    let failure = kept(&evidence.join("failure.txt"), &step, "a lineage field");
-    assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
-    let native = kept(&evidence.join("native.txt"), &step, "a lineage field");
-    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
-    assert!(native.contains(&line), "{native}");
+    let measurement = format!("{lineage}Note: n\r{inputs}\n");
+    let field = lineage.replacen("Patches: ", "Note: n\rPatches: ", 1);
+    assert_ne!(&field, lineage, "{lineage}");
+    for (row, behind) in [
+        ("a measurement field", measurement),
+        ("a lineage field", field),
+    ] {
+        let (step, _, evidence) = preflight_in(lane, machine, &behind, None);
+        refused(
+            &step,
+            "is no install record: a record holds one `Output: ` line",
+        );
+        let failure = kept(&evidence.join("failure.txt"), &step, row);
+        let reason = "names no output that the tool native-install takes";
+        assert!(failure.contains(reason), "{row}: {failure}");
+        let native = evidence.join("native.txt");
+        assert!(!native.exists(), "{row}: {}", step.stderr);
+    }
 }
 
 #[test]
