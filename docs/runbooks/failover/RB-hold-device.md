@@ -408,23 +408,24 @@ of another host beside recorded pairs and registrations under ended keys, it ref
 bump with no flip request (FULL-ABOVE-HOLDS in `failover/restart.rs`), and the volume stays retained. Read that
 hold with [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The predecessor designated over that
 tenure while its own pair still holds the reservation reads its pair holding beside rows its checks admit and
-refuses `Unobserved` before its bump with no flip request. Its incarnation ends `Exit::Held` and leaves the host
+refuses `Unobserved` before its bump with no flip request. The restart selects `Exit::Held` and leaves the host
 agent no entry of the shard to seal: this refusal is none of the ends for which the host code builds a held
 incarnation's final status ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) names them). So
 `hold-device` pages with check `unobserved` only where the owner binary, which does not ship on this tree
-([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Its rerun takes the self
-preempt once the table counts `N_reg`. A table above the bound that holds an unrecorded holder,
-an unknown registrant or a row with this host's ID under another key, or counts two or more above the bound, still
-requests the flip. The refusal is `ForeignHolder` where a pair other than this host's own holds, an unrecorded one
-or a recorded one beside an unknown registrant; `ForeignRegistrant` where the Report shows a type-2 reservation that
-this host's own pair holds, or that no row holds, beside an unknown registrant; `ReservationType` where the Report
-shows no type-2 reservation beside an unknown registrant; and `Excess` for a row with this host's ID under another
-key and for a count two or more above the bound. With no type-2 reservation and every row admitted the restart
-refuses `Unheld` (check `unheld`) and requests no flip. Read a retirement request on `Excess` beside a table whose
-rows step F1 classes as recorded or ended as the false sign of a volume fault that
-[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry shows that
-request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and `entries.ended` `retire`, with
-`entries.registrants` null; a serving owner's entry shows it as `entries.registrants` `excess`.
+([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. At `N_reg` its rerun
+takes the self preempt if its checks still admit its own pair as holder and its bump succeeds. A table above the
+bound that holds an unrecorded holder, an unknown registrant or a row with this host's ID under another key, or
+counts two or more above the bound, still requests the flip. The refusal is `ForeignHolder` where a pair other than
+this host's own holds, an unrecorded one or a recorded one beside an unknown registrant; `ForeignRegistrant` where
+the Report shows a type-2 reservation that this host's own pair holds, or that no row holds, beside an unknown
+registrant; `ReservationType` where the Report shows no type-2 reservation beside an unknown registrant; and
+`Excess` for a row with this host's ID under another key and for a count two or more above the bound. With no type-2
+reservation and every row admitted the restart refuses `Unheld` (check `unheld`) and requests no flip. Read a
+retirement request on `Excess` beside a table whose rows step F1 classes as recorded or ended as the false sign of a
+volume fault that [RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A
+restart's entry shows that request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and
+`entries.ended` `retire`, with `entries.registrants` null; a serving owner's entry shows it as `entries.registrants`
+`excess`.
 
 ### Step F0: Tell a table at the bound from one above it
 

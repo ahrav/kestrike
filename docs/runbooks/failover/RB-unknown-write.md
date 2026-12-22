@@ -429,10 +429,10 @@ The failed takeover's own restart reads that table as its own Register beside th
 fresh host designated over that tenure holds on `Lineage::Full` with no retirement request and pages
 `hold-recorded-holder`
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
-designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request. That
-refusal hands the host agent no final status, so `hold-device` pages on it only where the owner binary, which does
-not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own
-([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
+designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
+checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
+the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
+attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 
 A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
 parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on

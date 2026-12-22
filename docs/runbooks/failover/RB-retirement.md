@@ -113,10 +113,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume at the request's `(g, E)`, or at `E + 1` for a recovering request. Two requests are recovering
   (`Refused::retirement` in `failover/fresh.rs`): a fresh acquisition's `bump` with store class `unknown`, and its
-  `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure. Where no alarm fired, this
-  incarnation's captured `Exit::Retire`, or a separate entry that names this request's target, stands in for the
-  series once its source ties it to this owner, boot, volume and incarnation (the Action's rule): that tie names the
-  host and the volume, and the shard record that names that volume active is held to the same comparison.
+  `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure. For a serving owner's
+  request with no alarm, take the series from its report. Before service, use the Action's source for this request's
+  target and hold the record of this incarnation's shard to the same comparison.
 - **Action:** For a serving owner's request, read `entries.flip`, `entries.withdrawal`, `entries.role` and
   `entries.phase` ([reading a host report](README.md#reading-a-host-report)). Treat a captured `Exit::Retire` or
   parked status labelled `retire` as unread unless its source ties it to this owner, boot, volume and incarnation. For
@@ -132,9 +131,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   refusal or the bring-up's open outcome before `Live`, not a withdrawal's cause. If no line passes all these checks,
   treat the line as unread. In that case make the target check below without it. If a fresh acquisition or a bring-up
   short of `Live` parks on that exit, it offers a parked status labelled `retire` with no entry. If the restart
-  sequence itself parks on that exit, it publishes nothing after `Starting` unless the read at the end of recovery
-  finds another shard's name on the volume the shard record still names active with this host as owner. In that case
-  the park offers the same parked status. Read the shard record
+  sequence itself parks on that exit, it publishes nothing after `Starting` unless the park's first role read finds
+  another shard's name on the volume the shard record still names active with this host as owner. In that case the
+  park offers the same parked status. Read the shard record
   ([reading a store record](README.md#reading-a-store-record)). Treat the shard record as unread unless the evidence
   in hand shows that it names the shard of its key and the store's namespace and that the loop's store client admitted
   it on this read. Do the same for a record below the request's `(g, E)`. Neither park supplies an owner entry for the
@@ -568,9 +567,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 ### Step 4 (exit A): Remove the cause
 
 - **Effect:** IRREVERSIBLE for the detached attachment, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 chose exit A; `{approver}` checked step 2's label on the owner's entry in a fresh report.
-  A request parked before service with no owner entry has no such label, and step 5 does not restart it: this step
-  removes nothing for it. Retain the volume and escalate to `{escalation_owner}` with the evidence in hand.
+- **Precondition:** step 3 chose exit A; `{approver}` checked step 2's label on the owner's entry for this incarnation
+  and request in a fresh report issued after the decision. A request parked before service with no owner entry has no
+  such label, and step 5 does not restart it: this step removes nothing for it. Retain the volume and escalate to
+  `{escalation_owner}` with the evidence in hand.
 - **Target proof:** the cause step 2 named, reread on a report issued after the decision: the registration's key, or
   the attachment's instance, against the volume record. A request parked before service with no owner entry stops at
   the Precondition, so this reread is made for a reported request alone. An attachment whose instance the volume
