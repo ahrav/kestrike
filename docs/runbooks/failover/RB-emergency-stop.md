@@ -41,9 +41,12 @@ operation can still resume in place, so neither the copy's arrival nor its admis
 that holds `OPERATIONS_MAX` (64) accepted operations answers `Full` to every new operation that no earlier check
 refuses, and nothing inside that tenure clears it: the roll intake keeps one ledger a tenure and acts on `Accept`
 alone (`admit_request` in `host/duties_roll.rs`), so no remote caller sees `Full`, or any other refusal, as a typed
-answer. A resend meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
+answer. A resend, which the loop sends as the same operation under a new sequence (`Deploy::send` in
+`failover/zone_loop/deploy.rs`), meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
 operation, an earlier one reads consumed, busy lasts while another operation or a roll runs, so the request waits
-for that to end, and `Full` stays for the rest of the tenure; a new tenure starts an empty ledger. A restart
+for that to end, and `Full` stays for the rest of the tenure; a new tenure starts an empty ledger. A copy of an
+operation the tenure has not accepted that arrives at or below the highest sequence the tenure saw reads
+`LowSequence`, ahead of busy and `Full`. A restart
 withdraws
 while the record names any standby and does not read whether that standby's host is in flight
 (`failover/planned/machine.rs`). After the abandon the gate counts the owner in flight again only once its report
