@@ -68,11 +68,11 @@ impl std::fmt::Debug for Stall {
 impl Function {
     /// Opens the function at `bdf` under `host`'s sysfs and reads whether it supports function-level reset.
     ///
-    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. [`attribute`] then opens each and admits its descriptor as a regular file on sysfs before anything is read from it or written to it. The two descriptors serve every later write and read-back. A mount made behind the table's read is outside the first judgment, and the second admits any regular file of sysfs.
+    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. [`attribute`] then opens each and admits its descriptor as a regular file on sysfs before anything is read from it or written to it. The two descriptors serve every later write and read-back. The first judgment takes the table for the kernel's own text and covers the mounts it lists as read: a mount made behind that read is outside it. The second admits any regular file of sysfs.
     ///
     /// # Errors
     ///
-    /// The bind module's error, of kind `Other`, where its rule does not show `config` or `reset` as the kernel's own or the mount table is unreadable or malformed; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
+    /// The bind module's error, of kind `Other`, where its rule does not show `config` or `reset` as the kernel's own or the mount table cannot be read or does not pass that module's check of it; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
     pub fn open(host: &Host, bdf: &str) -> io::Result<Self> {
         let (config, reset) = host.function_attributes(bdf)?;
         let config = attribute(OpenOptions::new().read(true).write(true), &config)?;
@@ -186,7 +186,7 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
 
 /// Opens `path` by `options` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a directory, a device node and a FIFO are refused, whatever path led to them.
 ///
-/// The open neither blocks nor takes a terminal as the process's controlling terminal: the open of a FIFO at `reset` fails where it would wait for a reader, and the open of what is then refused leaves no state behind.
+/// `options` carries the access mode alone, and the function sets the open's flags itself: the open neither blocks, so the open of a FIFO at `reset` fails where it would wait for a reader, nor makes a terminal the process's controlling terminal. The function judges the descriptor and leaves the path to its caller: [`Function::open`] hands it paths the bind module judged.
 ///
 /// # Errors
 ///

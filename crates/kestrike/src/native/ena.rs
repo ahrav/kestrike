@@ -497,8 +497,9 @@ impl<'e> EnaPort<'e> {
     /// the bind module's rule does not show the function's `config` or
     /// `reset` as the kernel's own under the calling thread's mount table,
     /// as where a mount covers either or the table lists no whole sysfs at
-    /// the host's `sys`, and where that table is unreadable or malformed;
-    /// `InvalidInput` where either is no regular file on sysfs.
+    /// the host's `sys`, and where that table cannot be read or does not
+    /// pass that module's check of it; `InvalidInput` where either is no
+    /// regular file on sysfs.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
