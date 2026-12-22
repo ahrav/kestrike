@@ -128,7 +128,7 @@ fn refused(error: &StartError) -> i32 {
     }
 }
 
-/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the port's stop stays unproven and the supervisor holds the polling thread.
+/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the supervisor holds the polling thread behind an unproven stop of the port. A stop that returned says what it left in its report alone: admission is closed; the requests that had no terminal were given the stop's outcome only where the report holds that outcome; and what the process still holds follows the held stage, whether or not a handle was asked.
 ///
 /// The token is spent ahead of the hosted stop, which is what closes admission, so a second stop is refused without a wait. A refused stop therefore does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
 ///
