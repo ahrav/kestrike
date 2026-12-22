@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -264,21 +264,21 @@ the deployment runs on AArch64.
     accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
     can pass it by the first term. The change names which status each end leaves last, and the longest time an
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
-    the phase its authority holds, a waiting host publishes `Standby`, and each incarnation publishes a
-    `Starting` status ahead of its role read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
-    the same file is the one caller of `begin`. Both take a `HostGate`, and the callers of `incarnate` on this
+    the phase its authority holds, a waiting host publishes `Standby`, and an incarnation that reads its role has published a
+    `Starting` status ahead of that read: `begin` publishes it (`host/incarnation.rs`) and reads no role where the status cell refused it on every try, and outside test code `incarnate` of
+    the same file is the one caller of `begin`. An incarnation that ends on that refusal, on serving periods outside the window of its inputs' bounds, which `incarnate` refuses ahead of `begin`, or on an unwind of the clock reading that dates its start has published no status, so its end leaves the volume's last status as it stood, its predecessor's where one ran. Both take a `HostGate`, and the callers of `incarnate` on this
     tree are test code and the gated hardware test, so no shipped binary publishes a `Starting` status, a parked
     one or a held final one. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
     until a successor serves.
   - The time namespace, this runbook's own rule, which no code checks at this revision: every process of a
     host, the supervisor's core, the host agent, each owner process and each standby, runs in one boot of the
-    host and in the host's initial time namespace. The supervisor's backoff, the agent's grace and an owner's
-    reader each count by the monotonic clock of their own process, and a time namespace gives its processes
-    an offset of that clock: a process started in another one counts the incarnation's times, the grace and
+    host and in the host's initial time namespace. The supervisor's backoff and the agent's grace count microseconds of the host's `CLOCK_BOOTTIME`, an owner's
+    reader compares the clock daemon's stamps with the monotonic clock of its own process, and a time namespace gives its processes
+    an offset of each of the two clocks: a process started in another one counts the incarnation's times, the grace and
     the clock daemon's stamps (step 12, check 12.2) against a clock the others do not read. The change names
     how each of the four is started, and the link `ns/time` under each one's process directory reads the same
-    text as that of the host's first process; a process whose link differs, or cannot be read, is not started.
+    text as that of the host's first process; a process whose link differs, or cannot be read, is not started. An absent `ns/time` entry is read as [reading the clock probe](README.md#reading-the-clock-probe) reads one: where the `ns` directory of the role's process and that of the host's first process each list another namespace entry and no `time`, the host keeps one time namespace, the two listings stand in the record in the links' place and the role's link reads as the same text; an `ns` directory that is missing, cannot be listed or lists no namespace entry is a link that cannot be read. Step 12's retake and the reread at step 13's signature compare a role's link with that of the host's first process by the same reading.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
   incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
   next start; every process of the host runs in the host's initial time namespace; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
@@ -294,7 +294,7 @@ the deployment runs on AArch64.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the policy text and its values, the numbering and hand-over order, how each of the four
-  processes is started with the link `ns/time` of each beside that of the host's first process, and for each end its last
+  processes is started with the link `ns/time` of each beside that of the host's first process, or the listing of each `ns` directory where it lists no `time`, and for each end its last
   status; for each end inside the bound also the longest run behind that status, the backoff and the start
   time, with their sum beside `RESTART_GRACE_US`.
 
@@ -1147,7 +1147,7 @@ the deployment runs on AArch64.
   cold, and no warm stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's
   first step ([RB-blocker](RB-blocker.md#a-suffix-only-record)). What a refused load leaves, and the clock step of
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
-  owner's reader reads the clock untrusted, the owner acknowledges and serves each FILL, the publication holds
+  owner's reader reads the clock untrusted, a FILL ends as it ends under a trusted reading and its object is served by its monotonic deadline, the publication holds
   no portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`), no object written
   in that span is installed at the next load, and no report row shows it: hold activation until the clock
   provider reads trusted on each host, and read a load behind an untrusted span as a cold start for the
@@ -1185,7 +1185,7 @@ the deployment runs on AArch64.
        and the reading is no wider than the contract's maximum uncertainty; a synchronized system clock or a
        running daemon alone is not that check.
 
-    No production command prints a reading of the shipped reader with its bounds (the soak's receipt prints the
+    No command prints the reading that an owner process's own reader takes, which check 12.3 holds (the soak's receipt prints the
     reader's trust, `clock_trust`, and no bounds). The probe's command of the three reads is the word
     `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, which makes them in one run on one host
     and prints its own reader's reading with its bounds;
@@ -1193,14 +1193,14 @@ the deployment runs on AArch64.
     statuses. Run it as the user the owner's process runs under, with the two paths, the scale, the read
     attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`, the maximum uncertainty of the
     owner's clock contract, and the bound the Timeout names as `--wait-ms`, or `--no-wait-bound` for a change
-    that names no bound. The probe runs in the time namespace of the clock daemon and of the owner's process:
+    that names no bound or a bound of zero: `--wait-ms 0` is given to no run. The probe runs in the time namespace of the clock daemon and of the owner's process:
     compare the link it prints as the word `time-ns` of its first line, and no link of a shell, with the link
     `ns/time` that `readlink` gives under the process directory of the clock daemon, and with the link
     `ns/time_for_children` under that of the process that starts the owner, whose child the owner is. A run
     whose printed link is not shown equal to theirs reads each of its three reads blocked and not passed, and
     so does a link or an `ns` directory that cannot be read. Read 1 passes at `readable`, read 2 at `equal`, and
     the probe's part of read 3 at `trust=trusted` with `width=inside` and a waited time no greater than the
-    bound, in a run that was given a bound by `--wait-ms`. Where the owner reader's own fresh trusted reading
+    bound, in a run that was given a bound by `--wait-ms`. A read's result is taken from a run whose exit status is recorded beside its whole report, the first line and the three lines `read=1`, `read=2` and `read=3`: the three reads pass together at exit status 0 alone, a run that exits 1 reads each read as its line prints it, and a run that exits with another status, that a signal ends or whose report lacks one of the four lines reads each of its three reads blocked, whatever lines it printed. Where the owner reader's own fresh trusted reading
     behind its construction cannot be observed (check 12.3), read 3 reads blocked and not passed. Read 3 passes on a
     trusted verdict of the probe reader whose reading is no wider than the contract's maximum uncertainty,
     inside the wait the Timeout names, and where the owner reader's own reading is observed; a wait that ends
@@ -1215,8 +1215,8 @@ the deployment runs on AArch64.
     - Pass: each of the three reads passes on each host for each distinct set of reader inputs, contract and
       time namespace.
     - Blocked: a run whose printed `time-ns` link is not shown equal to the two compared links, a link or an
-      `ns` directory that cannot be read, an input that opens as a pipe, or, on a host where the wait applies, a
-      run for a change that names no bound.
+      `ns` directory that cannot be read, an input that opens as a pipe, a run whose exit status or whole report is not recorded, or, on a host where the wait applies, a
+      run for a change that names no bound or a bound of zero.
   - 12.3 The owner reader's own fresh trusted reading behind its construction is an observation apart from the
     three reads, which the probe cannot supply before the cache's process starts. That observation is held to
     what the warm stage asks of its own reading (`Recovery::verdict`): the reading is trusted, it is no wider
@@ -1411,8 +1411,8 @@ the deployment runs on AArch64.
   suspend-bracket limit its owner processes pass to their readers, or the record holds that decision for the
   suspend premise; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
-  contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
-  from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
+  contract's maximum uncertainty, up to a bound above zero that the change names, which the probe takes as `--wait-ms` and counts
+  from its start across every attempt; a change that names no bound, or a bound of zero, leaves read 3 blocked on a host where the wait
   applies, an x86-64 host on which the probe's reader opened both inputs, and the probe is then given
   `--no-wait-bound` in the place of `--wait-ms`, takes one reading, prints reads 1 and 2 as that reading observed
   them and prints read 3 as `blocked` there, with exit status 1, whatever the reading shows: the members behind
@@ -1525,7 +1525,7 @@ the deployment runs on AArch64.
     source revision and, on x86-64, the repair's commit.
   - 12.2: the paths, settings, user and access each owner process's reader takes and those the probe used for it;
     the three reads for each distinct set of reader inputs and contract, each with its result and its time against
-    the daemon's start and against the start of the cache's process; the word `time-ns` of the probe's first
+    the daemon's start and against the start of the cache's process; each run's exit status and its report's four lines as printed; the word `time-ns` of the probe's first
     line, the link of each process it was compared with and, once the owner's process runs, that process's own
     `ns/time` link, or, for each of them, the words that its `ns` directory lists another namespace entry and
     no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is
