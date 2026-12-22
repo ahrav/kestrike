@@ -1258,31 +1258,31 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     );
 }
 
-/// A shallow history may be cut on the base's side. Here a commit holds the file `old.py`;
-/// the tip, one child of it, removes the file, and the base, another child, changes a note.
-/// With both histories whole the range of the tip since the base holds the tip alone, which
-/// passes. A clone that holds the tip's history whole and fetches the base at depth one
-/// leaves the base's parent out of what the base reaches, so Git lists that parent and all
-/// below it in the range. The tool gives the range no verdict in one line that names the
-/// base and the oldest commit listed, the scratch repository's first, and asks for the
-/// base's history. A range that judges what Git lists goes on below the base, through the
-/// commit that holds `old.py`, and ends at the first commit with another line.
+/// A shallow history may be cut on the base's side. Here a first commit holds the port list
+/// and the file `old.py`; the tip, one child of it, removes the file, and the base, another
+/// child, changes a note. With both histories whole the range of the tip since the base holds
+/// the tip alone, which passes. A clone that holds the tip's history whole and fetches the
+/// base at depth one leaves the base's parent out of what the base reaches, so Git lists the
+/// first commit in the range. The tool gives the range no verdict in one line that names the
+/// base and the first commit, the oldest listed, and asks for the base's history. A range
+/// that judges what Git lists reads the first commit by its tree alone, as a root, and
+/// reports `old.py` as a fault of this range at exit 1.
 #[test]
 fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     let repo = passing("no-python-range-base-cut");
-    repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "--orphan", "whole"]);
+    let first = repo.commit(&[("old.py", "x = 1\n")]);
     repo.git(&["checkout", "-q", "-b", "base"]);
     let base = repo.commit(&[("notes.txt", "m\n")]);
-    repo.git(&["checkout", "-q", "-"]);
+    repo.git(&["checkout", "-q", "whole"]);
     repo.git(&["rm", "-q", "old.py"]);
     let tip = repo.commit(NOTHING);
     let range = ["--commit", "HEAD", "--since", "base"];
     assert_eq!(read(tool(&repo, &range, "")), passed(&tip));
     let refusal = format!(
-        "{NAME}: the history of the base {base} is cut in this repository, and the commit {} \
-         may stand below the cut, so the range has no verdict: fetch the base's history and \
-         run again\n",
-        repo.base
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {first} may stand below the cut, so the range has no verdict: fetch the base's history \
+         and run again\n"
     );
     assert_eq!(
         read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
