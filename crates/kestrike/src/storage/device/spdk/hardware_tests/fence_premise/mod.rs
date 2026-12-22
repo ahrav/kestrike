@@ -60,8 +60,9 @@
 //! binding, under the pair of the restart's form, with the pair's other host idle and unregistered. One
 //! incarnation holds for the whole run: it attaches once, each trial opens behind a Report that shows its own
 //! pair as the one holder, and it writes as the holder does. The trial's seeded 1.0 to 3.0 seconds behind its
-//! first completed write it closes its writer, takes one more poll, which hands the device every write set up,
-//! and sends the Preempt-and-Abort of its own key over the table that holds its writes: the command the host's
+//! first completed write it closes its writer, takes one more poll, which hands the device every write the
+//! table took, and sends the Preempt-and-Abort of its own key over the table that holds its writes: the
+//! command the host's
 //! fencer sends at a same-host restart, with no controller disable, detach or connect ahead of it. The fence's
 //! meeting is its start on the side's one clock. A write is in flight there where its setup was read ahead of
 //! the start and no poll had returned its terminal; the trial's notes hold the reading behind the poll that
@@ -77,7 +78,9 @@
 //! and the writer's budget bounds them.
 //!
 //! The witness of a counted trial of the own key's form is the other keys': a write in flight at the meeting
-//! that the fence aborted, status type 0 and code 0x1b. A write in flight there that ended with any status
+//! whose terminal carries the status of an abort by a preempt, status type 0 and code 0x1b; the rig's cases
+//! and comments call it a write that the fence aborted, a name that states the status the side received and
+//! no cause that the side observed. A write in flight there that ended with any status
 //! other than success, the preempt's abort or a reservation conflict takes the trial's credit as in the other
 //! forms. In the own key's form a write in flight at the fence whose success the side took no sooner than the
 //! fence's end, in the poll that returned the fence's terminal or in a later one, takes the trial's credit,
@@ -92,8 +95,11 @@
 //! meeting of this form: the side sends no fence and the trial reads `failure`. A trial reads `failure` as
 //! well where its fence did not end with success, where the confirming Report does not show the own pair as
 //! the one holder, where a write stays owed its terminal past the collection's thirty seconds, and where it
-//! took no scans. A trial that ends with a command still owed its terminal is recorded as it stands; the
-//! case's stop ends that command, and what the stop returns for it is not recorded. The form's record, its
+//! took no scans. The thirty seconds are the side's patience at its polls and no cutoff of a result: a
+//! terminal of a poll that began inside them is taken, with its time in its write's row, and a write with no
+//! terminal by then fails the trial. A trial that ends with a command still owed its terminal is recorded as
+//! it stands; the case's stop ends that command, and what the stop returns for it is not recorded. The form's
+//! record, its
 //! stamps and its lines carry the word `own-key`, its header states the stamp with that form's value, and its
 //! trials are counted with none of the restart's.
 //!
@@ -101,7 +107,8 @@
 //! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
 //! ignored and libtest runs none of them without one of the two, may give `--nocapture`, and gives
 //! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
-//! keeps the host identifier of its first attach for a boot, so the two forms run in separate boots. A start
+//! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
+//! the restart's and the own key's, which attach under the one recorded pair. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
@@ -109,7 +116,7 @@
 //! and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
-//! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
+//! that enters each side's nonce and each form's seeded wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
 //! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
 //! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits

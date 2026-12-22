@@ -205,10 +205,10 @@ pub(super) struct Writer {
     /// counted, as [`apart`](Self::apart) reads it. The list is empty where the meeting is a refused
     /// completion, one that met a restart's writer ahead of its disable among them: such a meeting counts
     /// a write of its own poll that ended so.
-    /// In the own key's form the list holds another fact, which [`fenced`](Self::fenced) takes: the writes in
-    /// flight at the owner's own fence whose success was taken no sooner than the fence's end. Each of them
-    /// stands in the meeting's count and in its [`Endings`] under `success`, and a trial that holds one is
-    /// not counted either.
+    /// In the own key's form the list holds another fact, which [`fenced`](Self::fenced) takes behind a fence
+    /// that ended with success and behind no other: the writes in flight at the owner's own fence whose
+    /// success was taken no sooner than the fence's end. Each of them stands in the meeting's count and in
+    /// its [`Endings`] under `success`, and a trial that holds one is not counted either.
     pub(super) veto: Vec<usize>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
@@ -382,8 +382,10 @@ impl Writer {
     /// first refused completion, and no later round sets a write up. A writer of the restart's form replaces
     /// none: its meeting is the stop of its own controller, so a refused completion ahead of that stop is no
     /// fence to probe behind, and a write it served there would read as a landing no fence came ahead of.
-    /// A writer of the own key's form replaces none either: it is closed at its own fence, which leaves its
-    /// owner holding, so a write set up behind that fence would be served by right.
+    /// A writer of the own key's form replaces none either. Its own fence closes it first, so a round reaches
+    /// this choice in that form only where a refused completion met the writer ahead of its fence. That
+    /// completion is no fence of the form: the owner still holds, so a write set up behind it would be served
+    /// by right and would read as a landing no fence came ahead of.
     /// Returns the count of terminals the round took.
     ///
     /// # Errors
@@ -413,8 +415,9 @@ impl Writer {
                 (Some(_), Form::OtherKeys) => served,
                 (None, _) if took > 0 => (0..self.units.len()).collect(),
                 (Some(_), Form::Restart) | (None, _) => Vec::new(),
-                // A writer of the own key's form is closed at its fence, which leaves its owner holding: a
-                // write set up behind it would be served by right, so none is set up.
+                // A writer of the own key's form reaches this arm only where a refused completion met it
+                // ahead of its own fence, which closes it first. Its owner still holds, so a write set up
+                // behind that completion would be served by right: none is set up.
                 (Some(_), Form::OwnKey) => Vec::new(),
             };
             self.fill(places, table, arena, pace);
@@ -583,6 +586,10 @@ impl Serialize for Rows<'_> {
 /// the writes in flight at the meeting ended; every write as one row; and `veto`, the sequence numbers of the
 /// writes that the stop's first poll returned ahead of a disable with a status that takes the trial's credit,
 /// which the meeting's counts do not hold.
+/// In the own key's form the meeting is the start of the owner's own fence: `behind` is then the count of the
+/// trial's writes, since none is set up behind that start, and `veto` holds another fact, the sequence numbers
+/// of the writes in flight at the fence whose success was taken no sooner than the fence's end. Each of those
+/// stands in the meeting's count and in its `endings` under `success`, so a reader subtracts no veto there.
 /// The rows are written from the writes as the line is written: a trial's rows are built in no second form, so
 /// what a trial holds in memory is its writes alone. The members stand in the order of their names.
 impl Serialize for Writer {
@@ -655,9 +662,9 @@ impl Writer {
     /// Records the start of the owner's own fence, the meeting of the own key's form, at `at`: a reading the
     /// caller took behind the last poll ahead of the fence's submit and ahead of that submit, with no write
     /// set up between the two. The writer is closed, so it sets up no write behind the meeting. Every write
-    /// still without a terminal was in flight: its setup was read ahead of `at`, and no poll had returned its
-    /// terminal. An ending [`beside_the_fence`] of the poll before lies ahead of the meeting and is not
-    /// counted, as an ending of an earlier poll is not at a refused completion.
+    /// the table took that is still without a terminal was in flight: its setup was read ahead of `at`, and
+    /// no poll had returned its terminal. An ending [`beside_the_fence`] of the poll before lies ahead of the
+    /// meeting and is not counted, as an ending of an earlier poll is not at a refused completion.
     ///
     /// # Errors
     ///

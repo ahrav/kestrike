@@ -265,12 +265,12 @@ const RESTART_LIMITS: [&str; 2] = [
 
 /// What the own key's form shows and what it does not, written behind [`LIMITS`] into that form's header.
 const OWN_KEY_LIMITS: [&str; 3] = [
-    "the own key's form shows what the device does with stamped writes of the sender's own registration that its \
-     host had set up and not seen completed when it sent a Preempt-and-Abort of its own key over the attach that \
-     carries them, with no controller disable ahead; a counted trial holds an identified earlier write of the \
-     sender's own that the controller ended with the status of an abort by a preempt, status type 0 and code \
-     0x1b, in the place of a completion; it shows neither that the service held no further attempt, nor that no \
-     byte of the aborted write reached the medium, nor a time at the device",
+    "the own key's form records, for each stamped write of the sender's own registration that its host had set \
+     up and whose terminal no poll had returned when it sent a Preempt-and-Abort of its own key over the attach \
+     that carries them, the status with which that write ended, with no controller disable ahead of the fence; \
+     a counted trial holds an identified earlier write of the sender's own whose terminal the side received \
+     with the status of an abort by a preempt, status type 0 and code 0x1b; it shows neither that the service \
+     held no further attempt, nor that no byte of that write reached the medium, nor a time at the device",
     "the own key's form shows no restart and no host loss: no controller disable, detach, connect or death of a \
      process stands between its writes and its fence, so its trials are counted with none of the restart's form \
      and show nothing of a write outstanding at a disable, at a death or behind a successor's attach",
@@ -278,7 +278,7 @@ const OWN_KEY_LIMITS: [&str; 3] = [
      Report, through the driver that carried the writes: a change between the fence's end and a block's first \
      read is never seen; a write in flight at the fence whose success came no sooner than the fence's end is \
      named in the trial's veto and stands in the meeting's count and in its census under success, and nothing \
-     shows when its bytes reached the medium",
+     shows whether or when its bytes reached the medium",
 ];
 
 /// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.

@@ -2,8 +2,8 @@
 //! own pair holds the volume's reservation as a production attach leaves it, on the stepped clock. The double
 //! aborts no write at a preempt and serves every write of its pair, so the cases script the endings of the
 //! writes in flight at the fence as the device's answers, and a case that orders a write's end against the
-//! fence's withholds the fence's completion until its script lets it go. What a device does with its
-//! sender's own writes at a preempt of the sender's own key is shown on the bound volume alone.
+//! fence's withholds the fence's completion until its script lets it go. Which status a device returns for
+//! its sender's own writes at a preempt of the sender's own key is read on the bound volume alone.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -237,7 +237,7 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
     assert_eq!(DeviceStatus::Nvme(54).generic_code(), Some(0x1b));
     // The reading behind the closing round's poll stands between the last setup and the fence's start.
     let note = &line["notes"][0];
-    let said = "the writer closed, and the poll ahead of this reading handed the device every write set up";
+    let said = "the writer closed, and the poll ahead of this reading handed the device every write the table took";
     assert_eq!(note[1], json!(said));
     assert!(note[0].as_u64().unwrap() <= start, "{note}");
     // The fence starts the trial's seeded wait behind its first completed write, at the first turn that
@@ -886,8 +886,10 @@ fn a_trial_of_the_own_key_that_took_no_scans_reads_failure() {
 /// each with its two writes in flight aborted by its own fence: both read `counted`, the double's log holds
 /// each trial's first Report, its preempt and its confirming Report in that order, and the device's log holds
 /// no stop through the closing scans. The device is set to answer a stop request as a controller does, by a
-/// reset that it logs, so a stop that reached it ahead of a fence or a scan would stand in that log. The
-/// driver the trials hand back is the one that took the writes.
+/// reset that it logs, so a stop that reached it ahead of a fence or a scan would stand in that log. The log
+/// keeps its last 256 events, and a stopped device still logs each submit it refuses, so the case reads it
+/// twice: at the last turn of the first trial's scans, ahead of the second trial's first write, and at the
+/// run's end. The driver the trials hand back is the one that took the writes.
 #[test]
 fn the_own_keys_fence_follows_no_controller_disable() {
     let (rig, [own, _]) = Rig::new();
@@ -902,10 +904,28 @@ fn the_own_keys_fence_follows_no_controller_disable() {
             registry.budget = None;
         }
     });
+    // Behind the script's own work, each turn between the first trial's confirming Report and the second
+    // trial's first Report reads the device's log for a stop: the last of them stands at the end of the
+    // first trial's window.
+    let between = Rc::new(Cell::new(None));
+    let mut inner = rig.pace.script.replace(Box::new(|_| {}));
+    let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
+    let read = Rc::clone(&between);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        inner(now);
+        if registry.borrow().reports() == 2 {
+            read.set(Some(device.events().contains(&Event::Stopped)));
+        }
+    });
     let released = fenced(&rig, &mut side, own);
     assert!(
         matches!(released, Release::Driver(_)),
         "the trials hand the driver back"
+    );
+    assert_eq!(
+        between.get(),
+        Some(false),
+        "no stop of the driver through the first trial's scans"
     );
     let stopped = rig.pace.devices[0].events().contains(&Event::Stopped);
     assert!(!stopped, "no stop of the driver ahead of a fence or a scan");
@@ -1419,12 +1439,17 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
         standing[..],
         "the four standing limits stand first"
     );
-    let counted = "a counted trial holds an identified earlier write of the sender's own that the controller \
-                   ended with the status of an abort by a preempt, status type 0 and code 0x1b, in the place of \
-                   a completion; it shows neither that the service held no further attempt, nor that no byte \
-                   of the aborted write reached the medium, nor a time at the device";
+    let counted = "the own key's form records, for each stamped write of the sender's own registration that its \
+                   host had set up and whose terminal no poll had returned when it sent a Preempt-and-Abort of \
+                   its own key over the attach that carries them, the status with which that write ended, with \
+                   no controller disable ahead of the fence; a counted trial holds an identified earlier write \
+                   of the sender's own whose terminal the side received with the status of an abort by a \
+                   preempt, status type 0 and code 0x1b; it shows neither that the service held no further \
+                   attempt, nor that no byte of that write reached the medium, nor a time at the device";
+    assert_eq!(limits[4], json!(counted), "the form's first limit, whole");
     let apart = "so its trials are counted with none of the restart's form";
-    let named = "is named in the trial's veto and stands in the meeting's count and in its census under success";
+    let named = "is named in the trial's veto and stands in the meeting's count and in its census under success, \
+                 and nothing shows whether or when its bytes reached the medium";
     let held = |at: usize, words: &str| {
         limits[at]
             .as_str()

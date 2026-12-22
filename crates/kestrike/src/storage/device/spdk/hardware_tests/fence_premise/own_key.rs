@@ -24,10 +24,10 @@ use crate::storage::{
 /// The writing of one trial up to its meeting. The side opens its medium behind a Report that shows its own
 /// pair as the one holder, resolves its fence from that Report, and keeps stamped writes in flight until the
 /// trial's seeded time behind its first completed write has passed or a refused completion met the writer.
-/// It then closes the writer and takes one more round, whose poll hands the device every write set up and
-/// sets up none, and records the meeting at a reading taken behind that round: the fence's start. The reading
-/// behind the closing round goes into a note, so the trial's line holds a time behind the hand-over of its
-/// last write and ahead of the fence's start.
+/// It then closes the writer and takes one more round, whose poll hands the device every write the table took
+/// and sets up none, and records the meeting at a reading taken behind that round: the fence's start. The
+/// reading behind the closing round goes into a note, so the trial's line holds a time behind the hand-over
+/// of its last write and ahead of the fence's start.
 ///
 /// Returns the fence's command and its start.
 ///
@@ -58,7 +58,7 @@ fn met<'a, D: Disk>(
     writer.close();
     writer.round(table, arena, pace)?;
     let rung = pace.now();
-    let note = "the writer closed, and the poll ahead of this reading handed the device every write set up";
+    let note = "the writer closed, and the poll ahead of this reading handed the device every write the table took";
     trial.notes.push((rung, note.to_owned()));
     let start = pace.now();
     writer.fence(start)?;
@@ -198,7 +198,9 @@ fn collected<'a, D: Disk>(
 /// One trial's steps on `table`: the writing up to the meeting, the fence, the collection of every terminal
 /// still owed, and the confirming Report. Whatever became of the writing or of the fence, the side sets up no
 /// further write and collects the terminals its writes still owe, within [`STEP`], so the trial holds the end
-/// of every write the device answers by then. One turn stands ahead of the collection, so the device moves
+/// of every write the device answers by then. The bound is the side's patience at its polls and no cutoff
+/// of a result: a terminal of a poll that began inside it is taken, and a write with no terminal by then
+/// fails the trial. One turn stands ahead of the collection, so the device moves
 /// and the collection's polls read later than the fence's end. Behind a fence that ended with success the
 /// writer takes its veto, by the fence's end, behind the last terminal collected. The confirming Report
 /// follows on the idle table: the fence counts as confirmed where it shows the own pair as the one holder,
