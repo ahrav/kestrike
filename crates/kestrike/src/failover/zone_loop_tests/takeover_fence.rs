@@ -2501,6 +2501,32 @@ fn an_overdue_fence_of_an_earlier_attempt_keeps_the_next_attempt_s_deferral() {
 }
 
 #[test]
+fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound_under_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    crate::failover::loss::MARK_WRITER.set(false);
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    cell.fixture
+        .world
+        .volume(lost.active, super::observe::in_use());
+    let (mut ended, mut alarms) = (false, 0);
+    for _ in 0..TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        ended |= steps.0;
+        assert!(awaits, "the replacement awaits its flip");
+        let fenced = replace_of(&outcomes, 1).map(|step| step.verdict);
+        alarms += usize::from(fenced == Some(Verdict::Alarm(Reason::Fence)));
+    }
+    crate::failover::loss::MARK_WRITER.set(true);
+    assert!(!ended, "the writer-held build plans the owner's End behind the bound");
+    assert!(alarms > 0, "the loss fence's bound raises no Fence alarm");
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
 fn a_receipt_past_the_next_generation_leaves_the_owner_s_end_to_the_takeover_fence() {
     use super::replace::{lost_zone, named};
     use crate::failover::loss::Receipt;

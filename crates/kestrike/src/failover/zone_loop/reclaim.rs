@@ -1307,6 +1307,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         started_us: u64,
         now_us: u64,
     ) -> BTreeSet<Shard> {
+        if !crate::failover::loss::marks_written() {
+            return BTreeSet::new();
+        }
         let floor = started_us.saturating_add(self.bounds.config().tick_us);
         let fence_us = self.bounds.fence_us();
         let surveyed = |shard: Shard, fencing: &Fencing| {
