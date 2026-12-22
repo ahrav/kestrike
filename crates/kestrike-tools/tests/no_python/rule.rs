@@ -1,8 +1,14 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    Finding, LEFT, LEFT_PATH, faults, findings, listed, scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, faults, faults_within, launches, listed, scanned, starts,
 };
+
+/// The findings of the entry at `path`. The rule holds the pieces of each source of these
+/// cases, so a cause in the list's place fails the case that meets it.
+fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
+    no_python::findings(path, held).expect("the rule holds the pieces of the source")
+}
 
 #[test]
 fn a_line_starts_an_interpreter_where_it_holds_the_word() {
@@ -407,4 +413,884 @@ fn the_checkout_s_port_list_reads_as_the_list_the_crate_is_built_with() {
         .map(|(path, line)| (path.as_str(), line.as_str()))
         .collect();
     assert_eq!(read, LEFT);
+}
+
+fn launching(path: &str, line: &str) -> Finding {
+    Finding::Launches(path.as_bytes().to_vec(), line.as_bytes().to_vec())
+}
+
+/// The lines of `source` that the rule takes in a Rust source, as texts.
+fn launched(source: &str) -> Vec<String> {
+    findings(b"crates/a/src/b.rs", Some(source.as_bytes()))
+        .into_iter()
+        .map(|finding| match finding {
+            Finding::Launches(_, line) => String::from_utf8(line).expect("a line is UTF-8"),
+            other => panic!("a Rust source gives a line that starts a program, not {other:?}"),
+        })
+        .collect()
+}
+
+/// Each source is one of the places of the tools crate that started a Python interpreter before
+/// the class stood, as the place was written then, with the lines the class takes in it. The
+/// rule without the class passed each of them.
+#[test]
+fn each_form_that_named_the_interpreter_as_a_program_to_start_is_refused() {
+    let places: [(&str, &str, &[&str]); 9] = [
+        (
+            "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+            r#"    let mut command = match program {
+        Program::Script => {
+            let mut command = Command::new("python3");
+            command
+                .arg("-B")
+                .arg(top.join(SCRIPT))
+                .env("PYTHONDONTWRITEBYTECODE", "1");
+            command
+        }
+"#,
+            &[r#"            let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/judge_tlc/replay.rs",
+            r#"fn python_release() -> String {
+    let mut command = Command::new("python3");
+    command.arg("--version");
+    let output = bounded(command, WITHIN);
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+"#,
+            &[r#"    let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/peak_rss/recorder.rs",
+            r#"    let version = Command::new("python3")
+        .arg("--version")
+        .output()
+        .expect("python3 starts");
+"#,
+            &[r#"    let version = Command::new("python3")"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/peak_rss/replay.rs",
+            r#"        Arm::Script(path) => {
+            let mut command = Command::new("python3");
+            command.arg("-B").arg(path);
+            (command, path.parent())
+        }
+"#,
+            &[r#"            let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+            r#"    let laid = laid(&row, top_files);
+    let mut command = Command::new("python3");
+    command
+        .arg("-B")
+        .arg(laid.top.join(SCRIPT))
+"#,
+            &[r#"    let mut command = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_barriers/recorder.rs",
+            r#"    let mut version = Command::new("python3");
+    version
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null());
+"#,
+            &[r#"    let mut version = Command::new("python3");"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_tag_compare/recorder.rs",
+            r#"const PYTHON: &str = "/usr/bin/python3";
+
+        let run = ran(PYTHON, &leading, &row, &top.0);
+"#,
+            &[r#"const PYTHON: &str = "/usr/bin/python3";"#],
+        ),
+        (
+            "crates/kestrike-tools/tests/scan_tag_compare/recorder.rs",
+            r#"const PYTHON: &str = "/usr/bin/python3";
+
+    let version = Command::new(PYTHON)
+        .arg("-V")
+        .output()
+        .expect("the interpreter starts");
+"#,
+            &[
+                r#"const PYTHON: &str = "/usr/bin/python3";"#,
+                r#"    let version = Command::new(PYTHON)"#,
+            ],
+        ),
+        (
+            "crates/kestrike-tools/src/measurement_frame/declarations_tests.rs",
+            r##"    script(
+        &bin.join("python3"),
+        &format!(
+            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n",
+            shell_word(&ran),
+            shell_word(&here)
+        ),
+    );
+"##,
+            &[r##"            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n","##],
+        ),
+    ];
+    for (path, source, lines) in places {
+        let expected: Vec<Finding> = lines.iter().map(|line| launching(path, line)).collect();
+        assert_eq!(
+            findings(path.as_bytes(), Some(source.as_bytes())),
+            expected,
+            "{path}: {source}"
+        );
+    }
+}
+
+/// The class reads one source by its text. Two places of the tools crate named the interpreter
+/// in a form it does not see, and each stands here as it was written: the name held in a field
+/// and started by another function behind a lookup on the `PATH`, and the name given to a
+/// function that looks it up on the host's `PATH` for a script's `exec` of the path it found.
+#[test]
+fn a_name_looked_up_at_run_time_passes_the_class() {
+    let field = r#"            cargo: OsString::from("cargo"),
+            python: OsString::from("python3"),
+
+    let program = located(sources).map_err(|reason| fault(text!("did not run: ", reason)))?;
+    let started = output_within(
+        program.as_os_str(),
+        &ARGS,
+        sources.build(),
+        sources.environ(),
+        Some(content.as_bytes()),
+        limit,
+    )?;
+"#;
+    let looked_up = r##"fn python() -> PathBuf {
+    host_program("python3")
+}
+
+    let python = word(&python());
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {python} \"$@\"\n");
+    script(&host.join("python3"), &logged);
+"##;
+    for source in [field, looked_up] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+}
+
+#[test]
+fn a_stand_in_on_a_scratch_path_and_a_word_that_starts_nothing_pass_the_class() {
+    for source in [
+        // A case plants a script under the name and starts it by the path it built.
+        r##"    let python = scratch.0.join("python3");
+    script(&python, "#!/bin/sh\necho started >> log\nexit 1\n");
+    let status = Command::new(&python).arg("-I").status();
+"##,
+        r#"    plant(&bin.join("python3"), "python3", &starts);"#,
+        r#"            program: Path::new("python3"),"#,
+        r#"    let started = Command::new(bin.join("python3")).status();"#,
+        // A script's text starts the bare name, which the case's `PATH` resolves.
+        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
+        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        r##"    script(&path, "#!/bin/sh\necho /usr/bin/python3\n");"##,
+        // No `#!` line opens the text.
+        r#"    let text = "exec /usr/bin/python3 \"$@\"\n";"#,
+        // A word of a recorded command line and a value of an environment.
+        r#"            ["/usr/bin/python3".to_owned(), "tla/check.py".to_owned()],"#,
+        r#"        ("PYTHONEXECUTABLE", "/elsewhere/python3"),"#,
+        r#"    assert_eq!(command[..5], ["python3", "-I", "-B", "-c", "<program>"]);"#,
+        // Another program, a longer name and a name with arguments.
+        r#"    let mut command = Command::new("bash");"#,
+        r#"    let child = Command::new("python3-config").spawn();"#,
+        r#"    let child = Command::new("cpython3").spawn();"#,
+        r#"    let child = Command::new("pythonic").spawn();"#,
+        r#"    let child = Command::new("python3 -c").spawn();"#,
+        r#"    let child = Command::new("PYTHON3").spawn();"#,
+        r#"    let child = Command::new("sh").arg("-c").arg("python3").spawn();"#,
+        // A constant that holds the bare name and is no program of a start.
+        r#"const NAME: &str = "python3";
+    let planted = bin.join(NAME);
+"#,
+        // A constant of another kind of value.
+        r#"const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+    let child = Command::new(BINARY).spawn();
+"#,
+        r#"const PYTHON: &str = "3.9.25";
+    let child = Command::new(PYTHON).spawn();
+"#,
+    ] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+    // The same bytes in a file that is no Rust source, and a Rust source the tree holds as a link.
+    let start = b"    let child = Command::new(\"python3\").spawn();\n";
+    assert_eq!(findings(b"notes/start.txt", Some(start)), []);
+    assert_eq!(findings(b"src/start.rs", None), []);
+}
+
+#[test]
+fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
+    for argument in [
+        r#""python""#,
+        r#""python3""#,
+        r#""python2.7""#,
+        r#""python3.12""#,
+        r#""python3.13t""#,
+        r#""/usr/bin/python3""#,
+        r#""venv/bin/python""#,
+        r#"&"python3""#,
+        r#"r"python3""#,
+        r##"r#"/opt/python/bin/python3.12"#"##,
+    ] {
+        for start in ["Command::new", "std::process::Command::new"] {
+            let line = format!("    let child = {start}({argument}).spawn();");
+            assert_eq!(launched(&format!("fn run() {{\n{line}\n}}\n")), [line]);
+        }
+    }
+    // The start is the finding where the constant holds the bare name, and the constant is one
+    // as well where it holds an absolute path.
+    let named = "static PYTHON: &str = \"python3\";\n\nfn run() {\n    Command::new(PYTHON);\n}\n";
+    assert_eq!(launched(named), ["    Command::new(PYTHON);"]);
+    let ahead = "fn run() {\n    Command::new(&HOST);\n}\n\nconst HOST: &'static str = \
+                 \"/usr/bin/python3.12\";\n";
+    assert_eq!(
+        launched(ahead),
+        [
+            "    Command::new(&HOST);",
+            "const HOST: &'static str = \"/usr/bin/python3.12\";"
+        ]
+    );
+    let alone = "pub(crate) static mut HOST: &[u8] = b\"/opt/python/bin/python3\";\n";
+    assert_eq!(launched(alone), [alone.trim_end()]);
+    // One line with two forms is one finding.
+    let twice = "const P: &str = \"/usr/bin/python3\"; fn run() { Command::new(P); }";
+    assert_eq!(launched(twice), [twice]);
+    // A comma behind the one argument, as rustfmt writes a call it breaks, ends no form. A reader
+    // that asks for the closing parenthesis directly behind the argument passes all three.
+    let broken = "fn run() {\n    let child = Command::new(\n        \"/usr/local/bin/python3\",\n    )\n    \
+                  .spawn();\n}\n";
+    assert_eq!(launched(broken), ["        \"/usr/local/bin/python3\","]);
+    assert_eq!(
+        launched("fn run() {\n    Command::new(\"python3\",);\n}\n"),
+        ["    Command::new(\"python3\",);"]
+    );
+    let listed = "const NAME: &str = \"python3\";\n\nfn run() {\n    Command::new(&NAME, );\n}\n";
+    assert_eq!(launched(listed), ["    Command::new(&NAME, );"]);
+    // A second argument is no comma behind the one argument: the call is another function's.
+    let two = "fn run() {\n    Command::new(\"python3\", \"-c\");\n}\n";
+    assert_eq!(launched(two), [] as [&str; 0]);
+    // A path may lead to the constant, as `Self::NAME` does: its last word names it. A reader
+    // that takes one word for the argument passes both starts.
+    let associated = "impl Runner {\n    const PYTHON: &'static str = \"python3\";\n\n    fn run() {\n        \
+                      Command::new(Self::PYTHON);\n    }\n}\n";
+    assert_eq!(
+        launched(associated),
+        ["        Command::new(Self::PYTHON);"]
+    );
+    let module = "mod names {\n    pub const BARE: &str = \"python3\";\n}\n\nfn run() {\n    \
+                  Command::new(&self::names::BARE);\n}\n";
+    assert_eq!(launched(module), ["    Command::new(&self::names::BARE);"]);
+    // A path to another name is no start, whatever constant the source holds beside it.
+    let other = "const HOST: &str = \"python3\";\n\nfn run() {\n    Command::new(names::GIT);\n    \
+                 let planted = bin.join(HOST);\n}\n";
+    assert_eq!(launched(other), [] as [&str; 0]);
+}
+
+#[test]
+fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
+    for literal in [
+        r##""#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n""##,
+        r##""#!/bin/sh\nexec '/usr/bin/python3.12' -I\n""##,
+        r##""#!/usr/bin/env bash\nset -e\ncd /tmp && exec \"/opt/py/bin/python\"\n""##,
+        "r#\"#!/bin/sh\nexec /usr/bin/python3\n\"#",
+        "\"#!/bin/sh\\n\\\n         exec /usr/bin/python3\\n\"",
+    ] {
+        let line = format!("    script(&path, {literal});");
+        let first = line.lines().next().expect("a first line").to_owned();
+        assert_eq!(launched(&format!("fn plant() {{\n{line}\n}}\n")), [first]);
+    }
+}
+
+/// A reader that took a comment or a literal for code, or lost its place behind a char literal,
+/// a lifetime, an escaped quote, a raw literal or a nested comment, fails one of these.
+#[test]
+fn the_class_reads_code_and_no_comment_and_no_text_that_holds_code() {
+    for source in [
+        "// let child = Command::new(\"python3\");\n",
+        "/// Starts as `Command::new(\"python3\")` did.\nfn run() {}\n",
+        "/* a /* nested */ Command::new(\"python3\") */\nfn run() {}\n",
+        "const TEXT: &str = \"let child = Command::new(\\\"python3\\\");\";\n",
+        "const TEXT: &str = r#\"let child = Command::new(\"python3\");\"#;\n",
+        "const TEXT: &[u8] = b\"Command::new(\\\"python3\\\")\";\n",
+        "/* never closed Command::new(\"python3\")\n",
+        "const TEXT: &str = \"never closed Command::new(\\\"python3\\\")\n",
+    ] {
+        assert_eq!(launched(source), [] as [&str; 0], "{source}");
+    }
+    let start = "    Command::new(\"python3\");";
+    for ahead in [
+        "let quote = '\"';",
+        "let quote = b'\"';",
+        "let escaped = '\\'';",
+        "let slash = '\\\\';",
+        "let wide = '\u{e9}';",
+        "fn held<'a>(text: &'a str) -> &'a str { text }",
+        "let text = \"an \\\" escaped quote\";",
+        "let text = \"a slash \\\\\";",
+        "let text = r#\"a \"quoted\" word\"#;",
+        "let text = r##\"a \"# mark\"##;",
+        "let text = br\"a raw \\\";",
+        "let r#type = 1;",
+        "/* a /* nested */ comment */",
+        "let ratio = 1 / 2; // a comment",
+    ] {
+        let source = format!("fn run() {{\n    {ahead}\n{start}\n}}\n");
+        assert_eq!(launched(&source), [start], "{source}");
+    }
+}
+
+/// Each source holds a place where a reader of Rust text can lose its place or a form its
+/// reach: a lifetime's name ahead of a literal, which a reader that takes it for a raw literal's
+/// prefix closes at the escaped quote and so takes the start below for a comment; a constant
+/// whose array type holds a `;`; the `const` of a raw pointer's type, which declares nothing; a
+/// script's text behind a backslash at a line's end; a continuation in a source with CRLF line
+/// ends; and a byte order mark ahead of a constant. The second table holds starts that are the
+/// first and the third form in another spelling: a generic list behind `new` and in a
+/// constant's path, the type in angle brackets, a raw identifier, Rust's white space outside
+/// ASCII between the pieces, a shell operator behind the path of an `exec`, and a path that a
+/// continuation breaks ahead of the name. The expected lines are written by hand,
+/// and the case names every source that reads otherwise.
+#[test]
+fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_a_mark() {
+    let start = "    Command::new(\"python3\");";
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            "fn run() {\n    let _ = stringify!('r\"q\\\" /*\");\n    Command::new(\"python3\");\n}\n",
+            &[start],
+        ),
+        (
+            "static HOST: &[u8; 16] = b\"/usr/bin/python3\";\n",
+            &["static HOST: &[u8; 16] = b\"/usr/bin/python3\";"],
+        ),
+        (
+            "fn run() {\n    let held: *const str = \"/usr/bin/python3\";\n}\n",
+            &[],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"\\\n#!/bin/sh\nexec /usr/bin/python3\n\");\n}\n",
+            &["    script(&path, \"\\"],
+        ),
+        (
+            "fn plant() {\r\n    script(&path, \"#!/bin/sh\\n\\\r\n        exec \\\r\n        \
+             /usr/bin/python3\\n\");\r\n}\r\n",
+            &["    script(&path, \"#!/bin/sh\\n\\\r"],
+        ),
+        (
+            "\u{feff}const HOST: &str = \"/usr/bin/python3\";\n",
+            &["\u{feff}const HOST: &str = \"/usr/bin/python3\";"],
+        ),
+    ];
+    let spelled: [(&str, &[&str]); 7] = [
+        (
+            "fn run() {\n    Command::new::<&str>(\"python3\");\n}\n",
+            &["    Command::new::<&str>(\"python3\");"],
+        ),
+        (
+            "fn run() {\n    <Command>::new(\"python3\");\n}\n",
+            &["    <Command>::new(\"python3\");"],
+        ),
+        (
+            "impl<T> Runner<T> {\n    const PROGRAM: &'static str = \"python3\";\n}\n\nfn run() {\n    \
+             Command::new(Runner::<u8>::PROGRAM);\n}\n",
+            &["    Command::new(Runner::<u8>::PROGRAM);"],
+        ),
+        (
+            "const r#TOOL: &str = \"python3\";\n\nfn run() {\n    Command::new(r#TOOL);\n}\n",
+            &["    Command::new(r#TOOL);"],
+        ),
+        (
+            "fn run() {\n    Command\u{2028}::new\u{85}(\u{200e}\"python3\"\u{200f}\u{2029});\n}\n",
+            &["    Command\u{2028}::new\u{85}(\u{200e}\"python3\"\u{200f}\u{2029});"],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"#!/bin/sh\\n(exec /usr/bin/python3;)\\n\");\n}\n",
+            &["    script(&path, \"#!/bin/sh\\n(exec /usr/bin/python3;)\\n\");"],
+        ),
+        (
+            "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec /usr/bin/\\\n        python3 -I\\n\");\n}\n",
+            &["    script(&path, \"#!/bin/sh\\nexec /usr/bin/\\"],
+        ),
+    ];
+    let lost: Vec<&str> = cases
+        .iter()
+        .chain(&spelled)
+        .filter(|(source, lines)| launched(source) != *lines)
+        .map(|(source, _)| *source)
+        .collect();
+    assert_eq!(lost, [] as [&str; 0]);
+}
+
+/// A start by a constant draws its line where a constant of the source under that name holds
+/// the interpreter's name, unless a path of module words places the constant at a module that
+/// tells the name another program's. Each source holds a constant that names the interpreter
+/// beside one of the same name that names another program, and the expected lines are written
+/// by hand: a reader that takes a constant by the last word of its path alone refuses the
+/// starts of `git` by `vcs::PROGRAM` and `vcs::names::P` as well, and a reader that lets a
+/// name's spelling place a constant passes the starts of the interpreter below.
+#[test]
+fn a_start_names_the_constant_of_the_scope_its_path_names() {
+    let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                   const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::PROGRAM);\n    \
+                   Command::new(fixture::PROGRAM);\n}\n";
+    assert_eq!(launched(modules), ["    Command::new(fixture::PROGRAM);"]);
+    let impls = "impl Git {\n    const NAME: &'static str = \"git\";\n\n    fn run() {\n        \
+                 Command::new(Self::NAME);\n    }\n}\n\nimpl Fixture {\n    const NAME: &'static str = \
+                 \"python3\";\n\n    fn run() {\n        Command::new(Self::NAME).arg(\"-V\");\n    }\n}\n";
+    // `Self` and a bare name place nothing, so the start of `Git` and the bare start in `vcs`
+    // count by the constant of the other block and of the source itself.
+    assert_eq!(
+        launched(impls),
+        [
+            "        Command::new(Self::NAME);",
+            "        Command::new(Self::NAME).arg(\"-V\");"
+        ]
+    );
+    let nearer = "const PROGRAM: &str = \"python3\";\n\nmod vcs {\n    const PROGRAM: &str = \
+                  \"git\";\n\n    fn run() {\n        Command::new(PROGRAM);\n    }\n}\n";
+    assert_eq!(launched(nearer), ["        Command::new(PROGRAM);"]);
+    // A bare name is a constant that a `use` may bring as well.
+    let brought = "use fixture::PROGRAM;\n\nmod fixture {\n    pub const PROGRAM: &str = \
+                   \"python3\";\n}\n\nfn run() {\n    Command::new(PROGRAM);\n}\n";
+    assert_eq!(launched(brought), ["    Command::new(PROGRAM);"]);
+    // A path to a scope that the source does not hold tells no scope either, and fails closed.
+    let elsewhere = "const PROGRAM: &str = \"python3\";\n\nfn run() {\n    \
+                     Command::new(elsewhere::PROGRAM);\n}\n";
+    assert_eq!(
+        launched(elsewhere),
+        ["    Command::new(elsewhere::PROGRAM);"]
+    );
+    // Five more places where the scope of a start or of its constant is easy to lose. Each is a
+    // start of the interpreter and keeps its finding: a method whose argument is an `impl` of a
+    // trait, a constant of the scope above behind `super`, a name that two function bodies of
+    // one scope declare, a constant of another block of the same type, and a trait's constant.
+    let argument = "impl Runner {\n    const NAME: &'static str = \"python3\";\n\n    fn run(extra: impl \
+                    AsRef<str>) {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(argument), ["        Command::new(Self::NAME);"]);
+    let above = "const PROGRAM: &str = \"python3\";\n\nmod vcs {\n    const PROGRAM: &str = \
+                 \"git\";\n\n    fn run() {\n        Command::new(super::PROGRAM);\n    }\n}\n";
+    assert_eq!(launched(above), ["        Command::new(super::PROGRAM);"]);
+    let bodies = "fn first() {\n    const P: &str = \"git\";\n}\n\nfn second() {\n    const P: &str = \
+                  \"python3\";\n    Command::new(P);\n}\n";
+    assert_eq!(launched(bodies), ["    Command::new(P);"]);
+    let blocks = "impl Runner {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Runner {\n    \
+                  fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(blocks), ["        Command::new(Self::NAME);"]);
+    let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
+                   {\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(default), ["        Command::new(Self::NAME);"]);
+    // A path of several words is placed by each of them. Two modules hold a module `names`: the
+    // path through `vcs` reaches the constant of `git` and the one through `fixture` the
+    // interpreter's. A reader that takes the last word ahead of the constant refuses both.
+    let deeper = "mod fixture {\n    pub mod names {\n        pub const P: &str = \"python3\";\n    \
+                  }\n}\n\nmod vcs {\n    pub mod names {\n        pub const P: &str = \"git\";\n    \
+                  }\n}\n\nfn run() {\n    Command::new(vcs::names::P);\n    \
+                  Command::new(fixture::names::P);\n}\n";
+    assert_eq!(launched(deeper), ["    Command::new(fixture::names::P);"]);
+    // A path whose first word names no scope of the source is no path to the module that its
+    // last word names: the constant has no place, and another `P` holds the interpreter's name.
+    let partial = "mod names {\n    pub const P: &str = \"git\";\n}\n\nmod other {\n    pub const P: \
+                   &str = \"python3\";\n}\n\nfn run() {\n    Command::new(elsewhere::names::P);\n}\n";
+    assert_eq!(
+        launched(partial),
+        ["    Command::new(elsewhere::names::P);"]
+    );
+    // A module that brings the constant by a `use` declares none, and places none.
+    let brought_in = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod tool {\n    \
+                      pub use super::fixture::PROGRAM;\n}\n\nfn run() {\n    \
+                      Command::new(tool::PROGRAM);\n}\n";
+    assert_eq!(launched(brought_in), ["    Command::new(tool::PROGRAM);"]);
+    // `crate` names the source itself from inside a module, past the module's own constant.
+    let root = "const PROGRAM: &str = \"python3\";\n\nmod vcs {\n    const PROGRAM: &str = \
+                \"git\";\n\n    fn run() {\n        Command::new(crate::PROGRAM);\n    }\n}\n";
+    assert_eq!(launched(root), ["        Command::new(crate::PROGRAM);"]);
+    // A block of the type may stand in another module: both blocks are the type's, and the
+    // start is refused where either holds the interpreter's name.
+    let apart = "mod parts {\n    impl super::Runner {\n        pub const NAME: &'static str = \
+                 \"python3\";\n    }\n}\n\nimpl Tool for Runner {\n    const NAME: &'static str = \
+                 \"git\";\n\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(apart), ["        Command::new(Self::NAME);"]);
+    // A `use` brings a name past the declaration that the reader would place it at: the bare
+    // name is the constant of `fixture` and not the block's own, and the first word of the path
+    // is `fixture` under another name and not the module `tool`.
+    let shadowed = "use fixture::NAME;\n\nmod fixture {\n    pub const NAME: &str = \
+                    \"python3\";\n}\n\nimpl Runner {\n    const NAME: &'static str = \"git\";\n\n    fn \
+                    run() {\n        Command::new(NAME);\n    }\n}\n";
+    assert_eq!(launched(shadowed), ["        Command::new(NAME);"]);
+    let renamed = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod tool {\n    pub \
+                   const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    use fixture as tool;\n    \
+                   Command::new(tool::PROGRAM);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(tool::PROGRAM);"]);
+    // A constant of a function's body is none of the block's own, so a path to the block may
+    // name another: `Self::NAME`, and `Runner::NAME` in a free function, is the trait's
+    // constant here, the interpreter, and the constant of `other` leaves the path without a
+    // place.
+    let local = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
+                 {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n\n    \
+                 fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(local), ["        Command::new(Self::NAME);"]);
+    let named = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
+                 {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n}\n\nfn \
+                 run() {\n    Command::new(Runner::NAME);\n}\n";
+    assert_eq!(launched(named), ["    Command::new(Runner::NAME);"]);
+    // Only a member that the reader has established takes a finding away. A block of another
+    // type of the same name, a value that is another constant's, and a module that a `self`
+    // in a `use` brings under the name of a module of the source: each start is the
+    // interpreter's.
+    let spelled = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nmod other {\n    impl \
+                   Runner {\n        const NAME: &str = \"git\";\n    }\n}\n\nimpl Tool for Runner {\n    fn \
+                   run() {\n        Command::new(Self::NAME);\n    }\n}\n";
+    assert_eq!(launched(spelled), ["        Command::new(Self::NAME);"]);
+    let unread = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                  const PROGRAM: &str = super::fixture::PROGRAM;\n}\n\nfn run() {\n    \
+                  Command::new(vcs::PROGRAM);\n}\n";
+    assert_eq!(launched(unread), ["    Command::new(vcs::PROGRAM);"]);
+    let grouped = "mod fixture {\n    pub mod tool {\n        pub const PROGRAM: &str = \
+                   \"python3\";\n    }\n}\n\nmod tool {\n    pub const PROGRAM: &str = \"git\";\n}\n\nfn run() \
+                   {\n    use crate::fixture::tool::{self};\n    Command::new(tool::PROGRAM);\n}\n";
+    assert_eq!(launched(grouped), ["    Command::new(tool::PROGRAM);"]);
+    // A bare name means a constant of a block around the start. The constant of another
+    // function's body and the constant of the `impl` block itself are none, so the argument of
+    // `second` and of `run` has no place.
+    let another = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nfn first() {\n    const \
+                   NAME: &str = \"git\";\n}\n\nfn second(NAME: &str) {\n    Command::new(NAME);\n}\n";
+    assert_eq!(launched(another), ["    Command::new(NAME);"]);
+    let associated = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nimpl Runner {\n    \
+                      const NAME: &'static str = \"git\";\n\n    fn run(NAME: &str) {\n        \
+                      Command::new(NAME);\n    }\n}\n";
+    assert_eq!(launched(associated), ["        Command::new(NAME);"]);
+    // Nine more starts of the interpreter that a place by a name's spelling passed. Only a path
+    // of module words places a constant: a bare name beside a trait's member, `Self` in a trait
+    // inside a method, `Self` behind an alias of the type, a type parameter of a module's name,
+    // a module in a function's body beside one with no block, `crate` in a file that is no
+    // crate's root, a group of a `use` with no word of its own, a literal with an escape, and a
+    // `static` that the function assigns.
+    let member = r#"mod fixture {
+    pub const NAME: &str = "python3";
+}
+
+trait Runner {
+    const NAME: &'static str = "git";
+
+    fn run(NAME: &str) {
+        Command::new(NAME);
+    }
+}
+"#;
+    assert_eq!(launched(member), ["        Command::new(NAME);"]);
+    let inner = r#"impl Outer {
+    const NAME: &'static str = "git";
+
+    fn method() {
+        trait Run {
+            const NAME: &'static str;
+
+            fn start() {
+                Command::new(Self::NAME);
+            }
+        }
+        struct Py;
+        impl Run for Py {
+            const NAME: &'static str = "python3";
+        }
+    }
+}
+"#;
+    assert_eq!(
+        launched(inner),
+        ["                Command::new(Self::NAME);"]
+    );
+    let aliased = r#"use self::Runner as Alias;
+
+impl Runner {
+    const NAME: &'static str = "python3";
+}
+
+impl Tool for Alias {
+    const NAME: &'static str = "git";
+
+    fn run() {
+        Command::new(Self::NAME);
+    }
+}
+"#;
+    assert_eq!(launched(aliased), ["        Command::new(Self::NAME);"]);
+    let parameter = r#"mod T {
+    pub const NAME: &str = "git";
+}
+
+trait Tool {
+    const NAME: &'static str = "python3";
+}
+
+fn run<T: Tool>() {
+    Command::new(T::NAME);
+}
+"#;
+    assert_eq!(launched(parameter), ["    Command::new(T::NAME);"]);
+    let buried = r#"const P: &str = "python3";
+
+mod tool;
+
+fn other() {
+    mod tool {
+        pub const P: &str = "git";
+    }
+}
+
+fn run() {
+    Command::new(self::tool::P);
+}
+"#;
+    assert_eq!(launched(buried), ["    Command::new(self::tool::P);"]);
+    let rooted = r#"pub mod fixture {
+    pub const P: &str = "python3";
+}
+
+const P: &str = "git";
+
+fn run() {
+    Command::new(crate::P);
+}
+"#;
+    assert_eq!(launched(rooted), ["    Command::new(crate::P);"]);
+    let nested = r#"mod fixture {
+    pub mod tool {
+        pub const PROGRAM: &str = "python3";
+    }
+}
+
+mod tool {
+    pub const PROGRAM: &str = "git";
+}
+
+fn run() {
+    use crate::fixture::tool::{PROGRAM as OTHER, {self}};
+    Command::new(tool::PROGRAM);
+}
+"#;
+    assert_eq!(launched(nested), ["    Command::new(tool::PROGRAM);"]);
+    let escaped = r#"mod fixture {
+    pub const PROGRAM: &str = "python3";
+}
+
+mod vcs {
+    pub const PROGRAM: &str = "\x70ython3";
+}
+
+fn run() {
+    Command::new(vcs::PROGRAM);
+    Command::new(fixture::PROGRAM);
+}
+"#;
+    assert_eq!(
+        launched(escaped),
+        [
+            "    Command::new(vcs::PROGRAM);",
+            "    Command::new(fixture::PROGRAM);"
+        ]
+    );
+    let assigned = r#"mod fixture {
+    pub const P: &str = "python3";
+}
+
+static mut P: &str = "git";
+
+fn run() {
+    unsafe {
+        P = fixture::P;
+        Command::new(P);
+    }
+}
+"#;
+    assert_eq!(launched(assigned), ["        Command::new(P);"]);
+    // A bound that opens with `::` puts three colons behind the type parameter it declares, so
+    // the parameter `T` is no word of a path, and `T::NAME` is not the module's constant. A
+    // `static` tells nothing of what it holds at a start, so a path to one places nothing.
+    let bound = r#"mod T {
+    pub const NAME: &str = "git";
+}
+
+struct Py;
+
+impl ::tools::Tool for Py {
+    const NAME: &'static str = "python3";
+}
+
+fn run<T: ::tools::Tool>() {
+    Command::new(T::NAME);
+}
+"#;
+    assert_eq!(launched(bound), ["    Command::new(T::NAME);"]);
+    let kept = r#"mod fixture {
+    pub const PROGRAM: &str = "python3";
+}
+
+mod vcs {
+    pub static PROGRAM: &str = "git";
+}
+
+fn run() {
+    Command::new(vcs::PROGRAM);
+}
+"#;
+    assert_eq!(launched(kept), ["    Command::new(vcs::PROGRAM);"]);
+    // Eight more starts that no path of plain module words reaches: a path with a generic
+    // list, a constant and a module behind an attribute, a raw `mod` that is a type's name, a
+    // `self` behind `::` in a `use`, a macro in a constant's type, a start in a macro's text,
+    // and a module whose name a type parameter spells in other bytes.
+    let listed = r#"#[cfg(any())]
+mod Option { pub const P: &str = "git"; }
+trait Tr { const P: &'static str = "python3"; }
+impl Tr for std::option::Option<()> {}
+fn f() { std::process::Command::new(Option::<()>::P); }
+"#;
+    assert_eq!(
+        launched(listed),
+        ["fn f() { std::process::Command::new(Option::<()>::P); }"]
+    );
+    let rewritten = r#"const P: &str = "python3";
+mod m {
+    #[a::replace]
+    pub const P: &str = "git";
+}
+fn f() { std::process::Command::new(m::P); }
+"#;
+    assert_eq!(
+        launched(rewritten),
+        ["fn f() { std::process::Command::new(m::P); }"]
+    );
+    let disabled = r#"#[cfg(any())]
+mod String { pub const P: &str = "git"; }
+trait Tr { const P: &'static str; }
+impl Tr for std::string::String { const P: &'static str = "python3"; }
+fn f() { std::process::Command::new(String::P); }
+"#;
+    assert_eq!(
+        launched(disabled),
+        ["fn f() { std::process::Command::new(String::P); }"]
+    );
+    let raw = r#"const P: &str = "python3";
+struct r#mod;
+impl r#mod where Self: Sized {
+    const P: &'static str = "git";
+    fn f() { std::process::Command::new(self::P); }
+}
+"#;
+    assert_eq!(
+        launched(raw),
+        ["    fn f() { std::process::Command::new(self::P); }"]
+    );
+    let inward = r#"mod fixture {
+    pub mod tool {
+        pub const PROGRAM: &str = "python3";
+    }
+}
+
+mod tool {
+    pub const PROGRAM: &str = "git";
+}
+
+fn run() {
+    use crate::fixture::{tool::self};
+    Command::new(tool::PROGRAM);
+}
+"#;
+    assert_eq!(launched(inward), ["    Command::new(tool::PROGRAM);"]);
+    let typed = r#"const P: &str = "python3";
+mod m { pub const P: ty!(= "git";) = super::P; }
+fn f() { std::process::Command::new(m::P); }
+"#;
+    assert_eq!(
+        launched(typed),
+        ["fn f() { std::process::Command::new(m::P); }"]
+    );
+    let written = r#"const P: &str = "git";
+macro_rules! make { () => { mod k { fn f() { std::process::Command::new(super::P); } } } }
+mod m {
+    const P: &str = "python3";
+    make!();
+}
+"#;
+    assert_eq!(
+        launched(written),
+        [
+            "macro_rules! make { () => { mod k { fn f() { std::process::Command::new(super::P); } } \
+             } }"
+        ]
+    );
+    // The module's name is U+00E9, and the parameter spells it as U+0065 U+0301, which the
+    // compiler reads as the same name: the path's word is the parameter.
+    let wide = "mod \u{e9} { pub const P: &str = \"git\"; }\ntrait Tr { const P: &'static str; \
+                }\nstruct Py;\nimpl Tr for Py { const P: &'static str = \"python3\"; }\nfn \
+                f<e\u{301}: Tr>() { std::process::Command::new(\u{e9}::P); }\n";
+    assert_eq!(
+        launched(wide),
+        ["fn f<e\u{301}: Tr>() { std::process::Command::new(\u{e9}::P); }"]
+    );
+}
+
+/// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
+/// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
+/// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four
+/// bytes are left out. A writer that escapes the whole line shows all twenty. The finding is
+/// the rule's own of a source that holds the line, so its line is one that was charged.
+#[test]
+fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
+    let code = "    Command::new(\"python3\"); //";
+    let source = format!("{code}{}\n", "\t".repeat(20));
+    let held = findings(b"crates/a/src/b.rs", Some(source.as_bytes()));
+    let fault = format!(
+        "crates/a/src/b.rs: the line of Rust source names a Python interpreter as a program to \
+         start: {code}{} [4 more bytes]",
+        "\\t".repeat(16)
+    );
+    assert_eq!(faults_within(&held, &[], 64), [fault]);
+    // A line within the bound is shown whole, as `faults` shows it.
+    let short = [launching("crates/a/src/b.rs", code)];
+    assert_eq!(faults_within(&short, &[], 64), faults(&short, &[]));
+}
+
+/// The pieces of a source are held to a limit in bytes, which counts the room the reader asks
+/// for them: 32 slots at the first request, each of four words, one for the piece's offset, two
+/// for its bytes and one for its kind. The source here has 14 pieces, so the first request is
+/// its only one. A source that the search ahead of the reader selects gives its line where the
+/// limit holds that request, to the byte, and no list where it does not; a reader that charges
+/// its pieces to nothing gives the line under any limit. A source that the search does not
+/// select needs no piece.
+#[test]
+fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
+    let source = b"fn run() {\n    Command::new(\"python3\");\n}\n";
+    let line: &[u8] = b"    Command::new(\"python3\");";
+    let first = 32 * 4 * size_of::<usize>();
+    assert_eq!(launches(source, 1 << 16), Some(vec![line]));
+    assert_eq!(launches(source, first), Some(vec![line]));
+    assert_eq!(launches(source, first - 1), None);
+    assert_eq!(launches(source, 8), None);
+    assert_eq!(launches(b"fn run() {}\n", 8), Some(Vec::new()));
+}
+
+#[test]
+fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port_list_holds() {
+    let line = "    let child = Command::new(\"python3\").spawn();";
+    let held = [launching("crates/a/src/b.rs", line)];
+    let fault = format!(
+        "crates/a/src/b.rs: the line of Rust source names a Python interpreter as a program to \
+         start: {line}"
+    );
+    assert_eq!(faults(&held, &[]), [fault.as_str()]);
+    let row = format!(
+        "crates/a/src/b.rs: the port list names a line the file does not hold; remove its row \
+         from the list: {line}"
+    );
+    assert_eq!(faults(&held, &[("crates/a/src/b.rs", line)]), [fault, row]);
 }

@@ -279,8 +279,20 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.values().pools().unwrap_or_else(|| {
+        self.pooled(self.values().pools())
+    }
+
+    pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
+        self.pooled(self.values().cell_pools())
+    }
+
+    fn pooled(
+        &self,
+        pools: Option<Result<ValidatedBufferConfig, String>>,
+    ) -> Result<ValidatedBufferConfig, String> {
+        pools.unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
@@ -289,17 +301,30 @@ impl Shape {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn try_arena(
         &self,
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
-        let validated = self.pools()?;
-        super::shape::unbudgeted_arena(&validated, platform)
+        super::shape::unbudgeted_arena(&self.pools()?, platform)
+    }
+
+    pub(crate) fn try_cell_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        super::shape::unbudgeted_arena(&self.cell_pools()?, platform)
     }
 
     #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
+        self.try_cell_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -345,7 +370,8 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         volume.block_roots = self.roots()?;
-        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        const GUARDED: usize = 2;
+        let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.
@@ -356,8 +382,13 @@ impl Shape {
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
+            // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            recovery.input_bytes = recovery.input_bytes.max(guard);
+            let reads = values.warm_reads() as usize;
+            let guards = GUARDED.saturating_mul(guard);
+            let input = window.saturating_mul(reads).saturating_add(guards);
+            recovery.input_bytes = recovery.input_bytes.max(input);
+            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
         let config = StorageConfig {
             page_size: 4096,
@@ -554,6 +585,24 @@ impl OpenRecord {
             "coverage": "harness",
         })
     }
+
+    pub(crate) fn row(&self, peak: Option<u32>) -> serde_json::Value {
+        let mut row = self.json();
+        match (self.open, peak) {
+            (Opened::Warm, None) => {}
+            (Opened::Warm, Some(peak)) => row["warm_reads_peak"] = peak.into(),
+            (Opened::Cold | Opened::Refused, _) => row["warm_reads_peak"] = serde_json::Value::Null,
+        }
+        row
+    }
+}
+
+pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
+    record: &OpenRecord,
+    tenure: Option<&Tenure<'_, '_, D>>,
+) -> Option<u32> {
+    let warm = tenure.filter(|_| record.open == Opened::Warm)?;
+    super::binding::warm_reads_peak(warm.volume())
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
