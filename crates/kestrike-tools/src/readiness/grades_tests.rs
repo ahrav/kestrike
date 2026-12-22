@@ -825,3 +825,78 @@ fn a_record_step_on_the_item_counts_as_two_arguments() {
     assert_eq!(shown(&run(&moved)), shown(&run(&row)));
     assert_eq!(differing(&moved, &control), ["item", "record"]);
 }
+
+/// `runbooks_graded` grades `item` under the source `runbooks` over `entries`, with the supplied
+/// record and the statuses of the row `a verified runbook` and the status `DRAFT` for `RB-draft`.
+fn runbooks_graded(item: &str, entries: &str) -> Value {
+    let drafted = r#"[["set", ["runbook_status", "RB-draft"], "DRAFT"]]"#;
+    let mut row = with_steps("a verified runbook", "ev", steps(drafted));
+    let text = |text: &str| Value::String(Text::from(text));
+    row.insert("entries", steps(entries));
+    row.insert("function", text("source_grade"));
+    row.insert("item", text(item));
+    row.insert("item_steps", steps(r#"[["set", ["source"], "runbooks"]]"#));
+    row.insert("revision", text(&"c".repeat(40)));
+    run(&row).expect("the source grades the item")
+}
+
+/// Each entry is written as its status (`V` for the verified `RB-hold-device`, `D` for the draft
+/// `RB-draft`), its kind (`p` for a procedure, `g` for a guide) and `A` where an alarm row links
+/// it. The expected grades are worked by hand from the rules of `runbook_grade`. A grader that
+/// takes the first, the last or the best entry fails a row of two procedures, and one that reads
+/// every entry fails a row whose draft entry stands outside the item's criterion.
+#[test]
+fn the_runbooks_source_grades_an_item_as_the_worst_entry_its_criterion_names() {
+    let rehearsal = format!(
+        r#"{{"record_sha256": "{}", "date": "2026-11-20"}}"#,
+        "d".repeat(64)
+    );
+    let entry = |spec: &str| {
+        let verified = spec.starts_with('V');
+        let (id, status) = if verified {
+            ("RB-hold-device", "VERIFIED")
+        } else {
+            ("RB-draft", "DRAFT")
+        };
+        let rehearsal = if verified { &rehearsal } else { "null" };
+        let kind = if spec.contains('p') {
+            "procedure"
+        } else {
+            "investigation"
+        };
+        let alarms = if spec.ends_with('A') {
+            r#"["a"]"#
+        } else {
+            "[]"
+        };
+        format!(
+            r#"{{"id": "{id}", "status": "{status}", "rehearsal": {rehearsal}, "limitations": [],
+                "kind": "{kind}", "alarms": {alarms}}}"#
+        )
+    };
+    let held = format!(r#"["VERIFIED", "runbook RB-hold-device is VERIFIED", {rehearsal}]"#);
+    let open = r#"["UNVERIFIED", "runbook RB-draft is DRAFT", null]"#;
+    let unnamed =
+        r#"["MISSING", "the runbook index holds no entry that item runbook-coverage names", null]"#;
+    for (item, entries, expected) in [
+        ("operator-procedures", "Vp", &*held),
+        ("runbook-coverage", "VgA", &*held),
+        ("operator-procedures", "Dp Vp", open),
+        ("operator-procedures", "Vp Dp", open),
+        ("operator-procedures", "Vp DgA", &*held),
+        ("runbook-coverage", "Dp VgA", &*held),
+        ("runbook-coverage", "Vp", unnamed),
+    ] {
+        let listed: Vec<String> = entries.split(' ').map(entry).collect();
+        let graded = runbooks_graded(item, &format!("[{}]", listed.join(", ")));
+        let graded = members(&graded);
+        let found = ["grade", "reason", "identity"].map(|key| graded.get(key).cloned());
+        let expected = json::parse(expected).expect("JSON");
+        let expected: Vec<_> = items(&expected).iter().cloned().map(Some).collect();
+        assert_eq!(
+            (found.to_vec(), graded.len()),
+            (expected, 3),
+            "{item} over {entries}"
+        );
+    }
+}

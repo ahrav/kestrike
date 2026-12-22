@@ -59,6 +59,9 @@
 //!   - `record:<catalog id>`, a catalog record whose lane receipt grants the credit, at the kind
 //!     [`JOB_KINDS`] gives the lane's job;
 //!   - `runbook:<index id>`, of the kind `rehearsal`;
+//!   - `runbooks`, for an item of [`RUNBOOKS_ITEMS`] of the kind `rehearsal`: `judge` grades the
+//!     item as the worst of the index entries its criterion names, the entries an alarm catalog
+//!     row links for `runbook-coverage` and the procedure entries for `operator-procedures`;
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
 //!   - `hit-gate` or `fis:<profile>`, of the kind `hardware`.
 //!
@@ -742,7 +745,9 @@ pub use inputs::{
     REVIEW_KEYS, SHOWN, VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs,
     dated_source, graded, misplaced, unusable, worst,
 };
-pub use items::{check_item, check_items, check_launch, item_source};
+pub use items::{
+    RUNBOOKS_ITEMS, RUNBOOKS_SOURCE, check_item, check_items, check_launch, item_source,
+};
 pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
