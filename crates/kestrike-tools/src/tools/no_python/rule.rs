@@ -334,13 +334,24 @@ fn spelled(text: &[u8], escapes: bool) -> Option<Cow<'_, [u8]>> {
 /// absolute path to a Python interpreter. A word ends at white space and at a shell operator:
 /// `;`, `&`, `|`, `<`, `>`, `(` and `)`. The word behind an `exec` counts with the quote marks at
 /// its ends aside and, where it opens with a quote mark, as the bytes up to the mark that closes
-/// it as well, white space among them. The reader looks at the word behind each `exec` and takes
-/// it for no more than that, so an `exec` behind an `exec` is read as one: the label of a case
-/// arm, as in `exec) exec /usr/bin/python3`, hides no start.
+/// it as well, white space among them. In double quotes a backslash takes the byte behind it,
+/// so an escaped mark closes no word; in single quotes it takes nothing. The reader looks at
+/// the word behind each `exec` and takes it for no more than that, so an `exec` behind an
+/// `exec` is read as one: the label of a case arm, as in `exec) exec /usr/bin/python3`, hides
+/// no start.
 fn executes(line: &[u8]) -> bool {
     let ends = |byte: &u8| byte.is_ascii_whitespace() || b";&|<>()".contains(byte);
     let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
     let named = |path: &[u8]| path.starts_with(b"/") && program(path);
+    // The offset in `rest`, a word that opens with a quote mark, of the mark that closes it,
+    // or the length of `rest` where none closes it.
+    let closes = |rest: &[u8]| match rest[0] {
+        b'"' => closing(rest),
+        mark => rest[1..]
+            .iter()
+            .position(|byte| *byte == mark)
+            .map_or(rest.len(), |at| at + 1),
+    };
     let (mut rest, mut behind) = (line, false);
     while let Some(from) = rest.iter().position(|byte| !ends(byte)) {
         rest = &rest[from..];
@@ -349,9 +360,8 @@ fn executes(line: &[u8]) -> bool {
         if behind {
             let from = given.iter().take_while(|byte| quote(byte)).count();
             let to = given.len() - given.iter().rev().take_while(|byte| quote(byte)).count();
-            let whole = rest[1..].split(|byte| *byte == rest[0]).next();
-            let quoted = quote(&rest[0]) && whole.is_some_and(named);
-            if quoted || named(given.get(from..to).unwrap_or_default()) {
+            let whole = quote(&rest[0]) && named(&rest[1..closes(rest)]);
+            if whole || named(given.get(from..to).unwrap_or_default()) {
                 return true;
             }
         }

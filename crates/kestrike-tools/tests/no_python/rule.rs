@@ -738,6 +738,24 @@ fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
         let source = format!("fn plant() {{\n    script(&path, \"{text}\");\n}}\n");
         assert_eq!(launched(&source), [] as [&str; 0], "{source}");
     }
+    // In double quotes a backslash takes the byte behind it, so an escaped mark closes no
+    // word: the path here runs past it and past the white space to the mark that closes it.
+    // The script stands in a raw literal, and the line is written by hand. A reader that ends
+    // the word at the first mark takes `/opt/a\` for the path and passes it.
+    let escaped = "fn plant() {\n    script(&path, r#\"#!/bin/sh\nexec \"/opt/a\\\" \
+                   b/bin/python3\"\n\"#);\n}\n";
+    assert_eq!(launched(escaped), ["    script(&path, r#\"#!/bin/sh"]);
+    // Two controls: a program of another name whose word holds an escaped mark, with the
+    // interpreter's path as its quoted argument, and a word in single quotes, where a
+    // backslash takes nothing. A reader that runs a word to the last mark of its line refuses
+    // the first, and one that lets a backslash take a single quote refuses the second.
+    for line in [
+        "exec \"/opt/a\\\" b/bin/tool\" \"/usr/bin/python3\"",
+        "exec '/opt/a\\' /usr/bin/python3",
+    ] {
+        let source = format!("fn plant() {{\n    script(&path, r#\"#!/bin/sh\n{line}\n\"#);\n}}\n");
+        assert_eq!(launched(&source), [] as [&str; 0], "{source}");
+    }
 }
 
 /// A reader that took a comment or a literal for code, or lost its place behind a char literal,
