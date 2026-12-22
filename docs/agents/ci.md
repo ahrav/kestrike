@@ -1286,7 +1286,11 @@ when the step's test selection or the nightly pin changes.
   memory. It builds and runs no test of `cell_unit`: that target holds the
   cases of the measurement cell's rigs, the lane has no measured sanitized
   build of it, and `select-tests check` holds the lane's targets to the
-  crate's `unit_tests` less `cell_unit`. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
+  crate's `unit_tests` less `cell_unit`. The check also holds the modules of
+  an entry that names `cell_unit` to the three trees of `CELL_UNIT`, `batch`,
+  `cell` and `gated` in that order: the listing judge refuses a target that
+  lists no runnable test of a required module, so an entry with those three
+  modules has it require a runnable test of each tree. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
   leak detection is off and earns no credit, and the sanitizer's allocator
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
