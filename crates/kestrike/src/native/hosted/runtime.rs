@@ -105,7 +105,7 @@ pub enum Failure {
 /// Why a start gave no runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, because they record another host's or another boot's devices, or because the running host's own instance ID or boot ID cannot be read, so no mappings can be held to this host and this boot. [`ConfigError::Mappings`] lists the causes of a refused mappings path. The start may be corrected and tried again in this process.
+    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, because they record another host's or another boot's devices, or because the running host's own instance ID or boot ID cannot be read, so no mappings can be held to this host and this boot. [`ConfigError::Mappings`] lists the causes of a refused mappings path. The refusal itself spends nothing of the process's one native environment: the corrected start comes up in this process where no earlier start spent or holds that environment, and reads `Started` behind one.
     Config(ConfigError),
     /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way. The call took no native step. The checks of the configuration's own value run first, so a second start whose value they refuse reads `Config`. The checks of the mappings' directory, lock, file and inventory run behind the start's reservation, so a second start reads `Started` ahead of them.
     Started,
@@ -548,7 +548,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line.
 ///
-/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `false` behind a held release is no proof that the memory is out of every device's reach: where the release shows no stop of a port, the refusal's line says that no device was leased and that a device the environment's probe reached is not shown to have lost its reach, and the example returns there, as the client program and a start through the C boundary do. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path that returns and reads both. Two exits read nothing: an early return or an unwind that drops the runtime, whose drop stops it and discards the report, and a panic of the polling thread, which this call and [`Runtime::stop`] resume on their caller ahead of any refusal or report. The read of a refused stage stands on the typed error, ahead of any conversion of it or context added to it: the `?` boxes the error, and a wrapper around the box hides the refused stage from a downcast of the outermost error, so the example reads it at the call. No print stands between a held result and its park, on the stop's path and on the refused start's: a print can fail and unwind, and the process would end where it is to stay alive. So the example keeps a refused call's error behind the stop and gives its line up where the stop holds.
+/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `false` behind a held release is no proof that the memory is out of every device's reach: where the release shows no stop of a port, the refusal's line says that no device was leased and that a device the environment's probe reached is not shown to have lost its reach, and the example returns there, as the client program and a start through the C boundary do. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path that returns and reads both. Two exits read nothing: an early return or an unwind that drops the runtime, whose drop stops it and discards the report, and a panic of the polling thread, which this call and [`Runtime::stop`] resume on their caller ahead of any refusal or report. Behind such an unwind nothing shows the port's stop: a panic of the polling thread ran no release, and a drop's report is discarded. So the process stays alive as under containment, and the example's `run`, the function that owns the process, catches an unwind out of `serve` and stays alive. The read of a refused stage stands on the typed error, ahead of any conversion of it or context added to it: the `?` boxes the error, and a wrapper around the box hides the refused stage from a downcast of the outermost error, so the example reads it at the call. No print stands between a held result and its park, on the stop's path and on the refused start's: a print can fail and unwind, and the process would end where it is to stay alive. So the example keeps a refused call's error behind the stop and gives its line up where the stop holds.
 ///
 /// ```no_run
 /// use kestrike::native::hosted::{Config, Handle, StartError, start};
@@ -559,8 +559,13 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     // The refused stage is read on the typed error, ahead of the `?` that boxes it.
 ///     let runtime = start(config).inspect_err(owed)?;
 ///     let got = get(&runtime.handle(), key);
-///     if runtime.stop().held_unproven() {
+///     // The stay-alive decision comes first; a held release that binds the process to no more than its memory prints behind it.
+///     let report = runtime.stop();
+///     if report.held_unproven() {
 ///         stay_alive();
+///     }
+///     if report.release.is_err() {
+///         eprintln!("{report}");
 ///     }
 ///     got
 /// }
@@ -576,13 +581,18 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// fn get(handle: &Handle, key: [u8; 32]) -> Handed {
 ///     let now_us = handle.now_us();
 ///     let submitted = handle.get(key, now_us, now_us + 1_000_000)?;
+///     // A service reads the request's outcome from what `wait` returns; the example drops it.
 ///     let _ = handle.wait(submitted.ticket);
 ///     Ok(())
 /// }
 ///
 /// fn run(config: Config, key: [u8; 32]) {
-///     if let Err(error) = serve(config, key) {
-///         eprintln!("{error}");
+///     // This function owns the process. Behind an unwind out of `serve` nothing shows the port's stop, so it stays alive.
+///     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(config, key)));
+///     match served {
+///         Ok(Ok(())) => {}
+///         Ok(Err(error)) => eprintln!("{error}"),
+///         Err(_) => stay_alive(),
 ///     }
 /// }
 ///
