@@ -104,9 +104,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `ok` reads available. The count takes the active volume of each shard the tick read by that health
   (`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it leaves out a
   replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in
-  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health, and on
-  a record whose store read was incomplete the row's guard on `zones.flags.store` leaves the alarm's series as
-  it stood (`failover/report/alarms.json`). The count carries a volume whose last judgement read lost through a
+  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health. Where
+  the count reads zero, on a record whose store read was incomplete the row's guard on `zones.flags.store`
+  leaves the alarm's series as it stood (`failover/report/alarms.json`). A record that counts a lost volume
+  fires the row whatever `complete.store` reads. The count carries a volume whose last judgement read lost through a
   tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
   reads impaired or has no health (LOST-CARRIED in `failover/report/status/build.rs`), so a volume that stays
   lost keeps one firing across failed listings. A firing of the row stops at a status that counts no lost
