@@ -503,7 +503,10 @@ impl Attach {
 
     /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
     pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
-        match (volume.live(host), Closed::reserving(volume, owner, host, bounds)) {
+        match (
+            volume.live(host),
+            Closed::reserving(volume, owner, host, bounds),
+        ) {
             (_, Some(_)) => Self::Closed,
             (Some(_), None) => Self::Live,
             (None, None) => Self::Open,
@@ -587,7 +590,12 @@ impl Closed {
     }
 
     /// `owner` identifies the host named as owner in the shard record.
-    pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Option<Self> {
+    pub fn reserving(
+        volume: &VolumeRecord,
+        owner: Host,
+        host: Host,
+        bounds: &Bounds,
+    ) -> Option<Self> {
         let closed = Self::of(volume, host, bounds);
         closed.or_else(|| mark_reserved(volume, owner, host).then_some(Self::EntryCap))
     }

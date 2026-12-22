@@ -2565,7 +2565,11 @@ fn a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row() {
     assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict));
     assert_eq!(commits(&store, Key::Volume(active)), before);
     let held = stored_volume(&store, active);
-    assert_eq!(held.events.len(), MAX_EVENTS - 1, "the mark's row stays free");
+    assert_eq!(
+        held.events.len(),
+        MAX_EVENTS - 1,
+        "the mark's row stays free"
+    );
     let closed = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
     assert_eq!(closed, Attach::Closed);
     assert_eq!(Attach::of(&held, host(SPARE), &wide()), Attach::Open);

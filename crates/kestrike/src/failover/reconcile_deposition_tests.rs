@@ -841,7 +841,7 @@ fn the_mark_s_room_reads_the_owner_s_own_gone_entry_the_sequence_limit_and_the_c
     ];
     for (row, held, room) in rows {
         assert!(held.events.len() < MAX_EVENTS || held == &own_gone, "{row}");
-        let found = mark_room(held, owner, Some(own), &[], &[&shows]);
+        let found = mark_room(held, owner, Some(own), &[], &shows);
         assert_eq!(found, room, "{row}");
     }
 }
@@ -877,7 +877,11 @@ fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
         let after = volume_now(&store);
-        assert_eq!((ended, &after), (Err(ReconcileError::Stale), &before), "{row}");
+        assert_eq!(
+            (ended, &after),
+            (Err(ReconcileError::Stale), &before),
+            "{row}"
+        );
         let shown = shown();
         let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown);
         assert_eq!(ended, Ok(()), "{row}");

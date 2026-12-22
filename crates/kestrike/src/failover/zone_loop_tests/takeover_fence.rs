@@ -226,7 +226,10 @@ fn a_survey_listing_that_omits_the_standby_s_instance_plans_no_end_until_it_show
             outcomes.extend(seen);
             attachments(&mut cell).retain(|id| *id != own);
         }
-        assert!(!outcomes.iter().any(owner_step(owner)), "{row}: {outcomes:?}");
+        assert!(
+            !outcomes.iter().any(owner_step(owner)),
+            "{row}: {outcomes:?}"
+        );
         assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}");
         assert_eq!(detach_calls(&cell, owner), 0, "{row}");
         attachments(&mut cell).push(own);
@@ -1761,7 +1764,8 @@ fn a_delayed_report_of_a_boot_the_reader_has_not_kept_plans_no_end_through_the_l
 /// The loop holds a measured nomination when a kept earlier boot reports a higher sequence. That report marks its
 /// boot risen and clears the gap. The survey resumes planning the End on the live boot's next measured advance.
 #[test]
-fn a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance() {
+fn a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance()
+{
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
     let tick_us = cell.bounds.config().tick_us;
@@ -1788,7 +1792,9 @@ fn a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_
     let measured = measured.expect("the live boot reaches a measured advance");
     assert!(plans_end(&measured, owner), "the measured nomination");
     cell.silent.push(standby.get());
-    let risen = other.seal(&state, &entries, 1 + period.get(), period.get()).unwrap();
+    let risen = other
+        .seal(&state, &entries, 1 + period.get(), period.get())
+        .unwrap();
     cell.fixture.world.reports.insert(standby, risen);
     let (rose, _) = nominated_tick(&mut cell, standby, FRESH_US);
     assert_eq!(verdict_of(&rose, standby), HostEvidence::Live);

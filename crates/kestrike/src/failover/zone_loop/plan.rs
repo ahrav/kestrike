@@ -1782,8 +1782,12 @@ impl<'a> Zone<'a> {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
                     && !self.holds_device(slot.host, records)
-                    && Attach::reserving(&freed.active, record.owner, slot.host, self.bounds.bounds())
-                        == Attach::Open
+                    && Attach::reserving(
+                        &freed.active,
+                        record.owner,
+                        slot.host,
+                        self.bounds.bounds(),
+                    ) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
@@ -1827,7 +1831,7 @@ impl<'a> Zone<'a> {
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
-        let full = || !reconcile::mark_room(volume, owner, own, peers, &[listing]);
+        let full = || !reconcile::mark_room(volume, owner, own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, peers, listing);
         match event.kind {
             EventKind::Attach if deposes && shared() => {
@@ -1844,7 +1848,7 @@ impl<'a> Zone<'a> {
                 self.refused.push(Step::End { shard, host: owner });
                 None
             }
-            EventKind::Ended if shared() && volume.pinned(owner, seq).is_some() => {
+            EventKind::Ended if volume.pinned(owner, seq).is_some() && shared() => {
                 self.refused.push(Step::Detach { shard, host: owner });
                 None
             }
