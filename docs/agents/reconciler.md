@@ -285,9 +285,14 @@ attachment that the volume record binds for no host while the host's own
 attachment has ended. The listing reads the same under both causes: it
 omits the row's instance and shows another. Which instance the host runs
 on is verified from a source other than the directory and that listing.
-The entry then stays unbound, the slot keeps its census place, and each
+The standby attach record then leaves the entry unbound, the slot keeps its
+census place, and each
 later survey judges its own record and listing: the slot asks for a unit
-again on the first one that admits the binding. Under a row that names the host's
+again on the first one that admits the binding. The end of an unbound
+entry is a separate write: where such an entry of a host outside the
+shard's roles grows stuck, its end binds the host's directory instance
+with no look at the listing (`Reconciler::end_attach_bound`), and the
+detach behind it goes to that instance. Under a row that names the host's
 attached instance, the wait ends once the other listed instance detaches.
 A row that names another instance takes a corrected directory: a later
 version keeps each host's instance, so a corrected row is admitted only as
