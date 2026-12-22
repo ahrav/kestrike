@@ -27,8 +27,9 @@
 //! approves one module. The manifest approves `vfio_pci` and each of `vfio`
 //! and `vfio_pci_core` that is loaded, and the operator loads each module it
 //! approves ahead of the bind: the tool only reads module state. `patch`
-//! names the revision of the patch the approved modules were built with; the
-//! tool takes any word there and records it in the mappings file.
+//! states the patch revision of the approved modules in the operator's own
+//! word, as `wc-1` and `distribution-unpatched` do in this crate's cases;
+//! the tool takes any word there and records it in the mappings file.
 //!
 //! A file the tool cannot take is refused as `Manifest` with the part at
 //! fault: `file`, `mode` or `owner` for the file itself; `line` for a line
@@ -48,22 +49,23 @@
 //! - `Loaded` with a module: the manifest lacks `vfio_pci`, a loaded VFIO
 //!   module has no line, or an approved module is not loaded with its
 //!   `srcversion`.
-//! - `Module` with a module: its file does not read, does not hash to its
-//!   digest, or declares no `srcversion` or another one.
+//! - `Module` with a module: its file does not hash to its digest, declares
+//!   no `srcversion` or another one, or fails its read.
 //!
 //! Run as root in the host's PID namespace. The state directory and every
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //! The state directory must reside on a local file system type.
 //!
-//! A bind that passed the manifest's checks refuses with `Posture` where
-//! the host's VFIO mode does not fit its IOMMU. On a host with no guest
-//! IOMMU, whose `/sys/class/iommu` lists no unit, a bind needs
+//! A bind refuses with `Posture` where the host's VFIO mode does not fit
+//! its IOMMU; the manifest's answers and those of a device that does not
+//! resolve come ahead of it. On a host with no guest IOMMU, whose
+//! `/sys/class/iommu` lists no unit, a bind needs
 //! `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to read `Y` and
 //! the command to carry `--allow-no-iommu`. On a host with a guest IOMMU it
 //! refuses while that parameter reads `Y`, with the option or without it.
-//! `Posture` is also the answer where `/sys/bus/pci/drivers` holds no
-//! `vfio-pci`, and where the parameter stands and does not read.
+//! `Posture` is also the answer where that parameter stands and does not
+//! read.
 //!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A

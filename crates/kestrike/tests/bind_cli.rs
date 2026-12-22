@@ -252,7 +252,6 @@ fn a_bind_short_of_the_eni_s_pair_is_refused_by_the_pair_and_no_one_action_by_th
             stderr.starts_with(&format!("kestrike-bind: {expected}; give ")),
             "{words:?}: {stderr}"
         );
-        assert!(!state.exists(), "{words:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
 }

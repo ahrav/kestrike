@@ -110,12 +110,12 @@ fn malformed_manifests_name_the_field() {
     }
 }
 
-/// The stated form names the lines the parser reads. A manifest written from the form's line
-/// shapes, each placeholder filled, parses, and each value lands in the field the form names it
-/// by. A form that spelled a key otherwise than the parser, left a line out, added one or gave a
-/// module's parts in another order would fail here.
+/// A manifest written from the stated form's line shapes, each placeholder filled, parses, and
+/// each value lands in the field the form names it by. A form that spelled a key otherwise than
+/// the parser, left a line out, added one or gave a module's parts in another order would fail
+/// here.
 #[test]
-fn the_stated_form_is_the_form_the_parser_reads() {
+fn a_manifest_written_from_the_stated_form_parses_to_the_fields_the_form_names() {
     let filled = [
         ("<release>", "k"),
         ("<digest>", "c"),
