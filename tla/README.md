@@ -1205,7 +1205,7 @@ The model abstracts these things, and each bounds what a pass shows:
   write-back and the first request does not stop that request;
   `LfNoHeldRequest` reaches it in 8 states. A hold that latches
   between a later request's reread and that request does not stop it;
-  `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
+  `LfNoHeldLaterRequest` reaches it in 16 states. The code rereads both
   records at the barrier's end as well, ahead of the first request
   (`Reconciler::bar_marked`), which shortens that window; the model leaves
   that reread out, a superset of the code's runs. One detach request goes out
@@ -1627,7 +1627,7 @@ attempt lands a tick short. Where the abandon writes neither record, a
 commit the earlier attempt parked lands on the next attempt; and a flip that
 goes out while its loop reads the spare's host lost lands on that spare.
 
-The thirty-two cases run in the `pr` tier. With 28 workers on a 32-vCPU
-aarch64 host and coverage on, `loss-fence` takes about 850 seconds
-(136,197,719 distinct states), `loss-fence-turning` about 2,190
-(291,065,862), and each other case under 150 seconds.
+The thirty-seven cases run in the `pr` tier. With 28 workers on a 32-vCPU
+aarch64 host, coverage on and other runs beside it, `loss-fence` took about
+1,650 seconds (151,035,529 distinct states), `loss-fence-turning` about 2,860
+(305,453,602), and each other case under 140 seconds.
