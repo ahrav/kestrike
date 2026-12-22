@@ -5139,6 +5139,11 @@ fn refused_attach(
                 super::tests::tick(volume, control);
             }
             assert!(armed, "the read at byte {after} was submitted");
+            assert_eq!(
+                volume.report().metadata_refused,
+                1,
+                "{label:?}: the device refused the one submit behind the read at byte {after}"
+            );
             assert!(
                 prefix_reads(control).is_empty(),
                 "{label:?}: no read past the root area"
