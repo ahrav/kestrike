@@ -1530,10 +1530,13 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// The sweep of a log's open leaves the log's displaced name alone. Beside a log that loads, a whole watermark
-/// file of the log's user with mode 0600 and one link stands under `mark.displaced` behind
-/// [`FileLog::swept`], one that holds marks and one that holds none: its bytes and its inode are as they
-/// were, and the sweep reports no entry as kept. The same bytes under `mark.tmp` are removed by that sweep.
+/// The sweep of a log's open leaves the log's displaced name alone. Beside a format 2 log that loads, a whole
+/// watermark file of the log's user with mode 0600 and one link stands under `mark.displaced` behind
+/// [`FileLog::swept`]: its bytes and its inode are as they were, and the sweep reports no entry as kept. Three
+/// files stand there in turn. One holds marks in the format this build writes and one holds none: the same
+/// bytes under `mark.tmp` are removed by that sweep. The third is a file of format 3, the file a converting
+/// reload displaces, which a crash between the reload's exchange and its cleanup leaves under this name.
+/// Nothing stands under `mark.tmp` beside it, since the sweep keeps a staged file of that format.
 #[test]
 fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
     use std::os::fd::AsFd;
@@ -1542,12 +1545,16 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
     let [path, staged, displaced] =
         ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let empty = Watermark::default().encode().unwrap();
-    for (what, bytes) in [
-        ("a file that holds marks", V2),
-        ("a file that holds none", &empty[..]),
+    // Each row: the bytes under the displaced name, and whether the same bytes stand under the staging name.
+    for (what, bytes, stage) in [
+        ("a file that holds marks", V2, true),
+        ("a file that holds none", &empty[..], true),
+        ("a file of the older format", V3, false),
     ] {
         put(&path, V2);
-        put(&staged, bytes);
+        if stage {
+            put(&staged, bytes);
+        }
         put(&displaced, bytes);
         let stood = inode(&displaced);
         let held = std::fs::File::open(&directory).unwrap();
@@ -1558,7 +1565,7 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
             .map(ToString::to_string)
             .collect();
         assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
-        assert!(!staged.exists(), "{what}: the staging file is removed");
+        assert!(!staged.exists(), "{what}: the staging name links nothing");
         let left = (
             std::fs::read(&displaced).unwrap() == bytes,
             inode(&displaced) == stood,
