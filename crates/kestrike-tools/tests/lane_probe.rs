@@ -301,19 +301,26 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
 
 /// Words the tool cannot read exit 2 with the usage and start no command: fewer than a status, a
 /// prefix, a line and a command, behind the word `pair` as without it, and a status that is no number of 0 to
-/// 255 in decimal digits.
+/// 255 in decimal digits. Each row of such a status names a command that does not exist: a tool that started
+/// its command ahead of its read of the status would exit 1 with the reason of the failed start, and with no
+/// usage. The usage is stated here once by its text, and each row holds the tool's line to the constant.
 #[test]
 fn words_the_tool_cannot_read_exit_2_with_the_usage_and_start_no_command() {
+    const MISSING: &str = "/nonexistent/lane-probe/command";
+    assert_eq!(
+        USAGE,
+        "usage: lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]"
+    );
     let rows: [&[&str]; 9] = [
         &[],
         &["2", "", LAB],
         &["pair"],
         &["pair", "2", "", LAB],
-        &["pair", "two", "", LAB, "bash", "-c", "echo started >&2"],
-        &["two", "", LAB, "bash", "-c", "echo started >&2"],
-        &["256", "", LAB, "bash", "-c", "echo started >&2"],
-        &["-1", "", LAB, "bash", "-c", "echo started >&2"],
-        &["", "", LAB, "bash", "-c", "echo started >&2"],
+        &["pair", "two", "", LAB, MISSING],
+        &["two", "", LAB, MISSING],
+        &["256", "", LAB, MISSING],
+        &["-1", "", LAB, MISSING],
+        &["", "", LAB, MISSING],
     ];
     for words in rows {
         let ran = probed(words);
