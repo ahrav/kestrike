@@ -88,12 +88,11 @@ then bind one tenure. Case: `a_rollback_behind_an_abandon_binds_the_abandoned_te
 | the abandoned copy first, it resumes in place while the rollback's copy arrives | `Accept`, then `Busy` for the rollback's copy, which spends it | the canary's delivery reads deliverable, and an accepted delivery is never sent again; `Halted` with `progress-unverified` at the bound | the rollback stops with nothing restarted |
 | the rollback's copy first | `Accept`, then `LowSequence` for the abandoned copy, which was sealed earlier | the canary verifies on its own restart | one restart, the one admitted |
 
-The first three rows are asserted by the case. The owner's answers in them are the ledger's
-(`a_second_operation_refuses_busy_and_a_repeat_reads_the_running_one`,
-`a_busy_refusal_raises_the_mark_and_the_mark_never_lowers`,
-`a_sequence_at_or_below_the_high_water_mark_refuses`), and the gate's side of the fourth row is the existing
-case of an admitted restart. None of the four orders was run through the owner's driver and the gate in one
-history.
+The first three rows of the gate are asserted by the case, and its side of the fourth row is the existing case
+of an admitted restart. The owner's answers are asserted at its driver by
+`of_two_operations_bound_to_one_tenure_the_first_to_arrive_runs_and_the_other_starts_nothing`: a restart ahead
+of a later restart (`Busy`), a later restart ahead of an earlier one (`LowSequence`), and a transfer ahead of a
+restart (`Busy`), with one machine started in each. No history ran the owner's driver and the gate together.
 
 ## The four questions on the abandoned copy that arrives first
 
@@ -108,8 +107,9 @@ history.
    admits another host. From that tick on the gate counts the host, and counts an abandoned transfer as a
    transfer. The exception is a host that holds a verified action of the installed release, which keeps its
    slot. The spacing reads the admission times of the host's rows (`Gate::check_in_place`), the abandoned row's
-   among them, and holds no time for the restart that the abandoned copy started. That is a reading of the code,
-   with no case.
+   among them, and holds no time for the restart that the abandoned copy started. Under a spacing of 200 the
+   second restart of a host is admitted 20 after the first ended
+   (`the_spacing_counts_from_the_abandoned_row_s_admission_and_holds_no_time_of_the_copy_s_restart`).
 3. **What does the gate read of it, and what does it publish?** It reads the exit and puts the host in the
    flight. It publishes the pair it would publish without it: `Verifying` with no reason in a wave, `Verifying`
    with `canary` behind an abandoned canary, `Idle` with `no-wave` for an abandoned handoff with no wave
@@ -127,6 +127,25 @@ By the text's own order none of the costs above can occur: under each proof the 
 start at its owner. They occur where an `Abandon` is decided with no proof ahead of it and a command follows
 before step 4's wait ends: a controller that abandons by itself, which RB-emergency-stop step 1 names, or a
 person who sends the rollback with the abandon. The gate accepts both.
+
+## Behind a rebuild
+
+Case `a_successor_takes_no_word_of_an_abandoned_restart_and_admits_it_again_under_its_id`. A successor gate
+takes the action log, the kept owners and the members. The log holds the unverified actions, so it holds no row
+of an abandoned restart. The members list the abandoned shard as one that owes its restart, as they list a shard
+the wave has yet to reach. An abandoned canary is handed on as abandoned. No input says whether a copy of any
+request was sent, and the live gate holds that for a transfer alone (`Gate::sent`). The successor counts the
+restored rows. When the abandoned operation's exit shows in a report it counts the host and, with no row to
+name the kind, one transfer. Behind the release's `Start` its wave admits the abandoned restart again, at the
+same tenure and under the same id.
+
+## A later request of the tenure spends the abandoned copy
+
+Case `a_later_request_that_resumes_before_any_drain_spends_an_earlier_sealed_copy`, at the owner's driver. A
+transfer toward a host the record does not name standby, sealed at a later sequence, is accepted, fails its
+start check on the first view and resumes `standby` with no drain stage. A restart sealed earlier then reads
+`LowSequence` on two of two deliveries and starts nothing, where the same restart alone restarts the tenure.
+The owner's entry reads `resumed-standby` for the later request. No command of the gate sends such a request.
 
 ## The sentences judged
 
@@ -168,6 +187,14 @@ New, in `crates/kestrike/src/failover/rollout_tests/copies.rs`, run with
 - `a_rollback_behind_an_abandon_binds_the_abandoned_tenure_and_the_abandoned_copy_decides_its_canary`
 - `an_unreleased_restart_whose_owner_shows_no_exit_halts_at_the_bound_and_a_resume_latches_again`
 - `an_abandoned_handoff_that_its_owner_then_runs_counts_from_the_tick_that_reads_its_exit`
+- `the_spacing_counts_from_the_abandoned_row_s_admission_and_holds_no_time_of_the_copy_s_restart`
+- `a_successor_takes_no_word_of_an_abandoned_restart_and_admits_it_again_under_its_id`
+
+New, in `crates/kestrike/src/host/duties_transfer_tests.rs`, run with
+`cargo test -p kestrike --test failover_unit -- host::duties::transfer_tests::`:
+
+- `of_two_operations_bound_to_one_tenure_the_first_to_arrive_runs_and_the_other_starts_nothing`
+- `a_later_request_that_resumes_before_any_drain_spends_an_earlier_sealed_copy`
 
 Existing, run at the base and cited:
 

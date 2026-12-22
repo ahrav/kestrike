@@ -5068,3 +5068,97 @@ fn a_slot_read_that_runs_out_of_the_slot_area_at_either_edge_reports_every_unit_
         [FIRST_SLOT_UNIT - 1, FIRST_SLOT_UNIT, end - 1, end]
     );
 }
+
+fn later_restart_request(record: &ShardRecord) -> Vec<u8> {
+    sealed(record, Kind::Restart, 2)
+}
+
+/// ONE-OPERATION at the driver for two operations that bind one tenure, as a wave's abandoned action and the
+/// action admitted behind it do. The first to arrive is accepted and runs to its exit. The other arrives while the
+/// first is the running operation and starts no machine: a later sequence binds `Busy`, an earlier one
+/// `LowSequence`.
+#[test]
+fn of_two_operations_bound_to_one_tenure_the_first_to_arrive_runs_and_the_other_starts_nothing() {
+    let planned = || Exit::Rerun(crate::host::Rerun::Planned);
+    let rows: [(Request, u8, Binding, Exit); 3] = [
+        (restart_request, 2, Binding::Busy, planned()),
+        (later_restart_request, 1, Binding::LowSequence, planned()),
+        (transfer_request, 2, Binding::Busy, Exit::Stopped),
+    ];
+    for (first, other, refusal, ending) in rows {
+        bindings();
+        let mut sent = false;
+        let left = requested_with(
+            (warm(), first, at_open),
+            Answer::Commit,
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let taken = BOUND.with(|cell| !cell.borrow().is_empty());
+                if taken && !sent {
+                    let duties = slot.as_mut().unwrap();
+                    let record = *duties.read.as_ref().unwrap().value();
+                    duties.deliver(&sealed(&record, Kind::Restart, other));
+                    sent = true;
+                }
+            },
+        );
+        assert!(sent, "{other}: the second request went out");
+        assert_eq!(bindings(), [Binding::Accept, refusal], "{other}");
+        assert_eq!(super::roll_tests::starts(), 1, "{other}: one machine");
+        assert_eq!(left.exit, ending, "{other}");
+    }
+}
+
+fn transfer_to_no_standby(record: &ShardRecord) -> Vec<u8> {
+    let other = crate::failover::takeover::tests::b_host();
+    assert_ne!(record.standby, Some(other));
+    sealed(record, Kind::Transfer { target: other }, 2)
+}
+
+/// ONE-OPERATION for a copy sealed before a later request of its tenure. The later request is a transfer toward a
+/// host the record does not name standby: the ledger accepts it, its first view fails the REQUEST-START check, and
+/// it resumes `standby` with no drain stage. A restart sealed at an earlier sequence then binds `LowSequence`
+/// while the transfer is the running operation and again behind its resume, and starts no machine. The same
+/// restart delivered alone is accepted and restarts the tenure
+/// (`an_accepted_restart_request_restarts_once_with_owner_and_standby_unchanged`).
+#[test]
+fn a_later_request_that_resumes_before_any_drain_spends_an_earlier_sealed_copy() {
+    use crate::failover::report::{ExitStatus, Resume};
+    bindings();
+    let mut sent = 0;
+    let left = requested_with(
+        (warm(), transfer_to_no_standby, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let taken = BOUND.with(|cell| !cell.borrow().is_empty());
+            let resumed = super::roll_tests::resumed_reason().is_some();
+            if (taken && sent == 0) || (resumed && sent == 1) {
+                let duties = slot.as_mut().unwrap();
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&sealed(&record, Kind::Restart, 1));
+                sent += 1;
+            }
+        },
+    );
+    assert_eq!(
+        sent, 2,
+        "one copy beside the running transfer and one behind its resume"
+    );
+    assert_eq!(
+        bindings(),
+        [Binding::Accept, Binding::LowSequence, Binding::LowSequence]
+    );
+    assert_eq!(
+        super::roll_tests::starts(),
+        1,
+        "the transfer's machine alone"
+    );
+    assert!(!left.drained && left.admission_open);
+    assert_eq!(left.exit, Exit::Stopped, "the tenure served to the stop");
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Standby)));
+}

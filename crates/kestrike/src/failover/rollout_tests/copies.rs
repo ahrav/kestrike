@@ -38,8 +38,11 @@ fn both_in_flight(gate: &Gate, world: &mut World) -> Vec<u32> {
 /// `wave_to` completes earlier admissions before advancing to the next tick. It returns on the tick that admits
 /// the restart of `shard_number` on `host_number`, with that restart unreleased.
 fn wave_to(host_number: u64, shard_number: u32) -> (Gate, World, Action) {
+    wave_on(gate(), host_number, shard_number)
+}
+
+fn wave_on(mut gate: Gate, host_number: u64, shard_number: u32) -> (Gate, World, Action) {
     let mut world = zone();
-    let mut gate = gate();
     let mut commands = vec![start(A, release(1, NEW))];
     for _ in 0..12 {
         world.later(20);
@@ -297,5 +300,90 @@ fn an_abandoned_handoff_that_its_owner_then_runs_counts_from_the_tick_that_reads
     assert_eq!(
         (read.state, read.hold_alarm, gate.halt()),
         (State::Verifying, false, None)
+    );
+}
+
+#[test]
+fn the_spacing_counts_from_the_abandoned_row_s_admission_and_holds_no_time_of_the_copy_s_restart() {
+    let spacing_us = 200;
+    let mut spaced = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, spacing_us).unwrap());
+    spaced.rebuild([], [], [], None, 0).unwrap();
+    let (mut gate, mut world, abandoned) = wave_on(spaced, 1, 5);
+    step(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: abandoned.id }],
+    );
+    world.later(spacing_us);
+    world.entry(5).exit = exit(abandoned.id, ExitStatus::Withdrawn);
+    step(&mut gate, &mut world, Vec::new());
+    restarted(&mut world, &abandoned, NEW);
+    let returned_us = world.now_us;
+    let again = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&again), [(1, 5)]);
+    assert!(
+        again.now_us - returned_us < spacing_us,
+        "the second restart of host 1 is admitted {} after the first ended, under a spacing of {spacing_us}",
+        again.now_us - returned_us
+    );
+}
+
+#[test]
+fn a_successor_takes_no_word_of_an_abandoned_restart_and_admits_it_again_under_its_id() {
+    let (mut earlier, mut world, abandoned) = wave_to(2, 2);
+    step(
+        &mut earlier,
+        &mut world,
+        vec![Command::Abandon { id: abandoned.id }],
+    );
+    let log: Vec<Action> = earlier.unreleased().copied().collect();
+    let logged: Vec<(u64, u32)> = (log.iter())
+        .map(|action| (action.host.get(), action.shard.0.get()))
+        .collect();
+    assert_eq!(logged, [(5, 6)], "the log holds the unverified actions");
+    let members = earlier.members().unwrap();
+    let owed: Vec<(u32, u64, bool)> = (members.colors[0].1.iter())
+        .map(|member| (member.shard.get(), member.owner.get(), member.complete))
+        .collect();
+    assert_eq!(
+        (owed, members.canary),
+        (
+            vec![(1, 1, true), (2, 2, false), (5, 1, true), (6, 5, false)],
+            None
+        ),
+        "shard 2 reads as a member that owes its restart, as one the wave has yet to reach does"
+    );
+    let mut gate = Gate::succeeding(bounds(), &earlier);
+    let rebuilt = gate.rebuild(log.clone(), [], earlier.kept(), Some(members), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(flying(&gate, &mut world), (vec![5], 0));
+
+    let (mut running, mut shown) = (gate.clone(), world.clone());
+    shown.entry(2).exit = exit(abandoned.id, ExitStatus::Draining);
+    step(&mut running, &mut shown, Vec::new());
+    assert_eq!(
+        flying(&running, &mut shown),
+        (vec![2, 5], 1),
+        "the successor holds no row of the operation and charges its exit as a transfer"
+    );
+
+    let started = step(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    world.complete(&log[0]);
+    let mut again = Vec::new();
+    for _ in 0..4 {
+        let outcome = step(&mut gate, &mut world, Vec::new());
+        for action in &outcome.admitted {
+            again.push(*action);
+            world.complete(action);
+        }
+    }
+    let second = (again.iter())
+        .find(|action| action.shard.0 == abandoned.shard.0)
+        .expect("the successor's wave reaches shard 2");
+    assert_eq!(
+        (second.id, second.shard, second.host),
+        (abandoned.id, abandoned.shard, abandoned.host),
+        "the abandoned identity is admitted a second time, at the tenure it was abandoned at"
     );
 }
