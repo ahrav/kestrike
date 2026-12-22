@@ -261,8 +261,14 @@ record() (
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
+  "${TOOL[@]}" scratch || exit
+  scratch=$(mktemp -d) || die "making a scratch directory"
+  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
+  cp -- "$install" "$scratch/read" || die "reading $install"
+  "${TOOL[@]}" named-output "$scratch/read" > /dev/null \
+    || die "$install is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record $prefix"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
-  recorded=$(grep -a -m1 '^Target: ' "$install")
+  recorded=$(grep -a -m1 '^Target: ' "$scratch/read")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
@@ -276,12 +282,9 @@ record() (
   headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
-  recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
+  recorded=$(sed -n 's/^Header digest: //p' "$scratch/read" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
-  "${TOOL[@]}" scratch || exit
-  scratch=$(mktemp -d) || die "making a scratch directory"
-  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
@@ -292,13 +295,6 @@ record() (
   patchset=${BASH_REMATCH[1]}
   [[ ${BASH_REMATCH[2]} != unrecorded && ${BASH_REMATCH[2]} != stale ]] \
     || die "$prefix holds no build-inputs.txt naming every input this script names"
-  cp -- "$install" "$scratch/read" || die "reading $install"
-  grep -qaE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" || status=$?
-  case $status in
-    0) die "$install holds a Source, Patches, Build inputs, Compilers, Configure or Archive field behind a carriage return, where its readers start a line; run regenerate.sh against this install, then install.sh record $prefix" ;;
-    1) ;;
-    *) die "reading the copy of $install" ;;
-  esac
   # `record` assembles the complete record in `scratch` before writing any checkout file.
   grep -a -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" > "$scratch/record" \
     || [ $? -eq 1 ] || die "reading the copy of $install"
@@ -313,12 +309,26 @@ record() (
     1) ;;
     *) die "comparing the lineage of $prefix with the copy of $install" ;;
   esac
+  # The sweep must preserve every output a record names. A reader needs its selected output from the record read
+  # through the final output read.
+  [[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
+    || die "src/generated/lock is no regular file of this checkout, so $install stays as it is"
+  flock -w 600 -x "$lock" \
+    || die "flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so $install stays as it is"
+  status=0
+  cmp -s -- "$install" "$scratch/read" || status=$?
+  case $status in
+    0) ;;
+    1) die "$install changed while record ran, so it stays as it is; run install.sh record $prefix again" ;;
+    *) die "comparing $install with the copy record read" ;;
+  esac
   # Replacing `install` by rename preserves the contents of symlink targets and files reachable through other
   # hard links.
   new=$(mktemp src/generated/record.XXXXXX)
   cat "$scratch/record" > "$new"
   chmod --reference="$install" -- "$new"
-  mv -T -- "$new" "$install"
+  mv -fT -- "$new" "$install"
+  exec {lock}>&-
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 
