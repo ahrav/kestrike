@@ -61,7 +61,7 @@ pub struct Dataplane {
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
-    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process.
+    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process. The limit reserves nothing and sizes nothing: each charge is compared with it and no part reads it for its own size, so a start charges the same bytes under every limit that holds them.
     pub engine_bytes: usize,
 }
 
