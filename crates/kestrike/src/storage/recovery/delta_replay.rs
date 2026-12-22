@@ -138,12 +138,8 @@ struct FirstHole {
     limited: bool,
 }
 
-/// The LSNs of the blocks that open and fail a check of their records, in read order. Such a block's first part
-/// breaks the continuation of the record or sequence that the blocks ahead left, one of its records fails to decode
-/// whole, or one of its inserts fails the reader's limits or session. The first block behind a hole is admitted with
-/// any first part, and the replay drops the parts of a record whose earlier part the hole held, so a block enters
-/// the list for a check of its own.
-pub type Refused = Vec<u64>;
+/// `Checked` stores an inclusive LSN range for each suffix whose first hole results from a failed record check.
+pub type Checked = Vec<(u64, u64)>;
 
 #[cfg(test)]
 thread_local! {
@@ -513,8 +509,7 @@ pub fn replay<F: Into<Fetch>>(
 }
 
 /// Replays `ancestry` alone from `cut`, as [`records`] reads it: the suffix's live entries in replay order, its report,
-/// the patch that gives each checkpoint entry its fate, and the blocks that opened and failed a check of their
-/// records.
+/// and the patch that gives each checkpoint entry its fate.
 ///
 /// # Errors
 ///
@@ -526,8 +521,8 @@ pub fn patch(
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> Fetch,
-) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Refused), LoadRefusal> {
-    let (entries, levels, mut report, refused) = records(
+) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
+    let (entries, levels, mut report, checked) = records(
         write,
         reader,
         (layout, limits),
@@ -543,7 +538,7 @@ pub fn patch(
         .filter(|(_, fate)| **fate != EXCLUDED);
     let patch = Patch::new(&report, unexcluded.map(|(entry, _)| entry));
     let live = resolve(entries, fate, &levels, &mut report);
-    Ok((live, report, patch, refused))
+    Ok((live, report, patch, checked))
 }
 
 /// The bytes a replay of `blocks` blocks holds at most: each block's unit and parts, and per payload byte its share of
@@ -576,8 +571,10 @@ pub fn bytes(blocks: u64) -> Option<usize> {
     let parts = size_of::<Part>().div_ceil(PART_HEADER);
     usize::try_from(blocks)
         .ok()?
-        .checked_mul(UNIT_LEN + room() * (per_byte + parts))
+        .checked_mul(ISSUES * UNIT_LEN + room() * (per_byte + parts))
 }
+
+const ISSUES: usize = 3;
 
 /// Replays the records of `ancestry` from `cut` after `entries`, for the reader of session `reader` over the delta
 /// region of `layout`: `entries` followed by the inserts each record applies, in replay order, the end of each level,
@@ -599,15 +596,16 @@ fn records<F: Into<Fetch>>(
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> F,
-) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Refused), LoadRefusal> {
+) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Checked), LoadRefusal> {
     let ranged = ranged(limits, reader)?;
     let mut load = SuffixReport::default();
-    let mut refused = Refused::new();
+    let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (at, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
         let (followed, mut apart) = (at + 1 < ancestry.len(), Vec::new());
+        let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
         let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
@@ -640,6 +638,8 @@ fn records<F: Into<Fetch>>(
             let opened = decoded.is_ok();
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
             let mut failed = decoded.as_ref().err().map(|&hole| (hole, crossed));
+            let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
+            let mut from = (opened && failed.is_some()).then(|| began.unwrap_or(ahead));
             let missed = matches!(failed, Some((BlockHole::Unread, _)));
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
@@ -651,13 +651,15 @@ fn records<F: Into<Fetch>>(
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.damaged = true;
             }
-            for &part in decoded.iter().flatten() {
+            for (at, &part) in decoded.iter().flatten().enumerate() {
+                let start = began.filter(|_| at == 0).unwrap_or(lsn);
                 let record = match assembler.feed(part) {
                     Ok(Some(body)) => Record::decode(part.0.kind, &body),
                     Ok(None) => continue,
                     Err(_) => None,
                 };
                 let Some(record) = record else {
+                    from = from.or(failed.is_none().then_some(start));
                     failed.get_or_insert((BlockHole::Content, false));
                     assembler.reset();
                     continue;
@@ -675,6 +677,7 @@ fn records<F: Into<Fetch>>(
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
+                    from = from.or(failed.is_none().then_some(start));
                     failed.get_or_insert((BlockHole::Content, cause == LoadCause::Limit));
                     continue;
                 }
@@ -694,6 +697,9 @@ fn records<F: Into<Fetch>>(
             }
             if let Some((cause, limited)) = failed {
                 let (hole, damaged) = (Hole { lsn, cause }, below || passed);
+                if first.is_none() {
+                    range = from.map(|from| (from, lsn));
+                }
                 first.get_or_insert(FirstHole {
                     hole,
                     damaged,
@@ -707,8 +713,12 @@ fn records<F: Into<Fetch>>(
                 if decoded.is_err() {
                     assembler.reset();
                 }
-                refused.extend(opened.then_some(lsn));
             }
+            let single = decoded.as_ref().is_ok_and(|parts| parts.len() == 1);
+            began = match assembler.open {
+                Some(_) => began.filter(|_| single).or(Some(lsn)),
+                None => None,
+            };
             // Collecting in place keeps a decoded block's vector for the next; `decode` clears it, a hole frees it.
             let parts = decoded.unwrap_or_default().into_iter();
             spare = parts.map(|(head, _)| (head, &[][..])).collect();
@@ -727,12 +737,16 @@ fn records<F: Into<Fetch>>(
                 load.tails.push(hole);
                 load.followed_unreadable.append(&mut apart);
             }
-            None if assembler.open.is_some() => load.damage.push(Hole { lsn, cause }),
+            None if assembler.open.is_some() => {
+                load.damage.push(Hole { lsn, cause });
+                range = began.map(|from| (from, lsn));
+            }
             None => {}
         }
+        checked.extend(range);
         levels.push(entries.len());
     }
-    Ok((entries, levels, load, refused))
+    Ok((entries, levels, load, checked))
 }
 
 /// The fate [`keys`] gives an entry a record excluded.

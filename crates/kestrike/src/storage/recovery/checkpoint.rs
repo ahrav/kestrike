@@ -3,40 +3,49 @@
 //! guard (`SelfValidatingRead`).
 //!
 //! - Unit `j` of checkpoint `c` by session `s` is a one-extent record in the record header format: key
-//!   [`key`]`(shard)`, allocation word `c·2^32 + j`, session `s`, cache version `c`, and one chunk crc over the
+//!   [`key`]`(shard)`, or [`sectored_key`]`(shard)` behind the sector tags, allocation word `c·2^32 + j`, session
+//!   `s`, cache version `c`, and one chunk crc over the
 //!   unit's payload. A reader checks the identity through the read predicate, so a unit written by another capture,
 //!   another session or another shard fails before its payload is read.
-//! - Unit 0 carries the row, entry and unit counts. Each later unit carries up to [`UNIT_ENTRIES`] rows of
-//!   [`ROW_LEN`] bytes, one row per extent of an entry, entries in capture order and extents in sequence order. An
-//!   entry whose rows exceed the slot's remaining rows is left out, and the entries after it are still encoded.
+//! - Unit 0 carries the row, entry and unit counts and its form. Each later unit carries its form and up to
+//!   [`UNIT_ENTRIES`] rows of [`ROW_LEN`] bytes under form 0, or up to the capacity its mask gives under the compact
+//!   form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode
+//!   writes form 0. When an entry needs more rows than remain in the slot, the encode skips that entry and continues
+//!   with the next.
 //! - A slot's entries are returned only after every unit the checkpoint names arrived or failed, the rows of the
 //!   decoded units regrouped into whole entries, and the load guard, checked by destination jobs that each own one
 //!   shard of the keys, slots and payload units, judged those entries. A unit that fails its identity or crc check,
 //!   or its read, loses only the entries with a row on it (`LossIsFaultLocal`), and the decode lists it as failed or
-//!   unread. Intact units that contradict each other or
-//!   unit 0's counts violate the checkpoint's encoding invariants.
+//!   unread. Intact units must agree with each other and with unit 0's counts. All intact units must use the same
+//!   form.
 //! - CONFIRM-BEFORE-COUNT: a check failure describes one read.
 //!   Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read.
 //!   The decode defers a window whose read failed a unit's check and requests the whole read again ([`Reread`]).
 //!   The decode uses the second read to decode the deferred window.
-//!   A unit counts as failed when both reads fail the same check and their unit checksums match, and it loads when
-//!   the second read verifies.
-//!   A unit counts as unread when the second read fails a different check, fails with another unit checksum, or
-//!   returns fewer than `UNIT_LEN` bytes for the unit.
+//!   A unit loads when its second read opens it and its first read failed a check or returned the same unit
+//!   checksum. A unit counts as failed when both reads fail the same check and their unit checksums match.
+//!   Every other pair of reads counts the unit as unread: two reads that open it with different checksums, a second
+//!   read that fails a different check or fails with another unit checksum, and a second read that returns fewer
+//!   than `UNIT_LEN` bytes for the unit.
+//!   A contradiction between decoded units counts as the slot's damage when each unit opened on its first read.
+//!   After a unit opened on its second read alone, the units of the contradiction count as unread.
 //!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
 //!   under the other block-write encoding, and it runs over each read's latest bytes.
-//!   A block loads when its latest read verifies.
-//!   A block is disputed when its second read returns other bytes than its first and fails a check of its header,
-//!   its chunk or its records. The replay requests a disputed block's read a third time.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
-//!   A disputed block whose third read fails a check takes its class from that read in two cases. The third read
-//!   matches the first read byte for byte. Or the block's first read did not open it, and the third read
-//!   either matches the second read byte for byte or fails the header's magic check along with the second read.
+//!   A block that two reads opened with different bytes counts as unread.
+//!   Replay accepts the latest read's classification when every read fails to open the block and either two reads
+//!   return identical bytes or the second and third reads both fail the header's magic check.
 //!   The bytes of a block that was never written fail the magic check.
-//!   In every other case, a disputed block whose third read fails a check counts as unread.
-//!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a first hole or a block
-//!   of the other encoding in a read issued once counts as unread.
-//!   A disputed block counts as unread if the replay exhausts its rounds before the third read.
+//!   A failure of a suffix's records counts as damage when each block that the failed check read has returned its
+//!   latest bytes twice, and so has each other block of that suffix that was read more than once.
+//!   For a record check, the range starts at the block containing the record's first part. For a sequence break, it
+//!   starts at the block immediately preceding the break. Both ranges include the block where the check fails.
+//!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
+//!   Replay requests a third read for each block that still requires confirmation. A block that the third read
+//!   leaves unsettled counts as unread.
+//!   A block loads when its latest read opens it and all reads that opened it returned identical bytes.
+//!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a block that needs a
+//!   further read counts as unread.
 //!   One read of each later block decides whether a first hole at or above its suffix's certified end is damage or
 //!   the tail. Damage at rest in the hole's block, combined with a misread of every later block that passes its
 //!   checks, classes the hole as the tail.
@@ -45,13 +54,32 @@
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
 //!   it, and the guard's rules hold over that final set.
 //!
-//! Payload layout, at byte offsets after the record header:
+//! Payload offsets start after the record header, and behind the sector tags they count into the payload as
+//! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
+//! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
-//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, then zeros.
-//! - A later unit: `0..4` its row count, `4..8` zero, then its rows from byte 8, then zeros.
-//! - A row: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64` deadline,
-//!   `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent count,
-//!   `74..80` zero, `80..88` the extent's locator bits, `88..96` zero.
+//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, then zeros.
+//! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
+//!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
+//! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
+//!   deadline, `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent
+//!   count, `74..80` zero, `80..88` the extent's locator bits, `88..96` zero. Behind the sector tags a row is its
+//!   first 88 bytes.
+//! - A compact data unit (form 1) states once, from byte 8, each field its mask names, in mask-bit order: bit 0 the
+//!   session (8 bytes), bit 1 the cache version (8), bit 2 the deadline (8), bit 3 the lifetime (4), bit 4 the tail
+//!   (2), bit 5 the extent's index (2) and bit 6 the entry's extent count (2); bit 7 is zero. Each row then holds the key (32), the allocation (8) and the extent's locator (8), then each field the
+//!   mask leaves out, packed in mask-bit order. The compact unit's row count is at most the room less 8 and the
+//!   stated fields, divided by the row's bytes. The room is `UNIT_LEN - UNIT_OVERHEAD`, or
+//!   `sector::room(UNIT_OVERHEAD)` behind the sector tags: 48 and 46 rows with no field stated, 81 and 79 with all
+//!   seven.
+//! - A compact unit 0 specifies `ceil(rows / capacity) + 1` to `units(rows)` units, where `capacity` is 81, or 79
+//!   behind the sector tags. Its row count is at most `(named - 1) · UNIT_ENTRIES`, capped at the slot's
+//!   `(slot_units - 1) · UNIT_ENTRIES`: the rows the decode's estimate charges. A compact slot whose decoded rows pass
+//!   that count loads cold.
+//!
+//! The estimate charges `UNIT_ENTRIES` rows per named data unit before the decoder reads any unit.
+//!
+//! Deadline and lifetime keep their written bytes in either form.
 //!
 //! Every multibyte field is little-endian, as in the record header, except the shard inside [`key`], which is
 //! big-endian.
@@ -73,11 +101,12 @@ use super::super::ledger::EngineBudget;
 use super::super::prefetch::hint;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
-    RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, verify_header,
+    RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
+    verify_header,
 };
 use super::capture::CaptureEntry;
-use super::delta::{Block, BlockHole, Identity, identity_of, open, verifies};
-use super::delta_replay::{Fate, Fetch, Hole, Patch, Refused, Seek, SuffixReport, lsns, patch};
+use super::delta::{Block, BlockHole, Identity, identity_of, open};
+use super::delta_replay::{Checked, Fate, Fetch, Hole, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -163,6 +192,156 @@ const fn row_stride(write: BlockWrite) -> usize {
 }
 
 const _: () = assert!(ROWS_AT + ROWS * SECTORED_ROW <= sector::room(UNIT_OVERHEAD));
+
+/// [`Context::unit`] reads each unit's form from that unit's payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Form 0: each row holds every field of its extent at [`row_stride`] bytes.
+    Rows = 0,
+    /// Form 1: a data unit states the fields its mask names once, and each row holds the others.
+    Compact = 1,
+}
+
+impl Form {
+    fn of(word: u32) -> Option<Self> {
+        match word {
+            0 => Some(Self::Rows),
+            1 => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// The fewest and the most rows a data unit of this form holds when it precedes the last unit.
+    const fn rows(self, write: BlockWrite) -> (usize, usize) {
+        match self {
+            Self::Rows => (ROWS, ROWS),
+            Self::Compact => (least(write), most(write)),
+        }
+    }
+
+    /// The most rows of one entry a data unit of this form holds. One entry's rows carry distinct extent indices, so a
+    /// compact unit holding two or more of them stores each extent index in its row.
+    const fn run(self, write: BlockWrite) -> usize {
+        match self {
+            Self::Rows => ROWS,
+            Self::Compact => capacity(write, FIELD_MASK & !INDEX_BIT),
+        }
+    }
+}
+
+/// `fewest` and `most` bound the row count of a nonfinal data unit of one form, and `run` bounds its rows of one entry.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    fewest: usize,
+    most: usize,
+    run: usize,
+}
+
+impl Counts {
+    const fn form(form: Form, write: BlockWrite) -> Self {
+        let (fewest, most) = form.rows(write);
+        Self {
+            fewest,
+            most,
+            run: form.run(write),
+        }
+    }
+
+    /// Each form's counts under `write`, indexed by form.
+    const fn of(write: BlockWrite) -> [Self; 2] {
+        [
+            Self::form(Form::Rows, write),
+            Self::form(Form::Compact, write),
+        ]
+    }
+}
+
+pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
+
+pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;
+
+/// The decoder accepts form codes in `0..=READ_FORM`.
+pub(crate) const READ_FORM: u32 = Form::Compact as u32;
+
+/// The widths of the fields a compact data unit can state once, in mask-bit order: session, cache version, deadline,
+/// lifetime, tail, the extent's index and the entry's extent count.
+const STATED: [usize; 7] = [8, 8, 8, 4, 2, 2, 2];
+
+const _: () = assert!(STATED[3] == size_of::<u32>() && STATED[4] == size_of::<u16>());
+const _: () = assert!(STATED[5] == size_of::<u16>() && STATED[6] == size_of::<u16>());
+
+/// A compact data unit may set bit `i` for field `i` of [`STATED`].
+const FIELD_MASK: u8 = (1 << STATED.len()) - 1;
+
+/// The mask bit that states the extent's index once.
+const INDEX_BIT: u8 = 1 << 5;
+
+/// Every compact row stores the key, the allocation and the extent's locator in these bytes.
+const OWN: usize = 48;
+
+/// The payload bytes a data unit's counts and rows fit in: the unit less the header budget, and less the sector tags
+/// under `Sealed`.
+const fn room(write: BlockWrite) -> usize {
+    match write {
+        BlockWrite::Atomic => UNIT_LEN - UNIT_OVERHEAD,
+        BlockWrite::Sealed => sector::room(UNIT_OVERHEAD),
+    }
+}
+
+// The header of a one-unit record fits the header budget, so a unit's payload after its header holds `room` bytes.
+const _: () = assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize <= UNIT_OVERHEAD);
+
+const fn stated(mask: u8) -> usize {
+    let (mut at, mut bytes) = (0, 0);
+    while at < STATED.len() {
+        if mask >> at & 1 == 1 {
+            bytes += STATED[at];
+        }
+        at += 1;
+    }
+    bytes
+}
+
+const fn compact_len(mask: u8) -> usize {
+    OWN + stated(FIELD_MASK) - stated(mask)
+}
+
+const fn capacity(write: BlockWrite, mask: u8) -> usize {
+    (room(write) - ROWS_AT - stated(mask)) / compact_len(mask)
+}
+
+/// Mask 0 gives the least capacity of any mask.
+const fn least(write: BlockWrite) -> usize {
+    capacity(write, 0)
+}
+
+/// Mask [`FIELD_MASK`] gives the most capacity of any mask.
+const fn most(write: BlockWrite) -> usize {
+    capacity(write, FIELD_MASK)
+}
+
+/// Under either block-write encoding, a data unit's rows beyond the first [`ROWS`] fit in one additional window of
+/// [`ROWS`] rows.
+const _: () = assert!(most(BlockWrite::Atomic) <= 2 * ROWS && most(BlockWrite::Sealed) <= 2 * ROWS);
+
+/// Unit 0 stores checkpoint counts; row capacity starts at unit 1.
+const fn slot_rows(slot_units: u32) -> u64 {
+    (slot_units.saturating_sub(1) as u64) * UNIT_ENTRIES
+}
+
+const _: () = {
+    let (atomic, sealed) = (BlockWrite::Atomic, BlockWrite::Sealed);
+    assert!(least(atomic) == 48 && least(sealed) == 46);
+    assert!(most(atomic) == 81 && most(sealed) == 79);
+    // A compact data unit before the last holds more rows than a unit of form 0, so `slot_units` sizes either form.
+    assert!(least(sealed) > ROWS);
+    let mut mask = 0;
+    while mask <= FIELD_MASK {
+        assert!(least(atomic) <= capacity(atomic, mask) && capacity(atomic, mask) <= most(atomic));
+        assert!(least(sealed) <= capacity(sealed, mask) && capacity(sealed, mask) <= most(sealed));
+        mask += 1;
+    }
+};
 
 /// The record layout of every unit: one extent of `UNIT_LEN` bytes whose payload follows the header.
 pub(super) fn layout() -> (ValidRecordConfig, RecordLayout) {
@@ -682,10 +861,12 @@ struct Row {
     /// The key's routing fingerprint and its destination, in a row that opens its entry.
     print: u64,
     dest: u32,
+    form: Form,
 }
 
 impl Row {
-    /// `left` counts the rows remaining after this row; each row supplies at most one extent.
+    /// `left` counts the rows after this row that its regroup holds; each row supplies at most one extent, and a later
+    /// window's continuation rows can grow the entry beyond that reservation.
     fn open(&self, left: usize) -> CaptureEntry {
         let room = usize::from(self.count)
             .min(left + 1)
@@ -768,7 +949,101 @@ fn row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
         extent: u64_at(80),
         print: 0,
         dest: 0,
+        form: Form::Rows,
     })
+}
+
+/// The values of the [`STATED`] fields, in mask-bit order.
+type Shared = [u64; STATED.len()];
+
+/// Reads each field `mask` names from the front of `bytes` into `fields`, little-endian, and returns the bytes after
+/// them.
+fn read_fields<'a>(mut bytes: &'a [u8], mask: u8, fields: &mut Shared) -> &'a [u8] {
+    for (at, &width) in STATED.iter().enumerate() {
+        if mask >> at & 1 == 1 {
+            let (field, rest) = bytes.split_at(width);
+            let mut word = [0; 8];
+            word[..width].copy_from_slice(field);
+            fields[at] = u64::from_le_bytes(word);
+            bytes = rest;
+        }
+    }
+    bytes
+}
+
+/// Decodes the compact row `bytes` of a unit under `mask` whose stated fields `shared` holds. Returns `None` when the
+/// extent count is zero or the extent index is greater than or equal to it. `bytes` has length `compact_len(mask)`.
+fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
+    let mut fields = *shared;
+    let rest = read_fields(&bytes[OWN..], !mask & FIELD_MASK, &mut fields);
+    debug_assert!(rest.is_empty());
+    let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    // Each field read from its width's bytes fits its type.
+    let [session, version, deadline_ns, lifetime, tail, index, count] = fields;
+    let (index, count) = (index as u16, count as u16);
+    (count > 0 && index < count).then(|| Row {
+        key: bytes[..32].try_into().unwrap(),
+        allocation: u64_at(32),
+        session,
+        version,
+        deadline_ns,
+        lifetime_ms: lifetime as u32,
+        tail: tail as u16,
+        index,
+        count,
+        extent: u64_at(40),
+        print: 0,
+        dest: 0,
+        form: Form::Compact,
+    })
+}
+
+/// `payload` starts with the shared fields selected by `mask`, followed by `filled` packed row slots. `decode_compact`
+/// appends to `rows` the decoded rows whose position in the unit lies in `keep` and returns whether all `filled` rows
+/// decoded. It returns `false` when `mask` sets any bit outside [`FIELD_MASK`], `filled` lies outside `1..=capacity`,
+/// a byte after the rows is nonzero, or a row is malformed. On a malformed row, `rows` retains the preceding rows
+/// selected by `keep`.
+fn decode_compact(
+    write: BlockWrite,
+    payload: &[u8],
+    (filled, mask): (usize, u8),
+    keep: std::ops::Range<usize>,
+    rows: &mut Vec<Row>,
+) -> bool {
+    if mask & !FIELD_MASK != 0 || filled == 0 || filled > capacity(write, mask) {
+        return false;
+    }
+    let (mut shared, len) = (Shared::default(), compact_len(mask));
+    // `capacity` keeps the stated fields and the rows inside the unit's room, which `payload` holds.
+    let (packed, unused) = read_fields(payload, mask, &mut shared).split_at(filled * len);
+    if nonzero(unused) {
+        return false;
+    }
+    let from = rows.len();
+    let decoded = packed.chunks_exact(len);
+    let decoded = decoded.map(|packed| compact_row(packed, mask, &shared));
+    if keep.start == 0 && filled <= keep.end {
+        rows.extend(decoded.map_while(|row| row));
+        return rows.len() - from == filled;
+    }
+    keep_rows(decoded, keep, rows) == filled
+}
+
+/// Appends to `rows` each row of `decoded` whose position lies in `keep`, and returns the count of rows that decode
+/// before the first malformed one.
+fn keep_rows(
+    decoded: impl Iterator<Item = Option<Row>>,
+    keep: std::ops::Range<usize>,
+    rows: &mut Vec<Row>,
+) -> usize {
+    let mut count = 0;
+    for row in decoded.map_while(|row| row) {
+        if keep.contains(&count) {
+            rows.push(row);
+        }
+        count += 1;
+    }
+    count
 }
 
 /// The damage of one unit of a slot, or of the slot's counts.
@@ -778,8 +1053,9 @@ pub enum UnitDamage {
     Header { unit: u32, mismatch: HeaderMismatch },
     /// The payload's chunk crc differs from the header's.
     Chunk { unit: u32 },
-    /// A count, a reserved byte or a row is malformed, a data unit before the last is short, or the rows do not
-    /// regroup into the counted entries.
+    /// A count, a reserved byte or a row is malformed, a data unit before the last is short, two intact units name
+    /// different forms, a compact slot's row count exceeds the slot's charged capacity, or the rows do not regroup
+    /// into the counted entries.
     Content { unit: u32 },
     /// The unit count unit 0 records differs from the count the store names.
     Units { recorded: u32, named: u32 },
@@ -1136,6 +1412,15 @@ thread_local! {
     pub(crate) static ROOM_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Window jobs on this thread find their chunk reservations refused.
     pub(crate) static CHUNKS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While `HELD` holds a list, it records each window decoded on this thread as
+    /// `(first_unit, skip_count, row_count)`.
+    pub(crate) static HELD: std::cell::RefCell<Option<Vec<(u32, usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
+    /// While `OPENED` holds a list, it records each window decoded on this thread as
+    /// `(first_unit, skip_count, capacity)`, the last the extent capacity of the entry the window leaves open, 0 when
+    /// it leaves none.
+    pub(crate) static OPENED: std::cell::RefCell<Option<Vec<(u32, usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl DestGuard {
@@ -1400,13 +1685,69 @@ fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
     (slots, payload.div_ceil(count).max(1))
 }
 
+/// The rows the decode's estimate charges: [`ROWS`] rows for each named data unit, capped at the
+/// `(slot_units - 1) · ROWS` rows the slot holds.
+pub(crate) fn rows_bound(units: u32, slot_units: u32) -> u128 {
+    u128::from(charged_rows(units, slot_units))
+}
+
+const fn charged_rows(units: u32, slot_units: u32) -> u64 {
+    let rows = units.saturating_sub(1) as u64 * UNIT_ENTRIES;
+    let room = slot_rows(slot_units);
+    if rows < room { rows } else { room }
+}
+
+const fn past_charge(units: u32, slot_units: u32) -> bool {
+    let data = units.saturating_sub(1) as u64;
+    let (atomic, sealed) = (least(BlockWrite::Atomic), least(BlockWrite::Sealed));
+    let fewest = if atomic < sealed { atomic } else { sealed } as u64;
+    data >= 2 && (data - 1) * fewest >= charged_rows(units, slot_units)
+}
+
+/// `split_reads` bounds how many of `reads` span two windows in a slot that loads warm. A read spans two windows when
+/// its rows exceed the first window's capacity. Each split requires a distinct compact data unit before the last, so
+/// a slot with fewer than two data units splits none. When the data units before the last, at the smaller [`least`]
+/// capacity across both encodings, account for at least [`charged_rows`] rows, a compact slot loads cold and
+/// [`SlotDecode::join`] clears the facts of its windows, so `split_reads` returns 0.
+pub(crate) fn split_reads(units: u32, slot_units: u32, reads: usize) -> usize {
+    let data = units.saturating_sub(1) as usize;
+    match data >= 2 && !past_charge(units, slot_units) {
+        true => reads.min(data - 1),
+        false => 0,
+    }
+}
+
+fn touched(units: u32, window_len: u128) -> (u128, u128) {
+    let per = (window_len / UNIT_LEN as u128).max(1);
+    (per, u128::from(units.saturating_sub(1)).div_ceil(per) + 1)
+}
+
+/// [`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four
+/// chunk handles, four pending places, and two four-word masks. Each read [`split_reads`] counts adds its second
+/// window.
+pub(crate) fn chunk_bytes(
+    (units, slot_units): (u32, u32),
+    destinations: usize,
+    window_len: u128,
+) -> u128 {
+    let (per, touched) = touched(units, window_len);
+    let reads = usize::try_from(touched).unwrap_or(usize::MAX);
+    let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
+    let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
+    windows * destinations.max(1) as u128 * chunk as u128
+}
+
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
 /// their buffers, whatever the routing of the rows: each guard's slot and unit bitmaps and the four key words of a
 /// vector's least capacity, and per row of a full slot its key fingerprint word, which may double while its guard's
 /// words grow, beside the seal's sort scratch.
-pub(crate) fn guard_buffers(units: u32, limits: &LoadLimits, destinations: usize) -> u128 {
+pub(crate) fn guard_buffers(
+    (units, slot_units): (u32, u32),
+    limits: &LoadLimits,
+    destinations: usize,
+) -> u128 {
     let count = destinations.max(1);
-    let rows = u128::from(units.saturating_sub(1)) * ROWS as u128;
+    let rows = rows_bound(units, slot_units);
     let guard = guard_len(shares(limits, count)) + 4 * size_of::<u64>() as u128;
     count as u128 * guard + rows * 3 * size_of::<u64>() as u128
 }
@@ -1462,6 +1803,10 @@ struct Context {
     destinations: usize,
     slots: u64,
     units: u64,
+    /// The rows [`SlotDecode::bytes`] charges: [`ROWS`] rows for each named data unit, capped at the slot's rows.
+    charged_rows: u64,
+    /// When `past_charge` is true, the named unit count guarantees that a compact slot loads cold.
+    past_charge: bool,
 }
 
 /// What decoded units add to a decode: unit 0's counts and whether it contradicts them or the named count, the data
@@ -1482,6 +1827,11 @@ struct Tally {
     damaged: bool,
     slot: bool,
     total: u64,
+    /// `forms` holds the lowest recorded unit for each `Form`.
+    forms: [Option<u32>; 2],
+    /// A compact data unit passed every check of its form.
+    compact: bool,
+    top: Option<u32>,
 }
 
 impl Tally {
@@ -1498,6 +1848,37 @@ impl Tally {
         self.damaged |= later.damaged;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
+        for (held, later) in self.forms.iter_mut().zip(later.forms) {
+            *held = held.or(later);
+        }
+        self.compact |= later.compact;
+        self.top = later.top.or(self.top);
+    }
+
+    /// Units arrive in ascending order, so the first unit recorded for each `Form` is the lowest.
+    fn form(&mut self, form: Form, unit: u32) {
+        self.forms[form as usize].get_or_insert(unit);
+    }
+
+    fn has_compact(&self) -> bool {
+        self.forms[Form::Compact as usize].is_some()
+    }
+
+    /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
+    fn past(&self, charged: u64) -> bool {
+        self.has_compact() && self.rows > charged
+    }
+
+    fn clears(&self, charged: u64, past_charge: bool) -> bool {
+        self.past(charged) || (past_charge && self.compact)
+    }
+
+    /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
+    fn mixed(&self) -> Option<u32> {
+        let [Some(rows), Some(compact)] = self.forms else {
+            return None;
+        };
+        Some(rows.max(compact))
     }
 }
 
@@ -1548,6 +1929,13 @@ struct Facts {
     classified: bool,
 }
 
+impl Facts {
+    fn clear(&mut self, empty: &Chunk) {
+        (self.stitched, self.entries) = (Entries::default(), empty.clone());
+        (self.units, self.gone) = (0, Gone::default());
+    }
+}
+
 /// `Window` covers units `[first, first + count)`. Unit `first + i` counts as unread when
 /// `i >= bytes.len() / UNIT_LEN` or bit `i` of `absent` is set.
 #[derive(Debug)]
@@ -1558,11 +1946,21 @@ pub struct Window {
     bytes: Vec<u8>,
     absent: u64,
     patch: Option<Arc<Patch>>,
-    confirms: Option<Arc<[(u32, Failed)]>>,
+    /// The most rows the window holds: [`ROWS`] for each unit of its read.
+    room: usize,
+    /// When the previous window ends partway through this window's first unit, `rest` counts the rows of that unit the
+    /// previous window holds.
+    rest: Option<usize>,
+    /// `confirms` supplies first-read unit numbers and `Seen` records for comparison on the second read.
+    confirms: Option<Arc<[(u32, Seen)]>>,
 }
 
 /// `Failed` pairs a unit's failed check with the checksum of the full unit.
 type Failed = (UnitDamage, u32);
+
+/// `Seen` pairs a unit's first-read result with the checksum of the full unit: the failed check, or `None` when
+/// the read opened the unit.
+type Seen = (Option<UnitDamage>, u32);
 
 /// A decoded window: each undecoded unit with its failed check or `None` when unread, and its regroup, tally and facts.
 #[derive(Debug)]
@@ -1571,6 +1969,8 @@ pub struct WindowOut {
     first: u32,
     count: u32,
     damage: Vec<(u32, Option<Failed>)>,
+    /// `opened` pairs each unit opened on the first read with its full-unit checksum.
+    opened: Vec<(u32, u32)>,
     regroup: Regroup,
     tally: Tally,
     facts: Vec<Facts>,
@@ -1579,6 +1979,11 @@ pub struct WindowOut {
     confirms: bool,
     /// The window's read buffer, emptied, which the decode keeps for a later read's copy.
     bytes: Vec<u8>,
+    /// The window's rest shifts `absent` so bit 0 corresponds to the rest's first unit.
+    absent: u64,
+    /// The unit whose rows pass the window's room and the count of its rows the window holds.
+    rest: Option<(u32, usize)>,
+    room: usize,
 }
 
 /// A destination's guard, the facts of each stitched window it applies next, and the patch it seals with once every
@@ -1602,25 +2007,20 @@ pub struct ReplayJob {
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
-    /// Maps each suffix read's first LSN to its block count, its bytes and its absent mask: bit `i` is set when the
-    /// read holds no bytes of block `i`.
+    /// Maps each suffix read's first LSN to its block count, the bytes of its latest issue and that issue's absent
+    /// mask: bit `i` is set when the issue holds no bytes of block `i`.
     blocks: BTreeMap<u64, (u64, Vec<u8>, u64)>,
+    /// Maps the first LSN of each read issued more than once to the bytes and the absent mask of its earlier issues,
+    /// in issue order.
+    earlier: BTreeMap<u64, Vec<(Vec<u8>, u64)>>,
+    /// The first LSN of each read whose latest issue awaits the replay's judgment.
+    landed: Vec<u64>,
     rounds: u32,
-    /// The first LSN of each read requested a second time, in ascending order.
-    confirmed: Vec<u64>,
-    /// The first LSN of each read requested a third time, in ascending order.
-    thirds: Vec<u64>,
-    /// `firsts` pairs the first LSN of each read requested a third time with the bytes and the absent mask its first
-    /// issue returned.
-    firsts: Vec<(u64, Vec<u8>, u64)>,
-    /// The disputed LSNs whose first read opened, until their third read lands.
-    opened: Vec<u64>,
     tails: Option<Vec<Hole>>,
     kept: Option<Kept>,
-    /// `changed` pairs a read's first LSN with the bytes and the absent mask its previous issue returned, for each
-    /// read whose latest issue returned other bytes or another mask.
-    changed: Vec<(u64, Vec<u8>, u64)>,
-    /// The disputed LSNs that count as unread, in ascending order.
+    /// A read sets `changed` when its latest bytes differ from its previous bytes; the next replay clears it.
+    changed: bool,
+    /// The LSNs that count as unread, in ascending order.
     withheld: Vec<u64>,
     unreadable: Vec<u64>,
 }
@@ -1632,25 +2032,25 @@ fn is_absent(absent: u64, at: u64) -> bool {
     at < u64::from(u64::BITS) && absent >> at & 1 == 1
 }
 
-/// A disputed LSN, the `(first LSN, block count)` of the read that holds it, and whether its first read opened.
-type Disputed = (u64, (u64, u64), bool);
+/// How the replay counts a block or requests another read, from the bytes its read's issues returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// The latest issue opens the block, and every issue that opened it returned the same bytes.
+    Loads,
+    /// Every issue failed a check of the block's header, chunk or parts, and two issues returned the same bytes or
+    /// the second and third issues both fail the header's magic check. The block takes the class of its latest bytes.
+    Classed,
+    /// Two issues opened the block with different bytes.
+    Unread,
+    /// The replay needs another issue of the read to decide how to count the block.
+    Open,
+}
 
-/// The replay result retained while its requested second reads are pending.
-/// The retained [`Refused`] LSNs are in ascending order.
-type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>, Refused);
+/// The replay result retained while its requested reads are pending.
+type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>, Checked);
 
 /// A replay job and the `(first LSN, block count)` reads it requests again.
 type Again = (Box<ReplayJob>, Vec<(u64, u64)>);
-
-fn first_of(firsts: &[(u64, Vec<u8>, u64)], read: u64, at: u64) -> Option<&[u8]> {
-    let held = firsts.binary_search_by_key(&read, |first| first.0).ok()?;
-    let (_, bytes, absent) = &firsts[held];
-    if is_absent(*absent, at) {
-        return None;
-    }
-    let from = usize::try_from(at).ok()?.checked_mul(UNIT_LEN)?;
-    bytes.get(from..from.checked_add(UNIT_LEN)?)
-}
 
 /// A replay job that waits for the reads it requests again, each by its `(first LSN, block count)`. The fields are
 /// private, so a caller hands the value to [`SlotDecode::landed`] as [`run`] returned it:
@@ -1766,78 +2166,51 @@ pub fn run(work: Work) -> Done {
 }
 
 impl ReplayJob {
-    /// Replays the suffix, whose live entries fit the limits, routes them and sums their units. Invalid limits, which the
-    /// slot's verdict refuses, replay nothing and leave the suffix's first LSN unread, so the report stays uninstallable.
-    ///
-    /// # Errors
-    ///
-    /// When `self.rounds < CONFIRM_ROUNDS` and at least one read qualifies for another issue, `replay` returns
-    /// `Err((self, reads))` with each such read. A read qualifies when it was issued once and contains a first hole
-    /// or a block of the other encoding, or when it was issued twice and contains a disputed block
-    /// ([`disputed`](Self::disputed)).
     fn replay(mut self: Box<Self>) -> Result<Replayed, Again> {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         let context = Arc::clone(&self.context);
-        let changed = std::mem::take(&mut self.changed);
-        let firsts = std::mem::take(&mut self.firsts);
-        let mut opened = std::mem::take(&mut self.opened);
-        opened.retain(|&lsn| !self.returned(&firsts, lsn));
-        let held = self.withheld.len();
-        for &lsn in &opened {
-            if self.judged(lsn, self.unit(lsn)).is_some() {
-                self.withheld.push(lsn);
-            }
-        }
-        self.withheld.sort_unstable();
-        let settled = changed.is_empty() && self.withheld.len() == held;
-        let kept = self.kept.take().filter(|_| settled);
-        let (mut live, mut report, mut patch, mut refused) = kept.unwrap_or_else(|| self.patched());
-        let cause = BlockHole::Content;
-        opened.retain(|&lsn| {
-            refused.binary_search(&lsn).is_ok() || report.damage.contains(&Hole { lsn, cause })
-        });
-        let (mut reads, mut unread) = (Vec::new(), opened);
-        for (lsn, read, opened) in self.disputed(&changed, &firsts, (&report, &refused)) {
-            if self.withheld.binary_search(&lsn).is_ok() {
+        let more = self.rounds < CONFIRM_ROUNDS;
+        let (mut again, mut unread) = (Vec::new(), Vec::new());
+        for read in std::mem::take(&mut self.landed) {
+            let (Some(&(count, ..)), Some(earlier)) =
+                (self.blocks.get(&read), self.earlier.get(&read))
+            else {
                 continue;
-            }
-            if self.rounds < CONFIRM_ROUNDS && self.thirds.binary_search(&read.0).is_err() {
-                reads.push(read);
-                self.opened.extend(opened.then_some(lsn));
-            } else {
-                unread.push(lsn);
+            };
+            for lsn in read..read + count {
+                match self.settled(read, lsn) {
+                    Settled::Loads | Settled::Classed => {}
+                    Settled::Open if more && earlier.len() < 2 => again.push((read, count)),
+                    Settled::Open | Settled::Unread => unread.push(lsn),
+                }
             }
         }
-        if !unread.is_empty() {
-            self.withheld.extend(unread);
-            self.withheld.sort_unstable();
-            self.withheld.dedup();
-            drop((live, report, patch));
-            (live, report, patch, refused) = self.patched();
+        let changed = std::mem::take(&mut self.changed);
+        let fresh = self.withhold(unread) || changed;
+        let kept = self.kept.take().filter(|_| !fresh);
+        let (mut live, mut report, mut patch, mut checked) = kept.unwrap_or_else(|| self.patched());
+        let mut unread = Vec::new();
+        for (lsn, read) in self.once(&checked) {
+            let issues = 1 + self.earlier.get(&read.0).map_or(0, Vec::len);
+            match more && issues < 3 {
+                true => again.push(read),
+                false => unread.push(lsn),
+            }
         }
-        reads.sort_unstable();
-        reads.dedup();
-        self.thirds.extend(reads.iter().map(|read| read.0));
-        self.thirds.sort_unstable();
-        let third =
-            |read: &(u64, Vec<u8>, u64)| reads.binary_search_by_key(&read.0, |read| read.0).is_ok();
-        self.firsts = changed.into_iter().filter(third).collect();
-        self.firsts.sort_unstable_by_key(|first| first.0);
+        if self.withhold(unread) {
+            drop((live, report, patch, checked));
+            (live, report, patch, checked) = self.patched();
+        }
         let holes = self.unconfirmed_holes(&report);
-        if self.rounds < CONFIRM_ROUNDS && !(holes.is_empty() && reads.is_empty()) {
-            let third = |read: &(u64, u64)| reads.binary_search(read).is_ok();
-            let mut seconds: Vec<(u64, u64)> = (holes.iter().map(|hole| hole.1))
-                .filter(|read| !third(read))
-                .collect();
-            seconds.sort_unstable();
-            seconds.dedup();
+        if more && !(holes.is_empty() && again.is_empty()) {
+            let mut reads = again;
+            reads.extend(holes.iter().map(|hole| hole.1));
+            reads.sort_unstable();
+            reads.dedup();
             self.rounds += 1;
-            self.confirmed.extend(seconds.iter().map(|read| read.0));
-            self.confirmed.sort_unstable();
-            reads.extend(seconds);
             self.tails.get_or_insert_with(|| report.tails.clone());
-            self.kept = Some((live, report, patch, refused));
+            self.kept = Some((live, report, patch, checked));
             return Err((self, reads));
         }
         for (lsn, _) in holes {
@@ -1867,6 +2240,14 @@ impl ReplayJob {
         })
     }
 
+    fn withhold(&mut self, unread: Vec<u64>) -> bool {
+        let held = self.withheld.len();
+        self.withheld.extend(unread);
+        self.withheld.sort_unstable();
+        self.withheld.dedup();
+        self.withheld.len() != held
+    }
+
     fn patched(&self) -> Kept {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
@@ -1888,98 +2269,89 @@ impl ReplayJob {
                 None => Fetch::Unread,
             },
         );
-        let (live, report, patch, mut refused) = replayed.unwrap_or_else(|_| {
+        let (live, report, patch, checked) = replayed.unwrap_or_else(|_| {
             let first = self
                 .ancestry
                 .first()
                 .map_or(self.cut, |suffix| suffix.start.max(self.cut));
-            let unread = vec![first];
             (
                 Vec::new(),
                 SuffixReport {
-                    unread,
+                    unread: vec![first],
                     ..SuffixReport::default()
                 },
                 Patch::new(&SuffixReport::default(), std::iter::empty()),
-                Refused::new(),
+                Checked::new(),
             )
         });
-        refused.sort_unstable();
-        (live, report, Arc::new(patch), refused)
-    }
-
-    /// Returns each disputed block of the reads in `changed`, paired with its read. `changed` holds the bytes each
-    /// read's previous issue returned, and `report` is the replay over the latest issues.
-    /// `report` and `refused` come from the same replay, and `refused` is in ascending order.
-    fn disputed(
-        &self,
-        changed: &[(u64, Vec<u8>, u64)],
-        firsts: &[(u64, Vec<u8>, u64)],
-        (report, refused): (&SuffixReport, &[u64]),
-    ) -> Vec<Disputed> {
-        let failed =
-            |lsn: u64, bytes: Option<&[u8]>| self.judged(lsn, bytes).map(|judged| judged.0);
-        let magic =
-            |hole: &BlockHole| matches!(hole, BlockHole::Header(HeaderMismatch::Magic { .. }));
-        let mut disputed = Vec::new();
-        for (read, earlier, before) in changed {
-            let Some((count, later, after)) = self.blocks.get(read) else {
-                continue;
-            };
-            let third = self.thirds.binary_search(read).is_ok();
-            for at in 0..*count {
-                let range = at as usize * UNIT_LEN..(at as usize + 1) * UNIT_LEN;
-                let earlier = earlier.get(range.clone());
-                let earlier = earlier.filter(|_| !is_absent(*before, at));
-                let later = later.get(range).filter(|_| !is_absent(*after, at));
-                let first = first_of(firsts, *read, at);
-                if earlier == later || (first.is_some() && first == later) {
-                    continue;
-                }
-                let lsn = read + at;
-                let cause = BlockHole::Content;
-                let records = || {
-                    refused.binary_search(&lsn).is_ok()
-                        || report.damage.contains(&Hole { lsn, cause })
-                };
-                let Some(later) = failed(lsn, later).or_else(|| records().then_some(cause)) else {
-                    continue;
-                };
-                let earlier = failed(lsn, earlier);
-                let unwritten = magic(&later) && earlier.as_ref().is_some_and(magic);
-                if !(third && unwritten) {
-                    disputed.push((lsn, (*read, *count), !third && earlier.is_none()));
-                }
-            }
-        }
-        disputed
+        (live, report, Arc::new(patch), checked)
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
         let (first, (_, bytes, absent)) = self.blocks.range(..=lsn).next_back()?;
-        let at = lsn - first;
-        if is_absent(*absent, at) {
-            return None;
-        }
-        let at = at as usize * UNIT_LEN;
-        bytes.get(at..at + UNIT_LEN)
+        let place = lsn - first;
+        let at = place as usize * UNIT_LEN;
+        bytes
+            .get(at..at + UNIT_LEN)
+            .filter(|_| !is_absent(*absent, place))
     }
 
-    fn returned(&self, firsts: &[(u64, Vec<u8>, u64)], lsn: u64) -> bool {
-        let read = self.blocks.range(..=lsn).next_back().map(|read| *read.0);
-        let first = read.and_then(|read| first_of(firsts, read, lsn - read));
-        first.is_some() && first == self.unit(lsn)
+    fn images(&self, read: u64, lsn: u64) -> Vec<Option<&[u8]>> {
+        let place = lsn - read;
+        let at = place as usize * UNIT_LEN;
+        let held = |absent: u64| !is_absent(absent, place);
+        let earlier = self.earlier.get(&read).into_iter().flatten();
+        let earlier =
+            earlier.map(|(issue, absent)| issue.get(at..at + UNIT_LEN).filter(|_| held(*absent)));
+        let latest = self.blocks.get(&read);
+        let latest = latest
+            .and_then(|(_, issue, absent)| issue.get(at..at + UNIT_LEN).filter(|_| held(*absent)));
+        earlier.chain([latest]).collect()
     }
 
-    /// Returns the check that `bytes` fail as block `lsn`, paired with whether they verify under the other
-    /// block-write encoding, or `None` for a block that opens.
-    /// BOUNDED-MANIFEST keeps the ranges of the ancestry's suffixes disjoint, so at most one suffix holds `lsn`.
-    fn judged(&self, lsn: u64, bytes: Option<&[u8]>) -> Option<(BlockHole, bool)> {
-        let context = &self.context;
+    fn settled(&self, read: u64, lsn: u64) -> Settled {
         let holds = |suffix: &&Suffix| lsns(suffix, self.cut, &self.prefix).contains(&lsn);
-        let session = self.ancestry.iter().find(holds)?.session;
+        let Some(session) = self
+            .ancestry
+            .iter()
+            .find(holds)
+            .map(|suffix| suffix.session)
+        else {
+            return Settled::Loads;
+        };
+        let images = self.images(read, lsn);
+        let holes: Vec<Option<BlockHole>> = (images.iter())
+            .map(|image| self.hole(session, lsn, *image))
+            .collect();
+        let last = images.len() - 1;
+        let pairs = || (0..last).flat_map(|a| (a + 1..=last).map(move |b| (a, b)));
+        let opened = |at: usize| holes[at].is_none();
+        if pairs().any(|(a, b)| opened(a) && opened(b) && images[a] != images[b]) {
+            return Settled::Unread;
+        }
+        if opened(last) {
+            return Settled::Loads;
+        }
+        let magic = |at: usize| {
+            matches!(
+                holes[at],
+                Some(BlockHole::Header(HeaderMismatch::Magic { .. }))
+            )
+        };
+        let alike = |(a, b): (usize, usize)| images[a].is_some() && images[a] == images[b];
+        let closed = (0..last).all(|at| !opened(at));
+        match closed && (pairs().any(alike) || (last == 2 && magic(1) && magic(2))) {
+            true => Settled::Classed,
+            false => Settled::Open,
+        }
+    }
+
+    /// `hole` returns `Some(BlockHole::Unread)` for missing bytes. For present bytes, it returns the error from
+    /// opening block `lsn` of `session`, or `None` on success.
+    fn hole(&self, session: u64, lsn: u64, bytes: Option<&[u8]>) -> Option<BlockHole> {
+        let context = &self.context;
         let Some(bytes) = bytes else {
-            return Some((BlockHole::Unread, false));
+            return Some(BlockHole::Unread);
         };
         let mut unit = bytes.to_vec();
         let block = Block {
@@ -1988,10 +2360,36 @@ impl ReplayJob {
             lsn,
         };
         let (crc, write, reader) = (context.crc, context.write, context.reader);
-        let hole = open(crc, write, block, reader, &mut unit, Vec::new()).err()?;
-        let crossed = hole == BlockHole::Header(HeaderMismatch::Key)
-            && verifies(crc, write.other(), block, reader, bytes);
-        Some((hole, crossed))
+        open(crc, write, block, reader, &mut unit, Vec::new()).err()
+    }
+
+    /// `once` pairs each qualifying block outside `withheld` with its read. A block qualifies when the latest issue
+    /// lacks its bytes or returns bytes distinct from every earlier issue. For each range of `checked`, the search
+    /// covers the blocks of the range and the blocks of its suffix in reads issued more than once.
+    fn once(&self, checked: &[(u64, u64)]) -> Vec<(u64, (u64, u64))> {
+        let mut once = Vec::new();
+        for &(from, at) in checked {
+            let suffixes = self.ancestry.iter();
+            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+            let Some(lsns) = suffixes.find(|lsns| lsns.contains(&at)) else {
+                continue;
+            };
+            for (&read, &(count, ..)) in self.blocks.range(..lsns.end) {
+                let reread = self.earlier.contains_key(&read);
+                for lsn in lsns.start.max(read)..lsns.end.min(read.saturating_add(count)) {
+                    let images = self.images(read, lsn);
+                    let Some((latest, earlier)) = images.split_last() else {
+                        continue;
+                    };
+                    let twice = latest.is_some() && earlier.contains(latest);
+                    let held = self.withheld.binary_search(&lsn).is_ok();
+                    if (reread || (from..=at).contains(&lsn)) && !twice && !held {
+                        once.push((lsn, (read, count)));
+                    }
+                }
+            }
+        }
+        once
     }
 
     fn unconfirmed_holes(&self, report: &SuffixReport) -> Vec<(u64, (u64, u64))> {
@@ -2002,7 +2400,7 @@ impl ReplayJob {
             .chain(report.other.iter().copied());
         let held = lsns.filter_map(|lsn| {
             let (&first, &(count, ..)) = self.blocks.range(..=lsn).next_back()?;
-            (lsn - first < count && self.confirmed.binary_search(&first).is_err())
+            (lsn - first < count && !self.earlier.contains_key(&first))
                 .then_some((lsn, (first, count)))
         });
         held.collect()
@@ -2015,36 +2413,99 @@ impl Window {
     fn decode(self) -> WindowOut {
         #[cfg(test)]
         assert!(!WINDOW_PANIC.with(std::cell::Cell::get));
+        self.held()
+    }
+
+    /// The window retains up to `self.room` rows in unit order.
+    fn held(self) -> WindowOut {
         let (context, first) = (&self.context, self.first);
         let (mut damage, mut tally) = (Vec::new(), Tally::default());
         // Every decoded unit's rows lie in one vector, each unit's in the range it decoded to.
-        let mut rows: Vec<Row> = Vec::with_capacity(self.count as usize * ROWS);
-        let units: Vec<Option<std::ops::Range<usize>>> = (first..first + self.count)
-            .map(|unit| {
-                let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
-                let held = !is_absent(self.absent, u64::from(unit - first));
-                let decoded = match self.bytes.get(at..at + UNIT_LEN).filter(|_| held) {
-                    Some(bytes) => context
-                        .unit(context.write, unit, bytes, &mut tally, &mut rows)
-                        .map_err(|failed| {
-                            let seen = (unit, (failed, context.crc.checksum(bytes)));
-                            let first = self.confirms.as_deref();
-                            if first.is_some_and(|first| !first.contains(&seen)) {
-                                tally.unit_0 &= unit != 0;
-                                return None;
+        let mut rows: Vec<Row> = Vec::with_capacity(self.room);
+        let (mut units, mut rest) = (Vec::with_capacity(self.count as usize), None);
+        for unit in first..first + self.count {
+            let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
+            let start = if unit == first {
+                self.rest.unwrap_or(0)
+            } else {
+                0
+            };
+            let fits = if rest.is_some() {
+                0
+            } else {
+                self.room - rows.len()
+            };
+            let keep = start..start + fits;
+            let (mut counted, before) = (Tally::default(), tally);
+            let held = !is_absent(self.absent, u64::from(unit - first));
+            let decoded = match self.bytes.get(at..at + UNIT_LEN).filter(|_| held) {
+                Some(bytes) => {
+                    let tally = if self.rest.is_some() {
+                        &mut counted
+                    } else {
+                        &mut tally
+                    };
+                    let decoded =
+                        context.unit(context.write, unit, bytes, tally, (&mut rows, keep.clone()));
+                    let seen = |failed| (unit, (failed, context.crc.checksum(bytes)));
+                    let first = self.confirms.as_deref().filter(|_| self.rest.is_none());
+                    let opened = |held: &(u32, Seen)| held.0 == unit && held.1.0.is_none();
+                    match decoded {
+                        Err(_) if self.rest.is_some() => Err(None),
+                        Ok(filled) => match first {
+                            Some(first)
+                                if first.iter().any(opened) && !first.contains(&seen(None)) =>
+                            {
+                                rows.truncate(from);
+                                *tally = before;
+                                Err(None)
                             }
-                            let other = context.write.other();
-                            tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
-                            Some(seen.1)
-                        }),
-                    None => Err(None),
-                };
-                decoded
-                    .map(|()| from..rows.len())
-                    .map_err(|failed| damage.push((unit, failed)))
-                    .ok()
-            })
-            .collect();
+                            _ => Ok(filled),
+                        },
+                        Err(failed) => match seen(Some(failed)) {
+                            seen if first.is_some_and(|first| !first.contains(&seen)) => {
+                                *tally = before;
+                                Err(None)
+                            }
+                            (_, (_, sum)) => {
+                                let other = context.write.other();
+                                tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
+                                Err(Some((failed, sum)))
+                            }
+                        },
+                    }
+                }
+                None => Err(None),
+            };
+            if rest.is_none() {
+                units.push(decoded.as_ref().ok().map(|_| from..rows.len()));
+            }
+            match decoded {
+                Ok(filled) if rest.is_none() && filled > keep.end => rest = Some((unit, keep.end)),
+                Ok(_) => {}
+                Err(failed) if self.rest.is_none() => damage.push((unit, failed)),
+                Err(_) => {}
+            }
+        }
+        let failed = damage
+            .iter()
+            .any(|held: &(u32, Option<Failed>)| held.1.is_some());
+        let mut opened = Vec::new();
+        if failed && self.rest.is_none() && self.confirms.is_none() {
+            opened.reserve_exact(self.count as usize);
+            for unit in first..first + self.count {
+                let at = (unit - first) as usize * UNIT_LEN;
+                let bytes = self.bytes.get(at..at + UNIT_LEN);
+                let bytes = bytes.filter(|_| damage.iter().all(|held| held.0 != unit));
+                opened.extend(bytes.map(|bytes| (unit, context.crc.checksum(bytes))));
+            }
+        }
+        #[cfg(test)]
+        HELD.with_borrow_mut(|held| {
+            if let Some(held) = held {
+                held.push((first, self.rest.unwrap_or(0), rows.len()));
+            }
+        });
         // Each destination's spans reserve a quarter above an even share of the window's rows, and the destination of
         // the first row's slot reserves every row's slot, since a capture pass emits its members in slot order.
         let share = rows.len() / context.destinations;
@@ -2084,14 +2545,27 @@ impl Window {
         let held = held.filter(|_| !CHUNKS_REFUSED.with(std::cell::Cell::get));
         let refused = held.is_none();
         let mut regroup = Regroup {
-            named: context.named as usize,
             chunks: vec![held.unwrap_or_default()],
             places: starts.clone(),
+            counts: Counts::of(context.write),
             ..Regroup::default()
         };
+        // An opening row reserves extents for the rows this window holds after it; the owner's regroup grows an entry
+        // the window leaves open as a later window's rows continue it.
+        let mut after = rows.len();
         for (at, unit) in (first as usize..).zip(units).filter(|_| !refused) {
-            regroup.unit(at, unit.map(|unit| &rows[unit]));
+            let unit = unit.map(|unit| &rows[unit]);
+            after -= unit.map_or(0, <[Row]>::len);
+            regroup.unit(at, unit, after);
         }
+        #[cfg(test)]
+        OPENED.with_borrow_mut(|opened| {
+            if let Some(opened) = opened {
+                let open = regroup.open.as_ref();
+                let capacity = open.map_or(0, |(entry, ..)| entry.extents.capacity());
+                opened.push((first, self.rest.unwrap_or(0), capacity));
+            }
+        });
         let ends = std::mem::take(&mut regroup.places);
         let held = regroup.chunks.pop().unwrap_or_default();
         let mut marks = Marks::default();
@@ -2128,18 +2602,24 @@ impl Window {
         });
         let facts = facts.collect();
         let mut bytes = self.bytes;
-        bytes.clear();
+        if rest.is_none() {
+            bytes.clear();
+        }
         WindowOut {
             context: Arc::clone(context),
             first,
             count: self.count,
             damage,
+            opened,
             regroup,
             tally,
             facts,
             refused,
             confirms: self.confirms.is_some(),
             bytes,
+            absent: self.absent,
+            rest,
+            room: self.room,
         }
     }
 }
@@ -2162,7 +2642,7 @@ pub struct SlotDecode {
     damage: Option<UnitDamage>,
     failed: Vec<u32>,
     unread: Vec<u32>,
-    confirming: BTreeMap<u32, Arc<[(u32, Failed)]>>,
+    confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
     reread_units: u32,
     /// The whole entries the stitched windows routed.
@@ -2184,12 +2664,29 @@ pub struct SlotDecode {
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
     spares: Vec<Vec<u8>>,
+    /// `rest` holds the rows beyond a stitched window's `room`.
+    rest: Option<Rest>,
+    stitched: usize,
+    parts: Vec<usize>,
+}
+
+/// `Rest` represents the rows beyond a stitched window's `room`.
+#[derive(Debug)]
+struct Rest {
+    first: u32,
+    skip: usize,
+    count: u32,
+    room: usize,
+    bytes: Vec<u8>,
+    absent: u64,
+    after: usize,
 }
 
 impl SlotDecode {
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
-    /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units` or zero
+    /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
+    /// `prefix.slot_units`, or zero
     /// `destinations`, when the suffix LSN count overflows `u64`, or when the allocator refuses the destination table.
     /// Each destination's first job allocates its guard.
     /// The caller hands `ancestry` as a shard record holds it, in the order of BOUNDED-MANIFEST: increasing sessions
@@ -2203,7 +2700,7 @@ impl SlotDecode {
         (hasher, destinations): (KeyHasher, usize),
         (prefix, cut, ancestry): (Layout, u64, &[Suffix]),
     ) -> Option<Self> {
-        if units == 0 || destinations == 0 {
+        if units == 0 || units > prefix.slot_units || destinations == 0 {
             return None;
         }
         let (slots, payload) = shares(&limits, destinations);
@@ -2222,12 +2719,14 @@ impl SlotDecode {
             destinations,
             slots,
             units: payload,
+            charged_rows: charged_rows(units, prefix.slot_units),
+            past_charge: past_charge(units, prefix.slot_units),
         };
         let context = Arc::new(context);
         let regroup = Regroup {
-            named: units as usize,
             opened: Some(0),
             chunks: zeros(destinations)?,
+            counts: Counts::of(write),
             ..Regroup::default()
         };
         let mut lsns = ancestry.iter().map(|suffix| lsns(suffix, cut, &prefix));
@@ -2246,14 +2745,12 @@ impl SlotDecode {
                 cut,
                 ancestry: ancestry.to_vec(),
                 blocks: BTreeMap::new(),
+                earlier: BTreeMap::new(),
+                landed: Vec::new(),
                 rounds: 0,
-                confirmed: Vec::new(),
-                thirds: Vec::new(),
-                firsts: Vec::new(),
-                opened: Vec::new(),
                 tails: None,
                 kept: None,
-                changed: Vec::new(),
+                changed: false,
                 withheld: Vec::new(),
                 unreadable: Vec::new(),
             })),
@@ -2276,12 +2773,17 @@ impl SlotDecode {
             replayed: None,
             helper_failed: false,
             spares: Vec::new(),
+            rest: None,
+            stitched: 0,
+            parts: Vec::new(),
         })
     }
 
-    /// The estimated peak bytes a decode of `units` units under `limits` over `destinations` holds with at most
-    /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each
-    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with its routing
+    /// The estimated peak bytes a decode of `units` units in a slot of `slot_units` units under `limits` over
+    /// `destinations` holds with at most
+    /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each spare
+    /// contributing its byte capacity. Each held window contributes its buffer, and the windows the slot's units touch
+    /// also count [`ROWS`] rows per unit. Per row of [`rows_bound`]: its entry with its routing
     /// fingerprint, its one extent's word in its window's run, its drop bit in a mask of up to two bits a row, and
     /// three words of its guard's buffers, its key fingerprint word, that word's doubling slack and its sort scratch;
     /// per destination, its guard's slot and unit bitmaps and four key words; and per window of the slot and
@@ -2290,7 +2792,7 @@ impl SlotDecode {
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
     /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
     pub fn bytes(
-        units: u32,
+        (units, slot_units): (u32, u32),
         limits: &LoadLimits,
         destinations: usize,
         (windows, window_len): (usize, usize),
@@ -2306,10 +2808,8 @@ impl SlotDecode {
             + ROWS * (window_row + facts_row);
         let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
         let (window_len, window_unit) = (window_len as u128, window_unit as u128);
-        let per_window = window_len
-            + size_of::<(Window, WindowOut)>() as u128
-            + window_len / UNIT_LEN as u128 * window_unit
-            + count as u128 * per_dest as u128;
+        let buffer = window_len + size_of::<(Window, WindowOut)>() as u128;
+        let dests = count as u128 * per_dest as u128;
         // A guard's list of spent buffers holds up to four handles.
         let guard = size_of::<Option<DestGuard>>()
             + size_of::<usize>()
@@ -2323,16 +2823,28 @@ impl SlotDecode {
             + 2 * size_of::<usize>()
             + map_node
             + replay;
-        let rows = u128::from(units.saturating_sub(1)) * ROWS as u128;
-        let chunks =
-            u128::from(units).div_ceil((window_len / UNIT_LEN as u128).max(1)) * count as u128;
-        let chunk =
-            4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
-        let held = (windows as u128 + SPARES as u128).checked_mul(per_window)?;
+        let rows = rows_bound(units, slot_units);
+        let chunks = chunk_bytes((units, slot_units), count, window_len);
+        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
+        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
+        let (per, touched) = touched(units, window_len);
+        let decoding = (windows as u128).min(touched);
+        let spare = window_len + size_of::<Vec<u8>>() as u128;
+        let held = (windows as u128)
+            .checked_mul(buffer)?
+            .checked_add(decoding.checked_mul(dests)?)?
+            .checked_add(
+                u128::from(units)
+                    .min(decoding * per)
+                    .checked_mul(window_unit)?,
+            )?
+            .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
-            .checked_add(chunks.checked_mul(chunk as u128)?)?
-            .checked_add(guard_buffers(units, limits, count) + count as u128 * guard as u128)?
+            .checked_add(chunks)?
+            .checked_add(
+                guard_buffers((units, slot_units), limits, count) + count as u128 * guard as u128,
+            )?
             .checked_add(fixed as u128 + count as u128 * queues as u128)?;
         usize::try_from(total).ok()
     }
@@ -2351,6 +2863,27 @@ impl SlotDecode {
         (guard.slots.capacity() + guard.marked.capacity()) * 8
     }
 
+    #[cfg(test)]
+    pub(super) fn open_capacity(&self) -> usize {
+        let open = self.regroup.open.as_ref();
+        open.map_or(0, |(entry, ..)| entry.extents.capacity())
+    }
+
+    #[cfg(test)]
+    pub(super) fn chunk_state(&self) -> usize {
+        let guards = self.homes.iter().flatten();
+        let state = guards.map(|guard| {
+            let masks = guard.chunks.iter().map(|chunk| chunk.dropped.capacity());
+            guard.chunks.capacity() * size_of::<Chunk>()
+                + guard.pending.capacity() * size_of::<usize>()
+                + masks.sum::<usize>() * size_of::<u64>()
+        });
+        state.sum()
+    }
+
+    /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
+    /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
+    /// under the patch once the replay landed.
     pub(in crate::storage) fn window(&self, first: u32, count: u32, bytes: Vec<u8>) -> Work {
         self.window_absent(first, count, bytes, 0)
     }
@@ -2374,6 +2907,8 @@ impl SlotDecode {
             bytes,
             absent,
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
+            room: count as usize * ROWS,
+            rest: None,
             confirms: self.confirming.get(&first).cloned(),
         }))
     }
@@ -2393,13 +2928,13 @@ impl SlotDecode {
     ) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
-        if let Some(replay) = &mut self.replay {
-            let first = replay.blocks.insert(lsn, (count, bytes, absent));
-            let second = replay.blocks.get(&lsn).map(|read| (&read.1, read.2));
-            let differs = |first: &(u64, Vec<u8>, u64)| Some((&first.1, first.2)) != second;
-            if let Some((_, first, before)) = first.filter(differs) {
-                replay.changed.push((lsn, first, before));
-            }
+        if let Some(replay) = &mut self.replay
+            && let Some((_, first, before)) = replay.blocks.insert(lsn, (count, bytes, absent))
+        {
+            let latest = replay.blocks.get(&lsn).map(|read| (&read.1, read.2));
+            replay.changed |= Some((&first, before)) != latest;
+            replay.earlier.entry(lsn).or_default().push((first, before));
+            replay.landed.push(lsn);
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
@@ -2428,7 +2963,7 @@ impl SlotDecode {
         {
             return Some(Work::Replay(replay));
         }
-        let stitched = self.next >= self.context.named;
+        let stitched = self.next >= self.context.named && self.rest.is_none();
         let patch = (self.replayed.as_ref())
             .and_then(|replayed| stitched.then(|| Arc::clone(&replayed.patch)));
         let ready = |at: &usize| {
@@ -2461,26 +2996,29 @@ impl SlotDecode {
         match done {
             Done::Window(mut out) if out.first >= self.next && ours(&out.context) => {
                 self.helper_failed |= out.refused;
-                if self.spares.len() < SPARES {
+                if out.rest.is_none() && self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
-                let failed = |&(unit, damage): &(u32, Option<Failed>)| Some((unit, damage?));
-                let failed: Vec<(u32, Failed)> = out.damage.iter().filter_map(failed).collect();
+                let failed = out.damage.iter().any(|held| held.1.is_some());
                 let deferred = self.confirming.contains_key(&out.first);
                 match (out.confirms, deferred) {
-                    (false, false)
-                        if !failed.is_empty() && !self.landed.contains_key(&out.first) =>
-                    {
+                    (false, false) if failed && !self.landed.contains_key(&out.first) => {
                         let (first, count) = (out.first, out.count);
-                        self.confirming.insert(first, failed.into());
+                        let failed = |&(unit, failed): &(u32, Option<Failed>)| {
+                            failed.map(|(damage, sum)| (unit, (Some(damage), sum)))
+                        };
+                        let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
+                        let seen = out.damage.iter().filter_map(failed).chain(opened);
+                        self.confirming.insert(first, seen.collect());
                         self.rereads.push_back(Reread::Units { first, count });
                     }
                     (false, true) => {}
                     _ => {
                         if let Some(first) = self.confirming.remove(&out.first) {
                             let again = |unit: u32| out.damage.iter().any(|held| held.0 == unit);
-                            let verified = first.iter().filter(|held| !again(held.0));
-                            self.reread_units += verified.count() as u32;
+                            let verified =
+                                |held: &&(u32, Seen)| held.1.0.is_some() && !again(held.0);
+                            self.reread_units += first.iter().filter(verified).count() as u32;
                         }
                         self.landed.entry(out.first).or_insert(out);
                     }
@@ -2489,6 +3027,7 @@ impl SlotDecode {
             Done::Dest(mut job) if ours(&job.context) => {
                 self.confirmed[job.dest] += job.applied;
                 self.helper_failed |= job.refused;
+                job.windows.reserve_exact(self.queues[job.dest].len());
                 job.windows.append(&mut self.queues[job.dest]);
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
@@ -2503,32 +3042,97 @@ impl SlotDecode {
             }
             _ => {}
         }
-        while let Some(out) = self.landed.remove(&self.next) {
-            self.next += out.count;
-            self.regroup.append(out.regroup);
-            self.tally.add(out.tally);
-            for (unit, damage) in out.damage {
-                if let Some((damage, _)) = damage {
-                    self.failed.push(unit);
-                    if (self.damage).is_none_or(|held| matches!(held, UnitDamage::Unread { .. })) {
-                        self.damage = Some(damage);
+        self.stitch();
+    }
+
+    /// Stitches the landed windows in unit order. The rows past a window's room decode on this thread into a window of
+    /// the same room once every destination applied the window before them, and they stitch ahead of every later
+    /// window, so that read holds one window's rows at a time.
+    fn stitch(&mut self) {
+        loop {
+            let applied = self.confirmed.iter().min().copied().unwrap_or(0);
+            let out = match self.rest.take() {
+                Some(rest) if applied >= rest.after && !self.helper_failed => {
+                    let mut out = Window {
+                        context: Arc::clone(&self.context),
+                        first: rest.first,
+                        count: rest.count,
+                        bytes: rest.bytes,
+                        absent: rest.absent,
+                        patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
+                        room: rest.room,
+                        rest: Some(rest.skip),
+                        confirms: None,
                     }
-                } else {
-                    self.unread.push(unit);
-                    self.damage.get_or_insert(UnitDamage::Unread { unit });
+                    .held();
+                    self.helper_failed |= out.refused;
+                    if out.rest.is_none() && self.spares.len() < SPARES {
+                        self.spares.push(std::mem::take(&mut out.bytes));
+                    }
+                    Box::new(out)
                 }
+                Some(rest) => return self.rest = Some(rest),
+                None => {
+                    let Some(out) = self.landed.remove(&self.next) else {
+                        return;
+                    };
+                    self.next += out.count;
+                    out
+                }
+            };
+            self.join(out);
+        }
+    }
+
+    fn join(&mut self, mut out: Box<WindowOut>) {
+        self.regroup.append(out.regroup);
+        self.tally.add(out.tally);
+        let clears = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
+        for (unit, damage) in out.damage {
+            if let Some((damage, _)) = damage {
+                self.failed.push(unit);
+                if (self.damage).is_none_or(|held| matches!(held, UnitDamage::Unread { .. })) {
+                    self.damage = Some(damage);
+                }
+            } else {
+                self.unread.push(unit);
+                self.damage.get_or_insert(UnitDamage::Unread { unit });
             }
-            for (dest, mut facts) in out.facts.into_iter().enumerate() {
-                facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
-                self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;
-                self.queues[dest].push(facts);
+        }
+        let empty = clears.then(|| Chunk::of(Entries::default()));
+        for (dest, mut facts) in out.facts.into_iter().enumerate() {
+            facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
+            self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;
+            if let Some(empty) = &empty {
+                facts.clear(empty);
             }
+            // Spare queue capacity counts toward heap usage at every destination; the memory estimate charges for
+            // queued fact sets.
+            self.queues[dest].reserve_exact(1);
+            self.queues[dest].push(facts);
+        }
+        self.stitched += 1;
+        if let Some((first, skip)) = out.rest {
+            let mut bytes = std::mem::take(&mut out.bytes);
+            let skipped = first - out.first;
+            bytes.drain(..(skipped as usize * UNIT_LEN).min(bytes.len()));
+            self.parts.push(self.stitched);
+            self.rest = Some(Rest {
+                first,
+                skip,
+                count: out.first + out.count - first,
+                room: out.room,
+                bytes,
+                absent: out.absent.checked_shr(skipped).unwrap_or(0),
+                after: self.stitched,
+            });
         }
     }
 
     /// The reads released: the slot windows every destination applied, in unit order, and the suffix reads landed.
     pub fn released(&self) -> usize {
-        self.confirmed.iter().min().copied().unwrap_or(0) + self.reads
+        let applied = self.confirmed.iter().min().copied().unwrap_or(0);
+        applied - self.parts.partition_point(|&part| part <= applied) + self.reads
     }
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
@@ -2578,7 +3182,7 @@ impl SlotDecode {
     pub fn done(&self) -> bool {
         let sealed =
             (self.homes.iter()).all(|home| home.as_ref().is_some_and(|guard| guard.sealed));
-        self.helper_failed || (self.next >= self.context.named && sealed)
+        self.helper_failed || (self.next >= self.context.named && self.rest.is_none() && sealed)
     }
 }
 
@@ -2589,13 +3193,14 @@ impl Context {
     #[inline(never)]
     fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8], rows: &mut Vec<Row>) -> bool {
         let (from, mut scratch) = (rows.len(), Tally::default());
-        let decoded = self.unit(write, unit, bytes, &mut scratch, rows);
+        let decoded = self.unit(write, unit, bytes, &mut scratch, (rows, 0..0));
         rows.truncate(from);
         decoded.is_ok() && scratch.short.is_none()
     }
 
-    /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit
-    /// that fails its identity, crc or content check adds no row (CHECK-BEFORE-ROUTE).
+    /// Decodes unit `unit` from `bytes`. Unit 0 records its counts in `tally` and returns 0. For a data unit, `unit`
+    /// returns the unit's row count and appends to `rows` the rows whose position in the unit lies in `keep`, only
+    /// after the identity, crc and content checks pass and every row of the unit decodes (CHECK-BEFORE-ROUTE).
     #[inline(never)]
     fn unit(
         &self,
@@ -2603,8 +3208,8 @@ impl Context {
         unit: u32,
         bytes: &[u8],
         tally: &mut Tally,
-        rows: &mut Vec<Row>,
-    ) -> Result<(), UnitDamage> {
+        (rows, keep): (&mut Vec<Row>, std::ops::Range<usize>),
+    ) -> Result<usize, UnitDamage> {
         let content = UnitDamage::Content { unit };
         let named = self.named;
         let expected = ExpectedHeader {
@@ -2640,48 +3245,86 @@ impl Context {
         if unit == 0 {
             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
             let (rows, entries) = (u64_at(0), u64_at(8));
-            let contradicts = if recorded != named {
-                Some(UnitDamage::Units { recorded, named })
-            } else {
-                (units(rows) != u64::from(named) || entries > rows || nonzero(&payload[20..]))
-                    .then_some(content)
+            let named_units = u64::from(named);
+            let spans = |form: &Form| match form {
+                Form::Rows => units(rows) == named_units,
+                Form::Compact => {
+                    let fewest = rows.div_ceil(most(write) as u64) + 1;
+                    rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
+                }
             };
-            if let Some(damage) = contradicts {
+            let counted = recorded == named && entries <= rows && !nonzero(&payload[24..]);
+            let form = Form::of(u32::from_le_bytes(payload[20..24].try_into().unwrap()))
+                .filter(|form| counted && spans(form));
+            let Some(form) = form else {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
-                return Err(damage);
-            }
+                return Err(match recorded == named {
+                    true => content,
+                    false => UnitDamage::Units { recorded, named },
+                });
+            };
             tally.counts = Some((rows, entries));
+            tally.form(form, 0);
+            Ok(0)
         } else {
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
-            if filled == 0 || filled > ROWS || payload[4..ROWS_AT] != [0; 4] || nonzero(unused) {
+            let mask = payload[5];
+            let Some(form) = Form::of(u32::from(payload[4])) else {
+                return Err(content);
+            };
+            // A unit with nonzero reserved bytes still contributes to the form tally.
+            tally.form(form, unit);
+            if payload[6..ROWS_AT] != [0; 2] {
                 return Err(content);
             }
             let from = rows.len();
-            let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
-            if write == BlockWrite::Atomic {
-                rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
-            } else {
-                rows.extend(packed.chunks_exact(stride).map_while(|packed| {
-                    let mut whole = [0; ROW_LEN];
-                    whole[..stride].copy_from_slice(packed);
-                    row(&whole)
-                }));
-            }
-            if rows.len() - from < filled {
+            let whole = match form {
+                Form::Rows => {
+                    let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
+                    if filled == 0 || filled > ROWS || mask != 0 || nonzero(unused) {
+                        return Err(content);
+                    }
+                    let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+                    let widened = |packed: &[u8]| {
+                        let mut whole = [0; ROW_LEN];
+                        whole[..stride].copy_from_slice(packed);
+                        row(&whole)
+                    };
+                    match (write, keep.start == 0 && filled <= keep.end) {
+                        (BlockWrite::Atomic, true) => {
+                            rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
+                            rows.len() - from == filled
+                        }
+                        (_, true) => {
+                            rows.extend(packed.chunks_exact(stride).map_while(widened));
+                            rows.len() - from == filled
+                        }
+                        (_, false) => {
+                            keep_rows(packed.chunks_exact(stride).map(widened), keep, rows)
+                                == filled
+                        }
+                    }
+                }
+                Form::Compact => {
+                    decode_compact(write, &payload[ROWS_AT..], (filled, mask), keep, rows)
+                }
+            };
+            if !whole {
                 rows.truncate(from);
                 return Err(content);
             }
             tally.rows += filled as u64;
-            if filled < ROWS && unit + 1 < named {
+            tally.compact |= matches!(form, Form::Compact);
+            tally.top = Some(unit);
+            if filled < form.rows(write).0 && unit + 1 < named {
                 tally.short.get_or_insert(unit as usize);
             }
             if unit + 1 == named {
                 tally.last = Some(filled);
             }
+            Ok(filled)
         }
-        Ok(())
     }
 
     /// The routing fingerprint of `key` and its destination.
@@ -2738,10 +3381,15 @@ impl SlotDecode {
     /// The load of the slot and its suffix: the final entries by destination and their verdict, the damage found, if
     /// any, and the suffix's report. A short data unit before the last, a row that breaks an entry other than by
     /// continuing the entry an undecoded unit cut, an intact unit 0 that contradicts the named count, rows or entries
-    /// above unit 0's counts, a last unit holding other rows than those counts imply, and counts missed while every unit
+    /// above unit 0's counts, a last unit of a form-0 slot holding other rows than those counts imply, and counts missed while every unit
     /// decoded cannot follow from another unit's damage: the slot holds an encoding other than the one its identity
     /// names, so it loads cold with the stale-write refusal. Every other damage keeps the entries of the intact units
     /// (`LossIsFaultLocal`).
+    ///
+    /// Two intact units of different forms load the slot cold with the stale-write refusal. So does a compact slot
+    /// whose row count exceeds the slot's charged capacity, whose nonfinal data unit holds fewer than [`least`] rows,
+    /// or whose unit 0 count lies outside the decoded rows plus what the undecoded data units hold: [`least`] to
+    /// [`most`] rows for one before the last, and 1 to [`most`] for the last.
     ///
     /// The verdict of an inconsistent slot is the stale-write refusal, whatever the guard decides. Otherwise it is the
     /// first failing rule of: the guard's rules over the slot's whole entries in the batch guard's order, then over the
@@ -2781,6 +3429,9 @@ impl SlotDecode {
             broken,
             foreign,
             starts,
+            cut,
+            hidden,
+            proven: (above, below),
             ..
         } = self.regroup;
         let Replayed {
@@ -2791,25 +3442,77 @@ impl SlotDecode {
             reread_tails,
             ..
         } = *self.replayed?;
-        let (held, failed, unread, found) = (self.damage, self.failed, self.unread, self.found);
+        let (held, failed, mut unread, found) = (self.damage, self.failed, self.unread, self.found);
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
+        let mixed = self.tally.mixed().map(|unit| unit as usize);
+        let compact = self.tally.has_compact();
+        let (fewest, most) = Form::Compact.rows(self.context.write);
+        // An undecoded data unit before the last holds `fewest` to `most` compact rows, and an undecoded last unit 1 to
+        // `most`, so unit 0's row count lies between `low` and `high`.
+        let undecoded = (failed.iter().chain(&unread)).filter(|&&unit| unit > 0);
+        let (low, high) = undecoded.fold((rows, rows), |(low, high), &unit| {
+            let least = if unit as usize == last { 1 } else { fewest };
+            (
+                low.saturating_add(least as u64),
+                high.saturating_add(most as u64),
+            )
+        });
+        // When `cut` is present, the remaining entry rows beyond the trailing hidden units' minimum raise `low`.
+        let trail = cut.map_or(0, |(_, _, next, count)| {
+            let least = (hidden as u64).saturating_sub(1) * fewest as u64 + 1;
+            u64::from(count.saturating_sub(next)).saturating_sub(least)
+        });
+        let (low, high) = (
+            low.saturating_add(above).saturating_add(trail),
+            high.saturating_sub(below),
+        );
         let contradicts = counts.is_some_and(|(counted, whole)| {
+            let rows_contradict = match compact {
+                false => tail_rows.is_some_and(|filled| {
+                    (last as u64 - 1) * ROWS as u64 + filled as u64 != counted
+                }),
+                true => !(low..=high).contains(&counted),
+            };
             starts > whole
                 || whole.saturating_sub(found) > counted.saturating_sub(rows)
-                || tail_rows.is_some_and(|filled| {
-                    (last as u64 - 1) * ROWS as u64 + filled as u64 != counted
-                })
+                || rows_contradict
         });
-        let inconsistent = short.is_some() || foreign || unit_0 || contradicts;
+        let past_room = compact && low > self.context.charged_rows;
+        let inconsistent =
+            short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
+        let cleared = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
+        debug_assert!(!cleared || inconsistent, "a cleared slot loads cold");
         // An inconsistency among decoded units outranks a failed read; a broken entry may follow the gap an unread
-        // unit left.
-        let first = match held {
-            Some(UnitDamage::Unread { .. }) if inconsistent => {
-                Some(content(short.or(broken).unwrap_or(last)))
+        // unit left. For a compact slot, the highest decoded data unit serves as the fallback location for reporting an
+        // inconsistency.
+        let shows = short.into_iter().chain(mixed).min();
+        let counted_at = match (compact, self.tally.top) {
+            (true, Some(top)) => top as usize,
+            _ => last,
+        };
+        let doubted = inconsistent && !unit_0 && self.reread_units > 0;
+        if doubted {
+            let counts = (contradicts || past_room).then_some(0);
+            let units = short.into_iter().chain(mixed).chain(broken).chain(counts);
+            for unit in units.map(|unit| unit as u32) {
+                if !(failed.contains(&unit) || unread.contains(&unit)) {
+                    unread.push(unit);
+                }
             }
-            _ => held.or(short.map(content)).or(broken.map(content)),
+            unread.sort_unstable();
         }
-        .or(inconsistent.then(|| content(last)));
+        let first = match held {
+            _ if doubted => {
+                let lowest = unread.first().map(|&unit| UnitDamage::Unread { unit });
+                held.filter(|held| !matches!(held, UnitDamage::Unread { .. }))
+                    .or(lowest)
+            }
+            Some(UnitDamage::Unread { .. }) if inconsistent => {
+                Some(content(shows.or(broken).unwrap_or(counted_at)))
+            }
+            _ => held.or(shows.map(content)).or(broken.map(content)),
+        }
+        .or((inconsistent && !doubted).then(|| content(counted_at)));
         let sum = |count: fn(&DestGuard) -> u64| guards.iter().map(count).sum::<u64>();
         let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         let entries = found - sum(|g| g.gone.dropped) + live;
@@ -2817,6 +3520,7 @@ impl SlotDecode {
         let unchecked = self.context.checked.is_err();
         let (verdict, cause, final_set) =
             match verdict(&self.context, self.tally, (found, entries, units), &guards) {
+                _ if doubted => (Err(LoadRefusal::Unreadable), None, false),
                 _ if inconsistent => (
                     Err(LoadRefusal::StaleWrite),
                     (!unchecked).then_some(LoadCause::Saved),
@@ -2862,8 +3566,6 @@ impl SlotDecode {
 /// chunk, as [`unit`](Self::unit) states.
 #[derive(Debug, Default)]
 struct Regroup {
-    /// The slot's named unit count, which bounds the rows still to come.
-    named: usize,
     /// The rows of each unit before the first opening row, `None` for an undecoded unit, and that row's unit.
     lead: Vec<(usize, Option<Vec<Row>>)>,
     opened: Option<usize>,
@@ -2879,9 +3581,14 @@ struct Regroup {
     orphan: bool,
     /// The entry the last undecoded unit cut.
     cut: Option<(CaptureEntry, (u64, u32), u16, u16)>,
-    /// The most rows the undecoded data units since the last regrouped row hold; while nonzero, the next row may
-    /// continue the entry those units cut.
+    /// The undecoded data units since the last regrouped row; while nonzero, the next row may continue the entry those
+    /// units cut.
     hidden: usize,
+    /// `proven.0` totals each judged gap's rows above `hidden * counts.fewest`, and `proven.1` each exact gap's room
+    /// below `hidden * counts.most`.
+    proven: (u64, u64),
+    /// `counts[form as usize]` holds the [`Counts`] of that form under the slot's block-write encoding.
+    counts: [Counts; 2],
     starts: u64,
     /// The first unit whose rows break an entry.
     broken: Option<usize>,
@@ -2890,11 +3597,12 @@ struct Regroup {
 }
 
 impl Regroup {
-    /// Regroups `rows`, the rows of unit `at`, into whole entries; `None` stands for a unit that did not decode.
+    /// Regroups `rows`, the rows of unit `at`, into whole entries; `None` stands for a unit that did not decode, and
+    /// `after` counts the rows the caller passes in its later calls for the same window or lead.
     /// Callers pass each unit once, in unit order; until `opened` is set, rows before the first opening row go to
     /// `lead`. A missing unit or a row that does not continue the open entry drops that entry. A break is foreign
     /// unless it is a continuation row after an undecoded unit, before the next row that opens an entry.
-    fn unit(&mut self, at: usize, mut rows: Option<&[Row]>) {
+    fn unit(&mut self, at: usize, mut rows: Option<&[Row]>, after: usize) {
         if self.opened.is_none() {
             let opens = rows.and_then(|rows| rows.iter().position(|row| row.index == 0));
             let (lead, body) = rows
@@ -2913,12 +3621,13 @@ impl Regroup {
             }
             // Entry rows reside in data units (`at > 0`), so only an undecoded data unit can interrupt an entry.
             if at > 0 {
-                self.hidden += ROWS;
+                self.hidden += 1;
             }
             return;
         };
-        // Every unit from `at` on holds at most `ROWS` rows, so `left` bounds the rows still to come.
-        let mut left = (self.named - at) * ROWS;
+        // `left` counts the rows this call and the caller's later calls hold after the current row, the most extents an
+        // entry opened here gains before a later window's rows continue it.
+        let mut left = after + rows.len();
         // Each row is read where it lies in `rows`: a copy of the 96-byte row to the stack is stored in wide pieces, and
         // the loop's first reads are narrow fields out of the middle of those stores.
         for row in rows {
@@ -2977,22 +3686,37 @@ impl Regroup {
     }
 
     /// Judges `row`, the first row at unit `at` after the open entry was lost, against the entry an undecoded unit cut
-    /// and the `hidden` rows. `held` means the row broke an open entry and makes the break foreign; a break is also
-    /// foreign when `hidden == 0` or the hidden rows cannot account for the break. [`append`](Self::append) passes a
-    /// later window's first opening row. Returns whether the row continues the cut entry.
+    /// and the `hidden` undecoded units. A row continues the cut entry across `hidden` units of [`Counts::fewest`] to
+    /// [`Counts::run`] rows each. For an accepted continuation, the hidden units account for exactly `index - next`
+    /// rows of the cut entry. A separate entry fits the gap when `!names_cut` and the cut entry's remaining rows plus
+    /// `index` total at most `hidden * counts.run`, and the hidden units then account for at least that total.
     fn resumes(&mut self, at: usize, held: bool, row: &Row) -> bool {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
-        let index = row.index;
+        let counts = self.counts[row.form as usize];
+        let (fewest, run, widest) = (
+            hidden * counts.fewest,
+            hidden * counts.run,
+            hidden * counts.most,
+        );
+        let index = usize::from(row.index);
         let names_cut = cut.as_ref().is_some_and(|(entry, ..)| row.continues(entry));
-        let continues = names_cut
-            && cut.as_ref().is_some_and(|(_, _, next, count)| {
-                row.count == *count && index >= *next && usize::from(index - next) == hidden
-            });
-        let rest = cut.map_or(0, |(_, _, next, count)| usize::from(count - next));
-        let fits = continues || (!names_cut && rest + usize::from(index) <= hidden);
+        let gap = cut.as_ref().and_then(|(_, _, next, count)| {
+            let gap = index.checked_sub(usize::from(*next))?;
+            (names_cut && row.count == *count && (fewest..=run).contains(&gap)).then_some(gap)
+        });
+        let continues = gap.is_some();
+        let rest = cut.map_or(0, |(_, _, next, count)| {
+            usize::from(count.saturating_sub(next))
+        });
+        let fits = continues || (!names_cut && rest.saturating_add(index) <= run);
         if held || index != 0 || !fits {
             self.broken.get_or_insert(at);
             self.foreign |= held || hidden == 0 || !fits;
+        }
+        let rows = gap.unwrap_or(rest.saturating_add(index));
+        self.proven.0 = (self.proven.0).saturating_add(rows.saturating_sub(fewest) as u64);
+        if continues {
+            self.proven.1 = (self.proven.1).saturating_add(widest.saturating_sub(rows) as u64);
         }
         continues
     }
@@ -3001,8 +3725,13 @@ impl Regroup {
     /// breaks the entry still open here. `later`'s completed chunks were handed to their destinations before the call,
     /// so `append` takes only its open, cut and lead state.
     fn append(&mut self, mut later: Regroup) {
-        for (at, rows) in std::mem::take(&mut later.lead) {
-            self.unit(at, rows.as_deref());
+        let lead = std::mem::take(&mut later.lead);
+        let mut after: usize = (lead.iter())
+            .filter_map(|(_, rows)| rows.as_ref().map(Vec::len))
+            .sum();
+        for (at, rows) in lead {
+            after -= rows.as_ref().map_or(0, Vec::len);
+            self.unit(at, rows.as_deref(), after);
         }
         let (Some(at), Some(first)) = (later.opened, later.first) else {
             return;
@@ -3012,6 +3741,10 @@ impl Regroup {
         self.broken = self.broken.or(later.broken);
         self.foreign |= later.foreign;
         self.starts += later.starts;
+        self.proven = (
+            (self.proven.0).saturating_add(later.proven.0),
+            (self.proven.1).saturating_add(later.proven.1),
+        );
         (self.open, self.orphan) = (later.open, later.orphan);
         (self.cut, self.hidden) = (later.cut, later.hidden);
     }

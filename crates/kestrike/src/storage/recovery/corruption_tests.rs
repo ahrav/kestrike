@@ -705,7 +705,7 @@ const CASES: &[Case] = &[
         header: None,
         name: "unit 0 payload byte 20",
         action: Action::Refuse,
-        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 1, 0, 0, 0]),
+        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 2, 0, 0, 0]),
     },
     Case {
         row: "unit-0-counts",
@@ -864,6 +864,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "recovery::checkpoint_tests",
         include_str!("checkpoint_tests.rs"),
+    ),
+    (
+        "recovery::compact_unit_tests",
+        include_str!("compact_unit_tests.rs"),
     ),
     (
         "recovery::corruption_tests",
