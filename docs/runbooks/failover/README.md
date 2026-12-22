@@ -443,7 +443,16 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
-  and the `version` raised by one. This proof does not cover a writer that
+  and the `version` raised by one. Hold the two times as counts of microseconds
+  since the Unix epoch, which read the same in every time zone: `observed_at_us`
+  is such a count, and `stat -c %.6Y -- {directory_file}` prints the file's last
+  modification as seconds since that epoch with six decimals, which without the
+  point is the count of its microseconds. The tick is later only where
+  `observed_at_us` reads above that count. Both are readings of one clock, the
+  wall clock of `{reconciler_host}`. Record each count with its time in UTC,
+  which `jq -r '.observed_at_us / 1000000 | todate'` on the document prints for
+  the tick and `date -u -d @<seconds>` for the seconds that `stat` printed. This
+  proof does not cover a writer that
   ignores `{directory_lock}`, or the first directory a restarted run admits.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
