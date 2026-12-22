@@ -356,12 +356,16 @@ fn within<T: Send + 'static>(
     let waited = polled(bound, POLL, &|| false, &unbroken(kernel), || {
         Ok(returned(&taken))
     });
-    waited?.unwrap_or_else(|| {
-        Err(io::Error::new(
+    match waited? {
+        Some(Handed::Answer(answer)) => answer,
+        Some(Handed::Lost) => Err(io::Error::other(
+            "the thread that makes the call ended with no answer",
+        )),
+        None => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!("the call did not return within {bound:?}"),
-        ))
-    })
+        )),
+    }
 }
 
 /// `EndFile` owns the end file until [`EndFile::written`] or [`EndFile::closed`] moves it to a
@@ -709,11 +713,29 @@ pub(super) struct Request<'a> {
     pub(super) arguments: &'a [OsString],
 }
 
+/// `piped` opens a pipe with `pipe2` and returns its read and write ends, both nonblocking and
+/// close-on-exec.
+///
+/// # Errors
+///
+/// `piped` returns the OS error of a failed `pipe2`, `ErrorKind::InvalidData` where `pipe2`
+/// returns 0 and leaves fewer than two distinct descriptors, and each error of [`flagged`].
 fn piped() -> io::Result<(File, OwnedFd)> {
+    let mut ends = [-1; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    piped_through(|ends| unsafe {
-        libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK)
-    })
+    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if ends[0] < 0 || ends[1] < 0 || ends[0] == ends[1] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pipe2 returned 0 and gave no two descriptors",
+        ));
+    }
+    // SAFETY: `pipe2` returned 0 and stored two distinct nonnegative descriptors, which this
+    // function now owns.
+    let (read, write) = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    flagged(read, write)
 }
 
 /// `flags` reads the flag word of `descriptor` that `query` names, `F_GETFL` or `F_GETFD`.
@@ -730,33 +752,14 @@ fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int>
     }
 }
 
-/// `piped_through` returns the two ends of the pipe that `make` opens. `make` follows `pipe2`'s
-/// convention: on success it writes the read and write descriptors to `ends`, in that order, and
-/// returns 0. Both returned ends are nonblocking and close-on-exec.
+/// `flagged` returns `read` and `write` where both are nonblocking and close-on-exec.
 ///
 /// # Errors
 ///
-/// `piped_through` returns the OS error of a `make` that returns nonzero and of a failed flag
-/// query. It returns `ErrorKind::InvalidData` where `make` returns 0 and `ends` holds fewer than
-/// two distinct descriptors, or an end lacks `O_NONBLOCK` or `FD_CLOEXEC`. `piped_through` closes
-/// both ends if a flag query fails or either end lacks a required flag.
-fn piped_through(
-    make: impl FnOnce(&mut [libc::c_int; 2]) -> libc::c_int,
-) -> io::Result<(File, OwnedFd)> {
-    let mut ends = [-1; 2];
-    if make(&mut ends) != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if ends[0] < 0 || ends[1] < 0 || ends[0] == ends[1] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "pipe2 returned 0 and gave no two descriptors",
-        ));
-    }
-    // SAFETY: `from_raw_fd` relies on `make` transferring exclusive ownership of both live
-    // descriptors on success.
-    let owned = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    for end in ends {
+/// `flagged` returns the OS error of a failed flag query and `ErrorKind::InvalidData` where an
+/// end lacks `O_NONBLOCK` or `FD_CLOEXEC`. Both ends close on each error.
+fn flagged(read: File, write: OwnedFd) -> io::Result<(File, OwnedFd)> {
+    for end in [read.as_raw_fd(), write.as_raw_fd()] {
         let nonblocking = flags(end, libc::F_GETFL)? & libc::O_NONBLOCK != 0;
         let closing = flags(end, libc::F_GETFD)? & libc::FD_CLOEXEC != 0;
         if !nonblocking || !closing {
@@ -766,7 +769,7 @@ fn piped_through(
             ));
         }
     }
-    Ok(owned)
+    Ok((read, write))
 }
 
 /// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
@@ -801,15 +804,19 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
         }
         *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
+    let open = flags(0, libc::F_GETFD);
+    let free = open.is_err_and(|error| error.raw_os_error() == Some(libc::EBADF));
     let descriptor = process::pidfd((*id)?).ok()?;
+    if descriptor.as_raw_fd() == 0 && !free {
+        // A returned 0 may refer to an existing descriptor when the earlier `F_GETFD` query
+        // yielded anything other than `EBADF`, so the tool leaves it open.
+        let _standing = descriptor.into_raw_fd();
+        return None;
+    }
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
-            let _unclosed = descriptor.into_raw_fd();
-            None
-        }
+        Ok(Held::Running | Held::Ended(_)) => Some(descriptor),
         Ok(Held::Gone) | Err(_) => None,
-        Ok(_) => Some(descriptor),
     }
 }
 
@@ -825,15 +832,17 @@ enum Launch {
     Cut(u8),
 }
 
-/// `returned` polls for the worker's result. A worker that ended with no result reads as a call
-/// that failed.
-fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
+/// `Handed` distinguishes a worker's answer from channel disconnection before delivery.
+enum Handed<T> {
+    Answer(io::Result<T>),
+    Lost,
+}
+
+fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<Handed<T>> {
     match taken.try_recv() {
-        Ok(answer) => Some(answer),
+        Ok(answer) => Some(Handed::Answer(answer)),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(io::Error::other(
-            "the thread that makes the call ended with no answer",
-        ))),
+        Err(TryRecvError::Disconnected) => Some(Handed::Lost),
     }
 }
 
@@ -915,6 +924,8 @@ fn group_killed_through(descriptor: &OwnedFd) -> io::Result<()> {
 /// [`GRACE`]. If the start is still pending at the start-return deadline,
 /// the tool attempts SIGKILL for the child's group through the descriptor. If that attempt fails
 /// and no earlier attempt succeeded, it attempts SIGKILL for the child alone.
+/// When the starter thread's channel closes ahead of an answer, the tool makes the same SIGKILL
+/// attempts at once and returns [`UNREAD`].
 ///
 /// Invariant: before [`REAP`], polling attempts SIGKILL only after reading [`Mark::Held`].
 fn launched(
@@ -961,8 +972,9 @@ fn launched(
     });
     let signal = interrupt.recorded();
     let line = match waited {
-        Ok(Some(Ok(child))) => return Launch::Started(child, alive),
-        Ok(Some(Err(error))) => return Launch::Failed(error),
+        Ok(Some(Handed::Answer(Ok(child)))) => return Launch::Started(child, alive),
+        Ok(Some(Handed::Answer(Err(error)))) => return Launch::Failed(error),
+        Ok(Some(Handed::Lost)) => None,
         Ok(None) if signal.is_some() => None,
         Ok(None) => Some(format!(
             "deadline: the start of {name} passed its {:?}; stopping it",
@@ -1001,23 +1013,29 @@ fn launched(
         Ok(returned(&taken))
     });
     let ended = match handed_back {
-        Ok(Some(Ok(mut child))) => {
+        Ok(Some(Handed::Answer(Ok(mut child)))) => {
             let early = || stop == Pending::Killed;
             let grace = Grace::From(began, GRACE);
             halted(kernel, end, &mut child, name, grace, &early)
         }
-        Ok(Some(Err(_))) => true,
-        _ => {
+        Ok(Some(Handed::Answer(Err(_)))) => true,
+        out => {
             if let Some(child) = pin.as_ref()
                 && group_killed_through(child).is_err()
                 && stop != Pending::Killed
             {
                 let _ = process::killed_through(child);
             }
-            (kernel.say)(format!(
-                "deadline: the start of {name} did not return {} seconds behind its stop; {name} may run",
-                REAP.as_secs()
-            ));
+            (kernel.say)(if matches!(out, Ok(Some(Handed::Lost))) {
+                format!(
+                    "deadline: the thread that starts {name} ended with no answer; {name} may run"
+                )
+            } else {
+                format!(
+                    "deadline: the start of {name} did not return {} seconds behind its stop; {name} may run",
+                    REAP.as_secs()
+                )
+            });
             return Launch::Cut(UNREAD);
         }
     };

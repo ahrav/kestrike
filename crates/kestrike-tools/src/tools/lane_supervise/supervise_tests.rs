@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, piped,
-    piped_through, probed, reporting, run, settled, stated, stopped, supervised,
+    Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, flagged, pinned,
+    piped, probed, reporting, run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -1265,6 +1265,11 @@ fn late_start(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
+fn lost_start(_: &mut Command) -> io::Result<Child> {
+    released();
+    panic!("the case ends the starter thread ahead of its answer");
+}
+
 const ALONE: &str = "KESTRIKE_LANE_SUPERVISE_ALONE";
 
 /// `alone` returns true in a process that `rerun` started for the case `name` alone. In any
@@ -1706,6 +1711,50 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
 }
 
 #[test]
+fn a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit() {
+    if !alone("a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit") {
+        return;
+    }
+    for cut in [true, false] {
+        let interrupt = Interrupt::new();
+        let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let prepared = Cell::new(false);
+        let signal = |to: libc::pid_t, signal: libc::c_int| {
+            sends.borrow_mut().push(signal);
+            (Kernel::REAL.signal)(to, signal)
+        };
+        let pause = |time: Duration| {
+            if interrupt.recorded().is_some() {
+                RELEASED.store(true, Ordering::SeqCst);
+            } else if cut && prepared.get() {
+                interrupt.record(libc::SIGTERM);
+            }
+            (Kernel::REAL.pause)(time)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            pause: &pause,
+            prepare: &|_| prepared.set(true),
+            start: lost_start,
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        RELEASED.store(!cut, Ordering::SeqCst);
+        let command = words(&["sh", "-c", "exit 0"]);
+        let request = requested(Duration::from_secs(600), "600", &command);
+        let code = supervised(&request, &kernel, &interrupt);
+        let said = "deadline: the thread that starts sh ended with no answer; sh may run";
+        assert_eq!(
+            (code, lines.into_inner()),
+            (UNREAD, vec![said.to_owned()]),
+            "cut by a recorded SIGTERM ahead of the thread's end: {cut}"
+        );
+        assert_eq!(interrupt.recorded().is_some(), cut);
+        assert_eq!(sends.into_inner(), [], "cut: {cut}");
+    }
+}
+
+#[test]
 fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap() {
     if !alone(
         "a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap",
@@ -1796,53 +1845,56 @@ fn a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing()
     assert_ne!(flags, -1, "descriptor 0 is closed");
 }
 
+/// The C library issues `fcntl64` for `fcntl` on 32-bit ARM and x86.
+#[cfg(any(target_arch = "arm", target_arch = "x86"))]
+const FLAG_CALLS: &[libc::c_long] = &[libc::SYS_fcntl, libc::SYS_fcntl64];
+#[cfg(not(any(target_arch = "arm", target_arch = "x86")))]
+const FLAG_CALLS: &[libc::c_long] = &[libc::SYS_fcntl];
+
 #[test]
-fn a_pipe_that_lacks_a_flag_the_tool_asked_is_refused_and_both_its_ends_are_closed() {
-    if !alone("a_pipe_that_lacks_a_flag_the_tool_asked_is_refused_and_both_its_ends_are_closed") {
+fn a_pipe_with_an_end_that_lacks_a_flag_is_refused_and_both_its_ends_are_closed() {
+    if !alone("a_pipe_with_an_end_that_lacks_a_flag_is_refused_and_both_its_ends_are_closed") {
         return;
     }
-    let both = libc::O_CLOEXEC | libc::O_NONBLOCK;
-    for flags in [0, libc::O_NONBLOCK, libc::O_CLOEXEC, both] {
-        let numbers = Cell::new([-1; 2]);
-        let made = piped_through(|ends| {
-            // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-            let answer = unsafe { libc::pipe2(ends.as_mut_ptr(), flags) };
-            numbers.set(*ends);
-            answer
-        });
-        // SAFETY: `fcntl` with `F_GETFD` needs only the descriptor number, passed by value.
-        let open =
-            |descriptor: libc::c_int| unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1;
-        let [read, write] = numbers.get();
-        assert!(
-            read >= 0 && write >= 0,
-            "premise: a pipe under flags {flags:#x}"
-        );
-        match made {
-            Ok(_) => {
-                assert_eq!(flags, both, "a pipe under flags {flags:#x} is taken");
-                assert!(
-                    open(read) && open(write),
-                    "an end of the taken pipe is closed"
-                );
+    let unset: libc::c_long = 0;
+    let rows = [
+        None,
+        Some((0, libc::F_SETFL)),
+        Some((0, libc::F_SETFD)),
+        Some((1, libc::F_SETFL)),
+        Some((1, libc::F_SETFD)),
+    ];
+    for row in rows {
+        let (read, write) = piped().expect("premise: a pipe with both flags on both ends");
+        let ends = [read.as_raw_fd(), write.as_raw_fd()];
+        if let Some((end, set)) = row {
+            // SAFETY: `F_SETFL` and `F_SETFD` read the descriptor number and the flag word.
+            let cleared = unsafe { libc::fcntl(ends[end], set, unset) };
+            assert_eq!(cleared, 0, "premise: {}", io::Error::last_os_error());
+        }
+        let checked = flagged(read, write);
+        let left = ends.map(open);
+        match (row, checked) {
+            (None, Ok(_)) => assert_eq!(left, [true; 2], "an end of the taken pipe is closed"),
+            (Some(_), Err(refused)) => {
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{row:?}");
+                assert_eq!(left, [false; 2], "{row:?}: an end stays open");
             }
-            Err(refused) => {
-                assert_ne!(
-                    flags, both,
-                    "the pipe with both flags is refused: {refused}"
-                );
-                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-                let closed = !open(read) && !open(write);
-                assert!(
-                    closed,
-                    "an end of the pipe under flags {flags:#x} stays open"
-                );
-            }
+            (row, checked) => panic!("(end, cleared flag word) {row:?}: {checked:?}"),
         }
     }
-    crate::process_support::call_answered(libc::SYS_fcntl, libc::EPERM);
-    let unread = piped().expect_err("a pipe whose flags cannot be read");
+    let (read, write) = piped().expect("premise: a pipe");
+    let ends = [read.as_raw_fd(), write.as_raw_fd()];
+    let filtered = thread::spawn(move || {
+        for call in FLAG_CALLS {
+            crate::process_support::call_answered(*call, libc::EPERM);
+        }
+        flagged(read, write).map(drop)
+    });
+    let unread = filtered.join().expect("the filtered thread returns");
+    let unread = unread.expect_err("a pipe whose flags cannot be read");
     assert_eq!(unread.raw_os_error(), Some(libc::EPERM), "{unread}");
+    assert_eq!(ends.map(open), [false; 2], "an end of the unread pipe");
 }
 
 #[test]
@@ -2302,17 +2354,33 @@ fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
     }
 }
 
-#[test]
-fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+/// The returned reader yields `id` as a native-endian `pid_t`, then reaches EOF.
+fn report_of(id: u32) -> File {
     use std::io::Write;
     let (read, mut write) = std::io::pipe().expect("premise: a pipe");
-    let report = File::from(std::os::fd::OwnedFd::from(read));
-    let parent = std::os::unix::process::parent_id();
-    let id = libc::pid_t::try_from(parent).expect("a process id fits pid_t");
+    let id = libc::pid_t::try_from(id).expect("a process id fits pid_t");
     write
         .write_all(&id.to_ne_bytes())
         .expect("premise: the report is written");
-    drop(write);
+    File::from(std::os::fd::OwnedFd::from(read))
+}
+
+fn open(descriptor: libc::c_int) -> bool {
+    let unused: libc::c_long = 0;
+    // SAFETY: `F_GETFD` uses only the descriptor number and ignores the variadic operand.
+    unsafe { libc::fcntl(descriptor, libc::F_GETFD, unused) != -1 }
+}
+
+/// The count includes the descriptor of the listing itself.
+fn descriptors() -> usize {
+    let listed = std::fs::read_dir("/proc/self/fd").expect("premise: the descriptors list");
+    listed.count()
+}
+
+#[test]
+fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+    let parent = std::os::unix::process::parent_id();
+    let report = report_of(parent);
     let mut kept = None;
     for call in 0..3 {
         let descriptor = pinned(&report, &mut kept);
@@ -2326,29 +2394,54 @@ fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_
 
 #[test]
 fn a_pidfd_open_that_returns_0_and_opens_no_descriptor_is_refused_and_closes_nothing() {
-    use std::io::Write;
     if !alone("a_pidfd_open_that_returns_0_and_opens_no_descriptor_is_refused_and_closes_nothing") {
         return;
     }
-    // SAFETY: `fcntl` with `F_GETFD` needs only the descriptor number, passed by value.
-    let open = || unsafe { libc::fcntl(0, libc::F_GETFD) } != -1;
-    assert!(open(), "premise: descriptor 0 is open");
+    assert!(open(0), "premise: descriptor 0 is open");
     let mut child = leader("sleep", &["600"]);
-    let (read, mut write) = std::io::pipe().expect("premise: a pipe");
-    let report = File::from(std::os::fd::OwnedFd::from(read));
-    let id = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-    write
-        .write_all(&id.to_ne_bytes())
-        .expect("premise: the report is written");
-    drop(write);
+    let report = report_of(child.id());
     let mut kept = None;
     let pin = pinned(&report, &mut kept).expect("premise: the child is pinned with no filter");
     drop(pin);
+    let parent = process::pidfd(std::os::unix::process::parent_id());
+    let parent = parent.expect("premise: the parent's descriptor opens");
     crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
     for call in 0..2 {
         let descriptor = pinned(&report, &mut kept);
         assert!(descriptor.is_none(), "call {call}: descriptor 0 is pinned");
-        assert!(open(), "call {call}: descriptor 0 is closed");
+        assert!(open(0), "call {call}: descriptor 0 is closed");
+    }
+    // SAFETY: `dup2` reads only its two descriptor numbers.
+    let placed = unsafe { libc::dup2(parent.as_raw_fd(), 0) };
+    assert_eq!(placed, 0, "premise: {}", io::Error::last_os_error());
+    for call in 0..2 {
+        let descriptor = pinned(&report, &mut kept);
+        let through = "with the parent's process descriptor at 0, where waitid answers ECHILD";
+        assert!(descriptor.is_none(), "call {call}, {through}: a pin");
+        assert!(open(0), "call {call}, {through}: descriptor 0 is closed");
+    }
+    child.kill().expect("the child gets its KILL");
+    child.wait().expect("the child is reaped");
+}
+
+/// The `waitid` filter returns `EBADF` after `pinned` opens the child's process descriptor,
+/// exercising the cleanup path on every retry.
+#[test]
+fn a_process_descriptor_whose_state_reading_fails_is_closed_at_each_retry() {
+    if !alone("a_process_descriptor_whose_state_reading_fails_is_closed_at_each_retry") {
+        return;
+    }
+    let mut child = leader("sleep", &["600"]);
+    let report = report_of(child.id());
+    let mut kept = None;
+    let pin = pinned(&report, &mut kept).expect("premise: the child is pinned with no filter");
+    drop(pin);
+    let held = descriptors();
+    crate::process_support::call_answered(libc::SYS_waitid, libc::EBADF);
+    for call in 0..3 {
+        let descriptor = pinned(&report, &mut kept);
+        assert!(descriptor.is_none(), "call {call}: the child is pinned");
+        assert_eq!(descriptors(), held, "call {call}: the open descriptors");
     }
     child.kill().expect("the child gets its KILL");
     child.wait().expect("the child is reaped");
