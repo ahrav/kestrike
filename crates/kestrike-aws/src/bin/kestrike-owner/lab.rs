@@ -118,7 +118,10 @@ pub(crate) fn invoked() -> Option<ExitCode> {
 /// given: the binding crate's build is what holds each to 64 lowercase hexadecimal digits. The tool
 /// `lane-probe` states the form a second time, in the pattern of its reader: a case of the built tool holds
 /// this function, by its text, to that pattern, and the workspace lane's case of the lab line holds a
-/// started program's pair to it.
+/// started program's pair to it. The header of a driven run's samples file states a program's pair in this
+/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there, and the tool
+/// `measure-pair` reads a header's pair by it and refuses another, so a change of the form here finds those
+/// two as well. No case holds this function to them.
 pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
     let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
     format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
