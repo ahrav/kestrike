@@ -148,7 +148,7 @@
     },
     {
       "item": "d-standing-extent-plan-decisions-and-owner-map-verified",
-      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the items the record names, over the ghost unit map; the proofs judge the contracts alone: that the claim installs the reserved locator on its own slot's record and that the table release reads its own slot's record stay with the audited effect-site rows and the seeded gate-held reserve history, and that the slot record's locator, written by the claim or by a restored install, names the owner's extent is the rightful-locator item that the Verus inventory lists as trusted at the commit that adds this item. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the items the record names, over the ghost unit map and record table, with at most one contiguous extent per slot; the claim requires an empty slot record and an already free input range; the proofs judge the contracts alone: that the claim installs the reserved locator on its own slot's record and that the table release reads its own slot's record stay with the audited effect-site rows and the seeded gate-held reserve history, and that the slot record's locator, written by the claim or by a restored install, names the owner's extent is the rightful-locator item that the Verus inventory lists as trusted at the commit that adds this item. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-grace-reader-protection-model",
@@ -164,7 +164,7 @@
     },
     {
       "item": "d-standing-persisted-prefix-advances-only-over-gapless-completions-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of durable::advance with a prefix below u64::MAX, which its requires clause admits; the proof judges the contract alone, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK. The suffix delta writer is an excluded effect site: the log advances the durable prefix only through `advance`, and the tick stores that prefix with release. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input of durable::advance with a prefix below u64::MAX, which its requires clause admits; the proof judges the contract alone, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK; the gapless run starts at the writer's starting LSN; the durable-prefix reading assumes that the supplied LSN's block persisted. The suffix delta writer is an excluded effect site: the log advances the durable prefix only through `advance`, and the tick stores that prefix with release. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-pool-custody-model",
