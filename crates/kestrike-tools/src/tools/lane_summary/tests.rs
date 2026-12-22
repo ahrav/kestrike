@@ -110,6 +110,57 @@ fn a_failed_open_reads_as_no_failure_only_in_an_evidence_directory_with_no_entry
     );
 }
 
+#[test]
+fn a_report_json_whose_open_fails_at_a_socket_or_a_fifo_ends_the_summary_with_its_line() {
+    let scratch = Scratch::new("special-report");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let report = evidence.join("report.json");
+    let revision = |_: &[&OsStr]| {
+        Ok(Ran {
+            code: 0,
+            stdout: "0123456789abcdef0123456789abcdef01234567\n".to_owned(),
+            stderr: String::new(),
+        })
+    };
+    let host = Host {
+        top: &scratch.0,
+        env: &|_| None,
+        run: &revision,
+    };
+    let words = ["report", "rc11", "evidence", ""].map(OsString::from);
+    let refused = || Stop::refused(format!("{}: it is no regular file", report.display()));
+    let red = "### RC11 litmus oracle: red\n\
+               - revision 0123456789abcdef0123456789abcdef01234567\n\
+               - reason: the judgment did not run\n";
+    let socket = std::os::unix::net::UnixListener::bind(&report).expect("the socket is bound");
+    assert_eq!(answer(&words, &host), Err(refused()), "a socket");
+    drop(socket);
+    fs::remove_file(&report).expect("the socket is removed");
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: root opens a file of mode 0");
+        return;
+    }
+    let mode = |mode: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&report, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    let name = std::ffi::CString::new(report.as_os_str().as_encoded_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    mode(0);
+    assert_eq!(answer(&words, &host), Err(refused()), "a FIFO of mode 0");
+    fs::remove_file(&report).expect("the FIFO is removed");
+    fs::write(&report, r#"{"credited": true}"#).expect("the report is written");
+    mode(0);
+    assert_eq!(
+        answer(&words, &host),
+        Ok(red.to_owned()),
+        "a file of mode 0"
+    );
+}
+
 /// `ten_slowest` returns `<numeric name suffix> <seconds>` entries in Kani summary order for a
 /// credited report. The report holds `seconds` in order under names that descend from
 /// `h<seconds.len() - 1>` to `h00`. With at least two harnesses, descending numeric suffixes

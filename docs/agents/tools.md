@@ -2872,7 +2872,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Seven differences stand beside those of
+`git`, `cargo` and the launcher. Eight differences stand beside those of
 [The lane's reads](#the-lanes-reads). The tool reads `failure.txt` through one open that fails on a
 symbolic link at the name and returns at once for a FIFO, and it takes a reason of at most 65,536 bytes:
 a `failure.txt` that is a symbolic link, a FIFO or another entry that is no regular file, or that holds
@@ -2880,16 +2880,20 @@ more bytes, ends the summary with exit 1, where the program read a link's target
 dangling or looping link as no failure, waited on a FIFO and read a file of any length. Where that open
 finds no entry, the tool reads no failure only in an evidence directory that stands with no entry at the
 name, and an `EVIDENCE` that names no directory ends the summary with exit 1, where the program printed
-the summary of a lane with no failure. The tool reads every other file of the evidence through that
-open as well, each up to 1,073,741,824 bytes, the receipt verifier's `READ_LIMIT`. A `pins.txt`, a
+the summary of a lane with no failure. The tool reads each other file of the evidence that the
+lane's summary reads through that open as well, up to 1,073,741,824 bytes, the receipt verifier's
+`READ_LIMIT`; a file the lane's lines do not read is not opened. A `pins.txt`, a
 `controls.txt` or a `run.txt` that is a symbolic link, a FIFO, a device or a directory, or that holds
 more bytes, ends the summary with exit 1 behind the lines it printed, where the program printed a
 link's target, read a dangling link as no file, waited on a FIFO and read a file of any length. A
 `report.json`, `selection.json`, `fuzz.json`, `qualified.json` or `guest.json` that is a symbolic
-link, a FIFO or a device, or that holds more bytes, ends the summary with exit 1, where the program
-read a link's target, waited on a FIFO and read a dangling link or an empty device as no document;
-a document that is absent, a directory, unreadable for another reason or no JSON reads as no
-document, as under the program. A witness or bound pattern is read by the test selection's
+link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1, where the
+program read a link's target, waited on a FIFO and read a dangling link or an empty device as no
+document; a document that is absent, a directory, a regular file whose open or read fails, bytes
+outside UTF-8 or no JSON reads as no document, as under the program. The Loom sources and
+`verification/genmc/expected.json` are files of the checkout: the tool reads each through the same
+open with a link followed, up to the same limit, so a FIFO or a device at such a name ends the
+summary with exit 1, where the program waited on the FIFO. A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most

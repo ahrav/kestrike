@@ -163,9 +163,13 @@ impl Summary<'_> {
 
     pub(super) fn load(&self, name: &str) -> Result<Option<Value>, Stop> {
         let path = self.evidence.join(name);
-        let text = match opened(&path, READ_LIMIT) {
+        let text = match opened(&path, Link::Refused, READ_LIMIT) {
             Ok(bytes) => String::from_utf8(bytes).map(newlines).ok(),
             Err(unopened) if unopened.withheld() => return Err(unopened.stop(&path)),
+            Err(Unopened::Open(_)) if special(&path) => {
+                let path = path.display();
+                return Err(Stop::refused(format!("{path}: it is no regular file")));
+            }
             Err(_) => None,
         };
         let Some(text) = text else {
@@ -267,14 +271,18 @@ impl Unopened {
     }
 }
 
-fn opened(path: &Path, limit: u64) -> Result<Vec<u8>, Unopened> {
-    let file = open_nowait(path, Link::Refused).map_err(Unopened::Open)?;
+fn opened(path: &Path, link: Link, limit: u64) -> Result<Vec<u8>, Unopened> {
+    let file = open_nowait(path, link).map_err(Unopened::Open)?;
     bounded_read(file, limit).map_err(Unopened::Read)
+}
+
+fn special(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|status| !status.is_file() && !status.is_dir())
 }
 
 fn recorded(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Stop> {
     let path = evidence.join(name);
-    match opened(&path, limit) {
+    match opened(&path, Link::Refused, limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(Unopened::Open(error)) if vacant(evidence, &path, &error) => Ok(None),
         Err(unopened) => Err(unopened.stop(&path)),
@@ -298,7 +306,7 @@ fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
 ///
 /// `read_text` refuses a file that cannot be read or is no UTF-8.
 pub(super) fn read_text(path: &Path) -> Result<String, Stop> {
-    let bytes = fs::read(path).map_err(|error| refused(path, &error))?;
+    let bytes = opened(path, Link::Followed, READ_LIMIT).map_err(|unopened| unopened.stop(path))?;
     String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))
