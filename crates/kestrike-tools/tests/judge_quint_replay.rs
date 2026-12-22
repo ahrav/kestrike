@@ -4915,7 +4915,11 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
             let unlisted = Laid::new(&declared.registry, &declared.names);
             fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
             let unstarted = ended(&unlisted, 101, "the laid roster reads");
-            assert_eq!(unstarted.written, BTreeMap::new(), "a start with no roster writes");
+            assert_eq!(
+                unstarted.written,
+                BTreeMap::new(),
+                "a start with no roster writes"
+            );
             let mut added = crate::quint_cases::added();
             if added.is_empty() {
                 return;
