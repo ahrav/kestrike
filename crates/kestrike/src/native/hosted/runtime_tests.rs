@@ -2801,7 +2801,7 @@ fn a_cancel_reaches_the_driver_for_its_own_request_and_for_no_other() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A TURN VISITS THE REQUESTS IT DRIVES, by the count of the records its passes read. Over a table of 1,024 entries one get stands with the thread behind an owner that takes no turn, in the table's highest entry, and the case steps the thread through 200 turns. A pass that reads the record of the request it drives reads one record a turn, 200 in all; the bound is 402, two a turn and two more. A pass that reads the record of every entry, or of every entry up to the highest it drives, reads 204,800. The get reads pending behind the last turn, so every turn drove it and read its record, and the 200 turns, the one that takes the get's start among them, allocate nothing on the polling thread. The engine's own wait ends a get no owner answers only behind its whole ladder of retries, hundreds of milliseconds where the 200 turns take a few: a host that slow fails the premise, and no host passes the bound by it.
+/// A TURN VISITS THE REQUESTS IT DRIVES, by the count of the records its passes read. Over a table of 1,024 entries one get stands with the thread behind an owner that takes no turn, in the table's highest entry, and the case steps the thread through 200 turns. A pass that reads the record of the request it drives reads one record a turn, 200 in all; the bound is 402, two a turn and two more. A pass that reads the record of every entry, or of every entry up to the highest it drives, reads 204,800. The get reads pending behind the last turn, so every turn drove it and read its record, and the 200 turns, the one that takes the get's start among them, allocate nothing on the polling thread. The engine's own wait ends a get no owner answers once its fetch has spent its retries, one at a turn at the most, and the case's client has one more of them than the case has turns, so nothing but the case's own turns could end the get and they are one too few: it stands through the 200 however far apart a host runs them.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2809,8 +2809,10 @@ fn a_cancel_reaches_the_driver_for_its_own_request_and_for_no_other() {
 #[test]
 fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024_entries() {
     let gate: Arc<Gate> = Arc::default();
+    const TURNS: u32 = 200;
     let mut config = link_config();
     config.entries = 1_024;
+    config.clients[0].fetch.attempts = TURNS + 1;
     // The get asks for a key nothing holds, so an entry needs no room for a body, and 1,024 entries stay inside the link's budget.
     (config.metadata_cap, config.body_cap) = (64, 0);
     let runtime = link_up_over(config, None, &gate, Custody::Lent);
@@ -2821,18 +2823,20 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
     // The owner takes no further turn, so nothing decides the get the thread is given.
     gate.silent.store(true, Ordering::SeqCst);
     // The get stands in the table's highest entry, so a pass that stops at a mark, or at the highest entry it drives, reads the table whole. The table lends its entries in the order they were freed, and a queued get's cancel frees its entry at once, so the draws reach every entry.
-    let held = loop {
+    let drawn = (0..1_024).find_map(|_| {
         let drawn = get(&handle, KEY);
         if drawn.entry == 1_023 {
-            break drawn;
+            return Some(drawn);
         }
         assert!(handle.cancel(drawn), "a queued get is cancelled");
-    };
+        None
+    });
+    let held = drawn.expect("the premise: one rotation of the table's entries lends its highest");
     let (read, allocated) = (
         runtime.visited_records(),
         gate.allocations.load(Ordering::SeqCst),
     );
-    for _ in 0..200 {
+    for _ in 0..TURNS {
         gate.step();
     }
     let read = runtime.visited_records() - read;
@@ -2943,7 +2947,7 @@ fn retired_in_one_turn(gate: &Gate, handle: &Handle, from: u64, to: u64) {
 
 /// A turn's reports stand in entry order, whatever the order of the starts. The case frees the table's entries so that it lends entry 7, then 5, then 6, and three gets take them in that order: the driver holds them behind an owner that takes no turn, started 7, 5, 6. The caller cancels the get of entry 5 alone, and a cancel discards its get's terminal, so the turn that reports the retirement frees the entry: that turn's pass takes the lowest entry off its list and moves the two above it down. The caller then cancels the other two, and one turn reports both retirements. The table frees entries in the order of a turn's reports and lends them in the order they were freed: behind the five entries that stood free, the next requests take 5, 6 and 7. A list in the order of the starts frees them 5, 7, 6, and a pass that cuts its list without moving the entries above a retired one never reports entry 7 again, so that entry stays occupied. Each cancel also finds its own start by its entry, since each get ends at its own cancel and no other request stands.
 ///
-/// Eight gets then start in one turn in the order 4, 5, 6, 7, 2, 3, 1, 0. The first four move no place of the list and the fifth moves four. The sixth would move four more, which reaches the table's eight entries, so it and the two behind it write their records alone, and the turn lists what it drives anew from its records and allocates nothing. Cancelled, the four gets the engine never held, in entries 0 to 3, retire a turn ahead of the four it held, so that turn's pass moves four entries down, and the table lends its entries from 0 up. A turn that leaves a start at or past the bound unlisted never reports it, so its entry stays occupied, and a list in the order of the starts frees the first four 2, 3, 1, 0.
+/// Eight gets then start in one turn in the order 4, 5, 6, 7, 2, 3, 1, 0. The first four move no place of the list and the fifth moves four. The sixth would move four more, which reaches the table's eight entries, so it and the two behind it write their records alone, and the turn lists what it drives anew from its records and allocates nothing: it reads 16 records, every record once to list them and each listed one once in its pass, and the turn behind it reads eight. Cancelled, the four gets the engine never held, in entries 0 to 3, retire a turn ahead of the four it held, so that turn's pass moves four entries down, and the table lends its entries from 0 up. A turn that leaves a start at or past the bound unlisted never reports it, so its entry stays occupied, and a list in the order of the starts frees the first four 2, 3, 1, 0.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2993,9 +2997,22 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
         burst,
         "the premise: the starts stand in the burst's order"
     );
-    let allocated = gate.allocations.load(Ordering::SeqCst);
+    let (read, allocated) = (
+        runtime.visited_records(),
+        gate.allocations.load(Ordering::SeqCst),
+    );
     gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        16,
+        "the turn of the burst read every record once to list its requests anew and each listed record once in its pass"
+    );
     gate.step();
+    assert_eq!(
+        runtime.visited_records() - read,
+        24,
+        "the turn behind it read its eight listed records"
+    );
     assert_eq!(handle.counters().entries_in_use, 8);
     assert_eq!(
         gate.allocations.load(Ordering::SeqCst),
