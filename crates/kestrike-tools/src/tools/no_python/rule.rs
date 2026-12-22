@@ -684,8 +684,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // How many braces of the `use` are open at `read`.
                 let mut braces = 0_usize;
                 // The last word of the import's path where the source spells it, none where
-                // that word stands behind a `$` and is a macro's parameter, and the same as it
-                // stood where the outermost repetition opened.
+                // that word stands behind a `$` and is a macro's parameter, and the spelled
+                // word that the outermost repetition stands directly behind.
                 let (mut brought, mut ahead) = (None, None);
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
@@ -700,9 +700,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         }
                         // Behind the mark of a repetition, `as` renames the last word of the
                         // path: the last inside the repetition and, since a repetition may
-                        // stand no time, the last ahead of it.
+                        // stand no time, the word that it stands directly behind. That
+                        // word is known for the outermost repetition alone.
                         (Piece::Word(b"as"), _, Some(Piece::Word(to))) if read - 1 == ended => {
-                            let other = ahead.filter(|_| ahead != brought);
+                            let other = ahead.filter(|_| open == 0 && ahead != brought);
                             for from in [brought, other].into_iter().flatten() {
                                 kept(&mut renamed, (from, to), &mut room)?;
                             }
@@ -731,7 +732,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                                 break;
                             }
                             if open == 0 {
-                                ahead = brought;
+                                let word = matches!(at(read - 2), Some(Piece::Word(_)));
+                                ahead = brought.filter(|_| word);
                             }
                             (open, repeated) = (open + 1, true);
                         }

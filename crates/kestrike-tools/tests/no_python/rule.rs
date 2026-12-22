@@ -1465,6 +1465,25 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     // refuses the source.
     let outside = called("stringify!({ use $(tag)* } * PROGRAM as TOOL)");
     assert_eq!(launched(&source(&outside)), [] as [&str; 0], "{outside}");
+    // The word ahead of a repetition is the path's last only where the repetition stands
+    // directly behind it and `as` stands behind that repetition's mark. In the first and the
+    // third source `as` stands inside the repetition behind `PROGRAM`, behind the mark of an
+    // inner one, and in the second `::` stands between `PROGRAM` and the repetition. A reader
+    // that takes the last word ahead of the outermost repetition for the word that `as`
+    // renames refuses the first and the third, and one that takes it across `::` the second.
+    for apart in [
+        ruled(
+            "$($($m:ident),+)?",
+            "use crate::{PROGRAM$(, $($m)::+ as TOOL)?};",
+        ),
+        ruled(
+            "$($name:ident),+",
+            "use crate::PROGRAM::$($name)::+ as TOOL;",
+        ),
+        ruled("$($($m:ident),+)?", "use PROGRAM$(::$($m)::+ as TOOL)?;"),
+    ] {
+        assert_eq!(launched(&source(&apart)), [] as [&str; 0], "{apart}");
+    }
     for refused in [
         ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
         called("stringify!(use $(use PROGRAM as TOOL))"),
