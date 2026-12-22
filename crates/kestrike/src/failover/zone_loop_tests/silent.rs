@@ -1,0 +1,231 @@
+use crate::failover::reconcile::Reconciler;
+use crate::failover::sim::host;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::failover::zone_loop::{Tick, ZoneLoop};
+use crate::storage::store::Client;
+use crate::storage::store::sim::{AsReconciler, MemLog};
+
+use super::observe::{Fixture, S, START};
+use super::survey::{designate_all, designate_attached, warm};
+use super::world::Recording;
+
+/// The first tick after designation starts the standby's silence bound.
+const NAMED: u64 = START + 200 * S;
+
+const PROTECTED: (ShardState, Option<Blocker>) = (ShardState::Protected, None);
+const SILENT: (ShardState, Option<Blocker>) =
+    (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+
+fn zone(shards: u32) -> Fixture {
+    let mut fixture = Fixture::new(6, shards);
+    fixture.waiting = true;
+    warm(&mut fixture, 12);
+    fixture
+}
+
+fn tick(fixture: &mut Fixture, quiet: &[u64], now_us: u64) -> Tick {
+    for number in (1..=fixture.hosts).filter(|number| !quiet.contains(number)) {
+        fixture.publish(number, &[]);
+    }
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, now_us)
+}
+
+/// The state and blocker of shard `number`'s row, the part's count of silent standbys and whether the shard's
+/// exposure clock runs.
+fn read(tick: &Tick, number: u32) -> ((ShardState, Option<Blocker>), u32, bool) {
+    let rows = &tick.survey.status().shards;
+    let row = rows.iter().find(|row| row.shard.get() == number).unwrap();
+    let silent = tick.part.blockers[Blocker::StandbySilent.position()];
+    ((row.state, row.blocker), silent, row.exposure_us.is_some())
+}
+
+#[test]
+fn the_bound_is_the_restart_grace_the_staleness_bound_and_the_fresh_window() {
+    let bounds = &zone(1).zone.bounds;
+    assert_eq!(bounds.fresh_us(), 30 * S, "three report periods of 10 s");
+    assert_eq!(bounds.standby_silent_us(), (60 + 3 + 30) * S);
+}
+
+/// H3's reports hold an empty entry list under an unavailable producer gauge: shard 1 reads `Protected` for 93 s,
+/// then `StandbySilent`, counted once with its exposure clock open, until the entry returns.
+#[test]
+fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_and_protected_once_the_entry_returns() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=9 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+        assert!(inside.survey.plan().steps.is_empty());
+    }
+    for at in 10..=40 {
+        let past = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&past, 1), (SILENT, 1, true), "{at}0 s");
+        assert!(
+            past.survey.plan().steps.is_empty(),
+            "the state plans no step"
+        );
+    }
+    fixture.stopped.clear();
+    let returned = tick(&mut fixture, &[], NAMED + 410 * S);
+    assert_eq!(read(&returned, 1), (PROTECTED, 0, false));
+}
+
+/// The 93 s bound starts at the last accepted report containing the entry.
+#[test]
+fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    for at in 0..=20 {
+        let waiting = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&waiting, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    fixture.stopped.insert((3, 1));
+    for at in 21..=29 {
+        let restarting = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&restarting, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    fixture.stopped.clear();
+    for at in 30..=45 {
+        let back = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&back, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+}
+
+/// While H3 publishes nothing the shard reads `StandbyUnknown`. The bound restarts at the first survey that reads
+/// H3 live again.
+#[test]
+fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    assert_eq!(read(&tick(&mut fixture, &[], NAMED), 1).0, PROTECTED);
+    for at in 5..=40 {
+        let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
+        assert_eq!(read(&quiet, 1), (unknown, 0, true), "{at}0 s");
+    }
+    for at in 41..=50 {
+        let back = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&back, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let past = tick(&mut fixture, &[], NAMED + 510 * S);
+    assert_eq!(read(&past, 1), (SILENT, 1, true));
+}
+
+/// A host reads live from its second accepted report, so a new loop's bound starts at its second survey.
+#[test]
+fn a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    let aged = tick(&mut fixture, &[], NAMED + 300 * S);
+    assert_eq!(read(&aged, 1).0, PROTECTED, "one survey starts the run");
+    let aged = tick(&mut fixture, &[], NAMED + 400 * S);
+    assert_eq!(read(&aged, 1).0, SILENT);
+    let recording = Recording {
+        inner: AsReconciler(fixture.store.clone()),
+        log: fixture.world.log.clone(),
+    };
+    let client = Client::open(recording, MemLog::default()).unwrap();
+    fixture.zone = ZoneLoop::new(Reconciler::new(client), fixture.zone.bounds.clone());
+    let restarted = NAMED + 410 * S;
+    let first = tick(&mut fixture, &[], restarted);
+    assert_eq!(read(&first, 1).0.0, ShardState::StandbyUnknown);
+    for at in 1..=10 {
+        let inside = tick(&mut fixture, &[], restarted + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let past = tick(&mut fixture, &[], restarted + 110 * S);
+    assert_eq!(read(&past, 1), (SILENT, 1, true));
+}
+
+/// H5 is standby of shards 1 and 2 and seals the wait entry of shard 2 alone.
+#[test]
+fn a_host_with_two_standby_roles_reads_silent_for_the_one_whose_entry_is_absent() {
+    let mut fixture = zone(2);
+    designate_attached(&fixture, 1, host(5));
+    designate_attached(&fixture, 2, host(5));
+    fixture.stopped.insert((5, 1));
+    for at in 0..=9 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let past = tick(&mut fixture, &[], NAMED + 100 * S);
+    assert_eq!(read(&past, 1), (SILENT, 1, true));
+    assert_eq!(read(&past, 2), (PROTECTED, 1, false));
+}
+
+#[test]
+fn the_loop_s_parts_give_the_standby_silent_row_its_control_pair() {
+    use crate::failover::report::alarm_tests::controls::{self, Twin};
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let parts = |stopped: bool| {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        if stopped {
+            fixture.stopped.insert((3, 1));
+        }
+        let ticks = (0..=20).map(|at| tick(&mut fixture, &[], NAMED + at * 10 * S).part);
+        ticks.collect::<Vec<_>>()
+    };
+    let (fault, clean) = (parts(true), parts(false));
+    let at = Blocker::StandbySilent.position();
+    let last = |parts: &[crate::failover::report::status::ZonePart]| parts[20].blockers[at];
+    assert_eq!(
+        Twin {
+            fault: last(&fault),
+            clean: last(&clean),
+        },
+        controls::standby_silent()
+    );
+    assert_eq!(fired_on_parts("standby-silent", &fault), 1);
+    assert_eq!(fired_on_parts("standby-silent", &clean), 0);
+}
+
+#[test]
+fn a_standby_beside_an_owner_that_does_not_read_live_is_not_read_silent() {
+    for stops_at in [5, 15] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        for at in 0..stops_at {
+            tick(&mut fixture, &[], NAMED + at * 10 * S);
+        }
+        for at in stops_at..=60 {
+            let stopped = tick(&mut fixture, &[2], NAMED + at * 10 * S);
+            let (row, silent, _) = read(&stopped, 1);
+            let fresh = at < stops_at + 3;
+            let expected = if fresh && at >= 10 { SILENT } else { PROTECTED };
+            assert_eq!(row, expected, "owner silent from {stops_at}0 s, at {at}0 s");
+            assert_eq!(silent, u32::from(row == SILENT));
+            assert!(stopped.survey.plan().steps.is_empty());
+        }
+        for at in 61..=70 {
+            let back = tick(&mut fixture, &[], NAMED + at * 10 * S);
+            assert_eq!(read(&back, 1), (PROTECTED, 0, false), "{at}0 s");
+        }
+        let past = tick(&mut fixture, &[], NAMED + 710 * S);
+        assert_eq!(read(&past, 1), (SILENT, 1, true));
+    }
+}
+
+#[test]
+fn the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_silent() {
+    use crate::failover::zone_loop::silent::OWNER_UNREAD;
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    OWNER_UNREAD.set(true);
+    let mut planted = tick(&mut fixture, &[2], NAMED);
+    for at in 1..=25 {
+        planted = tick(&mut fixture, &[2], NAMED + at * 10 * S);
+    }
+    OWNER_UNREAD.set(false);
+    assert_eq!(
+        read(&planted, 1),
+        (SILENT, 1, true),
+        "the planted owner condition reads a standby beside an owner that publishes nothing as silent"
+    );
+}

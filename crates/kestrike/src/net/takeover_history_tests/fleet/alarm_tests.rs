@@ -1946,7 +1946,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 40] = [
+const UNJUDGED: [&str; 41] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1983,6 +1983,7 @@ const UNJUDGED: [&str; 40] = [
     "instances-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
+    "standby-silent",
     "retirement-parked-fresh",
     "fresh-refused",
     "owner-ended-fault",

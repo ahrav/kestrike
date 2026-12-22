@@ -6,7 +6,8 @@
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
 //!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `Initial` for a record
-//!   at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
+//!   at `E = 0`, `StandbySilent` (`StandbySilent`), `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard
+//!   with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. `Unobserved` carries `StoreUnavailable` for a
 //!   store read failure and for a shard with a census slot but no record; a directory read failure leaves it without
@@ -53,7 +54,8 @@
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
 //!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
-//!   attach of the active volume, and closes it when it reads the shard with one. A survey that assesses a record of
+//!   attach of the active volume, or with one that reads silent (SILENT-STANDBY in `zone_loop::silent`), and closes
+//!   it when it reads the shard with one that does not. A survey that assesses a record of
 //!   `Instance` or `Attached` reach closes the shard's clock in every state `Zone::assess` gives the shard
 //!   (`Zone::protected` in `plan`). A survey that reads the shard `Initial` removes its clock; a `Shared` shard at
 //!   `E = 0` that an earlier
@@ -121,6 +123,10 @@ pub enum ShardState {
     /// The shard has no need, and the host of its named standby, which holds a live attach of the active volume with
     /// its pair enrolled, reads unknown or in conflict.
     StandbyUnknown,
+    /// The shard has no need, and its named standby, whose host reads live and holds a live attach of the active
+    /// volume with its pair enrolled, is silent: no report of that host the loop accepted inside the bound holds the
+    /// standby's wait entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`).
+    StandbySilent,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
@@ -162,6 +168,7 @@ impl ShardState {
             | Self::NoCandidate
             | Self::Closed
             | Self::StandbyUnknown
+            | Self::StandbySilent
             | Self::OwnerUnknown => None,
         }
     }
@@ -213,11 +220,15 @@ pub enum Blocker {
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
     /// owner's next incarnation restarts and serves, a standby takes it over or an operator acts.
     RestartHeld,
+    /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
+    /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
+    /// process on that host waits to take a nomination for the shard.
+    StandbySilent,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 19;
+    pub const COUNT: usize = 20;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -240,6 +251,7 @@ impl Blocker {
         Self::PerHostCap,
         Self::QuorumUnreachable,
         Self::RestartHeld,
+        Self::StandbySilent,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -266,6 +278,7 @@ impl Blocker {
             per_host_cap,
             quorum_unreachable,
             restart_held,
+            standby_silent,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -287,6 +300,7 @@ impl Blocker {
             Self::PerHostCap => per_host_cap,
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
+            Self::StandbySilent => standby_silent,
         }
     }
 }

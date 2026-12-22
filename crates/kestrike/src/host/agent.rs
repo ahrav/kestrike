@@ -134,6 +134,10 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+// The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
+// (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
+const _: () =
+    assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host

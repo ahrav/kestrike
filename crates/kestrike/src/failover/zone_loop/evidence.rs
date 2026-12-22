@@ -24,6 +24,12 @@
 //!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
 //!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
 //!   too; a delayed report of a boot the reader admits as new stamps once.
+//! - WAITS-SEEN: for each host the memory keeps, per shard and volume, the loop time of the last report it took
+//!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]): an entry in phase
+//!   `Standby`, which a host agent seals for a waiting process alone (REPORT-PER-PERIOD in `host::agent`). The
+//!   memory reads presence only: a report with no such entry changes nothing, whatever left the entry out. A host
+//!   keeps at most [`MAX_ENTRIES`] of these times, the latest, and they leave with the host's record: on a
+//!   directory that names another instance for the host and on a change of its report key.
 //! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
 //!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
@@ -62,9 +68,10 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport, MAX_ENTRIES, Phase};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
+use crate::net::ownership::Shard;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -385,6 +392,8 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
+    waits: Vec<(Shard, VolumeId, u64)>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
 }
@@ -411,6 +420,7 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                waits: Vec::new(),
                 advanced_us: None,
                 unanswered_us: None,
             };
@@ -427,8 +437,29 @@ impl ReportMemory {
             return;
         };
         if Self::advance(seen, &report, admission, now_us) {
+            Self::keep_waits(&mut seen.waits, &report, now_us);
             seen.latest = Some(Arc::new(report));
         }
+    }
+
+    /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds, and keeps the
+    /// latest [`MAX_ENTRIES`] stamps.
+    fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
+        let waiting = (report.entries.iter()).filter(|entry| entry.phase == Some(Phase::Standby));
+        for entry in waiting {
+            waits.retain(|&(shard, volume, _)| (shard, volume) != (entry.shard, entry.volume));
+            waits.push((entry.shard, entry.volume, now_us));
+        }
+        let excess = waits.len().saturating_sub(MAX_ENTRIES);
+        waits.drain(..excess);
+    }
+
+    /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`
+    /// and `volume`, `None` when it keeps none.
+    pub(crate) fn waited(&self, host: Host, shard: Shard, volume: VolumeId) -> Option<u64> {
+        let waits = &self.hosts.get(&host)?.waits;
+        let seen = waits.iter().find(|&&(s, v, _)| (s, v) == (shard, volume));
+        seen.map(|&(.., at)| at)
     }
 
     /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp

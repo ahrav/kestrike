@@ -560,6 +560,7 @@ fn a_second_loop_reading_the_named_standby_lost_for_good_converges_with_its_atta
 #[test]
 fn a_failed_slot_host_yields_its_slot_to_the_named_standby_only_on_its_loss() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     let before = cell.shard(1);
     let writes = census_commits(&cell);
@@ -734,6 +735,7 @@ fn a_takeover_by_the_displaced_standby_wins_or_loses_by_the_shards_exact_version
 #[test]
 fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_named_standby() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     cell.unenrolled.push(next.get());
     let before = cell.shard(1);
@@ -809,6 +811,7 @@ fn row(tick: &Tick) -> ((ShardState, Option<Blocker>), (Option<u64>, bool)) {
 #[test]
 fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     let target = cell.bounds.config().standby_target_us;
     let unconfirmed = (ShardState::NoCandidate, Some(Blocker::LossUnconfirmed));
@@ -923,6 +926,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
  {
     for lasting in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         let (first, next) = recorded_unrequested(&mut cell);
         let stuck_us = cell.bounds.config().attach_stuck_us;
         let (before, writes) = (cell.shard(1), census_commits(&cell));
@@ -987,6 +991,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
 fn a_recorded_slot_host_entry_under_the_operator_hold_is_ended_at_the_stuck_bound_while_its_shard_is_displaced()
  {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);
@@ -1044,6 +1049,7 @@ fn a_recorded_slot_host_entry_whose_shard_leaves_the_displaced_state_keeps_its_s
 fn a_restarted_loop_ends_a_refused_recorded_slot_host_entry_at_the_stuck_bound_from_its_first_survey()
  {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);
@@ -1077,6 +1083,7 @@ fn a_restarted_loop_ends_a_refused_recorded_slot_host_entry_at_the_stuck_bound_f
 #[test]
 fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);

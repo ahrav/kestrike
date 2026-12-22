@@ -12,6 +12,10 @@
 //!   shown down by their evidence apart from the retirement) span fewer than [`QUORUM_MIN`] partitions carries
 //!   `Blocker::QuorumUnreachable` (`Zone::quorum_unreachable`) in state `Protected`. The blocker names the condition
 //!   and plans no step.
+//! - SILENT-STANDBY: a shard in [`Context::silent`] (`zone_loop::silent`), whose owner and named standby read live
+//!   while no accepted report shows the standby waiting, reads `StandbySilent` with `Blocker::StandbySilent`
+//!   (`Zone::silent`): `Zone::protected` is false for it, so its exposure clock runs. The state plans no step. A
+//!   shard whose census entry names another host than its standby stays under SLOT-HOST.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
@@ -312,6 +316,7 @@ use crate::failover::zone_loop::observe::{
     debtor,
 };
 use crate::failover::zone_loop::replace::Unissued;
+use crate::failover::zone_loop::silent::Named;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
@@ -465,6 +470,9 @@ pub struct Context<'a> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
+    /// The shards whose named standby no accepted report shows waiting inside the bound (SILENT-STANDBY,
+    /// `ZoneLoop::silent`).
+    pub silent: &'a BTreeSet<Shard>,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
     /// census.
@@ -814,6 +822,7 @@ struct Zone<'a> {
     unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
+    silent: &'a BTreeSet<Shard>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
@@ -883,6 +892,7 @@ impl<'a> Zone<'a> {
             unrecalled: context.debts.unread(),
             stuck: context.stuck,
             overdue: context.overdue,
+            silent: context.silent,
             units: context.units,
             withheld: context.withheld,
             unissued: context.unissued,
@@ -1030,7 +1040,8 @@ impl<'a> Zone<'a> {
     }
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
-    /// needs a live named standby attached to the active volume.
+    /// needs a live named standby attached to the active volume whose reports show its process waiting
+    /// (SILENT-STANDBY).
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
         record.reach != Reach::Shared
@@ -1038,7 +1049,14 @@ impl<'a> Zone<'a> {
                 self.verdict(standby) == HostEvidence::Live
                     && !standbys::standby_ended(record, &records.active, standby)
                     && !unfinished(records, standby)
+                    && self.silent(records).is_none()
             })
+    }
+
+    /// SILENT-STANDBY: the record's standby where its shard is in the context's silent set.
+    fn silent(&self, records: &ShardRecords) -> Option<Host> {
+        let record = &records.record;
+        (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -1309,6 +1327,9 @@ impl<'a> Zone<'a> {
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
             None if self.displaced(records).is_some() => Need::Standby,
+            None if self.silent(records).is_some() => {
+                return done(ShardState::StandbySilent, Some(Blocker::StandbySilent));
+            }
             None => {
                 return match protected {
                     true => done(
@@ -2909,6 +2930,8 @@ pub(crate) struct Memory {
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
+    /// SILENT-STANDBY: when the loop first read each shard's present standby named on its present active volume.
+    pub(super) named: Named,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
     /// the list as it stands, and a new loop starts with none.
@@ -3102,6 +3125,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
+        let silent = self.silent(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let config = self.bounds.config();
@@ -3153,6 +3177,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             exposure: &memory.exposure,
             stuck: &stuck,
             overdue: &overdue,
+            silent: &silent,
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,

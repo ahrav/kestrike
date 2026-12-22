@@ -7158,6 +7158,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     };
     let run = |crash: bool| {
         let (mut cell, lost) = lost_zone();
+        cell.fixture.waiting = true;
         fenced(&mut cell);
         if crash {
             let faults = cell.faults.clone();

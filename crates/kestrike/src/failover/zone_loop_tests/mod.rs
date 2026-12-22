@@ -15,6 +15,7 @@ mod rejection;
 mod replace;
 mod replace_displaced;
 mod retention;
+mod silent;
 mod single_reach;
 mod slot_host;
 mod spend;

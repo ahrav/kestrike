@@ -2,7 +2,8 @@
 //! zone's fleet directory ([`directory`]), reads evidence from its sources ([`sources`]) to form host and volume
 //! verdicts ([`evidence`]), reads the zone's store records each tick ([`observe`]), plans the tick's steps
 //! ([`plan`]), and carries them out through gated `Reconciler` steps ([`actuate`]), the replacement of a lost active
-//! volume among them ([`replace`]). The actuation feeds each step's reservation, attach, reclamation, decision and
+//! volume among them ([`replace`]). It reads a named standby whose host's reports show no waiting process as silent
+//! (`silent`). The actuation feeds each step's reservation, attach, reclamation, decision and
 //! create results and each `Reconciler` step error to the status's events. Each [`ZoneLoop::tick`] surveys
 //! the zone ([`plan`]) and builds the tick's part of the reconciler status from the survey's rows and the records and
 //! reports it read (`failover::report::status`). The caller's `now_us` supplies all loop times.
@@ -47,6 +48,7 @@ pub mod observe;
 pub mod plan;
 mod reclaim;
 pub mod replace;
+mod silent;
 pub mod sources;
 pub mod status;
 

@@ -123,6 +123,12 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
+    /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
+    pub(crate) waiting: bool,
+    /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
+    /// the host's reports hold no wait entry for the shard.
+    pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -185,6 +191,8 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            waiting: false,
+            stopped: std::collections::BTreeSet::new(),
             writers,
             elapsed: 0,
         }
@@ -204,15 +212,73 @@ impl Fixture {
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
+        // A host seals one entry a volume: an entry of `entries` stands in place of the wait's for its shard and
+        // volume.
+        let mut sealed = entries.to_vec();
+        let waits = if self.waiting {
+            self.waits(number)
+        } else {
+            Vec::new()
+        };
+        for wait in waits {
+            let held =
+                |entry: &VolumeEntry| (entry.shard, entry.volume) == (wait.shard, wait.volume);
+            if !sealed.iter().any(held) {
+                sealed.push(wait);
+            }
+        }
         let writer = self.writers.get_mut(&number).unwrap();
         writer
-            .seal(&state, entries, self.elapsed, self.elapsed)
+            .seal(&state, &sealed, self.elapsed, self.elapsed)
             .unwrap()
     }
 
     pub(crate) fn publish(&mut self, number: u64, entries: &[VolumeEntry]) {
         let bytes = self.sealed(number, entries);
         self.world.reports.insert(host(number), bytes);
+    }
+
+    /// The wait entries host `number` seals for its named standby roles, as a host that runs its processes does:
+    /// for each shard whose record names the host standby with its pair enrolled for a live attach of the active
+    /// volume, the entry `host::recover::standing` builds for that wait, in phase `Standby` as the host agent seals
+    /// it. A wait in `stopped` gives none.
+    pub(crate) fn waits(&self, number: u64) -> Vec<VolumeEntry> {
+        use crate::failover::poll::Holder;
+        use crate::failover::records::{Record, VolumeRecord};
+        // The store's held bytes, read past its request path: the read arms no fault and counts as no request.
+        let held = self.store.0.borrow();
+        let stored = |key: Key| held.current(&key).map(|item| item.value.clone());
+        let waiting = host(number);
+        let mut entries = Vec::new();
+        for shard in 1..=self.shards {
+            let record = stored(Key::Shard(id(shard)));
+            let Some(Ok(record)) = record.map(|bytes| ShardRecord::decode(&bytes)) else {
+                continue;
+            };
+            let volume = stored(Key::Volume(record.active));
+            let Some(Ok(volume)) = volume.map(|bytes| VolumeRecord::decode(&bytes)) else {
+                continue;
+            };
+            let volume = &volume;
+            let stopped = self.stopped.contains(&(number, shard));
+            let named = record.standby == Some(waiting) && volume.enrolled(waiting).is_some();
+            if !named || stopped {
+                continue;
+            }
+            let holder = Holder {
+                volume: record.active,
+                host: waiting,
+                instance: instance(number),
+            };
+            let run = crate::host::link::tests::run(1);
+            let status =
+                crate::host::recover::standing((&holder, record.shard, run), volume, &record);
+            entries.push(VolumeEntry {
+                phase: Some(status.phase),
+                ..status.entry.unwrap()
+            });
+        }
+        entries
     }
 
     /// Host `number` seals its next reports under a new boot nonce, with sequences from 1.
