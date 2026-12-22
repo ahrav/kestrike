@@ -72,12 +72,10 @@
 //! is undecided, also where it has one value in every build without `test`, as
 //! `any(test, all(unix, not(unix)))`. The symbol must be one of the listed declarations, and a
 //! producer's must be one the lister tags `production`
-//! and stand in a production file; `check` refuses a Rust file that does not parse. A Python
-//! source declares the symbol by a `def` or a `class` at module level or in a class body, in the
-//! syntax tree that the Python command of [`Sources`] parses in a child. The `Sources` of the built
-//! tool name no Python command: its `check` starts no interpreter and refuses a source whose path
-//! ends in `.py`, and only a case that sets a stand-in command reaches the parse. `check` accepts
-//! Rust and Python sources only.
+//! and stand in a production file; `check` refuses a Rust file that does not parse. `check` reads
+//! Rust sources alone and starts no interpreter: it refuses a source whose path ends in `.py` with
+//! `source <path> is a Python file, and this check reads Rust sources alone`, whatever the file
+//! holds, and a source of any other suffix as neither Rust nor Python.
 //!
 //! A producer's Rust file must also be a module of a build without `test`: a chain of ungated
 //! `mod name;` lines leads from a crate root down to the file. `check` recognizes these crate
@@ -431,7 +429,6 @@ mod columns;
 mod command;
 mod comparison;
 mod controls;
-mod declarations;
 #[cfg(test)]
 pub(crate) mod edits_support;
 mod floors;
@@ -495,7 +492,6 @@ pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub(crate) use command::unresolved;
 pub use command::{checkout_sources, run};
 pub use comparison::check_comparison;
-pub use declarations::python_declarations;
 pub use floors::floor_kind;
 pub use frame::{TERM_KEYS, check_frame, check_term};
 pub use gates::parent_gates;

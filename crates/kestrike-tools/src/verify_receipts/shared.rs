@@ -48,11 +48,14 @@ impl std::error::Error for Crash {}
 pub enum Unread {
     Refused(String),
     System(String),
+    /// A reservation of the read buffer that the allocator refused, as `<n> more bytes do not
+    /// fit in memory`: the read ended before it told what the file holds.
+    NoRoom(String),
 }
 
 impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Refused(text) | Self::System(text)) = self;
+        let (Self::Refused(text) | Self::System(text) | Self::NoRoom(text)) = self;
         f.write_str(text)
     }
 }
@@ -269,8 +272,13 @@ pub(super) fn read_opened<E: fmt::Display>(
 /// `Unread::System` holds `[Errno 21] Is a directory` for a directory, and the text of a failed
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
-/// from the regular file's current position. A failed close replaces every other outcome.
+/// from the regular file's current position. `Unread::NoRoom` holds `<n> more bytes do not fit in
+/// memory` where the allocator refuses a reservation of the read buffer, an error of kind
+/// `OutOfMemory` that carries no system number. A failed close replaces every other outcome.
 pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
+    let unreserved = |error: &io::Error| {
+        error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
+    };
     let outcome = match file.metadata() {
         Err(error) => Err(Unread::System(system(&error, None))),
         Ok(info) if info.is_dir() => Err(Unread::System(system(
@@ -279,6 +287,7 @@ pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
         ))),
         Ok(info) if !info.is_file() => Err(Unread::Refused("it is no regular file".into())),
         Ok(_) => match read_at_most(&file, limit) {
+            Err(error) if unreserved(&error) => Err(Unread::NoRoom(error.to_string())),
             Err(error) => Err(Unread::System(system(&error, None))),
             Ok(None) => Err(Unread::Refused(format!("it holds more than {limit} bytes"))),
             Ok(Some(data)) => Ok(data),
