@@ -64,7 +64,9 @@ hold.
   restore, excludes any flag change between them, and links its admitted set to this file by the preceding
   rule. Its clear still waits for the two persons' read of relying runs from the attempted set's `version`
   (inclusive), or the lower start below. Without that proof name no setter, record the reason as unknown and
-  leave the hold set under step 2's reviews; this runbook gives no clear for it. A run changes the flag only
+  leave the hold set under step 2's reviews; this runbook gives no clear for it. For any hold with no setter
+  named, the question goes to this runbook's escalation owner, who decides nothing new. A run changes the
+  flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
@@ -89,7 +91,7 @@ hold.
   Ahead of any clear, of a run's own hold or of an inherited one, and under the same lock, the two persons of
   this step search `{evidence_store}` by `zone` starting at the directory `version` of the change that set
   the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on; if
-  the Evidence does not rule out a directory admitted since that change at a `version` below the start, the
+  the Evidence does not rule out a directory file since that change at a `version` below the start, the
   hold stays set unless the search and read cover all lower versions as well.
   That search must return each claim recorded under the lock to every later holder of the lock searching the
   claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
@@ -119,7 +121,9 @@ hold.
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
   records end a claim. Where the starting `version` is unknown, that search in `{evidence_store}` cannot be
   completed, any Evidence for this zone from that `version` (inclusive) onward cannot be read, or a record
-  leaves it unknown whether a run relies on the hold or has recorded one of the three, the hold stays set.
+  leaves it unknown whether a run relies on the hold or has recorded one of the three, the hold stays set;
+  where the starting `version` is unknown or that Evidence cannot be read, the question goes to this
+  runbook's escalation owner, who decides nothing new.
   A review's
   timeout alone shows neither an end nor a pause: where the review interval of step 2 passes with no further
   record of the relying run, the hold stays set and the question goes to the escalation owner that this runbook
