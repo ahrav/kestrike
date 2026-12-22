@@ -911,7 +911,7 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular(&self.name, true).map_err(refused)?;
+        let file = held.regular_placed(&self.name, true).map_err(refused)?;
         let bytes =
             crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
                 .map_err(refused)?;
@@ -1040,10 +1040,14 @@ impl WatermarkLog for FileLog {
     /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
+    ///
+    /// LOG-MOUNT: `load` returns `InvalidData` carrying `Misplaced` when the file's mount ID differs from its
+    /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
+        let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, false)?;
         let bytes =
-            crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
+            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))?;
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
@@ -1113,10 +1117,13 @@ impl WatermarkLog for FileLog {
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
     /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
     /// cause.
+    ///
+    /// LOG-MOUNT: `reload` returns `InvalidData` carrying `Misplaced` when the opened file's mount ID differs
+    /// from its parent directory's. That check precedes the read and every write.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = owner()?;
-        let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
+        let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, true)?;
         // The read is the load's, made on the descriptor the reload writes through.
         let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
             #[cfg(test)]

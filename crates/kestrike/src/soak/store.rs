@@ -69,6 +69,8 @@
 //! the directory, so the open refuses it with `InvalidData` ahead of every slot write and sync. The open also
 //! returns `InvalidData` when a `statx` answer omits the mount ID. A store directory that is a mount point, or
 //! that the held descriptor reached through a bind mount, has its record files opened on that descriptor's mount.
+//! `HeldDirectory::regular_placed_at` enforces RECORD-MOUNT, and [`FileLog`] opens the watermark through the same
+//! function.
 //!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
@@ -96,8 +98,8 @@ use crate::bind::{
     AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 use crate::bind::{
-    Family, KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
-    canonical_number, sweep_at,
+    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place, Unconfirmed,
+    Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -122,6 +124,9 @@ const UNLINK: &str = "the file decodes, so keep it: remove its other names, whic
 /// link.
 const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
+
+/// `UNMOUNT` gives the operator step when a record's or the watermark's open returns [`Misplaced::OtherMount`].
+const UNMOUNT: &str = "unmount the entry at that name and run again";
 
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
@@ -382,10 +387,10 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// `open` returns `Ok(None)` for `NotFound` from `regular_at`. It propagates other errors from `regular_at`
-    /// and errors from [`LocalStore::placed`] and [`LocalStore::admits`].
+    /// `Ok(None)` distinguishes a missing record from a record that fails admission. `open` propagates
+    /// `InvalidData` carrying [`Misplaced`] (RECORD-MOUNT) and the errors of [`LocalStore::admits`].
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
-        let file = match crate::bind::HeldDirectory::regular_at(path, write) {
+        let file = match crate::bind::HeldDirectory::regular_placed_at(path, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -394,34 +399,8 @@ impl LocalStore {
         if let (true, Some(errno)) = (write, UNWRITABLE.get()) {
             return Err(io::Error::from_raw_os_error(errno));
         }
-        self.placed(path, &file)?;
         self.admits(path, &file)?;
         Ok(Some(file))
-    }
-
-    /// RECORD-MOUNT: `placed` requires the mount ID of `file`, the file [`LocalStore::open`] opened at `path`, to
-    /// match the held directory's. [`Place::of`] reads each mount ID through the corresponding open descriptor.
-    ///
-    /// # Errors
-    ///
-    /// `placed` returns `InvalidData` when the two mount IDs differ and when [`Place::of`] returns `Unsupported`,
-    /// as it does for a `statx` answer that omits the mount ID. The `InvalidData` message names the record file
-    /// and the cause. `placed` propagates every other error of [`Place::of`].
-    fn placed(&self, path: &Path, file: &File) -> io::Result<()> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
-        let mounts =
-            Place::of(&self.dir.0).and_then(|held| Ok((held.mount, Place::of(file)?.mount)));
-        match mounts {
-            Ok((held, opened)) if held == opened => Ok(()),
-            Ok(_) => refused(format!(
-                "the record file {name} stands on another mount than the store directory"
-            )),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => refused(format!(
-                "the kernel reports no mount ID for the record file {name} or for the store directory"
-            )),
-            Err(error) => Err(error),
-        }
     }
 
     /// # Errors
@@ -1192,10 +1171,16 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
 /// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
 /// Other reload I/O errors retain their original messages.
+/// For [`Misplaced::OtherMount`], [`UNMOUNT`] takes precedence over the step selected by error kind.
+/// [`Misplaced::NoMountId`] yields `soak watermark: {error}` as the complete diagnostic.
 fn unopened(error: io::Error) -> Unopened {
-    let step = match error.kind() {
+    let step = match (Misplaced::of(&error), error.kind()) {
+        (Some(Misplaced::OtherMount(_)), _) => UNMOUNT,
+        (Some(Misplaced::NoMountId(_)), _) => {
+            return Unopened::other(format!("soak watermark: {error}"));
+        }
         _ if Linked::of(&error) => UNLINK,
-        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
+        (None, io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => RESTORE,
         _ => return Unopened::other(format!("soak watermark: {error}")),
     };
     Unopened::Records(format!("soak watermark: {error}; {step}"))
@@ -1220,9 +1205,11 @@ impl Unopened {
 
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
-        match error.kind() {
+        match (Misplaced::of(error), error.kind()) {
+            (Some(Misplaced::OtherMount(_)), _) => Self::Records(format!("{text}; {UNMOUNT}")),
+            (Some(Misplaced::NoMountId(_)), _) => Self::Other(text),
             _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
-            io::ErrorKind::InvalidData => Self::Records(text),
+            (None, io::ErrorKind::InvalidData) => Self::Records(text),
             _ => Self::Other(text),
         }
     }

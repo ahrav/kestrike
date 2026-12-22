@@ -270,3 +270,109 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
         "{settings:?}"
     );
 }
+
+/// The namespace child returns `true` to run case `id`. If the probe exits with status 1, the parent returns
+/// `false`; if the probe succeeds, the parent starts the child under `unshare --user --map-root-user --mount`,
+/// requires its one case to pass and returns `false`.
+fn in_a_mount_namespace(id: &str) -> bool {
+    use std::process::{Command, Stdio};
+    const MARK: &str = "KESTRIKE_RECONCILER_MOUNT_CASE";
+    if std::env::var(MARK).ok().as_deref() == Some(id) {
+        return true;
+    }
+    let bounded = |seconds: &str| {
+        let mut command = Command::new("timeout");
+        command.args(["--kill-after=5s", seconds, "unshare"]);
+        command.args(["--user", "--map-root-user", "--mount"]);
+        command.stdin(Stdio::null());
+        command
+    };
+    let probe = bounded("20s").arg("true").output();
+    match probe.as_ref().map(|probe| probe.status.code()) {
+        Ok(Some(0)) => {}
+        Ok(Some(1)) => {
+            println!(
+                "not run: `unshare --user --map-root-user --mount` makes no namespace on this host: {probe:?}"
+            );
+            return false;
+        }
+        _ => panic!("the namespace probe broke: {probe:?}"),
+    }
+    let exe = std::env::current_exe().expect("the test executable has a path");
+    let output = bounded("60s")
+        .arg(exe)
+        .args(["--exact", id, "--nocapture", "--test-threads=1"])
+        .env(MARK, id)
+        .output()
+        .expect("premise: the test executable starts in the namespace");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
+    false
+}
+
+fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let [source, over] =
+        [source, over].map(|path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap());
+    // SAFETY: the three strings are NUL-terminated and outlive the call, and the data pointer is null.
+    let bound = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            over.as_ptr(),
+            c"".as_ptr(),
+            libc::MS_BIND,
+            std::ptr::null(),
+        )
+    };
+    match bound {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Another state directory's watermark decodes and passes the log's owner, mode and link checks, so the mount ID
+/// alone distinguishes the bind-mounted file from the watermark it covers.
+#[test]
+fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_its_bytes() {
+    const ID: &str = "state::tests::a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_its_bytes";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("mounted");
+    let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
+    for path in [&state, &other] {
+        State::create(path).unwrap().init().unwrap();
+    }
+    let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let opened = |path: &Path| State::open(path).unwrap().log().unwrap();
+    let source = other.join(WATERMARK);
+    let before = fs::read(&source).unwrap();
+    let plain = opened(&state).reload();
+    match bind(&source, &state.join(WATERMARK)) {
+        Ok(()) => {}
+        Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
+            println!("not run: this host refuses a mount in a user and mount namespace: {refused}");
+            return;
+        }
+        Err(failed) => panic!("premise: the other watermark binds at the name: {failed}"),
+    }
+    let mut log = opened(&state);
+    let seen = [log.load().map_err(text), log.reload().map_err(text)];
+    drop(log);
+    let after = fs::read(&source).unwrap();
+    let refusal = "state directory: the file watermark stands on another mount than its directory";
+    assert_eq!(
+        seen,
+        [Err(refusal.to_owned()), Err(refusal.to_owned())],
+        "(the load, the reload) of a watermark name that a bind mount of another watermark covers"
+    );
+    assert!(before == after, "the mounted watermark keeps its bytes");
+    assert_eq!(
+        plain.map_err(text),
+        Ok(Watermark::default()),
+        "control: the watermark reloads ahead of the mount"
+    );
+}

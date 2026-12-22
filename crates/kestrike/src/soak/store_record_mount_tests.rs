@@ -22,8 +22,9 @@ const NO_STORE: i32 = 50;
 const NO_REPORT: i32 = 51;
 const NO_PLACE: i32 = 52;
 
-const OTHER_MOUNT: &str = "stands on another mount than the store directory";
-const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the record file";
+const OTHER_MOUNT: &str = "stands on another mount than its directory";
+const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the file";
+const UNMOUNT_STEP: &str = "unmount the entry at that name and run again";
 const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount namespace";
 
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
@@ -145,11 +146,14 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
         refused("an empty private file mounted at shard-2", &mut held, 2),
     ];
     drop(held);
-    let volume = VolumeId::new("vol-0a").unwrap();
-    let dir = HeldDir::open(&store).map_err(|_| NO_STORE)?;
-    let run = open_in(dir, owner(), &volume, Reach::Shared).map(|_| "opened");
-    rows.push(format!("a run over the store: {run:?}"));
+    rows.push(format!("a run over the store: {:?}", run_over(&store)));
     Ok(rows)
+}
+
+fn run_over(dir: &Path) -> Result<&'static str, String> {
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let held = HeldDir::open(dir).map_err(|error| error.to_string())?;
+    open_in(held, owner(), &volume, Reach::Shared).map(|_| "opened")
 }
 
 fn directory_behind_mounts(root: &Path) -> Result<Vec<String>, i32> {
@@ -227,7 +231,7 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
             let Some(seen) = seen else {
                 return not_run(REFUSED_MOUNT);
             };
-            let mounted = |name: &str| untaken(format!("the record file {name} {OTHER_MOUNT}"));
+            let mounted = |name: &str| untaken(format!("the file {name} {OTHER_MOUNT}"));
             assert_eq!(
                 seen,
                 [
@@ -244,7 +248,8 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
                         mounted("shard-2")
                     ),
                     format!(
-                        "a run over the store: Err(\"soak store: the record file shard-1 {OTHER_MOUNT}\")"
+                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}; \
+                         {UNMOUNT_STEP}\")"
                     ),
                 ],
                 "each file mounted at the name of a record is refused with the mount named and no slot step \
@@ -308,7 +313,7 @@ fn a_record_whose_mount_id_the_kernel_omits_is_refused_ahead_of_every_slot_step(
         [
             format!(
                 "a record whose mount ID is omitted: {}; slot steps []",
-                untaken(format!("{NO_MOUNT_ID} shard-1 or for the store directory"))
+                untaken(format!("{NO_MOUNT_ID} shard-1 or for its directory"))
             ),
             format!(
                 "the record once its mount ID is reported: {}; slot steps heard: true",
@@ -316,5 +321,131 @@ fn a_record_whose_mount_id_the_kernel_omits_is_refused_ahead_of_every_slot_step(
             ),
         ],
         "a record whose mount ID the kernel omits is refused with the cause named and no slot step heard"
+    );
+}
+
+fn logs(name: &str) -> PathBuf {
+    let root = state(name);
+    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
+    for dir in [&store, &other, &swept] {
+        DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    assert_eq!(
+        [&store, &store, &store, &other].map(|dir| run_over(dir)),
+        [(); 4].map(|()| Ok("opened")),
+        "premise: three runs over one store and one run over the other"
+    );
+    super::staged(&swept.join("watermark"), b"");
+    let marks = fs::read(other.join("watermark")).unwrap();
+    super::staged(&swept.join("watermark.tmp"), &marks);
+    root
+}
+
+fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
+    let log = other.join("watermark");
+    mount_code(&log, &store.join("watermark"), c"", libc::MS_BIND)?;
+    mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    let told = |error: io::Error| (error.kind(), error.to_string());
+    let loaded = |path: PathBuf| {
+        let log = FileLog::new(path).and_then(|log| log.load());
+        log.map(|_| "loaded").map_err(told)
+    };
+    let reloaded = |path: PathBuf| {
+        let log = FileLog::new(path).and_then(|mut log| log.reload());
+        log.map(|_| "reloaded").map_err(told)
+    };
+    let [covered, plain] = [&store, &other].map(File::open);
+    let (covered, plain) = (covered.map_err(|_| NO_STORE)?, plain.map_err(|_| NO_STORE)?);
+    let through =
+        |held: &File| PathBuf::from(format!("/proc/self/fd/{}/watermark", held.as_raw_fd()));
+    let sweep = HeldDir::open(&swept).map_err(|_| NO_STORE)?;
+    let sweep = HeldLog::in_dir(&sweep).map(|_| "swept");
+    Ok(vec![
+        format!("a run over the store: {:?}", run_over(&store)),
+        format!("a load by the store's path: {:?}", loaded(log_of(&store))),
+        format!(
+            "a load through a held descriptor: {:?}",
+            loaded(through(&covered))
+        ),
+        format!(
+            "a reload through a held descriptor: {:?}",
+            reloaded(through(&covered))
+        ),
+        format!(
+            "a load of a log on its directory's mount through a held descriptor: {:?}",
+            loaded(through(&plain))
+        ),
+        format!(
+            "the sweep of a staged watermark that holds marks: {:?}",
+            sweep.map_err(|error| error.to_string())
+        ),
+    ])
+}
+
+fn log_of(dir: &Path) -> PathBuf {
+    dir.join("watermark")
+}
+
+/// Another store's watermark decodes and passes the log's owner, mode and link checks, so the mount ID alone
+/// distinguishes the bind-mounted watermark from the log it covers. A raise through the covering mount would
+/// lift the other store's marks above its shard record, which that store's next run refuses as a regression.
+#[test]
+fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
+    run_body(
+        "soak::store::tests::record_mount::a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write",
+        DEADLINE,
+        || {
+            let root = logs("watermark-mount");
+            let kept = [
+                root.join("other/watermark"),
+                root.join("swept/watermark.tmp"),
+            ];
+            let swept = fs::canonicalize(root.join("swept")).unwrap();
+            let before = kept.each_ref().map(|path| fs::read(path).ok());
+            let seen = rows_of(&root, file_at_the_watermark_s_name);
+            let after = kept.each_ref().map(|path| fs::read(path).ok());
+            let next = run_over(&root.join("other"));
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let mounted = format!("the file watermark {OTHER_MOUNT}");
+            let refused = format!("Err((InvalidData, {mounted:?}))");
+            assert_eq!(
+                seen,
+                [
+                    format!(
+                        "a run over the store: Err({:?})",
+                        format!("soak watermark: {mounted}; {UNMOUNT_STEP}")
+                    ),
+                    format!("a load by the store's path: {refused}"),
+                    format!("a load through a held descriptor: {refused}"),
+                    format!("a reload through a held descriptor: {refused}"),
+                    "a load of a log on its directory's mount through a held descriptor: Ok(\"loaded\")"
+                        .to_owned(),
+                    format!(
+                        "the sweep of a staged watermark that holds marks: Err({:?})",
+                        format!(
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: it holds marks \
+                             and the log \"watermark\" beside it does not load: {mounted}; see \
+                             RB-bind-volume step 3",
+                            swept.display()
+                        )
+                    ),
+                ],
+                "each open of a file mounted at the name of the watermark is refused with the mount named"
+            );
+            assert!(
+                before == after && before.iter().all(Option::is_some),
+                "the mounted log and the staged watermark keep their bytes"
+            );
+            assert_eq!(
+                next,
+                Ok("opened"),
+                "the store whose log was mounted opens its next run"
+            );
+        },
     );
 }

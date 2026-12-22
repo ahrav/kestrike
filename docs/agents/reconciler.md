@@ -36,7 +36,8 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
   where another `watermark.tmp` stands: one in another layout, or a whole one
-  that holds marks beside a `watermark` that is missing, fails to load, or
+  that holds marks beside a `watermark` that is missing, stands on another
+  mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
   and the open refuses with that line. With the service stopped, the operator
@@ -334,6 +335,22 @@ other names, and start once `stat -c %h` on the file prints 1.
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
+
+The `watermark` stands on the state directory's own mount. Each open of
+the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
+load and by the store client's reload, compares the mount ID of the opened
+file with the mount ID of the directory that holds it, both read by `statx`
+on open descriptors. A `watermark` that a mount covers, as a bind mount of
+another file at that name does, is refused ahead of every read, write and
+sync of the mounted file: `run` exits 4 with
+`state directory: the file watermark stands on another mount than its directory`
+ahead of the store table's open. Unmount the entry
+(`umount <state>/watermark`) and start; the entry beneath the mount is the
+file the directory held before the mount. A state directory that is itself a
+mount point passes, since its files stand on its mount. The comparison needs
+a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
+`run` exits 4 with
+`state directory: the kernel reports no mount ID for the file watermark or for its directory`.
 
 ## Status output
 

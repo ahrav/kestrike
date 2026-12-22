@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -357,6 +357,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 A state directory that ran before and lost its `watermark` has lost the floor the client checks reads against. A
 copy older than the last raise lowers the floor to the copy's marks, and the client then accepts a store that went
 back to any version at or above them ([the reconciler guide](../../agents/reconciler.md#state-directory)).
+A `watermark` that a mount covers is no lost file: the service exits 4 with
+`the file watermark stands on another mount than its directory`, the entry beneath the mount stands as it stood,
+and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds that exit. Step W1
+restores nothing for it.
 
 ### Step W1: Restore the watermark file
 

@@ -27,6 +27,41 @@ pub(crate) struct Place {
     pub(crate) ino: u64,
 }
 
+/// The `InvalidData` cause of [`HeldDirectory::regular_placed`]. Each variant holds the entry's name.
+#[derive(Debug)]
+pub(crate) enum Misplaced {
+    /// The opened file's mount ID differs from the directory's.
+    OtherMount(OsString),
+    /// [`HeldDirectory::shares_mount`] returned `Unsupported`; either descriptor's `statx` result can omit the
+    /// mount ID or inode.
+    NoMountId(OsString),
+}
+
+impl Misplaced {
+    pub(crate) fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for Misplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherMount(name) => write!(
+                f,
+                "the file {} stands on another mount than its directory",
+                Path::new(name).display()
+            ),
+            Self::NoMountId(name) => write!(
+                f,
+                "the kernel reports no mount ID for the file {} or for its directory",
+                Path::new(name).display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Misplaced {}
+
 #[cfg(test)]
 thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
@@ -334,6 +369,41 @@ impl HeldDirectory {
     /// inode for either descriptor.
     pub(crate) fn shares_mount(&self, other: &File) -> io::Result<bool> {
         Ok(self.place()?.mount == Place::of(other)?.mount)
+    }
+
+    /// `regular_placed` opens `name` as [`regular`](Self::regular) does and requires the opened file to share
+    /// this directory's mount ([`shares_mount`](Self::shares_mount)). A file mounted at `name` stands on a
+    /// different mount.
+    ///
+    /// # Errors
+    ///
+    /// `regular_placed` propagates errors from [`regular`](Self::regular). It returns `InvalidData` carrying
+    /// [`Misplaced::OtherMount`] when the mounts differ and [`Misplaced::NoMountId`] when
+    /// [`shares_mount`](Self::shares_mount) returns `Unsupported`. It propagates other errors from
+    /// [`shares_mount`](Self::shares_mount).
+    pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
+        let file = self.regular(name, write)?;
+        let cause = match self.shares_mount(&file) {
+            Ok(true) => return Ok(file),
+            Ok(false) => Misplaced::OtherMount(name.to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                Misplaced::NoMountId(name.to_owned())
+            }
+            Err(error) => return Err(error),
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+    }
+
+    /// `regular_placed_at` holds the directory of `path`'s last component and opens that component in it as
+    /// [`regular_placed`](Self::regular_placed) does.
+    ///
+    /// # Errors
+    ///
+    /// `regular_placed_at` propagates errors from [`containing`](Self::containing) and
+    /// [`regular_placed`](Self::regular_placed).
+    pub(crate) fn regular_placed_at(path: &Path, write: bool) -> io::Result<File> {
+        let (directory, name) = Self::containing(path)?;
+        directory.regular_placed(name, write)
     }
 
     /// # Errors
