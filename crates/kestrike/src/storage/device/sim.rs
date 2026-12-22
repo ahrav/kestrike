@@ -81,6 +81,22 @@ use super::write_cache::{Cache, Uncovered};
 pub(crate) use super::write_cache::{CacheSetting, Delivery, REPORTED};
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, Domain};
 
+/// When an accepted write covers a byte offset in `places`, the device assigns the command `Fault::Status(self.failure())`, increments each covered entry's count, and increments `failed` once.
+#[derive(Debug, Default)]
+pub(crate) struct Unwritable {
+    pub places: Vec<(u64, u64)>,
+    pub failed: u64,
+}
+
+thread_local! {
+    pub(crate) static UNWRITABLE: RefCell<Unwritable> = const {
+        RefCell::new(Unwritable {
+            places: Vec::new(),
+            failed: 0,
+        })
+    };
+}
+
 const RING: usize = 256;
 const UNIT: usize = super::config::IO_UNIT;
 
@@ -1347,6 +1363,19 @@ impl Core {
             }
             return Err(refused);
         }
+        let unwritable = op == Operation::Write
+            && UNWRITABLE.with(|unwritable| {
+                let mut unwritable = unwritable.borrow_mut();
+                let mut covered = false;
+                for (place, count) in &mut unwritable.places {
+                    if device.start() <= *place && *place < device.end() {
+                        *count += 1;
+                        covered = true;
+                    }
+                }
+                unwritable.failed += u64::from(covered);
+                covered
+            });
         self.pending.push(Command {
             token,
             op,
@@ -1354,7 +1383,7 @@ impl Core {
             memory,
             progress: Progress::Waiting,
             held: false,
-            fault: None,
+            fault: unwritable.then(|| Fault::Status(self.failure())),
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
