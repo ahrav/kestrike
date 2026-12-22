@@ -829,7 +829,7 @@ fn one_sigterm_holds_a_live_controller_and_disposition_releases_admission() {
     signal(supervisor.id());
     let output = supervisor.wait_with_output().unwrap();
     assert_eq!(result(&output, 4)["class"], "held");
-    wait(&dir.join("signals"));
+    wait_for_line(&dir.join("signals"));
     assert_eq!(fs::read_to_string(dir.join("signals")).unwrap(), "15\n");
     assert!(!dir.join("member-signals").exists());
     wait(&dir.join("member-ready"));
