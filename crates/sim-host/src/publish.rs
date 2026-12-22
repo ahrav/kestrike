@@ -113,6 +113,16 @@ impl Progress {
     }
 }
 
+/// `Ended` signals pass completion to the helper when `once` returns or
+/// unwinds.
+struct Ended<'a>(&'a Progress);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.update(|pass| pass.ended = true);
+    }
+}
+
 struct Paths {
     checkout: PathBuf,
     state: PathBuf,
@@ -212,9 +222,8 @@ pub fn publish(options: &Publish) -> u8 {
             if let Err(error) = helper {
                 eprintln!("sim-host publish: the record's helper thread: {error}");
             }
-            let ended = once(&paths, &bucket, &mut skipped, &progress);
-            progress.update(|pass| pass.ended = true);
-            ended
+            let _ended = Ended(&progress);
+            once(&paths, &bucket, &mut skipped, &progress)
         });
         let head = progress.head();
         let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
