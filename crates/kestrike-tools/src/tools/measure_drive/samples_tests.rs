@@ -2,6 +2,7 @@
 //! byte, and a header's `patches` as its caller states them.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
 use super::{Counters, Poll, Port};
@@ -300,5 +301,68 @@ fn a_pair_takes_a_digest_of_64_lowercase_hexadecimal_digits_alone() {
         // The install's digest is named ahead of the commit's.
         let both = Pair::new(Some(other), other);
         assert_eq!(both, Err(unformed("install")), "{other:?}");
+    }
+}
+
+/// The header and a phase's opening and closing line hold the client's names, and the writer
+/// holds each, the whole line ahead of its line feed, to 65,536 bytes, the most the reader of
+/// a driver's file takes of such a line. One name fills each line to its length, a member's
+/// in the header and a counter's in a phase line: at 65,536 bytes the line is written whole
+/// with its line feed, and at 65,537 the writer refuses it by its name and its length and
+/// writes no byte of it.
+///
+/// The case rejects a writer that bounds a phase's lines and not the header, or one of a
+/// phase's two lines alone, one that bounds the client's names and not the whole line, one
+/// whose bound stands a byte off or counts the line feed, and one that writes part of a line
+/// it refuses.
+#[test]
+fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_past_them() {
+    let digest = "0".repeat(64);
+    let header = format!(
+        r#"{{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"{digest}","run":"fixture","members":{{"":7}},"zero_unix_us":0,"patches":null,"caller":"polling","debug_assertions":false}}"#
+    );
+    let opening = r#"{"phase":"steady","begin_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7},"poll_turns":3}"#;
+    let closing = r#"{"phase":"read_back","end_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7}}"#;
+    // Each line with an empty name in the client's place, and the name its refusal gives it.
+    let frames = [
+        (header.as_str(), "the header"),
+        (opening, "the opening line of steady"),
+        (closing, "the closing line of read_back"),
+    ];
+    for (frame, what) in frames {
+        assert_eq!(frame.matches("\"\":7").count(), 1, "{frame}");
+        for bytes in [65_536, 65_537] {
+            let name = "n".repeat(bytes - frame.len());
+            let line = frame.replace("\"\":7", &format!("\"{name}\":7"));
+            assert_eq!(line.len(), bytes);
+            let named = BTreeMap::from([(name, 7)]);
+            let counters = Counters {
+                port: Port::default(),
+                handle: named.clone(),
+                poll: Poll::Unstated,
+            };
+            let mut out = Vec::new();
+            let mut samples = Samples::new(&mut out, false, None);
+            let written = match what {
+                "the header" => samples.header("io2-served", 1, &digest, "fixture", &named, 0),
+                "the opening line of steady" => {
+                    samples.begin(Phase::Steady, 100, &counters, Some(3))
+                }
+                _ => samples.end(Phase::ReadBack, 100, &counters, None),
+            };
+            if bytes == 65_536 {
+                assert!(written.is_ok(), "{what}: {written:?}");
+                assert_eq!(out, format!("{line}\n").into_bytes(), "{what}");
+                continue;
+            }
+            let refused = written.expect_err("a line past the bound is refused");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{what}");
+            let reason = format!(
+                "{what} holds 65537 bytes, and a line that holds the client's names holds at \
+                 most 65536"
+            );
+            assert_eq!(refused.to_string(), reason);
+            assert!(out.is_empty(), "{what}: {} bytes are written", out.len());
+        }
     }
 }

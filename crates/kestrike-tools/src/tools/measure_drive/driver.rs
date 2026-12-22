@@ -25,9 +25,10 @@
 //! pass over its rows, so no span holds a write of the samples file. The client's counters are
 //! asked at each phase's two bounds, the read-back's among them, ahead of the reading of the
 //! begin and behind the reading of the end, and stand in the phase's opening and closing line,
-//! with the count of the poll's turns at that bound: the driver's own count of its calls of
-//! [`Client::poll`] where its thread turns the client's poll, and the count of the client's
-//! runtime where a thread of that runtime does.
+//! with the count of the poll's turns at that bound where the client states which thread turns
+//! its poll: the driver's own count of its calls of [`Client::poll`] where it states the
+//! driver's thread, and the count of the client's runtime where it states a thread of that
+//! runtime.
 //! The read-back writes those two lines and no row between them.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
@@ -60,7 +61,9 @@ pub enum Stop {
     /// room for a phase: the phase's last intended send, or the end of the saturation's span, is
     /// a time the sample clock cannot read. The samples file ends with neither last line.
     Client(&'static str),
-    /// The samples file did not take every byte: a write of a line failed, or a flush did. The
+    /// The samples file did not take every byte: a write of a line failed, a flush did, or the
+    /// writer refused the header or a phase's opening or closing line, which hold the client's
+    /// names, as longer than the reader of the file takes, ahead of any byte of that line. The
     /// flush behind the last line leaves a file that may hold that line and still be short on
     /// disk. The flush behind a stop on the client's interface leaves a file with neither last
     /// line, and the run ends with this stop in that one's place.
@@ -354,10 +357,12 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 
     /// The count of turns of the thread that turns the client's poll, as the run stands at the
     /// bound of `counters`: the run's own count of its calls of [`Client::poll`] where the
-    /// driver's thread turns the poll, and otherwise the count of the client's runtime, which
-    /// is `None` where the runtime gives none.
+    /// client states the driver's thread, the count of the client's runtime where it states a
+    /// thread of that runtime, which is `None` where the runtime gives none, and `None` where
+    /// the client states neither thread.
     fn poll_turns(&self, counters: &Counters) -> Option<u64> {
         match counters.poll {
+            Poll::Unstated => None,
             Poll::Driver => Some(self.turns),
             Poll::Runtime(turns) => turns,
         }

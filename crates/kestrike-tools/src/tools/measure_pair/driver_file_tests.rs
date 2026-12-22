@@ -14,7 +14,7 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
     Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, Port, StandIn,
-    Tape, drive,
+    Stop, Tape, drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -54,11 +54,14 @@ fn taped() -> (Workload, Tape) {
 
 /// The stand-in behind a port and a runtime that count. At its answer `k`, counted from 0,
 /// the six counts of its port are `k`, `2k`, `3k`, a missing count, `5k` and `6k`; it has
-/// retried `10k` GETs; and a thread of its runtime has turned its poll `100k` times.
+/// retried `10k^2` GETs, so the retries rise by another amount between each two answers; and
+/// a thread of its runtime has turned its poll `100k` times. Where `named` holds a name, its
+/// answer 0 states one counter more under that name, at 7.
 #[derive(Default)]
 struct Counting {
     inner: StandIn,
     answers: u64,
+    named: String,
 }
 
 impl Client for Counting {
@@ -89,6 +92,10 @@ impl Client for Counting {
     fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {
         let k = self.answers;
         self.answers += 1;
+        let mut handle = BTreeMap::from([("fetch.get_retries".to_owned(), 10 * k * k)]);
+        if k == 0 && !self.named.is_empty() {
+            handle.insert(self.named.clone(), 7);
+        }
         Counters {
             port: Port {
                 bw_in_allowance_exceeded: Some(k),
@@ -98,7 +105,7 @@ impl Client for Counting {
                 linklocal_allowance_exceeded: Some(5 * k),
                 rx_missed_frames: Some(6 * k),
             },
-            handle: BTreeMap::from([("fetch.get_retries".to_owned(), 10 * k)]),
+            handle,
             poll: Poll::Runtime(Some(100 * k)),
         }
     }
@@ -233,11 +240,16 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
 /// each answer into that bound's line. The record states the port's counts of the answers 0
 /// and 1 for the load, 2 and 3 for the steady phase and 6 and 7 for the saturation, each
 /// count's difference of one answer's step, and the fourth count as missing by itself in every
-/// reading and difference; the read-back's answers 4 and 5 enter no member. Each latency
-/// line's note states a rise of 10 GET retries over the steady phase, the answer 3 less the
-/// answer 2. Each of the eight lines states the runtime's count of its poll's turns and not
-/// the driver's count of its own. A writer that set a count in another place and a reader that
-/// took the answers of other bounds fail here.
+/// reading and difference; the read-back's answers 4 and 5 enter no member. The client's GET
+/// retries rise by another amount over each phase: they stand at 0, 10, 40, 90, 160, 250, 360
+/// and 490 at the eight answers, so they rise by 10 over the load, by 50 over the steady
+/// phase, by 90 over the read-back and by 130 over the saturation. The command gives one note
+/// for each latency line it prints and no other note on the retries, and each states the
+/// steady phase's own rise, 50, the answer 3 less the answer 2. Each of the eight lines states
+/// the runtime's count of its poll's turns and not
+/// the driver's count of its own. A writer that set a count in another place, a reader that
+/// took the answers of other bounds and a note that states the rise over another phase's two
+/// lines under the steady phase's name, the load's 10 among them, fail here.
 #[test]
 fn a_client_s_answers_at_each_bound_reach_the_record_and_the_notes_through_the_driver() {
     let (_, tape) = taped();
@@ -270,10 +282,76 @@ fn a_client_s_answers_at_each_bound_reach_the_record_and_the_notes_through_the_d
         .iter()
         .filter(|note| note.contains("fetch.get_retries"));
     let retries: Vec<&String> = retries.collect();
-    assert!(!retries.is_empty(), "{:?}", ended.err);
-    let risen = ": phase steady: the rise of the client's fetch.get_retries is 10";
-    assert!(
-        retries.iter().all(|note| note.ends_with(risen)),
-        "{retries:?}"
+    let latency = [
+        "hit-latency-p50",
+        "hit-latency-p90",
+        "hit-latency-p99",
+        "hit-latency-large-p99",
+        "fill-latency-p99",
+    ];
+    let printed = latency
+        .iter()
+        .filter(|row| ended.out.contains(&format!("\"io2-served.{row}\"")));
+    let printed: Vec<&str> = printed.copied().collect();
+    assert!(!printed.is_empty(), "{}", ended.out);
+    assert_eq!(
+        retries,
+        retried(&printed, "is 50").iter().collect::<Vec<_>>()
+    );
+}
+
+/// A run whose file the driver closes is a file the command reads: the driver's writer holds
+/// a line that states the client's names to the bound the command's reader holds it to. The
+/// load's opening line of a run on [`Counting`] is, with a second counter of an empty name,
+/// `{"phase":"load","begin_us":0,"counters":[0,0,0,null,0,0],"handle_counters":{"":7,
+/// "fetch.get_retries":0},"poll_turns":0}`: the answer 0 at the stand-in's clock of 0. A name
+/// that fills that line to 65,536 bytes gives a run that closes, and the command takes its
+/// file at exit 0. With one byte more in the name the driver stops at that line with the
+/// writer's refusal: the file holds the header and no byte behind it, so no closing line
+/// vouches for a file the command would refuse.
+///
+/// The case rejects a writer with no bound or with another than the reader's, under which
+/// the longer run closes or the command refuses the shorter one's file, and a driver that
+/// goes on behind a line its writer refused.
+#[test]
+fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it() {
+    let (_, tape) = taped();
+    let frame = "{\"phase\":\"load\",\"begin_us\":0,\"counters\":[0,0,0,null,0,0],\
+                 \"handle_counters\":{\"\":7,\"fetch.get_retries\":0},\"poll_turns\":0}";
+    let run = |bytes: usize| {
+        let mut client = Counting {
+            named: "a".repeat(bytes - frame.len()),
+            ..Counting::default()
+        };
+        let mut samples = Vec::new();
+        let driven = drive(&mut client, &tape, false, None, &mut samples);
+        let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+        (driven, samples)
+    };
+    let (driven, samples) = run(65_536);
+    assert!(driven.is_ok(), "the run closes: {driven:?}");
+    let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    let opening = frame.replace(
+        "\"\":7",
+        &format!("\"{}\":7", "a".repeat(65_536 - frame.len())),
+    );
+    assert_eq!((lines[1].len(), &lines[1]), (65_536, &opening));
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert!(!ended.out.is_empty(), "the command prints its lines");
+
+    let (driven, stopped) = run(65_537);
+    let Err(Stop::Write(refused)) = driven else {
+        panic!("the run stops at the line its writer refuses: {driven:?}");
+    };
+    let reason = "the opening line of load holds 65537 bytes, and a line that holds the client's \
+                  names holds at most 65536";
+    assert_eq!(refused.to_string(), reason);
+    assert_eq!(
+        stopped,
+        format!("{}\n", lines[0]),
+        "the header and no byte more"
     );
 }

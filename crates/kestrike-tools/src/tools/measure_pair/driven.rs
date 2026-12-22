@@ -131,6 +131,7 @@ use super::run::{Form, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, S
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
+use crate::tools::measure_drive::NAMED_LINE_MAX_BYTES;
 
 pub(super) const FORM: u64 = 2;
 
@@ -153,7 +154,9 @@ const POLL_TURNS: &str = "poll_turns";
 
 /// The most bytes of a line that holds an object, ahead of its line feed: line 1, which holds
 /// the run's members, and a phase's opening and closing line, which hold the client's counters.
-pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
+/// It is the driver's writer's bound of those lines, so the reader takes each such line that
+/// the writer writes.
+pub(super) const HEADER_MAX_BYTES: usize = NAMED_LINE_MAX_BYTES;
 
 /// One row of a phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

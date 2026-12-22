@@ -107,7 +107,7 @@ impl Plan {
     /// That the two lists do not hold one size each for 1 to [`CLASSES_MAX`] classes, a sentence
     /// that names the first size outside its bound, or that a class is more bytes
     /// than one allocation of the target takes, in that order.
-    pub(super) fn classes(
+    pub fn classes(
         pointer_bits: u32,
         object_bytes: &[u64],
         metadata_bytes: &[u64],

@@ -13,6 +13,11 @@
 //! none. The read-back opens no phase of rows: its opening and its closing line stand next to
 //! each other and hold the same members.
 //!
+//! The header and a phase's opening and closing line hold the client's names, the members of
+//! the one and the counters of the other. The writer holds each of them, the whole line ahead
+//! of its line feed, to [`NAMED_LINE_MAX_BYTES`], the most the reader of a driver's file takes
+//! of such a line, and writes no byte of a longer one.
+//!
 //! The header's last member, `debug_assertions`, states the driver's build: `true` where the
 //! crate that compiles the driver was built with debug assertions on. The command that starts
 //! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
@@ -47,6 +52,12 @@ use super::client::{Counters, POLL_TURNS, Port};
 use super::plan::{DIGEST_DIGITS, digest_formed};
 
 pub const FORM: u64 = 2;
+
+/// The most bytes, ahead of its line feed, of a line that holds a client's names: the header,
+/// with the run's members, and a phase's opening and closing line, with the client's counters.
+/// The writer writes no longer line of them, and the reader of a driver's file holds each
+/// line that holds an object to this bound.
+pub const NAMED_LINE_MAX_BYTES: usize = 1 << 16;
 
 /// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
 /// client's poll, in the closed loops and in the steady loop alike, and neither sleeps nor
@@ -261,6 +272,30 @@ impl<W: Write> Samples<W> {
         }
     }
 
+    /// Writes `line`, the header or a phase's opening or closing line, and its line feed,
+    /// where the line holds at most [`NAMED_LINE_MAX_BYTES`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// A longer line, named as `what` with its length, of which no byte is written, and a
+    /// write that fails.
+    fn named(&mut self, what: &str, line: &str) -> io::Result<()> {
+        let bytes = line.len();
+        if bytes > NAMED_LINE_MAX_BYTES {
+            let long = format!(
+                "{what} holds {bytes} bytes, and a line that holds the client's names holds at \
+                 most {NAMED_LINE_MAX_BYTES}"
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, long));
+        }
+        writeln!(self.out, "{line}")
+    }
+
+    /// The header, with `members` as the client names them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Samples::named`].
     pub(super) fn header(
         &mut self,
         kind: &str,
@@ -274,8 +309,7 @@ impl<W: Write> Samples<W> {
             .iter()
             .map(|(name, number)| format!("{}:{number}", quoted(name)))
             .collect();
-        writeln!(
-            self.out,
+        let line = format!(
             "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"patches\":{},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
@@ -283,11 +317,16 @@ impl<W: Write> Samples<W> {
             members.join(","),
             self.patches,
             self.debug_assertions
-        )
+        );
+        self.named("the header", &line)
     }
 
     /// The opening line of `phase`, with what the client counted ahead of the phase's begin and
     /// the count of the poll's turns there, where the driver has one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Samples::named`].
     pub(super) fn begin(
         &mut self,
         phase: Phase,
@@ -296,10 +335,8 @@ impl<W: Write> Samples<W> {
         poll_turns: Option<u64>,
     ) -> io::Result<()> {
         let (phase, counted) = (phase.word(), counted(ahead, poll_turns));
-        writeln!(
-            self.out,
-            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}"
-        )
+        let line = format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}");
+        self.named(&format!("the opening line of {phase}"), &line)
     }
 
     pub(super) fn row(&mut self, row: &Row) -> io::Result<()> {
@@ -336,6 +373,10 @@ impl<W: Write> Samples<W> {
 
     /// The closing line of `phase`, with what the client counted behind the phase's end and the
     /// count of the poll's turns there, where the driver has one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Samples::named`].
     pub(super) fn end(
         &mut self,
         phase: Phase,
@@ -344,10 +385,8 @@ impl<W: Write> Samples<W> {
         poll_turns: Option<u64>,
     ) -> io::Result<()> {
         let (phase, counted) = (phase.word(), counted(behind, poll_turns));
-        writeln!(
-            self.out,
-            "{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}"
-        )
+        let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}");
+        self.named(&format!("the closing line of {phase}"), &line)
     }
 
     /// Writes the last line of a run that closed and flushes the file.

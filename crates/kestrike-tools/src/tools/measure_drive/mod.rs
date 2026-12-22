@@ -32,7 +32,7 @@ pub(crate) use command::printed;
 pub use command::run;
 pub use driver::{Stop, drive};
 pub use plan::Plan;
-pub use samples::{Cause, Pair, Patches, Phase};
+pub use samples::{Cause, NAMED_LINE_MAX_BYTES, Pair, Patches, Phase};
 pub use stand_in::{StandIn, TURN_US};
 pub use tape::Tape;
 

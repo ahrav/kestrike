@@ -122,12 +122,18 @@ and 42 of Ethernet, IPv4 and UDP headers; an object crosses as its metadata and 
 datagrams of at most 8,192 bytes of payload behind a header of 192; a hit of the mix costs one
 object of each class by its weight toward the client, and a fill one datagram of a header more
 for each object; the cap is the mix's body bytes over those wire bytes, times the rate over 8,
-rounded down. The rows hit-throughput and fill-throughput, under the workload file's kind,
-print the lesser of the phase's figure
+rounded down. The cap is the raw wire's limit, one figure for the raw path and for a candidate
+alike. The START and the COMPLETE of a served GET, and the BEGIN and the PREPARE of a served
+fill where they are more than the one request the rule counts for a fill, are the cache's own
+framing and are left out of the cap on purpose; the rule file of the measurement kind states
+that framing as a ratio, which is no cap. The rows hit-throughput and fill-throughput, under
+the workload file's kind, print the lesser of the phase's figure
 and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
-classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills. A rate
-whose product with the body bytes of the workload's mix does not stand in 128 bits gives no
-cap: beside it a driver's file is refused at exit 1 and prints no line.
+classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills.
+Beside a driver's file a workload file is refused at exit 1, beside --plan and without it,
+where one of its object_bytes or of its metadata_bytes stands above 4,294,967,296, the most
+bytes a driver's plan holds for a size: no driver ran such a workload, and the command derives
+no cap for it.
 Beside each latency line it prints from a driver's file the command writes one note on standard
 error that names the row and the phase steady and states how far the client's counter
 fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
@@ -561,12 +567,23 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
                  and the words give none"
             ))
         })?;
-        let caps = cap::caps(&workload, bits).ok_or_else(|| {
+        // A driver's plan holds each size of a class to its bound, so a workload file with a
+        // size past that bound is the workload of no driven run, beside a plan and without
+        // one, and no cap is computed for it.
+        Plan::classes(
+            usize::BITS,
+            workload.object_bytes(),
+            workload.metadata_bytes(),
+        )
+        .map_err(|reason| {
             refused(format!(
-                "the product of {bits} bits a second and the body bytes of the workload's mix \
-                 does not stand in 128 bits"
+                "the workload file holds a class that no plan of a driver holds: {reason}"
             ))
         })?;
+        // The plan's bound holds each body size to 2^32 bytes and the workload reader holds
+        // the weights' sum to 2^32, so the mix holds at most 2^64 body bytes, and its product
+        // with a rate under 2^64 stands in 128 bits: the rule gives a cap.
+        let caps = cap::caps(&workload, bits).expect("a mix inside the plan's sizes has a cap");
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
