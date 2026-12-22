@@ -211,8 +211,8 @@
       },
       "mutant": {
         "path": "crates/kestrike/src/storage/volume/write.rs",
-        "old": "let written = if written {",
-        "new": "let written = written || if written {",
+        "old": "Ending::Written => self",
+        "new": "Ending::Written => true || self",
         "expect": "a write terminal after a withdrawal counts as failed, not as written"
       },
       "oracle": "Record a-late-terminal-counts-publishes-and-delivers-nothing of verification/obligations.json, whose invariant reads: \"the device delivers the write's success terminal, which leaves writes_done unchanged and raises writes_failed by one, publication refuses as Closed and the key stays missing, and no command stays pending\". The expected counts, the refusal Closed and the answer Missing are values the test states, and its run with no event, which counts the write as written and publishes the fill, is the judgment's counterpart.",
