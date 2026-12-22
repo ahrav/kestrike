@@ -662,19 +662,23 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             }
         }
     }
-    // The offsets in the source's order, each once, and the line of each, each line once.
+    // The offsets in the source's order, each once, and the line of each, each line once. The
+    // offsets ascend, so the walk back from one ends at the end of the line taken last and
+    // the walk forward begins at the offset: no byte is walked twice either way.
     named.sort_unstable();
     named.dedup();
-    let (mut lines, mut taken) = (Vec::new(), None);
+    let (mut lines, mut end) = (Vec::new(), None);
     for offset in named {
-        let before = held[..offset].iter().rposition(|&byte| byte == b'\n');
-        let from = before.map_or(0, |feed| feed + 1);
-        if taken != Some(from) {
-            taken = Some(from);
-            let length = held[from..].iter().position(|&byte| byte == b'\n');
-            let line = &held[from..from + length.unwrap_or(held.len() - from)];
-            kept(&mut lines, line, &mut room)?;
+        if end.is_some_and(|end| offset < end) {
+            continue;
         }
+        let floor = end.unwrap_or(0);
+        let before = held[floor..offset].iter().rposition(|&byte| byte == b'\n');
+        let from = before.map_or(floor, |feed| floor + feed + 1);
+        let length = held[offset..].iter().position(|&byte| byte == b'\n');
+        let to = offset + length.unwrap_or(held.len() - offset);
+        kept(&mut lines, &held[from..to], &mut room)?;
+        end = Some(to);
     }
     Some(lines)
 }
