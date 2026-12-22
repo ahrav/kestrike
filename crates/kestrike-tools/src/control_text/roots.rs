@@ -93,10 +93,12 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
         return None;
     }
     let resolved = spelled(&held, &entry)?;
-    let package = spelled(&package, &package.metadata().ok()?)?;
-    if !resolved.starts_with(package) {
+    let spelling = spelled(&package, &package.metadata().ok()?)?;
+    if !resolved.starts_with(spelling) {
         return None;
     }
+    // Dropping `package` frees a descriptor slot for `readable`.
+    drop(package);
     readable(held, &entry).ok()
 }
 

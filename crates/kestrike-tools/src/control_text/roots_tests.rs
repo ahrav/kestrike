@@ -960,3 +960,61 @@ fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_
         Some("body")
     );
 }
+
+/// `soft_descriptor_limit` sets the soft limit on open descriptors and returns the limit it
+/// replaced.
+#[cfg(target_os = "linux")]
+fn soft_descriptor_limit(soft: libc::rlim_t) -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        let replaced = limit.rlim_cur;
+        limit.rlim_cur = soft;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+        replaced
+    }
+}
+
+/// `sibling_with` can read the include with four descriptor slots free. Running the test in a
+/// child process preserves the parent's descriptor limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
+    const ROLE: &str = "KESTRIKE_SIBLING_FOUR_SLOTS";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_sibling_include_is_read_where_four_descriptor_slots_are_free",
+            ROLE,
+        );
+        return;
+    }
+    let scratch = Scratch::new("sibling-slots");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let inside = source.join("inside");
+    fs::write(&inside, "body").unwrap();
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor's number and touches no memory of the
+    // caller.
+    let free = |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD) } < 0;
+    let fourth = (0..libc::c_int::MAX).filter(free).nth(3).unwrap();
+    let replaced = soft_descriptor_limit(libc::rlim_t::try_from(fourth + 1).unwrap());
+    let opened: Vec<_> = (0..5).map(|_| File::open(&inside)).collect();
+    let fits: Vec<bool> = opened.iter().map(Result::is_ok).collect();
+    let fifth = opened[4]
+        .as_ref()
+        .err()
+        .and_then(std::io::Error::raw_os_error);
+    drop(opened);
+    let read = sibling_with(&inside, &package, || {});
+    soft_descriptor_limit(replaced);
+    assert_eq!(fits, [true, true, true, true, false]);
+    assert_eq!(fifth, Some(libc::EMFILE));
+    assert_eq!(read.as_deref(), Some("body"));
+}
