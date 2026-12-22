@@ -306,8 +306,10 @@ struct Tight<'a, const POLLS: usize> {
     fail_at: Option<usize>,
     seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
-    ahead: Option<Box<dyn FnMut(&SimControl)>>,
+    ahead: Option<Ahead>,
 }
+
+type Ahead = Box<dyn FnMut(&SimControl)>;
 
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
     fn over(sim: Sim<'a>) -> Self {
