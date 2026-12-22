@@ -50,7 +50,7 @@ use super::super::{Error, KEYS, OTHER, held, key};
 use super::{Ended, Filing, Job, Session, Slot, entry, form, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, ListFile, Name, Opened, Unreadable};
+use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
 
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
@@ -134,8 +134,8 @@ fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
     }
 }
 
-fn created(artifacts: &HeldDir, name: &OsStr, made: (u64, u64)) -> Result<(), Error> {
-    if artifacts.identity().map_err(held)? == made {
+fn created(artifacts: &HeldDir, name: &OsStr, made: &NewDir) -> Result<(), Error> {
+    if artifacts.identity().map_err(held)? == made.identity() {
         return Ok(());
     }
     let name = name.to_string_lossy();
@@ -996,7 +996,7 @@ struct Stage<'a> {
     /// `base.path/failures/ID.tmp`, the path to the directory held by
     /// `dir`.
     at: &'a Path,
-    rerun: (u64, u64),
+    artifacts: &'a NewDir,
 }
 
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
@@ -1286,8 +1286,7 @@ impl Session<'_> {
             .remove_tree(&stage)
             .and_then(|()| failures.make_dir(&stage))
             .map_err(held)?;
-        let rerun = staged.make_dir(&entry("rerun")).map_err(held)?;
-        let rerun = rerun.identity().map_err(held)?;
+        let artifacts = staged.new_dir(&entry("rerun")).map_err(held)?;
         let claim = found.claim.take();
         let mut written = Vec::new();
         for (bytes, name) in [
@@ -1313,7 +1312,7 @@ impl Session<'_> {
                     name: stage.as_str(),
                     dir: &staged,
                     at: &at,
-                    rerun,
+                    artifacts: &artifacts,
                 };
                 let rerun = self.rerun(failure.target, &stage, &first, pen, slot)?;
                 unchanged(&staged, &written)?;
@@ -1373,7 +1372,7 @@ impl Session<'_> {
             arguments: form(target, &at.join("rerun"), [at.join("input").into()]),
             log: at.join("rerun.stderr"),
             beside: staged,
-            artifacts: stage.rerun,
+            artifacts: stage.artifacts,
             limit: Instant::now() + RERUN,
         };
         let ended = self.waited(pen, &job, slot)?;
@@ -1501,7 +1500,7 @@ impl Session<'_> {
     pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
         let number = self.number;
         standing_under(self.root, "runs", &number.to_string(), run)?;
-        let made = self.run.get().map(crate::store::NewDir::identity);
+        let made = self.run.get().map(NewDir::identity);
         if made == Some(run.identity().map_err(held)?) {
             return Ok(());
         }

@@ -5622,6 +5622,44 @@ fn an_artifact_directory_replaced_under_its_worker_is_held_unfiled() {
 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_artifact_directory_removed_and_made_again_is_held_whatever_inode_it_takes() {
+    let _processes = processes();
+    let again = "first=$(stat -c %i \"$artifacts\")\nturns=0\n\
+                 while [ $turns -lt 512 ]; do\n\
+                 rmdir \"$artifacts\"\nmkdir \"$artifacts\"\nturns=$((turns + 1))\n\
+                 [ \"$(stat -c %i \"$artifacts\")\" = \"$first\" ] && break\n\
+                 done\necho $turns > \"$artifacts.turns\"";
+    let fuzz = format!("case $artifacts in */w0) {again}\nexit 1;; esac\n{PASSING}");
+    let merge = format!("{again}\n{COPYING}");
+    crate::sys::block_interruptions().unwrap();
+    let mut passed = Vec::new();
+    for (name, fuzz, merge, seconds) in
+        [("w0", &*fuzz, COPYING, 30), ("merge", PASSING, &*merge, 1)]
+    {
+        let host = Delegation::new(&format!("artifacts-again-{name}"));
+        let case = Case::new();
+        let mut plan = plan(&case, 1);
+        plan.seconds = seconds;
+        let worker = worker_with(&case, "again.sh", fuzz, merge, "exit 1");
+        let locked = claim(&plan.root).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
+        let held = session.fuzzed(&host.root()).map(|ran| ran.ending);
+        let turns = plan.root.join(format!("runs/0/{name}.turns"));
+        let turns = std::fs::read_to_string(turns).unwrap();
+        let refusal = format!("{name} is another directory");
+        let refused = matches!(&held, Err(Error::Held(reason)) if reason.contains(&refusal));
+        let unfiled = findings(&plan.root).is_empty() && !plan.root.join("failures").exists();
+        if !(refused && unfiled && turns == "512\n") {
+            passed.push(format!(
+                "{name}: {turns:?} turns, unfiled {unfiled}, {held:?}"
+            ));
+        }
+    }
+    assert!(passed.is_empty(), "{passed:#?}");
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_artifact_directory_replaced_under_its_rerun_is_held_with_no_verdict() {
     let _processes = processes();
     let host = Delegation::new("artifacts-replaced-rerun");

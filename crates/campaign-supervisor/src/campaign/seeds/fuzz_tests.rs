@@ -1726,7 +1726,7 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: late.directory.join("w0.stderr"),
         beside: &crate::store::HeldDir::open(&late.directory).unwrap(),
-        artifacts: made.identity(),
+        artifacts: &made,
         limit: Instant::now() + Duration::from_secs(30),
     };
     let withheld = late.waited(&pen, &job, &Mutex::new(None)).unwrap();
@@ -1740,7 +1740,7 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: raced.directory.join("w0.stderr"),
         beside: &crate::store::HeldDir::open(&raced.directory).unwrap(),
-        artifacts: made.identity(),
+        artifacts: &made,
         limit: Instant::now() + Duration::from_secs(30),
     };
     let (reached, wake) = std::sync::mpsc::channel();

@@ -234,7 +234,7 @@ struct Job<'a> {
     log: PathBuf,
     /// `beside` anchors resolution of the final component of `log`.
     beside: &'a crate::store::HeldDir,
-    artifacts: (u64, u64),
+    artifacts: &'a crate::store::NewDir,
     limit: Instant,
 }
 
@@ -1265,13 +1265,12 @@ fn opened<'a>(
 }
 
 impl Session<'_> {
-    fn made(&self, name: &str) -> Result<(u64, u64), Error> {
+    fn made(&self, name: &str) -> Result<crate::store::NewDir, Error> {
         let run = self.run.get();
         let run = run.ok_or_else(|| Error::Held("the run has no directory".into()))?;
         let entry = crate::store::Name::new(name)
             .ok_or_else(|| Error::Held(format!("{name} is no file name")))?;
-        let made = run.create_dir(&entry).map_err(held)?;
-        Ok(made.identity())
+        run.create_dir(&entry).map_err(held)
     }
 
     /// Files what a killed run left, with reruns in `pen` when one is
@@ -1580,13 +1579,13 @@ impl Session<'_> {
             .remove_tree(&entry("control"))
             .and_then(|()| self.root.make_dir(&entry("control")))
             .map_err(held)?;
-        let made = control.make_dir(&entry("w")).map_err(held)?;
+        let made = control.new_dir(&entry("w")).map_err(held)?;
         let seed = self.directory.join("seeds/upload.input");
         let job = Job {
             arguments: form("planted", &artifacts, [seed.into()]),
             log: base.join("w.stderr"),
             beside: &control,
-            artifacts: made.identity().map_err(held)?,
+            artifacts: &made,
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
@@ -1734,7 +1733,7 @@ impl Session<'_> {
                 arguments: bounded(&artifacts, self.limits.memory, libfuzzer),
                 log: self.directory.join(format!("w{number}.stderr")),
                 beside: &run,
-                artifacts: made,
+                artifacts: &made,
                 limit: deadline + self.bounds.grace,
             };
             let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
@@ -1816,7 +1815,7 @@ impl Session<'_> {
             arguments: bounded(&artifacts, self.limits.memory, libfuzzer),
             log: self.directory.join("merge.stderr"),
             beside: &run,
-            artifacts: made,
+            artifacts: &made,
             limit: Instant::now() + self.bounds.merge,
         };
         // A merge passes over an inner process a failing input ended, so

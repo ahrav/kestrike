@@ -1445,6 +1445,23 @@ impl HeldDir {
         Ok(Self(made))
     }
 
+    /// The handle of the returned [`NewDir`] keeps the new directory's
+    /// device and inode from reuse, so its identity names the directory
+    /// this call made for as long as the value lives.
+    ///
+    /// # Errors
+    ///
+    /// If [`HeldDir::identity`] fails after [`HeldDir::make_dir`] succeeds,
+    /// `new_dir` leaves the new directory in place.
+    pub fn new_dir(&self, name: &super::Name) -> io::Result<NewDir> {
+        let made = self.make_dir(name)?;
+        let identity = made.identity()?;
+        Ok(NewDir {
+            held: made.0,
+            identity,
+        })
+    }
+
     pub fn remove_tree(&self, name: &super::Name) -> io::Result<()> {
         step::call(Step::Unlink, || removed(&self.0, name.as_c_str()))
     }
