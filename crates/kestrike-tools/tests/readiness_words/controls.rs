@@ -1777,4 +1777,18 @@ fn a_row_fails_on_a_runbook_behind_a_link_over_the_input_limit_or_of_no_utf_8() 
             )]
         );
     }
+    for spelled in [
+        "./docs/runbooks/failover/RB-over.md",
+        "docs//runbooks/failover/RB-over.md",
+        "docs/./runbooks/failover/linked/RB-far.md",
+    ] {
+        let row =
+            format!(r#"{{"case": "c", "document": "{spelled}", "region": [], "in": ["text"]}}"#);
+        assert_eq!(
+            tree.row(&row),
+            [format!(
+                "tables/t.json row 0 case c: document {spelled}: the path holds an empty or `.` component"
+            )]
+        );
+    }
 }

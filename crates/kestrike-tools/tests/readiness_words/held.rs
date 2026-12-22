@@ -20,7 +20,7 @@ use super::{markdown, shown, source, top};
 ///
 /// # Errors
 ///
-/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
+/// `document` returns `Err` for an absolute path, an empty, `.` or `..` component, a non-regular file, invalid
 /// UTF-8, the refusal of [`readiness::runbook_file`] for a runbook, and the refusal of [`reading`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
@@ -73,6 +73,9 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
         .any(|part| part == Component::ParentDir)
     {
         return Err("the path holds ..".to_owned());
+    }
+    if path.split('/').any(|part| part.is_empty() || part == ".") {
+        return Err("the path holds an empty or `.` component".to_owned());
     }
     if let Some(name) = runbook_name(path) {
         return readiness::runbook_file(
