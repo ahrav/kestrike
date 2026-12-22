@@ -600,8 +600,47 @@ pub(super) fn convert(job: Convert) -> Converted {
     // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
     // each lane's as one range in the load's order.
     let lane = |placed: &Placed| placed.slot as usize / split.lane;
-    (out.late).sort_unstable_by_key(|placed| (lane(placed), placed.chunk, placed.at));
+    #[cfg(test)]
+    let runs = {
+        let descents = (out.late.windows(2)).filter(|pair| pair[1].slot < pair[0].slot);
+        descents.count() + usize::from(!out.late.is_empty())
+    };
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    match late_order() {
+        0 => (out.late).sort_unstable_by_key(|placed| (lane(placed), placed.chunk, placed.at)),
+        1 => (out.late).sort_unstable_by_key(|placed| (placed.slot, placed.chunk, placed.at)),
+        _ => (out.late).sort_by_key(|placed| placed.slot),
+    }
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        CONVERTED[0].fetch_add(out.placed.len() as u64, Relaxed);
+        CONVERTED[1].fetch_add(out.late.len() as u64, Relaxed);
+        CONVERTED[2].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        CONVERTED[3].fetch_add(runs as u64, Relaxed);
+        CONVERTED[4].fetch_add(1, Relaxed);
+    }
     out
+}
+
+/// `CONVERTED` totals, in index order: `placed` entries, `late` entries, late sort time (ns), pre-sort runs of `late` entries with nondecreasing slots, and converted pieces.
+#[cfg(test)]
+pub(crate) static CONVERTED: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// [`convert`] sorts late entries by `(lane, chunk, at)` at 0, by `(slot, chunk, at)` at 1, and stably by `slot` at any other value.
+#[cfg(test)]
+pub(crate) static LATE_ORDER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn late_order() -> u8 {
+    LATE_ORDER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn late_order() -> u8 {
+    0
 }
 
 /// Whether `pair` is [`PortableExpiry::ABSENT`], the pair of a binding published with no portable deadline, which
@@ -1024,6 +1063,7 @@ fn install_merged<'w>(
     writer: u64,
 ) -> (Folded, Option<RestoreRefusal>, usize) {
     let mut left = INSTALL_RUN;
+    let marks_late = late_order() != 0;
     let entry = |run: usize, placed: &Placed| placed.entry(chunks[run / 2]);
     // A round reads only the cells of slots it marked, and marking a slot writes its cell, so a window leaves the
     // cells of the one before in place.
@@ -1041,7 +1081,7 @@ fn install_merged<'w>(
                         least = least.min(placed.slot as usize);
                         break;
                     }
-                    if owner % 2 == 1 {
+                    if owner % 2 == 1 && !marks_late {
                         if left == 0 {
                             break;
                         }

@@ -1507,6 +1507,16 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
     }
 }
 
+#[cfg(test)]
+pub(crate) type Reorder = fn(&mut [crate::storage::CaptureEntry]);
+
+#[cfg(test)]
+thread_local! {
+    /// After `capture_saved` succeeds, the calling thread invokes its `ORDER` hook, if set, on all accumulated entries.
+    pub(crate) static ORDER: std::cell::Cell<Option<Reorder>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn later(session: u64) -> Option<Session> {
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
@@ -1568,6 +1578,10 @@ fn checkpoint<'a, R: CellRig<'a>>(
         entries.extend(storage.capture_next(counter).map_err(capture)?);
     }
     entries.extend(storage.capture_saved(counter).map_err(capture)?);
+    #[cfg(test)]
+    if let Some(order) = ORDER.get() {
+        order(&mut entries);
+    }
     let shard = volume.tenure().shard();
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
