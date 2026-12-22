@@ -487,6 +487,11 @@ pub trait Tracked: Record + sealed::Sealed {
         self.encoded(key)
     }
 
+    /// Record kinds can return `Err` to reject `self` as a successor to `prior`.
+    fn admits(&self, _prior: &Self) -> Result<(), SuccessorRule> {
+        Ok(())
+    }
+
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
@@ -664,6 +669,21 @@ impl Tracked for Census {
 impl Tracked for Receipt {
     fn names(&self, key: &Key) -> bool {
         *key == Key::Replacement(self.request.shard)
+    }
+
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        if self.fence.is_some() && !crate::failover::loss::marks_written() {
+            return Err(CodecError::Version);
+        }
+        self.encoded(key)
+    }
+
+    fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let introduced = prior.fence.is_none() && self.fence.is_some();
+        match introduced && !crate::failover::loss::marks_written() {
+            true => Err(SuccessorRule::State),
+            false => Ok(()),
+        }
     }
 
     fn namespace(&self) -> Option<Namespace> {
@@ -1043,6 +1063,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         next.succeeds(&read.value).map_err(StoreError::Successor)?;
+        next.admits(&read.value).map_err(StoreError::Successor)?;
         self.exact_one(read, next)
     }
 

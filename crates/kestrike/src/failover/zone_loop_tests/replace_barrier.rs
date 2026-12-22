@@ -491,6 +491,79 @@ fn bar_marked_writes_its_mark_into_an_unmarked_receipt_and_keeps_a_standing_one(
 }
 
 #[test]
+fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
+    use crate::failover::loss::{FenceMark, MARK_WRITER, RECEIPT_LEN, Receipt};
+    use crate::failover::records::{CodecError, SuccessorRule};
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let mut peer = super::peer(&cell);
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let mark = FenceMark {
+        volume: lost.active,
+        streak: 3,
+        origin_us: 1,
+    };
+    let witness = (peer.displacement(&gate, shard(1), target, named, &[])).unwrap();
+    let receipt = Key::Replacement(shard(1));
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        [Key::Shard(shard(1)), receipt].map(|key| store.commit_count(&key))
+    };
+    let before = commits(&cell);
+    MARK_WRITER.set(false);
+    let refused = peer.bar_marked(&gate, &witness, Some(mark)).map(drop);
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(receipt).unwrap();
+    let marked = Receipt {
+        fence: Some(mark),
+        ..read.value().clone()
+    };
+    let replaced = client.replace(&read, marked.clone()).map(drop);
+    let batched = client.replace_all([(&read, marked.clone())]);
+    MARK_WRITER.set(true);
+    assert_eq!(
+        refused,
+        Err(ReconcileError::Store(StoreError::Successor(
+            SuccessorRule::State
+        )))
+    );
+    assert_eq!(
+        replaced,
+        Err(StoreError::Successor(SuccessorRule::State)),
+        "a replace writes a first mark with the writer held"
+    );
+    assert!(
+        matches!(
+            batched[..],
+            [Err(StoreError::Successor(SuccessorRule::State))]
+        ),
+        "{batched:?}"
+    );
+    let stored_receipt = cell.store().0.borrow().current(&receipt).cloned().unwrap();
+    assert_eq!(stored_receipt.value.len(), RECEIPT_LEN);
+    assert_eq!(
+        commits(&cell)[0],
+        before[0],
+        "the refused barrier wrote the shard record"
+    );
+    let created = Receipt {
+        fence: Some(mark),
+        ..read.value().clone()
+    };
+    MARK_WRITER.set(false);
+    let made = client.create(receipt, created.clone()).map(drop);
+    MARK_WRITER.set(true);
+    assert_eq!(made, Err(StoreError::Codec(CodecError::Version)));
+    let kept = client.replace(&read, marked.clone()).unwrap();
+    MARK_WRITER.set(false);
+    let again = client.replace(&kept, marked).map(drop);
+    MARK_WRITER.set(true);
+    assert_eq!(again, Ok(()), "a write-back over a stored mark keeps it");
+}
+
+#[test]
 fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() {
     let (cell, lost) = flip_tick();
     let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));

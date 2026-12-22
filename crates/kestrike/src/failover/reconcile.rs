@@ -1934,6 +1934,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if mark.is_some_and(|mark| mark.volume != witness.volume) {
             return Err(ReconcileError::Conflict);
         }
+        if mark.is_some() && !crate::failover::loss::marks_written() {
+            return Err(ReconcileError::Store(StoreError::Successor(SuccessorRule::State)));
+        }
         let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
         shared(read.value())?;
         if read.version() != witness.shard_version {
