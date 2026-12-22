@@ -1614,6 +1614,33 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
     );
 }
 
+/// A held property whose one exhaustive test counts under a step earns no credit where the
+/// rule holds no file that states a step for the test's family: the fields listing states the
+/// search of the case whole, as a site of the family `a` would, and no file is held to the
+/// check's commit for that family, so nothing binds what the runner declared of the case when
+/// the check was made. The control is the same case with no step, which counts by its
+/// declaration alone. A rule that binds the files of the families it knows and passes every
+/// other family's stepped test credits this one.
+#[test]
+fn a_held_property_s_stepped_test_of_a_family_with_no_stating_file_earns_no_credit() {
+    use super::quint_cases_tests::case;
+    const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "step", "model_init": true, "reduced": false, "pinned": true}"#;
+    let (scratch, catalog, _) = held("pointer-held-stepped-family");
+    let environ = environ();
+    let said = |members: &str| {
+        held_said(
+            &scratch.0,
+            &catalog,
+            &environ,
+            &[case("twice", "a", members)],
+        )
+    };
+    assert_eq!(said(r#""invariant": "Inv""#), [""; 0]);
+    let stepped = format!(r#""invariant": "Inv", "step": "rooted", "stepped": {WHOLE}"#);
+    let unknown = r#"ledger-held: formal/ledger.json: property p: the rule knows no file of the Quint runner that states the step of the case "twice", of the family "a""#;
+    assert_eq!(said(&stepped), [unknown]);
+}
+
 /// The read of a held property's files at the commit its check names stands under each
 /// variable that sets Git's pathspec mode: the judgment is the one without the variable, a
 /// pass where the files stand as at that commit and the refusal that names the file where one

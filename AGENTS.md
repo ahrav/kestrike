@@ -147,7 +147,11 @@ block device.
   whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
-  compared items differs from that commit's, a ledger the base holds and the
+  compared items differs from that commit's, a held property that a case
+  under a step alone earns where a file of the Quint runner that states
+  that case's step, by the table the rule holds for the case's family, is
+  no file at that commit or in the working tree or differs between the
+  two, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. A
   commit the head reaches is one its history holds: a commit of the change's
   own branch is one, and stays one on `main` where the change lands as one

@@ -19,7 +19,7 @@ use std::path::Path;
 use super::json::{self, Object, Value};
 use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
+use Edit::{Append, Aside, Bytes, Copied, Cut, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
@@ -35,6 +35,23 @@ const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json
 const LIST: &str = "verification/ledgers.txt";
 const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
+const JOIN_RUNNER: &str = "crates/kestrike-tools/src/quint_check/join.rs";
+const PROJECTION: &str = "crates/kestrike-tools/src/quint_check/projection.rs";
+const STEPPED: &str = "crates/kestrike-tools/src/quint_check/stepped.rs";
+/// The files of the Quint runner that give a value to what the listing states of a case under
+/// a step, for the join and the loss family: the fixture copies each beside the binder's runner.
+const STATING: [&str; 8] = [
+    "crates/kestrike-tools/src/quint_check/case.rs",
+    "crates/kestrike-tools/src/quint_check/coverage.rs",
+    JOIN_RUNNER,
+    "crates/kestrike-tools/src/quint_check/listing.rs",
+    "crates/kestrike-tools/src/quint_check/loss.rs",
+    PROJECTION,
+    "crates/kestrike-tools/src/quint_check/settings.rs",
+    STEPPED,
+];
+/// The line by which the projections' generator declares the depth of a safety case.
+const DEPTH: &str = "        depth: Some(Depth::after(&bound)),\n";
 pub(super) const EXPECTED: &str = "verification/quint/expected.json";
 pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
@@ -86,6 +103,9 @@ fn built(top: &Path, checkout: &Object) {
     }
     copied(top, EXPECTED);
     copied(top, RUNNER);
+    for path in STATING {
+        copied(top, path);
+    }
     let planted =
         |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the planted file reads");
     let read = |text: &str| json::parse(text).expect("a catalog is JSON");
@@ -207,6 +227,10 @@ enum Edit {
     /// Writes bytes that are no text.
     Bytes(&'static str, &'static [u8]),
     Append(&'static str, &'static str),
+    /// Takes the one place of a text out of a file.
+    Cut(&'static str, &'static str),
+    /// Writes the file as the checkout under [`REAL`] holds it.
+    Copied(&'static str),
     Remove(&'static str),
     /// Puts a symbolic link to the second path at the first, in the place of a file there.
     Link(&'static str, &'static str),
@@ -244,6 +268,12 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             }
             Write(path, text) => write(top, path, &placed(text)),
             Append(path, text) => write(top, path, &(read(path) + text)),
+            Cut(path, text) => {
+                let held = read(path);
+                assert_eq!(held.matches(text).count(), 1, "{path} holds the text once");
+                write(top, path, &held.replacen(text, "", 1));
+            }
+            Copied(path) => copied(top, path),
             Bytes(path, bytes) => {
                 let listed: Vec<String> = bytes.iter().map(u8::to_string).collect();
                 planted(top, path, parsed(&format!("[{}]", listed.join(", "))));
@@ -699,6 +729,20 @@ const JOINED: &[Edit] = &[
         F,
         "targets/0/paths",
         r#"["quint/binder.qnt", "quint/joins.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]"#,
+    ),
+];
+/// The binder's record with one test, the projection that runs its own step, on a target whose
+/// paths hold each model the record's cases read and the join family's own file of the runner.
+const JOIN_PINNED: &[Edit] = &[
+    Set(
+        CATALOG,
+        "records/4/tests",
+        r#"["join-prefix-saturation-safety"]"#,
+    ),
+    Set(
+        F,
+        "targets/0/paths",
+        r#"["quint/binder.qnt", "quint/joins.qnt", "quint/prefix.qnt", "quint/saturation.qnt", "crates/kestrike-tools/src/quint_check/join.rs"]"#,
     ),
 ];
 /// The refusals of a changed model under the held status that [`CREDIT`] writes: the head's
@@ -1842,6 +1886,24 @@ const CASES: &[Case] = &[
         tip: &[&[Set(CATALOG, "records/4/tests", r#"["join-prefix-saturation-safety"]"#), Set(F, "targets/0/paths/2", r#""quint/joins.qnt""#),
             Set(F, "targets/0/paths/3", r#""quint/prefix.qnt""#), Set(F, "targets/0/paths/4", r#""quint/saturation.qnt""#)]],
         head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a projection's own step, checked at a commit whose generator declared no depth for the case",
+        falsifier: "PT2: a check made at a commit whose runner declared the case with no depth is credited by the depth the head's runner declares, where no path of the target names the generator",
+        tip: &[JOIN_PINNED, &[Cut(PROJECTION, DEPTH)]],
+        head: &[CREDIT_TIP, &[Copied(PROJECTION)]],
+        refused: &[("ledger-held", P, "the file crates/kestrike-tools/src/quint_check/projection.rs, which states what the Quint runner declares of the step of the case \"join-prefix-saturation-safety\", at the commit")], ..ON_F },
+    Case { name: "a held status on a projection's own step, with each file that states the case's step unchanged since the check's commit",
+        falsifier: "a held status is refused over a stepped test whose generator the check's commit and the tree hold alike, on a target that names another file of the runner",
+        tip: &[JOIN_PINNED],
+        head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a projection's own step, in a checkout that lacks the file that writes the listing's statement of a step",
+        falsifier: "PT2: a file that states the step of a held property's test and that neither the check's commit nor the tree holds compares as unchanged",
+        tip: &[JOIN_PINNED, &[Remove(STEPPED)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "the file crates/kestrike-tools/src/quint_check/stepped.rs, which states what the Quint runner declares of the step of the case \"join-prefix-saturation-safety\", is no file")], ..ON_F },
+    Case { name: "a held status on a test that names no step, beside a stepped test whose generator changed since the check's commit",
+        falsifier: "a held status that a test with no step earns is refused for a change of the generator of a stepped test beside it",
+        tip: &[JOIN_PINNED, &[Set(CATALOG, "records/4/tests", r#"["binder-unlink-only-after-restores", "join-prefix-saturation-safety"]"#), Cut(PROJECTION, DEPTH)]],
+        head: &[CREDIT_TIP, &[Copied(PROJECTION)]], ..ON_F },
     Case { name: "a held status on a record whose one test is a search behind a wrapper that scripts five turns",
         falsifier: "PT2: a held status stands on a tlc case whose step the runner lists with a script of turns ahead of the model's step",
         tip: &[&[Set(CATALOG, "records/4/tests", r#"["loss-safety-opened"]"#), Set(F, "targets/0/paths/2", r#""quint/loss.qnt""#)]],
