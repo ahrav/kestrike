@@ -30,8 +30,9 @@
 //! ends the read: at a link or an unreadable entry on the way to a file;
 //! at a plain declaration that names no file outside `src`, which the
 //! module map would pass by; at a macro of a followed file that can
-//! declare a module; at an `include!` of a followed file whose key stands
-//! under `src`; and at a declaration of a file under `src` whose keys
+//! declare a module; at each `include!` of a followed file that the scan
+//! records, since the reader follows no include and the module map does
+//! not fail on each; and at a declaration of a file under `src` whose keys
 //! outside it differ with how that file is loaded, which the reader does
 //! not know.
 //!
@@ -169,11 +170,12 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// # Panics
 ///
 /// For a file outside `src`, where a macro of it can declare a module, and
-/// where it holds an `include!` whose key stands under `src`: the include's
-/// join gives such a key from a directory outside `src` only by taking a
-/// `..` off the directory's own key, so the key is not the file that the
-/// build includes. For a file under `src`, where a declaration's keys
-/// outside `src` differ between the two lookup modes.
+/// where the scan records an `include!` of it. The reader follows no
+/// include, and the module map does not fail on every include of such a
+/// file: one whose file a declaration in a dead file also names is taken
+/// with no failure, and the include's join can give a key that is not the
+/// file the build includes. For a file under `src`, where a declaration's
+/// keys outside `src` differ between the two lookup modes.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let parsed = index::parse(source, text);
     if by_path.is_some() {
@@ -181,9 +183,8 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
             parsed.possible_modules.is_empty() && parsed.item_macros.is_empty(),
             "{source}: a macro of a file outside the source root can declare a module"
         );
-        let under = |key: &&String| !Path::new(key).starts_with("..");
-        if let Some(key) = parsed.includes.iter().find(under) {
-            panic!("{source}: an include of a file outside the source root names {key} under it");
+        if let Some(key) = parsed.includes.first() {
+            panic!("{source}: a file outside the source root holds an include, of {key}");
         }
     }
     let live = |declaration: &&modules::Declaration| !declaration.is_inline && declaration.active;

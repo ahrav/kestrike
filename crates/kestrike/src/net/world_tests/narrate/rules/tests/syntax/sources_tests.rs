@@ -121,10 +121,8 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
 /// file under it again, and a path that leaves the workspace are read
 /// under no key: the module map reports each as a path with no scanned
 /// source. Two layouts of one child are both read, and the map reports the
-/// ambiguity. An `include!` of a followed file is not followed: the map
-/// fails on it as a path with no scanned source, or as a file of two
-/// modules where a declaration names the same file. A reader that took the
-/// second key of a file under the root would give that file to two
+/// ambiguity. A reader that took the second key of a file under the root
+/// would give that file to two
 /// modules, one that took the first layout it met would guess, and one
 /// that read above the workspace would read under a key that names no
 /// such file.
@@ -174,29 +172,24 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
         failures(&[("crates/app/benches/tool/child/mod.rs", &second)], ""),
         ["../benches/tool/entry.rs:2:5: ambiguous module file"]
     );
-    let included = format!("{}include!(\"sibling.rs\");\n", raises("entry"));
-    assert_eq!(
-        failures(&[(ENTRY, &included)], ""),
-        ["../benches/tool/entry.rs: include path ../benches/tool/sibling.rs has no scanned source"]
-    );
-    let declared = format!("mod sibling;\n{included}");
-    assert_eq!(
-        failures(&[(ENTRY, &declared)], ""),
-        ["../benches/tool/sibling.rs: an included file stands in more than one module"]
-    );
 }
 
 /// The reader ends its read where the corpus would differ from what the
 /// build compiles and the module map would not say so: a plain
 /// declaration outside the root with no file, gated on `test` or not; a
 /// macro of a followed file that can declare a module, in item position
-/// or with a `mod` in its input; an `include!` of a followed file that
-/// climbs past every `..` of the file's own key and so is joined to a file
-/// under the root; a declaration under the root whose key outside it
-/// differs with how its file is loaded, in a source that spells the
-/// attribute with a space; a link at a file or at a directory on the way;
-/// and a file that is no text. A reader that passed any of them by would
-/// return a corpus that the scan judges with no failure.
+/// or with a `mod` in its input; each `include!` of a followed file that
+/// the scan records, whatever its key: one that climbs past every `..` of
+/// the file's own key and so is joined to a file under the root, one of a
+/// file beside it, one of a file that a declaration of the same file
+/// names, and one of a file that a declaration in a dead file names, which
+/// the module map takes with no failure; a declaration under the root
+/// whose key outside it differs with how its file is loaded, in a source
+/// that spells the attribute with a space; a link at a file or at a
+/// directory on the way; and a file that is no text. A reader that passed
+/// any of them by would return a corpus that the scan judges with no
+/// failure, and one that ended only at an include joined to a file under
+/// the root returns a corpus for the last three includes.
 #[test]
 fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let ghost = format!("{}mod ghost;\n", raises("entry"));
@@ -208,10 +201,17 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let climbs = format!("{}include!(\"../../../loose.rs\");\n", raises("entry"));
     let loose = raises("loose");
+    let included = format!("{}include!(\"sibling.rs\");\n", raises("entry"));
+    let declared = format!("mod sibling;\n{included}");
+    // The included file stands in the corpus by a declaration in a file that no build reads.
+    let dead = "#[cfg(any())]\nmod off;\n#[path = \"../benches/f.rs\"]\nmod f;\n";
+    let off = "#[path = \"../benches/k.rs\"]\nmod k;\n";
+    let includes = format!("{}include!(\"k.rs\");\n", raises("f"));
+    let kept = raises("k");
     let loaded = "mod m {\n    #[ path = \"../../benches/under.rs\" ]\n    mod under;\n}\n";
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 6] = [
+    let rows: [(&[(&str, &str)], &str); 9] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -224,7 +224,24 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         (&[(ENTRY, &hidden)], macros),
         (
             &[(ENTRY, &climbs), ("crates/app/src/loose.rs", &loose)],
-            "../benches/tool/entry.rs: an include of a file outside the source root names loose.rs under it",
+            "../benches/tool/entry.rs: a file outside the source root holds an include, of loose.rs",
+        ),
+        (
+            &[(ENTRY, &included)],
+            "../benches/tool/entry.rs: a file outside the source root holds an include, of ../benches/tool/sibling.rs",
+        ),
+        (
+            &[(ENTRY, &declared)],
+            "../benches/tool/entry.rs: a file outside the source root holds an include, of ../benches/tool/sibling.rs",
+        ),
+        (
+            &[
+                ("crates/app/src/lib.rs", dead),
+                ("crates/app/src/off.rs", off),
+                ("crates/app/benches/f.rs", &includes),
+                ("crates/app/benches/k.rs", &kept),
+            ],
+            "../benches/f.rs: a file outside the source root holds an include, of ../benches/k.rs",
         ),
         (
             &[("crates/app/src/part.rs", loaded)],
