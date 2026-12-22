@@ -51,16 +51,17 @@ pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key")
 const MOUNTS: &str = "/proc/self/mountinfo";
 
 /// The guard between the child starts of this test process and its holds of a state directory's lock. A child
-/// holds a copy of each descriptor of its parent from its fork until its exec, and a state directory's lock
-/// lasts until the last descriptor of its open file closes. So a child forked while a case holds such a lock
-/// keeps the lock taken until its exec, and the case's next take of that directory within that time is
-/// refused as busy.
+/// holds a copy of each descriptor of its parent from its fork, and of one opened close-on-exec, as a state
+/// directory is, until its exec. A state directory's lock lasts until the last descriptor of its open file
+/// closes. So a child forked while a case holds such a lock keeps the lock taken until its exec, and the
+/// case's next take of that directory within that time is refused as busy.
 ///
 /// A case that starts a child starts it through [`started`], which holds the excluding side for the fork and
 /// the exec alone. A case that takes one state directory's lock more than once holds the sharing side,
 /// [`without_starts`], from before its first take until behind its last, so no child is forked between two
 /// of its takes. A case that takes a lock once, or that expects the refusal of a lock it holds, needs neither
-/// side. A case starts no child under its own sharing side: that start would wait for the case's end.
+/// side. A thread that holds the sharing side calls [`started`] on no path: the call would wait for that
+/// thread's own release.
 ///
 /// Either side takes the guard from a poisoned lock as from a whole one. The lock holds no value that a panic
 /// could leave half-changed, so a case that failed under a side fails no case behind it.
