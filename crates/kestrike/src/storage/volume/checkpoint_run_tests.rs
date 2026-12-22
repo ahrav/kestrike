@@ -865,6 +865,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
             "lost at pick",
             "closed",
             "window expired",
+            "expired ahead",
         ] {
             let storage = storage(JOIN);
             let buffers = arena_maintaining(2, JOIN);
@@ -923,6 +924,32 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                         "{case}: premise: the expiry leaves the volume serving and present"
                     );
                 }
+                "expired ahead" => {
+                    let own = dev.volume.serving_sample();
+                    let (start, end, _) = dev.volume.serving_window();
+                    assert!(
+                        end.is_some_and(|end| own + 1 < end),
+                        "{case}: premise: the stamp lies inside the open window {start:?} to {end:?}"
+                    );
+                    let _ = (dev.volume).authority_event(Serving::Expire { now: own + 1 });
+                    assert_eq!(
+                        (
+                            dev.volume.window_basis(),
+                            dev.volume.serving_window().2,
+                            dev.volume.serving_sample(),
+                            dev.volume.authority_state(),
+                            dev.volume.is_lost()
+                        ),
+                        (
+                            Some(crate::storage::Basis::Report),
+                            Some(own + 1),
+                            own,
+                            crate::failover::serving::State::Serving,
+                            false
+                        ),
+                        "{case}: premise: a Report-basis close is recorded one tick ahead of the sample, which stays"
+                    );
+                }
                 _ => {}
             }
             assert_eq!(
@@ -964,6 +991,17 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                         "{case}, read {read}: the turn that picked the success ended it, emptied the journal cell, latched the loss and withdrew readiness"
                     );
                 }
+            }
+            if case == "expired ahead" {
+                let len = if read { UNIT_LEN as u32 } else { JOIN };
+                let delivered = (dev.control.capture().events.iter()).any(|event| {
+                    matches!(event, Captured::Delivered { token: at, status }
+                        if *at == token && status.classify(len) == Classification::Success)
+                });
+                assert!(
+                    delivered,
+                    "{case}, read {read}: the device delivered the held command's success"
+                );
             }
             let expected = match (case, read) {
                 ("serving", false) => UnitDone::Written {
