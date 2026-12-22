@@ -2,7 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 //!
-//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock.
+//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock, and three calls that take no lock return beside a held section.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1382,7 +1382,7 @@ struct Probe {
 
 type Beside = Box<dyn FnOnce(&Shared<Probing>) + Send>;
 
-/// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. Where the case names calls for the prober to make in place of that ask, the read notes whether they returned within the bound: under a read that stands inside a section, a call that takes no lock returns and one that asks for it stands for the whole of the bound. The case arms [`HELD`] where it expects the lock held and [`PROMPT`] where it expects it free, so a prober that a stalled host holds back can let a wrong read pass and fails no right one.
+/// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. Where the case names calls for the prober to make in place of that ask, the read notes whether they returned within the bound: under a read that stands inside a section, a call that takes no lock returns and one that asks for it stands for the whole of the bound. The case arms [`HELD`] where it expects the prober kept out and [`PROMPT`] where it expects it to return, so a prober that a stalled host holds back can let a wrong read pass and fails no right one.
 struct Probing(Monotonic, Arc<Probe>);
 
 impl Timer for Probing {
@@ -1420,7 +1420,7 @@ impl Timer for Probing {
     }
 }
 
-/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn that takes work, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile. AN EMPTY TURN TAKES NO LOCK: a turn of a table with no work for it, the turn behind one that took the work among them, and an idle whose time has come read theirs with no lock, a publication of no report reads none, each of the three returns while another call's section holds the lock, and a turn behind the close reads inside its section again.
+/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn that takes work, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false, the first turn of a new table and the turn behind one that took the work, and an idle whose time has come read theirs with no lock, a publication of no report reads none, each of the three returns while another call's section holds the lock, and a turn behind the close reads inside its section again.
 #[test]
 fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let probe = Arc::new(Probe::default());
@@ -1524,12 +1524,14 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let read = done(read.unwrap());
     assert_eq!(read.terminal().outcome, Outcome::Complete);
     lock.release(read);
-    // The same calls with the lock held. A take reads its time under the lock, as the probe above found, and while that read stands the probe's thread turns the table, which has no work, publishes no report and idles to a time that has come, in place of asking for the lock. Each returns while the read stands; one that asked for the lock would stand behind the take's section for the probe's whole bound.
+    // The same calls with the lock held. A take reads its time under the lock, as the probe above found, and while that read stands the probe's thread turns the table, which has no work, publishes no report and idles to the clock's own reading, in place of asking for the lock. Each returns while the read stands; one that asked for the lock would stand behind the take's section for the probe's whole bound. The idle's own read equals the reading it was given unless the microsecond turned between the two, and an idle that took the lock at the equal time passes only where it turned in each of the eight calls.
     let unlocked = |lock: &Shared<Probing>| {
         let mut none = Vec::new();
         assert!(matches!(lock.drain(&mut none), (_, false)) && none.is_empty());
         assert_eq!(lock.publish(&mut Vec::new()), 0);
-        lock.idle(lock.now_us());
+        for _ in 0..8 {
+            lock.idle(lock.now_us());
+        }
     };
     *probe.beside.lock().unwrap() = Some(Box::new(unlocked));
     let gone = &mut || assert!(matches!(lock.take(first), Taken::Gone));
