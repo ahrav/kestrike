@@ -72,7 +72,11 @@ fn holds(recorded: &Value, digest: &Text) -> bool {
     matches!(recorded, Value::Object(replies) if replies.get_text(digest).is_some())
 }
 
-fn replies<'a>(recorded: &'a Value, member: &str) -> Vec<(&'a Text, &'a Text)> {
+/// `replies` returns each key of `recorded`, the member `member` of a lister's recording, with its
+/// reply. A planter writes each reply to a file named by its key, so `replies` panics where
+/// `recorded` is no object, a key is other than a SHA-256 digest of 64 lowercase hexadecimal
+/// digits, or a reply is no text.
+pub(crate) fn replies<'a>(recorded: &'a Value, member: &str) -> Vec<(&'a Text, &'a Text)> {
     let Value::Object(replies) = recorded else {
         panic!("the recorded {member} are an object");
     };
