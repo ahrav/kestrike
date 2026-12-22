@@ -23,6 +23,8 @@ pub const PANICKED: i32 = 2;
 pub const START_STARTED: i32 = 3;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
+/// A start whose count of entries is refused: by the handle's checks of `entries`, or by the boundary where it could not reserve its own places for that many entries. The two share the number, and neither spent the process's start.
+pub(super) const START_CONFIG_ENTRIES: i32 = 122;
 /// A presence member's value for a value that is absent.
 pub const ABSENT: u32 = 1;
 /// A presence member's value for a value that is present.
@@ -334,7 +336,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
         Refused::SilenceFloor => 120,                // `silence_floor_us`
         Refused::EntryRoom => 121,                   // `body_cap`
-        Refused::Entries | Refused::EntryBytes(_) => 122, // `entries`
+        Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
         Refused::Slots => 124,                       // `slots`
     }

@@ -1,6 +1,6 @@
 //! The boundary's calls: over a runtime with no dataplane behind it, whose polling thread a case scripts, and over the hosted client's start that skips the native stages, the bring-up's scripted ones.
 //!
-//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a refused stage returns its number but where its release is held in the device's reach, and the start then holds its thread with the client program's notice; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case writes the value of an enumerator or of a result: each reads it through the boundary's own names.
+//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a start whose places are refused returns the number of `entries` unspent, ahead of every native step; a refused stage returns its number but where its release is held in the device's reach, and the start then holds its thread with the client program's notice; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case but one writes the value of an enumerator or of a result: each reads it through the boundary's own names, and the case of the refused places writes the number its property is.
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
@@ -78,14 +78,14 @@ impl<T: Plain> Untouched<T> {
     }
 }
 
-/// The boundary's start over `start`, with `record` and `result` as a C caller passes them.
+/// The boundary's start over `start`, with `record` and `result` as a C caller passes them. `start` stands in the place of the hosted start's first half and gives its runtime whole, so a case's scripted start runs ahead of the places' own preparation and a record it refuses reaches no preparation; nothing is left to launch.
 fn start_over(
     record: *const abi::Config,
     result: *mut StartResult,
     start: impl FnOnce(Config) -> Result<Runtime, StartError>,
 ) -> i32 {
     // SAFETY: each case passes a null pointer, a record whose pointers name storage the case holds, two head words that are not the library's own, or a pointer, a count or a length that the boundary refuses ahead of any read or write, which is the property under test.
-    unsafe { calls::start_over(record, result, start) }
+    unsafe { calls::start_over(record, result, start, tables::prepare, Ok) }
 }
 
 /// A start no refused record reaches.
@@ -546,6 +546,84 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
         assert_eq!(code, number, "{}", row.bound);
         assert!(result.untouched(), "{}", row.bound);
     }
+}
+
+/// The number of `entries` among the start errors, as `kestrike.h` writes it. It is the one number a case of this file writes: a start whose places are refused is to return this number and no other.
+#[cfg(debug_assertions)]
+const ENTRIES: i32 = 122;
+
+/// A start whose places the allocator refuses returns the number of `entries`, which is the number of the handle's own refusal of that field, with its out-parameter untouched and its launch not called: no table, no shell, no polling thread and no stage stands behind it. The reservation is given back, so the next start on the same latch comes up. A start that then finds the process's start taken returns the taken start's number and never reaches the preparation. The refusal is the test allocator's scripted one, armed where the start calls the preparation, and it met the preparation's first reservation; the reserve is a scripted process's latch under the hosted start's own first half, and the runtime that comes up is a bare one whose polling thread keeps the held start until it ends.
+///
+/// The case rejects a preparation behind the launch or ahead of the reservation, another number for a refused preparation, and a refused preparation that keeps the reservation.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_places_are_refused_returns_the_entries_number_unspent_ahead_of_every_native_step()
+{
+    use std::cell::Cell;
+
+    use super::super::runtime::reserved;
+    use crate::native::env::Reservation;
+
+    let latch = process_latch();
+    let valid = config();
+    let stated = stated(&valid);
+    let reserve = |config: Config| reserved(config, || Reservation::of(latch));
+
+    let mut result = Untouched::<StartResult>::new();
+    let (fired, launched) = (Cell::new(0), Cell::new(false));
+    let refused = |entries: u32| {
+        let before = crate::instrument::refusals();
+        crate::instrument::refuse_next();
+        let places = tables::prepare(entries);
+        fired.set(crate::instrument::refusals() - before);
+        places
+    };
+    let unlaunched = |_| {
+        launched.set(true);
+        Err(StartError::Started)
+    };
+    // SAFETY: the record's pointers name storage `stated` holds, and the out-parameter is the case's own.
+    let code =
+        unsafe { calls::start_over(&stated.record, result.out(), reserve, refused, unlaunched) };
+    assert!(!launched.get(), "a refused preparation launches nothing");
+    assert_eq!(fired.get(), 1, "the refusal met the preparation");
+    assert_eq!(code, ENTRIES);
+    let entries = StartError::Config(ConfigError::Entries);
+    assert_eq!(code, abi::start_error(&entries));
+    assert!(result.untouched());
+    assert!(
+        !latch.load(Ordering::SeqCst),
+        "the reservation is given back"
+    );
+
+    let mut result = sentinel::<StartResult>();
+    let prepared = Cell::new(0);
+    let counted = |entries: u32| {
+        prepared.set(prepared.get() + 1);
+        tables::prepare(entries)
+    };
+    let scripted = |held| bare(&valid, proven(), |_, _, _| {}, move || drop(held));
+    // SAFETY: as above, and the out-parameter is a result of this frame.
+    let code =
+        unsafe { calls::start_over(&stated.record, &mut result, reserve, counted, scripted) };
+    assert_eq!((code, prepared.get()), (OK, 1), "the next start comes up");
+    let mut now = sentinel::<u64>();
+    assert_eq!(now_us(handle_of(result.runtime), &mut now), OK);
+
+    let mut taken = Untouched::<StartResult>::new();
+    let unreached = |_| panic!("a taken start launches nothing");
+    // SAFETY: as above.
+    let code =
+        unsafe { calls::start_over(&stated.record, taken.out(), reserve, counted, unreached) };
+    assert_eq!(code, START_STARTED);
+    assert_eq!(prepared.get(), 1, "a taken start prepares nothing");
+    assert!(taken.untouched());
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
 }
 
 /// A stop whose polling thread panicked returns the guard's value: the thread's panic comes back through the stop, the token is spent with no report written, a second stop is refused, and the handle given before still answers.
