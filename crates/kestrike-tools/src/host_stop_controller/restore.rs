@@ -111,8 +111,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         };
         let (reviewed_sha256, aborted_at) = if aborted {
             let path = beside(&injection, "abort.json");
-            let (digest, at) =
-                check_reviewed(reviewed, &path, Path::new(evidence), now, &stop, limit)?;
+            let (digest, at) = check_reviewed(
+                reviewed,
+                &path,
+                Path::new(evidence),
+                self.gd2.steps(),
+                now,
+                &stop,
+                limit,
+            )?;
             let line = Text::from(format!("{TOOL}reviewed record sha256 {digest}"));
             self.cx.say(Stream::Out, &line);
             (Value::String(Text::from(digest)), Some(at))

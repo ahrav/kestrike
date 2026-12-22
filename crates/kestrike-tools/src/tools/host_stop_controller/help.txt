@@ -145,7 +145,17 @@ missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong calle
 steps, reviewer, time}, kept outside DIR, since the judge admits no file outside its layout: GD-2's restoration steps as
 the aborted run printed them (`steps`, the text whose SHA-256 ends that abort mark's detail, the one text `restore`
 compares it with) were done, at `time`, from the abort's time to restore's start, after the abort whose `abort.json`
-bytes `abort_sha256` digests. Where `collected.json` stands, `restore` first reads DIR as the judge does and refuses any
+bytes `abort_sha256` digests. A `restore` of an abort with no `--reviewed` ends its refusal with the form of that
+record,
+  {"abort_sha256": "<the SHA-256 of abort.json's bytes>", "steps": <the catalog's steps as a JSON string>,
+   "reviewer": "<the reviewer's name>", "time": <a POSIX second from the abort's time T to this restore's start S>}
+with the digest, the steps, T and S written out and the reviewer and the time left for the operator to fill in: the
+form is no JSON until its time is a number. Where the catalog's steps are no longer those whose digest ends the mark's
+detail, the form leaves `steps` open too and says to copy them from the line the aborted run printed behind `GD-2's
+restoration steps: `. Where `abort.json` cannot be read, or is a mark that `restore` refuses whatever record is given
+(malformed, off the layout, a guardrail off its cause, a detail with no steps digest, an abort dated before the stop),
+the refusal ends with that reason and no form. Where `collected.json` stands, `restore` first reads DIR as the judge
+does and refuses any
 evidence the judge's `read_evidence` refuses of the directory as it stands, and a `package.json` other than the
 approval's: a seal that leaves out a collected file, `coverage.json` or a standing mark, one that names a file that is
 missing, a sealed file of other bytes, and a file outside the layout among them; it then writes the restoration with its

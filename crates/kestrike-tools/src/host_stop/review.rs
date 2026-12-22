@@ -6,13 +6,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::checked::{number_at, object, object_at, text_at};
-use super::constants::{STEPS_PREFIX, STEPS_TAIL};
+use super::constants::{STEPS_LINE, STEPS_PREFIX, STEPS_TAIL};
 use super::forms::{matches, steps_tail};
 use super::inputs::{NUL, read_bytes};
 use super::number::Number;
 use super::words::sentence;
 use crate::gameday::{Names, REQUEST, Refusal, Scalar, Schema, conform, layout, need, parsed};
-use crate::json::{Object, Value};
+use crate::json::{Object, Value, line};
 use crate::paths::resolve;
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
@@ -81,14 +81,14 @@ pub fn check_reviewed(
     reviewed: Option<&Path>,
     abort_path: &Path,
     evidence: &Path,
+    steps: &str,
     now: Number,
     stop: &Request,
     limit: u64,
 ) -> Result<(String, Number), Refusal> {
     let Some(reviewed) = reviewed else {
-        return Err(Refusal::new(sentence!(
-            "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration \
-             steps were done"
+        return Err(Refusal::new(unreviewed(
+            abort_path, steps, now, stop, limit,
         )));
     };
     let root = resolved(evidence, "the evidence directory")?;
@@ -110,47 +110,20 @@ pub fn check_reviewed(
         &Text::from("the reviewed record"),
         &Names::new(),
     )?;
-    let abort_name = Text::from("injection/abort.json");
-    let abort = parsed(&abort_raw, &abort_name)?;
-    let (schema, _) = layout("injection/abort.json").expect("the layout holds abort.json");
-    conform(&abort, schema, &abort_name, &Names::new())?;
+    let abort = abort_mark(&abort_raw)?;
     let (record, abort) = (object(&record), object(&abort));
-    let guardrail =
-        matches!(abort.get("cause"), Some(Value::String(cause)) if *cause == "guardrail");
-    need(
-        guardrail == (abort.get("guardrail") != Some(&Value::Null)),
-        || {
-            sentence!(
-                "injection/abort.json names a guardrail without cause guardrail, or none with it, which \
-             the judge refuses"
-            )
-        },
-    )?;
     need(
         *text_at(record, "abort_sha256") == hexdigest(&abort_raw).as_str(),
         || sentence!("the reviewed record names another abort"),
     )?;
-    let detail = match abort.get("detail") {
-        Some(Value::String(detail)) => detail,
-        _ => &Text::new(),
-    };
-    let tail = last(detail, STEPS_PREFIX.len() + 64);
-    need(matches(&STEPS_TAIL, &tail), || {
-        sentence!(
-            "injection/abort.json's detail does not end with the digest of the restoration steps its \
-             run printed, so no review can be compared with it"
-        )
-    })?;
+    let tail = steps_end(abort)?;
     let steps = text_at(record, "steps")
         .to_str()
         .expect("a name has a UTF-8 form");
     need(tail == steps_tail(steps).as_str(), || {
         sentence!("the reviewed record names steps other than those the aborted run printed")
     })?;
-    let (aborted, reviewed_at) = (number_at(abort, "time"), number_at(record, "time"));
-    need(aborted >= stop.time(), || {
-        sentence!("injection/abort.json is dated before the stop it would close")
-    })?;
+    let (aborted, reviewed_at) = (closes(abort, stop)?, number_at(record, "time"));
     need(reviewed_at >= aborted, || {
         sentence!("the reviewed record is dated before the abort it reviews")
     })?;
@@ -163,6 +136,95 @@ pub fn check_reviewed(
         )
     })?;
     Ok((hexdigest(&raw), aborted))
+}
+
+fn abort_mark(raw: &[u8]) -> Result<Value, Refusal> {
+    let name = Text::from("injection/abort.json");
+    let abort = parsed(raw, &name)?;
+    let (schema, _) = layout("injection/abort.json").expect("the layout holds abort.json");
+    conform(&abort, schema, &name, &Names::new())?;
+    let mark = object(&abort);
+    let guardrail =
+        matches!(mark.get("cause"), Some(Value::String(cause)) if *cause == "guardrail");
+    need(
+        guardrail == (mark.get("guardrail") != Some(&Value::Null)),
+        || {
+            sentence!(
+                "injection/abort.json names a guardrail without cause guardrail, or none with it, which \
+             the judge refuses"
+            )
+        },
+    )?;
+    Ok(abort)
+}
+
+fn steps_end(abort: &Object) -> Result<Text, Refusal> {
+    let detail = match abort.get("detail") {
+        Some(Value::String(detail)) => detail,
+        _ => &Text::new(),
+    };
+    let tail = last(detail, STEPS_PREFIX.len() + 64);
+    need(matches(&STEPS_TAIL, &tail), || {
+        sentence!(
+            "injection/abort.json's detail does not end with the digest of the restoration steps its \
+             run printed, so no review can be compared with it"
+        )
+    })?;
+    Ok(tail)
+}
+
+fn closes(abort: &Object, stop: &Request) -> Result<Number, Refusal> {
+    let aborted = number_at(abort, "time");
+    need(aborted >= stop.time(), || {
+        sentence!("injection/abort.json is dated before the stop it would close")
+    })?;
+    Ok(aborted)
+}
+
+fn unreviewed(abort_path: &Path, steps: &str, now: Number, stop: &Request, limit: u64) -> Text {
+    const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's \
+                         restoration steps were done";
+    let read = read_bytes(abort_path, &Text::from("abort.json"), limit).and_then(|raw| {
+        let abort = abort_mark(&raw)?;
+        let abort = object(&abort);
+        let tail = steps_end(abort)?;
+        Ok((hexdigest(&raw), tail, closes(abort, stop)?))
+    });
+    let (digest, tail, aborted) = match read {
+        Ok(read) => read,
+        Err(refusal) => {
+            return sentence!(
+                NEEDS,
+                "; restore prints no form of that record, since ",
+                refusal.message()
+            );
+        }
+    };
+    let (copied, steps) = if tail == steps_tail(steps).as_str() {
+        ("", line(&Value::String(Text::from(steps))))
+    } else {
+        (
+            " and its steps copied from the line the aborted run printed, since the catalog \
+             holds other steps now",
+            format!("<the text that run printed behind \"{STEPS_LINE}\", as a JSON string>"),
+        )
+    };
+    sentence!(
+        NEEDS,
+        ": a file kept outside the evidence directory that holds, with its reviewer and its time \
+         filled in",
+        copied,
+        ", {\"abort_sha256\": \"",
+        digest,
+        "\", \"steps\": ",
+        steps,
+        ", \"reviewer\": \"<the reviewer's name>\", \"time\": <a POSIX second from the abort's \
+         time ",
+        aborted,
+        " to this restore's start ",
+        now,
+        ">}"
+    )
 }
 
 /// `check_stopped` is the time of the `stopped.json` at `stopped_path`, read at most `limit` bytes: a

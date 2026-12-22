@@ -546,6 +546,7 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
         Some(&path),
         &injection.join("abort.json"),
         &case.evidence,
+        &super::steps(),
         Number::from(now),
         &stop,
         kestrike_tools::gameday::FILE_LIMIT,
@@ -561,6 +562,69 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
     let restoration = case.marks()["restoration"].clone();
     assert_eq!(text_of(&restoration, "instance"), TARGET);
     assert_eq!(text_of(&restoration, "reviewed_sha256"), reviewed_digest);
+}
+
+fn form_of(output: &str) -> &str {
+    let refusal = output
+        .lines()
+        .last()
+        .expect("the refused restore printed a line");
+    let opens = refusal.find('{').expect("the form opens");
+    let closes = refusal.rfind('}').expect("the form closes");
+    assert_eq!(&refusal[closes..], "}; nothing written", "{refusal}");
+    &refusal[opens..=closes]
+}
+
+fn filled_in(form: &str, steps: Option<&str>, at: f64) -> String {
+    let time = form
+        .find("\"time\": <")
+        .expect("the form leaves its time open");
+    let named = form[..time].replace("\"<the reviewer's name>\"", "\"the operator\"");
+    assert_ne!(named, form[..time], "the form leaves its reviewer open");
+    let named = match steps {
+        Some(steps) => {
+            let open = "<the text that run printed behind \"GD-2's restoration steps: \", as a JSON \
+                        string>";
+            let copied = named.replace(open, &super::json(&string(steps)));
+            assert_ne!(copied, named, "the form leaves its steps open");
+            copied
+        }
+        None => named,
+    };
+    format!("{named}\"time\": {at:?}}}")
+}
+
+#[test]
+fn the_form_restore_prints_after_an_abort_is_the_record_it_admits_once_filled_in() {
+    let mut case = Case::new("restore-form");
+    let (path, _) = case.aborted_run();
+    let aborted_at = time(&case.marks()["abort"]);
+    let start = case.plane.borrow().wall();
+    let seen = case.output().len();
+    case.assert_restore_refused(None, "an abort stands: restore needs --reviewed");
+    let output = case.output();
+    let form = form_of(&output[seen..]).to_owned();
+    let open = format!(
+        "\"time\": <a POSIX second from the abort's time {aborted_at:?} to this restore's start \
+         {start:?}>}}"
+    );
+    assert!(form.ends_with(&open), "{form}");
+    assert!(!path.starts_with(&case.evidence), "{path:?}");
+    fs::write(&path, &form).expect("the form is written");
+    case.assert_restore_refused(Some(&path), "the reviewed record is not strict JSON");
+    fs::write(&path, filled_in(&form, None, aborted_at)).expect("the record is written");
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    assert_eq!(
+        text_of(&case.marks()["restoration"], "reviewed_sha256"),
+        digest(&path)
+    );
+    let seen = case.output().len();
+    case.assert_restore_refused(None, "injection/restoration.json exists");
+    assert!(
+        !case.output()[seen..].contains("--reviewed"),
+        "{}",
+        &case.output()[seen..]
+    );
 }
 
 #[test]
@@ -629,7 +693,26 @@ fn a_review_names_the_steps_the_aborted_run_printed_whatever_the_catalog_holds_a
         Some(&path),
         "steps other than those the aborted run printed",
     );
-    write_json(&path, &review);
+    let seen = case.output().len();
+    case.assert_restore_refused(
+        None,
+        "with its reviewer and its time filled in and its steps copied from the line the aborted \
+         run printed, since the catalog holds other steps now, {",
+    );
+    let output = case.output();
+    let form = form_of(&output[seen..]).to_owned();
+    let stdout = case.stdout();
+    let printed = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("GD-2's restoration steps: "))
+        .expect("the aborted run printed its steps");
+    assert_eq!(
+        printed,
+        super::steps(),
+        "premise: the run printed the steps it read"
+    );
+    let record = filled_in(&form, Some(printed), time(&case.marks()["abort"]));
+    fs::write(&path, record).expect("the record is written");
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     assert_eq!(
         text_of(&case.marks()["restoration"], "reviewed_sha256"),

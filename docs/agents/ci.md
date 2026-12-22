@@ -3056,7 +3056,17 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
-and keeps its digest in `restoration.json`. `restore` serves runs of this
+and keeps its digest in `restoration.json`. A `restore` of an abort with no
+`--reviewed` ends its refusal with the form of that record,
+`{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <a POSIX second from the abort's time T to this restore's start S>}`,
+with the digest of the `abort.json` it read, the catalog's steps as a JSON
+string, T and S written out, and the reviewer and the time left for the
+operator to fill in; the form is no JSON until its time is a number. Where
+the catalog's steps are no longer those whose digest ends the mark's
+`detail`, the form leaves `steps` open as well and says to copy them from
+the line the aborted run printed behind `GD-2's restoration steps: `. Where
+`abort.json` cannot be read, or is a mark `restore` refuses whatever record
+is given, the refusal ends with that reason and no form. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with

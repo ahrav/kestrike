@@ -25,9 +25,9 @@ use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Files, LockError, Number, ProbeError, Run, SKEW_SECONDS, Seam, USER_SHUTDOWN,
-    USER_STOP, build_roles, check_run, encoded, gd2_of, lock, posix_seconds, probe, read_bytes,
-    read_json, read_operator, read_snapshot, steps_tail, sync_directory,
+    DETAIL_MAX, Files, LockError, Number, ProbeError, Run, SKEW_SECONDS, STEPS_LINE, Seam,
+    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, lock, posix_seconds, probe,
+    read_bytes, read_json, read_operator, read_snapshot, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -709,10 +709,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 self.cx.say(Stream::Out, &line);
             }
         }
-        self.cx.say(
-            Stream::Out,
-            &Text::from(format!("GD-2's restoration steps: {steps}")),
-        );
+        self.cx
+            .say(Stream::Out, &Text::from(format!("{STEPS_LINE}{steps}")));
         1
     }
 }

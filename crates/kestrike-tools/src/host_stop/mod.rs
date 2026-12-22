@@ -43,8 +43,8 @@ pub(crate) use calendar::{civil_from_days, days_from_civil, days_in};
 pub use call::{CallError, reply};
 pub use constants::{
     ACTION, ALARM_NAME_MAX, BOUNDS, CALL_SECONDS, DETAIL_MAX, INSTANCE, ISO, LAUNCH, LIMIT_SECONDS,
-    MAX_INSTANCES, MISSING_DATA, POLL_SECONDS, REGION, RESTORATION, SKEW_SECONDS, STEPS_PREFIX,
-    STEPS_TAIL, USER_SHUTDOWN, USER_STOP, health,
+    MAX_INSTANCES, MISSING_DATA, POLL_SECONDS, REGION, RESTORATION, SKEW_SECONDS, STEPS_LINE,
+    STEPS_PREFIX, STEPS_TAIL, USER_SHUTDOWN, USER_STOP, health,
 };
 pub use encoded::encoded;
 pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
