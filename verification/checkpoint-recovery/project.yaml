@@ -33,6 +33,7 @@ frozen_paths:
   - crates/kestrike-tools/src/tools/verify_receipts.rs
   - crates/kestrike-tools/src/verify_receipts/
   - crates/kestrike/src/net/put.rs
+  - crates/kestrike/src/net/put_tests.rs
   - crates/kestrike/src/storage/device/pool.rs
   - crates/kestrike/src/storage/device/table_tests.rs
   - crates/kestrike/src/storage/record/header.rs
