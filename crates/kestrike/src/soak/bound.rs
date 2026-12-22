@@ -860,13 +860,14 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         state => state,
     };
     let named = state;
-    let refused = |error: &dyn std::fmt::Debug| {
-        format!(
+    let refused = |error: &dyn std::fmt::Debug| match unread(named) {
+        Err(unread) => format!("state directory: {}: {unread}", named.display()),
+        Ok(()) => format!(
             "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
-        )
+        ),
     };
     let owner = std::fs::metadata("/proc/self")
-        .map_err(|error| refused(&error.kind()))?
+        .map_err(|error| format!("state directory: /proc/self: {error}"))?
         .uid();
     let proc_mounts = host
         .proc_mounts()
@@ -902,6 +903,22 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
     Ok(lock)
+}
+
+fn unread(state: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::bind::overflow_uid()?;
+    let mut below = None;
+    for entry in state.ancestors().filter(|at| !at.as_os_str().is_empty()) {
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(entry)?;
+        held.metadata()?;
+        below = Some(held);
+    }
+    drop(below);
+    Ok(())
 }
 
 /// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
