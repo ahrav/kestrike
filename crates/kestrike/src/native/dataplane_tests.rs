@@ -4,8 +4,9 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::MetadataExt;
 
+use super::PATCHES;
 use super::dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortReport};
@@ -209,10 +210,12 @@ fn the_startup_report_records_every_setting() {
     );
 }
 
-/// [`PATCHES`] is the binding crate's two constants, the install's ahead of the commit's. A build against an
-/// install of the checkout's own patch set holds one digest in both, where an item that stated the commit's
-/// digest twice has the same value: the code of the item's file names the two constants on the item's one line
-/// and on no other.
+/// [`PATCHES`], read by the path the `native` module exports it under, the one the owner program reads, is
+/// the binding crate's two constants, the install's ahead of the commit's: an export of another value under
+/// that name fails here, where the item of the dataplane's file passes. A build against an install whose
+/// record states the checkout's own patch set holds one digest in both, where an item that stated the
+/// commit's digest twice has the same value: the code of the item's file names the two constants on the
+/// item's one line and on no other.
 #[test]
 fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_first() {
     assert_eq!(
