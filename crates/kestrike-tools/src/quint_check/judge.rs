@@ -274,12 +274,13 @@ fn blocks<'l>(
             if let Some((_, next)) = next {
                 refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
             }
-            let before = at
-                .checked_sub(1)
-                .map(|before| number(&headers[before].1[1]));
-            let wanted = before
-                .transpose()?
-                .and_then(|before| Integer::sum([&before, &Integer::from(1u64)]));
+            let wanted = match at.checked_sub(1) {
+                Some(before) => {
+                    let before = number(&headers[before].1[1])?;
+                    Integer::sum([&before, &Integer::from(1u64)])
+                }
+                None => None,
+            };
             if wanted != Some(number(&header[1])?) {
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
