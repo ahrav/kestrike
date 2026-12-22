@@ -274,10 +274,11 @@ standby attach record gives each live attach entry that names no instance,
 the owner's first attach among them, the instance the directory lists for
 the entry's host. Where the volume's attachment listing omits that instance
 and shows an instance that no attach or ended entry of the volume record
-binds, the record step waits `RowUnlisted` with no store write (BIND-LISTED
-in `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be
-the host's own attachment under a row that names another instance. The
-entry then stays unbound. A later version keeps each host's instance, so a
+binds once its live entries hold their instances, the record step waits
+`RowUnlisted` with no store write (BIND-LISTED in
+`crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
+host's own attachment under a row that names another instance. The entry
+then stays unbound. A later version keeps each host's instance, so a
 corrected row is admitted only as the first directory of a restarted
 service.
 
