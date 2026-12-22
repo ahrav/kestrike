@@ -90,6 +90,40 @@ fn a_sigterm_ends_the_run_interrupted_when_standard_error_refuses_the_notice() {
     );
 }
 
+/// With SIGTERM pending before the first step, the run ends `Interrupted` and writes exactly one line containing
+/// `SIGTERM` to standard error. That line starts with `soak: close requested by SIGTERM after `.
+#[test]
+fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sigterm_after() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sigterm_after",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+            let dir = state("close-notice");
+            let log = dir.join("standard-error");
+            let file = fs::File::create(&log).unwrap();
+            let _serving = crate::net::serving::Serving::start(Duration::from_secs(600));
+            // SAFETY: raises SIGTERM on this thread, whose handler `Serving::start` installed.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let outcome = crate::exact_child::on_standard_error(file.as_fd(), || {
+                silent_gate_outcome(PATIENT)
+            });
+            assert_eq!(outcome.ok(), Some(Ok(Some(SoakFailure::Interrupted))));
+            let printed = fs::read_to_string(&log).unwrap();
+            let notices: Vec<&str> = printed
+                .lines()
+                .filter(|line| line.contains("SIGTERM"))
+                .collect();
+            assert!(
+                matches!(notices[..], [line] if line.starts_with("soak: close requested by SIGTERM after ")),
+                "{printed}"
+            );
+            fs::remove_file(&log).unwrap();
+            remove(&dir);
+        },
+    );
+}
+
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
 /// Drives a 50 ms run under `config` whose controller samples enabled and
