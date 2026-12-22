@@ -300,11 +300,11 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
         Place::Looping => {
             fs::remove_file(&declared).and_then(|()| symlink("expected.json", &declared))
         }
-        Place::File => fs::remove_dir_all(folder).and_then(|()| fs::write(folder, "a file\n")),
+        Place::File => fs::rename(folder, &outside).and_then(|()| fs::write(folder, "a file\n")),
         Place::Fifo => fs::remove_file(&declared)
             .and_then(|()| Ok(mkfifoat(CWD, &declared, Mode::RUSR | Mode::WUSR)?)),
         Place::NoFile => fs::remove_file(&declared),
-        Place::NoDirectory => fs::remove_dir_all(folder),
+        Place::NoDirectory => fs::rename(folder, &outside),
     };
     made.expect("the declaration's place is made");
     let environ = [("PATH".into(), "/usr/bin:/bin".into())];
