@@ -2,10 +2,13 @@
 //! with its sentence.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use super::{USAGE, Word, admitted, arguments, decided};
 use crate::measure::bounds::COUNT_MAX;
+use crate::tools::measure_raw_pair::allowance::Given;
+use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
 use crate::tools::measure_raw_pair::plan;
 use crate::tools::measure_raw_pair::raw::LINE_MAX_BYTES;
 use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, paced};
@@ -15,12 +18,17 @@ fn words(args: &[&str]) -> Vec<OsString> {
 }
 
 /// Each word takes its flags once, in any order, and a missing word or flag, another word and another flag are
-/// usage faults.
+/// usage faults. `lines` takes the four values of the kind's value rules as given: each is required, a rate is
+/// a whole number of 1 or more and the share two whole numbers around one `/` with the second of 1 or more,
+/// each written in digits alone, and the name is one byte or more; a call that lacks one of the four or gives
+/// one in another form is a usage fault, with status 2. So is a peak rate under the sustained rate, where an
+/// equal pair is taken, a share whose first number is out of form, a value that begins with two hyphens,
+/// which the flags' reader refuses, and a value of bytes that are no UTF-8 text.
 #[test]
 fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     let plan = arguments(&words(&["plan", "--workload", "w.json"]));
     assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
-    let given = [
+    let files = [
         "lines",
         "--wire",
         "b",
@@ -31,18 +39,43 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
         "--workload",
         "w",
     ];
+    let passed = [&files[..], &GIVEN].concat();
     let word = Word::Lines {
         volume: PathBuf::from("a"),
         wire: PathBuf::from("b"),
         reference: PathBuf::from("h"),
+        given: given(),
         record: None,
     };
-    assert_eq!(arguments(&words(&given)), Ok((word, PathBuf::from("w"))));
-    let recorded = [&given[..], &["--record", "r.json"]].concat();
+    assert_eq!(arguments(&words(&passed)), Ok((word, PathBuf::from("w"))));
+    let recorded = [&passed[..], &["--record", "r.json"]].concat();
     let Ok((Word::Lines { record, .. }, _)) = arguments(&words(&recorded)) else {
         panic!("the record's flag is taken");
     };
     assert_eq!(record, Some(PathBuf::from("r.json")));
+    // Other values than the cases' move each member: the tool holds none of them.
+    let other = [
+        "--rule",
+        "another rule",
+        "--share",
+        "0/7",
+        "--peak-bits-per-s",
+        "18446744073709551615",
+        "--sustained-bits-per-s",
+        "1",
+    ];
+    let Ok((Word::Lines { given: taken, .. }, _)) =
+        arguments(&words(&[&files[..], &other].concat()))
+    else {
+        panic!("the four values are taken in any order");
+    };
+    let stated = Given {
+        sustained_bits: 1,
+        peak_bits: u64::MAX,
+        share: (0, 7),
+        rule: "another rule".to_owned(),
+    };
+    assert_eq!(taken, stated);
     let faults: [(&[&str], &str); 8] = [
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
@@ -76,6 +109,87 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             2,
             "{args:?}"
         );
+    }
+    // A call without one of the four values, and one that gives a value in another form.
+    let digits = "takes a whole number of 1 or more, in digits alone";
+    let halves =
+        "--share takes two whole numbers around one /, in digits alone, the second of 1 or more";
+    for (flag, value, reason) in [
+        ("--sustained-bits-per-s", None, "is missing"),
+        ("--peak-bits-per-s", None, "is missing"),
+        ("--share", None, "is missing"),
+        ("--rule", None, "is missing"),
+        ("--sustained-bits-per-s", Some("0"), digits),
+        ("--sustained-bits-per-s", Some("+3750000000"), digits),
+        ("--peak-bits-per-s", Some("015000000000"), digits),
+        ("--peak-bits-per-s", Some("18446744073709551616"), digits),
+        ("--peak-bits-per-s", Some("15e9"), digits),
+        ("--share", Some("1/0"), halves),
+        ("--share", Some("1"), halves),
+        ("--share", Some("1/20/3"), halves),
+        ("--share", Some("0.05"), halves),
+        ("--share", Some("1/+20"), halves),
+        ("--share", Some("+1/20"), halves),
+        ("--share", Some("01/20"), halves),
+        (
+            "--peak-bits-per-s",
+            Some("3749999999"),
+            "takes a rate no lower than the sustained rate, and 3749999999 stands under 3750000000",
+        ),
+        (
+            "--rule",
+            Some(""),
+            "--rule takes a name of one byte or more",
+        ),
+    ] {
+        let mut args: Vec<&str> = files.to_vec();
+        for pair in GIVEN.chunks(2) {
+            match (pair[0] == flag, value) {
+                (false, _) => args.extend(pair),
+                (true, Some(value)) => args.extend([flag, value]),
+                (true, None) => {}
+            }
+        }
+        let fault = arguments(&words(&args)).expect_err("a usage fault");
+        assert!(
+            fault.starts_with(flag) && fault.contains(reason),
+            "{args:?}: {fault}"
+        );
+        let ended = decided("linux", "aarch64", &words(&args));
+        assert_eq!(ended.unwrap_err().0, 2, "{args:?}");
+    }
+    // A peak rate equal to the sustained rate is taken.
+    let level = [
+        "--sustained-bits-per-s",
+        "3750000000",
+        "--peak-bits-per-s",
+        "3750000000",
+        "--share",
+        "1/20",
+        "--rule",
+        "level",
+    ];
+    let Ok((Word::Lines { given: taken, .. }, _)) =
+        arguments(&words(&[&files[..], &level].concat()))
+    else {
+        panic!("a peak rate equal to the sustained rate is taken");
+    };
+    assert_eq!(
+        (taken.sustained_bits, taken.peak_bits),
+        (3_750_000_000, 3_750_000_000)
+    );
+    // A value that begins with two hyphens is refused by the flags' reader, a rule's name among them, and a
+    // value of bytes that are no UTF-8 text is no text.
+    let mut hyphens = words(&passed);
+    *hyphens.last_mut().expect("the rule's name") = "--named".into();
+    let mut bytes = words(&passed);
+    *bytes.last_mut().expect("the rule's name") = OsString::from_vec(vec![0xff]);
+    for (args, reason) in [
+        (hyphens, "\"--rule\" takes a value"),
+        (bytes, "--rule takes a text of UTF-8 bytes"),
+    ] {
+        assert_eq!(arguments(&args), Err(reason.to_owned()));
+        assert_eq!(decided("linux", "aarch64", &args).unwrap_err().0, 2);
     }
     let bounds = format!("at most {LINE_MAX_BYTES} bytes and a part at most {COUNT_MAX} rows");
     let usage: Vec<&str> = USAGE.split_whitespace().collect();
@@ -181,13 +295,14 @@ mod on_files {
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::restart::{rerun, started_again};
+    use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
     use crate::tools::measure_raw_pair::command::{
         Reference, USAGE, decided, judged, ran, recorded, stored,
     };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, PATCHES, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256,
-        workload,
+        COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, plan_text, samples, samples_at,
+        tape_sha256, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -233,6 +348,7 @@ mod on_files {
         args.push(paths[2].clone().into());
         args.push("--reference".into());
         args.push(paths[0].with_file_name("reference").into());
+        args.extend(words(&GIVEN));
         if let Some(record) = record {
             args.push("--record".into());
             args.push(record.into());
@@ -288,9 +404,25 @@ mod on_files {
         }
         let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
         assert_eq!(notes[7], named, "the run states its reference last");
-        let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
+        let output = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            true,
+        )
+        .unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
-        let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let unasked = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
         assert_eq!(
             (unasked.lines, unasked.notes, unasked.record),
             (text, notes, None),
@@ -316,6 +448,7 @@ mod on_files {
             &scratch.0.join("volume-5.samples"),
             &scratch.0.join("wire-5.samples"),
             &reference(),
+            &given(),
             false,
         );
         assert_eq!(
@@ -425,7 +558,15 @@ mod on_files {
                 String::from_utf8(err).expect("the sentences are UTF-8"),
             )
         };
-        let expected = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
+        let expected = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            true,
+        )
+        .unwrap();
         let held = expected.record.expect("the record the run asks for");
         let notes: String = expected
             .notes
@@ -774,6 +915,104 @@ mod on_files {
         );
     }
 
+    /// `lines` holds its printed throughput lines to the cap of the sustained rate it is given, and its record
+    /// states that rate and keeps the wire's rate uncapped. At 100,000,000 bits a second, 12,500,000 bytes a
+    /// second on the wire, the hits' cap is 12,129,739 body bytes a second (12,500,000 times 273,022 over
+    /// 281,356) and the fills' 12,089,520 (over 282,292): each throughput line of the fixture files, whose
+    /// figures all stand above its cap, prints the cap three times, and a note names each row's figures and
+    /// its cap. The five latency lines print as under the cases' own rates. The record states the given rate
+    /// and each direction's cap, and the wire's part `hit`, the slower of the two hit parts, keeps its rate
+    /// of 48,443,568, the value the line prints where no cap holds it.
+    #[test]
+    fn lines_prints_the_cap_of_the_given_sustained_rate_and_records_the_rate_uncapped() {
+        let (scratch, paths) = planted("raw-pair-capped");
+        let record = scratch.0.join("record.json");
+        let mut args = lines(&paths, Some(&record));
+        let flag = args.iter().position(|arg| arg == "--sustained-bits-per-s");
+        args[flag.expect("the flag") + 1] = "100000000".into();
+        let (text, notes, written) = decided("linux", "aarch64", &args).unwrap();
+        let uncapped = printed();
+        let capped = [
+            r#"MEASURE {"target": "io2.hit-throughput", "value": 12129739, "low": 12129739, "high": 12129739}"#,
+            r#"MEASURE {"target": "io2.fill-throughput", "value": 12089520, "low": 12089520, "high": 12089520}"#,
+        ];
+        let expected: Vec<&str> = uncapped.lines().take(5).chain(capped).collect();
+        assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+        for row in [
+            "hit-throughput: the value 48443568, the low 42239240 and the high 56059680 bytes a second are \
+             the part's figures, and each one above the cap of 12129739, the wire's limit at the sustained \
+             rate, prints as the cap",
+            "fill-throughput: the value 31073886, the low 22721330 and the high 41351490 bytes a second are \
+             the part's figures, and each one above the cap of 12089520, the wire's limit at the sustained \
+             rate, prints as the cap",
+        ] {
+            assert_eq!(notes.iter().filter(|note| *note == row).count(), 1, "{row}");
+        }
+        let (path, record) = written.expect("the record is asked");
+        assert_eq!(path, scratch.0.join("record.json"));
+        assert!(record.contains(
+            "\"allowance\":{\"rule\":\"regime-by-counter-and-tenths\",\"sustained_bits_per_s\":100000000,"
+        ));
+        let caps = |cap: u64| {
+            let stated = format!("\"cap_bytes_per_s\":{cap},\"regime\"");
+            record.matches(&stated).count()
+        };
+        assert_eq!((caps(12_129_739), caps(12_089_520)), (2, 2));
+        let wire = record.split_once("\"wire\":").expect("the wire's member").1;
+        let hit = wire
+            .split_once("{\"part\":\"hit\",")
+            .expect("the part hit")
+            .1;
+        let hit = hit
+            .split_once("{\"part\":\"fill-1\",")
+            .expect("the next part")
+            .0;
+        assert!(hit.contains("\"bytes_per_s\":48443568}"), "{hit}");
+    }
+
+    /// `lines` ends at a wire's file whose rate part holds no counters on a line, or holds them in another
+    /// form, at status 1 with the file's path, the line and the reader's sentence. A file that a raw wire case
+    /// wrote ahead of the member holds each line of its rate parts in the stamps' form alone, so it ends at the
+    /// opening line of its first rate part, line 3,004 of the fixture, as a file whose rate part lacks the
+    /// member; a client port's array of four counts on that line ends there as a member of another form. The
+    /// usage states both refusals.
+    #[test]
+    fn lines_ends_at_a_wire_s_file_whose_rate_part_lacks_the_counters_or_holds_another_form() {
+        let (scratch, paths) = planted("raw-pair-counters");
+        let judge = |name: &str, text: &str| {
+            let mut changed = paths.clone();
+            changed[2] = scratch.0.join(name);
+            fs::write(&changed[2], text).unwrap();
+            let ended = decided("linux", "aarch64", &lines(&changed, None));
+            (ended.unwrap_err(), changed[2].clone())
+        };
+        let wire = samples(Which::Wire, 3);
+        let member = bound(Which::Wire);
+        assert_eq!(
+            wire.matches(member).count(),
+            8,
+            "two lines of four rate parts"
+        );
+        let (ended, path) = judge("earlier.samples", &wire.replace(member, ""));
+        let lacks = "holds no counters of the two ports, which each line of a rate part of the wire holds: \
+                     the opening line of the part hit-1";
+        assert_eq!(ended, (1, format!("{path:?}: line 3004: {lacks}")));
+        let four = member.replacen("\"client\":[0,0,0,0,0]", "\"client\":[0,0,0,0]", 1);
+        let (ended, path) = judge("four.samples", &wire.replacen(member, &four, 1));
+        let formed = "holds counters that are not each port's five counts or null: the opening line of the \
+                      part hit-1";
+        assert_eq!(ended, (1, format!("{path:?}: line 3004: {formed}")));
+        let usage = usage();
+        for stated in [
+            "lines refuses a wire's file whose rate part lacks the member on either line, or holds it there \
+             in another form, with exit 1.",
+            "A wire's file that a raw wire case wrote ahead of the member is refused so, as a file whose \
+             rate part lacks it.",
+        ] {
+            assert!(usage.contains(stated), "the usage states: {stated}");
+        }
+    }
+
     /// The arrival's first sentence names a held read. A volume's file of a run that held a read gives the
     /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
     /// the default run's word for word, and its first sentence is the default run's with the clause that the
@@ -782,10 +1021,26 @@ mod on_files {
     #[test]
     fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
         let (scratch, mut paths) = planted("raw-pair-held-arrival");
-        let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let plain = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
         paths[1] = scratch.0.join("held.samples");
         fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
-        let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let held = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
         // The held run's first note names its arm, ahead of the two notes on the files' rows.
         assert_eq!((plain.notes.len(), held.notes.len()), (8, 9));
         assert!(!plain.notes[2].contains("held"));
