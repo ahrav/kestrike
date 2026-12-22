@@ -12,6 +12,7 @@ use crate::git::is_object_id;
 use crate::host_stop::{Disk, Files};
 use crate::measure::sha256::is_hex;
 use crate::python::hexdigest;
+use crate::verify_receipts::{Unreopened, on_procfs, reopened_within};
 
 pub(super) const LOCK: &str = "start-form.lock";
 pub(super) const LISTING: &str = "closure.txt";
@@ -127,6 +128,7 @@ thread_local! {
 }
 
 /// `regular` checks the entry's type on an `O_PATH | O_NOFOLLOW` descriptor and opens that inode for reading through `/proc/self/fd`, so a read open runs on a regular file alone.
+/// [`reopened_within`] requires `descriptors` to resolve to a directory on procfs before opening the descriptor entry for reading.
 fn regular(
     descriptors: &Path,
     dir: &File,
@@ -145,18 +147,12 @@ fn regular(
     }
     #[cfg(test)]
     READ_OPENS.set(READ_OPENS.get() + 1);
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(through(descriptors, &held))
-        .map_err(|error| match error.raw_os_error() {
-            Some(libc::ENOENT) if !descriptors.exists() => format!(
-                "{}: {} does not resolve, which a check needs",
-                shown.display(),
-                descriptors.display()
-            ),
-            _ => unread(shown, &error),
-        })?;
+    let file = reopened_within(descriptors, on_procfs, &held, &entry).map_err(|unreopened| {
+        match unreopened {
+            Unreopened::System(error) => unread(shown, &error),
+            Unreopened::Refused(words) => format!("{}: {words}", shown.display()),
+        }
+    })?;
     let meta = file.metadata().map_err(|error| unread(shown, &error))?;
     #[cfg(test)]
     if let Some(mut hook) = OPENED.take() {
