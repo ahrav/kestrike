@@ -1,13 +1,13 @@
 use crate::failover::attachments::{InstanceId, Mismatch};
 use crate::failover::poll::{self, Holder, Reads, owner_listing};
-use crate::failover::records::{Host, ShardRecord, attachment_seq};
+use crate::failover::records::{Host, attachment_seq};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
 use crate::failover::zone_loop::plan::Step;
-use crate::storage::store::Key;
 
-use super::actuate::{Cell, owner, shard};
+use super::actuate::{Cell, shard, take_over};
+use super::config::config_of;
 use super::directory::instance;
 use super::observe::volume;
 use super::reclaim::{detaches, gone, kinds, reclaims_of};
@@ -135,11 +135,7 @@ fn a_refused_first_row_leaves_a_takeover_the_listed_instance_to_detach_and_no_fo
     cell.run_until(80, |cell| cell.shard(1).standby.is_some());
     assert_eq!(bound(&cell, 1, first), Some(attached));
 
-    let successor = cell.shard(1).standby.unwrap();
-    let mut client = owner(cell.store());
-    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-    let target = Target::of(read.value());
-    client.take_over(&read, target, successor).unwrap();
+    let successor = take_over(&cell, 1);
     cell.lose(first.get());
     let clean = (Some(Ok(())), poll::Verdict::Continue);
     assert_eq!(successor_poll(&cell, successor), clean);
@@ -180,6 +176,81 @@ fn an_owner_terminated_before_its_first_standby_record_still_gets_a_fresh_host()
         }
     }
     assert_eq!(recorded, [Verdict::Advance]);
+    assert_eq!(bound(&cell, 1, first), Some(attached));
+    assert!(cell.shard(1).standby.is_some_and(|fresh| fresh != first));
+    cell.clean();
+}
+
+/// The owner's row names its own instance, the owner terminates, its attachment ends, and the volume lists
+/// one instance that the volume record binds for no host. With `writes_per_tick` 1, each record step of
+/// shard 1 waits `Reason::RowUnlisted` over an unchanged volume record. Shard 2 then loses its standby, and
+/// in a tick whose record step of shard 1 waited, the tick's one write advances a later write step of
+/// shard 2, which names another standby. Once the listed instance detaches, the same loop records the
+/// owner's directory instance and names a fresh host for shard 1.
+#[test]
+fn a_refused_first_record_of_a_lost_owner_leaves_the_tick_its_write_and_ends_with_the_listing() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    let first = cell.shard(1).owner;
+    let attached = instance(first.get());
+    let stranger = run_stray(&mut cell);
+    cell.lose(first.get());
+    cell.fixture.world.detach(volume(1), attached);
+    cell.fixture.world.attach(volume(1), stranger);
+    let before = cell.volume(1);
+    let waits = Verdict::Wait(Reason::RowUnlisted);
+    let mut refused = Vec::new();
+    for _ in 0..200 {
+        let (_, outcomes) = cell.tick();
+        refused.extend(records_of(&outcomes, 1));
+        if !refused.is_empty() && cell.shard(2).standby.is_some() {
+            break;
+        }
+    }
+    assert!(!refused.is_empty(), "no record step of shard 1 ran");
+    let lost = cell.shard(2).standby.unwrap();
+    cell.lose(lost.get());
+    let other = shard(2);
+    let writes = |step: &Step| {
+        matches!(
+            *step,
+            Step::Reserve { shard, .. } | Step::RecordAttach { shard, .. } | Step::Designate { shard, .. }
+                if shard == other
+        )
+    };
+    let mut shared = 0;
+    for _ in 0..200 {
+        let (_, outcomes) = cell.tick();
+        refused.extend(records_of(&outcomes, 1));
+        let refusal = (outcomes.iter()).position(|outcome| outcome.verdict == waits);
+        let later = refusal.map_or(&[][..], |at| &outcomes[at..]);
+        for outcome in later.iter().filter(|outcome| writes(&outcome.step)) {
+            assert_ne!(
+                outcome.verdict,
+                Verdict::Wait(Reason::Budget),
+                "{outcomes:?}"
+            );
+            shared += usize::from(outcome.verdict == Verdict::Advance);
+        }
+        if cell.shard(2).standby.is_some_and(|named| named != lost) {
+            break;
+        }
+    }
+    assert!(
+        refused.iter().all(|&verdict| verdict == waits),
+        "{refused:?}"
+    );
+    assert!(
+        refused.len() > 1 && shared > 0,
+        "{refused:?}, {shared} shared ticks"
+    );
+    assert!(cell.shard(2).standby.is_some_and(|named| named != lost));
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(cell.shard(1).standby, None);
+
+    cell.fixture.world.detach(volume(1), stranger);
+    cell.run_until(200, |cell| cell.shard(1).standby.is_some());
     assert_eq!(bound(&cell, 1, first), Some(attached));
     assert!(cell.shard(1).standby.is_some_and(|fresh| fresh != first));
     cell.clean();

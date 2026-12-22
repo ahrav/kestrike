@@ -277,10 +277,18 @@ and shows an instance that no attach or ended entry of the volume record
 binds once its live entries hold their instances, the record step waits
 `RowUnlisted` with no store write (BIND-LISTED in
 `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
-host's own attachment under a row that names another instance. The entry
-then stays unbound. A later version keeps each host's instance, so a
-corrected row is admitted only as the first directory of a restarted
-service.
+host's own attachment under a row that names another instance, or an
+attachment that the volume record binds for no host while the host's own
+attachment has ended. One listing separates the two: compare the directory
+instance of each host whose live attach entry names no instance with the
+volume's attachment listing. The entry then stays unbound, and each later
+record step judges its own listing. Under a row that names the host's
+attached instance, the wait ends once the other listed instance detaches.
+A row that names another instance takes a corrected directory: a later
+version keeps each host's instance, so a corrected row is admitted only as
+the first directory of a restarted process that runs the gated actuation.
+Verify whose attachment a listed instance is before a row changes to name
+it.
 
 Replace the file whole: write a new file with mode 0600, owned by the
 service's user, and rename it over the old one, so no reader sees it half

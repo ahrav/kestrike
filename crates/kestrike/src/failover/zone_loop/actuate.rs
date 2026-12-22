@@ -191,7 +191,8 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
-//!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`.
+//!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
+//!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
@@ -1880,6 +1881,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
                 (Verdict::Wait(Reason::OwnerNotReady), false)
+            }
+            Err(ReconcileError::RowUnlisted) => {
+                // BIND-LISTED refuses ahead of every store write of the step, so the tick keeps this write.
+                *writes = writes.saturating_add(1);
+                (self.failed(ReconcileError::RowUnlisted), false)
             }
             Err(error) => (self.failed(error), false),
         }
