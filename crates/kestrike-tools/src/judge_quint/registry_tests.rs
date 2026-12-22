@@ -574,6 +574,19 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
+const COMMIT: &str = "5ee15d89641a60ba4d06359939ff56cf217aa71d";
+
+/// The blob ID that `git rev-parse <commit>:verification/quint/expected.json` prints for [`COMMIT`].
+const REGISTRY_BLOB: &str = "5d56e023f22b525c5c9aa3431396ff7d945d72cd";
+
+#[test]
+fn the_head_names_its_commit_and_that_commit_s_blob_of_the_registry() {
+    let head = get(&RECORDED, "recorded");
+    assert_eq!(text(get(head, "commit")), COMMIT);
+    let registry = get(get(head, "blobs"), "verification/quint/expected.json");
+    assert_eq!(text(registry), REGISTRY_BLOB);
+}
+
 #[test]
 fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
     let registry = tree_json("verification/quint/expected.json");

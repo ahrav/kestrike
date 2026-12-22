@@ -624,7 +624,13 @@ header names them beside `over.command`, the recorder's command for them, and th
 their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
 the two family CLI recordings, `over.properties` names the models whose property rows
 `view_recorded.json` took again, and `over.controls` names the control rows that
-`registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
+`registry_recorded.json` took again. The header of `registry_recorded.json` names the registry in
+`blobs` at the blob of the header's `commit`, where its recorder ran, and
+`the_head_names_its_commit_and_that_commit_s_blob_of_the_registry` of
+`crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
+`over.controls` and of `written` restate entries of the checkout's registry, which
+`each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
+registry leaves that blob as it is. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
