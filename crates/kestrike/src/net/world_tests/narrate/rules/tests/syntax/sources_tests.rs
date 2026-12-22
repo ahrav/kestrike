@@ -25,8 +25,12 @@ fn raises(rule: &str) -> String {
 /// file beside it that nothing declares.
 fn workspace(files: &[(&str, &str)]) -> PathBuf {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "narrate-corpus", 0o700);
-    let tool = "#[path = \"../../benches/tool/entry.rs\"]\nmod entry;\n\
-                #[path = \"../../benches\"]\nmod held {\n    mod under;\n}\n";
+    // Each line of this text opens with its own quote: a source line that began with the
+    // attribute would read as a declaration to a scan that takes sources line by line.
+    let tool = concat!(
+        "#[path = \"../../benches/tool/entry.rs\"]\nmod entry;\n",
+        "#[path = \"../../benches\"]\nmod held {\n    mod under;\n}\n",
+    );
     let entry = format!(
         "{}mod child;\nmod nested;\n#[path = \"../../../other/src/far.rs\"]\nmod far;\n",
         raises("entry")
