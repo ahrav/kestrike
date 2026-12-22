@@ -474,7 +474,7 @@ fn every_hit_of_a_packed_datagram_submits_its_first_command_in_the_receiving_pol
 /// datagrams of the listed frame counts from the listed peers. Under a capacity of eight one window holds all four;
 /// under a capacity of two the second window starts where the first ended, inside a packed datagram or at the next
 /// datagram; under a capacity of three one window holds three frames, whose chains hash as one group, and the
-/// fourth takes the scalar path; under a capacity of one no window forms and every frame takes the scalar path. The
+/// fourth is handled alone; under a capacity of one no window forms and every frame is handled alone. The
 /// last two layouts put frames of both peers in one tag group. In each case every frame is tagged once, under its
 /// own peer's key, and starts its read in the receiving poll, and the receive pool holds no lease after it.
 #[test]

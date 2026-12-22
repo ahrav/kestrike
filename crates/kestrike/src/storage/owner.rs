@@ -1052,6 +1052,25 @@ impl Pool {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
     }
 
+    /// Whether `slot` lies outside the placement window `fingerprint`
+    /// names, so that the window's hints name none of the slot's lines. A
+    /// pool with no whole window has no window to hint, and every slot is
+    /// outside.
+    #[inline(always)]
+    pub(super) fn outside_window(&self, fingerprint: u64, slot: usize) -> bool {
+        window_of(fingerprint, self.descriptor().slot_count)
+            .is_none_or(|start| slot / WINDOW != start / WINDOW)
+    }
+
+    /// Read hints for the lines that hold `slot`'s record generation and
+    /// cache version, which a volume read's request loads for the slot its
+    /// lookup found. Only addresses are formed, so every `slot` is accepted.
+    #[inline(always)]
+    pub(super) fn prefetch_columns(&self, slot: usize) {
+        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
+    }
+
     /// Write hints for the record lines of the placement window
     /// `fingerprint` names, when the pool has one: the lines a claim for the
     /// key writes and a lookup of it validates and retains on. Only

@@ -1240,6 +1240,8 @@ pub use portable::{
     Absent, AbsentCounts, ClockContract, ClockReport, ClockScale, ContractError, PhysicalClock,
     SegmentV2, SegmentV2Error, Trust, Untrusted,
 };
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use prepare::PEEKS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use prepare::{AHEAD, Preparation, PreparedLookup};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

@@ -32,8 +32,10 @@
 //! all fourteen pairs, and the window lines hold the record of every key the
 //! window placed. Last, position `i + PEEK`'s base bucket, hinted
 //! `STAGE - PEEK` lookups earlier, is read for the pair that carries the
-//! key's tag, and the record line of the slot that pair names is hinted for
-//! reading, so that line's miss overlaps the `PEEK` lookups before it. A
+//! key's tag, and the record, generation and version lines of the slot that
+//! pair names are hinted for reading, so their misses overlap the `PEEK`
+//! lookups before it; the window's first position has no position before
+//! it and is read once the first `STAGE` positions are staged. A
 //! key claimed while its window was full has its record outside the
 //! window's lines, where this hint is the only one that reaches it; a
 //! record inside them is asked for a second time, by its own line. An
@@ -74,6 +76,21 @@
 //! the context pins, pays its guard bundle and hash charge, searches,
 //! validates and acquires under its own bracket exactly as an unrouted
 //! lookup does.
+//!
+//! A key that arrives outside a window takes its context from
+//! [`lone`](Preparation::lone), which derives the key's route at once and
+//! requests the lines the lookup's own derivation requests: the base
+//! bucket's, and the record, generation and version lines of the key's
+//! placement window. The caller's work between the key's arrival and its
+//! lookup overlaps those misses, and the lookup starts from the route, so
+//! the key is hashed once. The ring takes no part in it. Once the first
+//! part of that work has run and the bucket's lines have had its time to
+//! arrive, [`peek`](PreparedLookup::peek) reads the base bucket for the
+//! slot the key's pair names. A key claimed while its window was full
+//! has its slot outside the window, and the peek then requests that
+//! slot's record, generation and version lines, so the rest of the
+//! caller's work overlaps those misses; for a slot inside the window the
+//! derivation requested all three and the peek requests nothing.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -85,6 +102,12 @@ use super::owner::{IndexOwner, Pool, Storage};
 use super::prefetch::hint_read;
 use super::register::Registration;
 use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, LANES, Prefetch, excludes};
+
+#[cfg(test)]
+thread_local! {
+    /// Calls of [`PreparedLookup::peek`] on this thread.
+    pub(crate) static PEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The least a lookup must have left to reach its hash charge: its guard
 /// bundle, then the pass. A caller derives routes ahead only while its
@@ -135,6 +158,64 @@ impl<'s, P: Platform> PreparedLookup<'s, P> {
             origin,
             key: *key,
             route: None,
+        }
+    }
+
+    /// The context of a lookup of `key` that no window prepared, with the
+    /// key's route derived now and the lines the lookup's own derivation
+    /// hints requested ([`Storage::route_hinted`]): the base bucket's lines
+    /// and the record, generation and version lines of the key's placement
+    /// window. The caller's work between this call and the lookup then runs
+    /// while those lines arrive, and the lookup starts from the route and
+    /// hashes nothing.
+    /// This call reads no bucket and no record, pins nothing and charges
+    /// nothing; the lookup that consumes the context pays the hash charge.
+    /// A storage with no index, or an index with no enabled shard, gives
+    /// the context [`scalar`](Self::scalar) gives.
+    pub(super) fn ahead(origin: &'s Storage<P>, key: &Key) -> Self {
+        let route = origin
+            .index()
+            .and_then(|index| origin.route_hinted(index, key));
+        Self {
+            origin,
+            key: *key,
+            route,
+        }
+    }
+
+    /// Reads the base bucket this context's route starts from for the slot
+    /// the lowest pair carrying the route's tag names and, when that slot
+    /// lies outside the key's placement window, hints for reading the three
+    /// lines that the lookup and a volume read's request load for it: the
+    /// slot's record line, its generation line and its version line. A key
+    /// claimed while its window was full has those lines outside the
+    /// window's, where the derivation's hints do not reach them; for a slot
+    /// inside the window the derivation requested all three, and this call
+    /// hints nothing. The caller calls this between two parts of the work
+    /// it does behind [`Preparation::lone`]: the first part gives the
+    /// bucket's lines time to arrive before this call loads them, and the
+    /// second overlaps the slot's misses. A context with no route, a
+    /// storage with no live pool, a route whose bucket the index does not
+    /// hold and a summary that excludes the route's tag read no bucket and
+    /// hint nothing. Every load is `Relaxed` and outside any pin or
+    /// sequence check, and nothing is charged: a stale slot, bounded by the
+    /// pool's slot count, wastes three hints alone, and the lookup that
+    /// consumes the context searches and validates under its own bracket.
+    #[inline]
+    pub(crate) fn peek(&self) {
+        #[cfg(test)]
+        PEEKS.with(|count| count.set(count.get() + 1));
+        let (Some(route), Some(index), Some(pool)) =
+            (self.route, self.origin.index(), self.origin.live_pool())
+        else {
+            return;
+        };
+        if let Some((start, summary)) = search_start(index, &route)
+            && let Some(slot) = named_slot(pool, summary, start, route.tag())
+            && pool.outside_window(route.fingerprint(), slot)
+        {
+            pool.prefetch_record_read(slot);
+            pool.prefetch_columns(slot);
         }
     }
 
@@ -310,11 +391,16 @@ impl<'s, P: Platform> Preparation<'s, P> {
     }
 
     /// The second half of [`prime`](Self::prime): stages the first
-    /// [`STAGE`] derived positions.
+    /// [`STAGE`] derived positions, then reads the first position's base
+    /// bucket, when its summary admits the tag, for the hints of the slot
+    /// its key's pair names.
     pub(crate) fn stage_first(&mut self) {
         let pool = self.origin.live_pool();
         for first in self.ring[..STAGE].iter().flatten() {
             stage(pool, first);
+        }
+        if let (Some(pool), Some(first)) = (pool, &self.ring[0]) {
+            peek(pool, first);
         }
         self.staged = STAGE;
     }
@@ -322,8 +408,10 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// The lookahead before the key at `ordinal` is looked up, once its
     /// entry was taken: derives the route `DEPTH` positions ahead and, from
     /// the window's second position on, stages through `STAGE` positions
-    /// ahead and reads the bucket `PEEK` positions ahead for its record
-    /// hint. Called in ascending ordinal order, it hashes each group once.
+    /// ahead. At each position it reads the bucket `PEEK` positions ahead,
+    /// when that entry's summary admits its tag, for the hints of the slot
+    /// its key's pair names. Called in ascending ordinal order, it hashes
+    /// each group once.
     /// `keys` is the window [`prime`](Self::prime) read; an `ordinal` outside
     /// it leaves the preparation unchanged.
     #[inline(always)]
@@ -336,17 +424,17 @@ impl<'s, P: Platform> Preparation<'s, P> {
             return;
         }
         self.derive(index, keys, position + DEPTH);
+        let pool = self.origin.live_pool();
         if position != 0 {
-            let pool = self.origin.live_pool();
             while self.staged <= position + STAGE {
                 if let Some(next) = &self.ring[self.staged % SLOTS] {
                     stage(pool, next);
                 }
                 self.staged += 1;
             }
-            if let (Some(pool), Some(next)) = (pool, &self.ring[(position + PEEK) % SLOTS]) {
-                peek(pool, next);
-            }
+        }
+        if let (Some(pool), Some(next)) = (pool, &self.ring[(position + PEEK) % SLOTS]) {
+            peek(pool, next);
         }
     }
 
@@ -354,6 +442,16 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// route, for a lookup no window prepared.
     pub(crate) fn scalar(&self, key: &Key) -> PreparedLookup<'s, P> {
         PreparedLookup::scalar(self.origin, key)
+    }
+
+    /// A lookup context for `key` over this preparation's storage for a
+    /// lookup no window prepared, its route derived and its search lines
+    /// hinted by this call, as [`PreparedLookup::ahead`] states. A caller
+    /// with work between a key's arrival and its lookup, such as its
+    /// frame's authentication, calls this before that work. The ring is
+    /// left as it is.
+    pub(crate) fn lone(&self, key: &Key) -> PreparedLookup<'s, P> {
+        PreparedLookup::ahead(self.origin, key)
     }
 
     /// The lookup context for `key` at `ordinal`: the entry derived for that
@@ -442,13 +540,7 @@ fn resolve<'s>(
     key: Key,
     route: KeyRoute,
 ) -> Option<Entry<'s>> {
-    let run = index.image.runs().get(route.position())?;
-    // SAFETY: `index` is the one `Storage::index` returned for `'s` after its
-    // live-phase check, so the index mapping is owned and initialized for
-    // `'s`; the run is this image's; every shared field is an atomic.
-    let (_, tables) = unsafe { index.image.reader_tables(&index.mapping, run) };
-    let start = tables.buckets.get(route.bucket())?;
-    let summary = tables.summaries.get(route.bucket())?;
+    let (start, summary) = search_start(index, &route)?;
     Some(Entry {
         ordinal,
         key,
@@ -456,6 +548,24 @@ fn resolve<'s>(
         start,
         summary,
     })
+}
+
+/// The base bucket and the chain summary `route` starts from, in the run
+/// the route names. `None` when the route names no run, base bucket or
+/// summary of `index`.
+#[inline(always)]
+fn search_start<'s>(
+    index: &'s IndexOwner,
+    route: &KeyRoute,
+) -> Option<(&'s Bucket, &'s AtomicU64)> {
+    let run = index.image.runs().get(route.position())?;
+    // SAFETY: `index` is the one `Storage::index` returned for `'s` after its
+    // live-phase check, so the index mapping is owned and initialized for
+    // `'s`; the run is this image's; every shared field is an atomic.
+    let (_, tables) = unsafe { index.image.reader_tables(&index.mapping, run) };
+    let start = tables.buckets.get(route.bucket())?;
+    let summary = tables.summaries.get(route.bucket())?;
+    Some((start, summary))
 }
 
 /// Reads `next`'s chain summary, hinted when its route was derived, and,
@@ -473,8 +583,9 @@ fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
 }
 
 /// Reads `next`'s base bucket, hinted when its route was staged, and hints
-/// for reading the record line of the slot that the lowest pair carrying
-/// the route's tag names. A key claimed while its placement window was full
+/// for reading the record, generation and version lines of the slot that
+/// the lowest pair carrying the route's tag names. A key claimed while its
+/// placement window was full
 /// has its record outside the window's lines, and this hint is the one that
 /// reaches it; a record inside the window is asked for again by its own
 /// line. The slot comes from an unpinned read, so the hint asks for the
@@ -482,18 +593,28 @@ fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
 /// validation asks for it for writing once its own scan names the slot. A
 /// summary that excludes the tag left the bucket unhinted, so the bucket is
 /// not read. Every load is `Relaxed` and outside any pin or sequence check:
-/// a stale slot, bounded by the pool's slot count, wastes a hint alone.
+/// a stale slot, bounded by the pool's slot count, wastes three hints alone.
 #[inline(always)]
 fn peek(pool: &Pool, next: &Entry<'_>) {
-    let tag = next.route.tag();
-    if excludes(next.summary.load(Ordering::Relaxed), tag) {
-        return;
-    }
-    if let Some(slot) = next.start.peek_slot(tag)
-        && slot < pool.descriptor().slot_count
-    {
+    if let Some(slot) = named_slot(pool, next.summary, next.start, next.route.tag()) {
         pool.prefetch_record_read(slot);
+        pool.prefetch_columns(slot);
     }
+}
+
+/// Reads `summary` and, when it admits `tag`, the bucket `start`, for the
+/// slot that the lowest pair carrying `tag` names, and returns it when it
+/// is one of `pool`'s. Every load is `Relaxed` and outside any pin or
+/// sequence check, so the slot is fit to form a hint's address and nothing
+/// else.
+#[inline(always)]
+fn named_slot(pool: &Pool, summary: &AtomicU64, start: &Bucket, tag: u16) -> Option<usize> {
+    if excludes(summary.load(Ordering::Relaxed), tag) {
+        return None;
+    }
+    start
+        .peek_slot(tag)
+        .filter(|&slot| slot < pool.descriptor().slot_count)
 }
 
 /// The hint requests both lines of `next`'s base bucket and its placement
