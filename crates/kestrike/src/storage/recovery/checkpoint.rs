@@ -103,7 +103,7 @@ use super::super::record::{
     verify_header,
 };
 use super::capture::CaptureEntry;
-use super::delta::{Block, BlockHole, Identity, identity_of, open};
+use super::delta::{Block, BlockHole, Identity, identity_of, open, verifies};
 use super::delta_replay::{Checked, Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
@@ -2299,17 +2299,21 @@ impl ReplayJob {
             return Settled::Loads;
         };
         let images = self.images(read, lsn);
+        if images.iter().any(Option::is_none) {
+            return Settled::Unread;
+        }
         let holes: Vec<Option<BlockHole>> = (images.iter())
             .map(|image| self.hole(session, lsn, *image))
             .collect();
+        let sealed: Vec<bool> = (images.iter().zip(&holes))
+            .map(|(image, hole)| self.sealed(session, lsn, *image, hole.as_ref()))
+            .collect();
         let last = images.len() - 1;
         let pairs = || (0..last).flat_map(|a| (a + 1..=last).map(move |b| (a, b)));
-        let opened = |at: usize| holes[at].is_none();
-        let sealed = |at: usize| matches!(holes[at], None | Some(BlockHole::Content));
-        if pairs().any(|(a, b)| sealed(a) && sealed(b) && images[a] != images[b]) {
+        if pairs().any(|(a, b)| sealed[a] && sealed[b] && images[a] != images[b]) {
             return Settled::Unread;
         }
-        if opened(last) {
+        if holes[last].is_none() {
             return Settled::Loads;
         }
         let magic = |at: usize| {
@@ -2318,17 +2322,34 @@ impl ReplayJob {
                 Some(BlockHole::Header(HeaderMismatch::Magic { .. }))
             )
         };
-        let alike = |(a, b): (usize, usize)| images[a].is_some() && images[a] == images[b];
-        let classed = match sealed(last) {
-            true => (0..last).any(|at| alike((at, last))),
-            false => {
-                (0..last).all(|at| !sealed(at))
-                    && (pairs().any(alike) || (last == 2 && magic(1) && magic(2)))
-            }
-        };
-        match classed {
+        let other = (0..last).any(|at| sealed[at] && images[at] != images[last]);
+        let agreed = (0..last).any(|at| images[at] == images[last] || (magic(at) && magic(last)));
+        match agreed && !other {
             true => Settled::Classed,
             false => Settled::Open,
+        }
+    }
+
+    fn sealed(
+        &self,
+        session: u64,
+        lsn: u64,
+        bytes: Option<&[u8]>,
+        hole: Option<&BlockHole>,
+    ) -> bool {
+        let context = &self.context;
+        let block = Block {
+            shard: context.checkpoint.shard,
+            session,
+            lsn,
+        };
+        let (crc, other, reader) = (context.crc, context.write.other(), context.reader);
+        match (hole, bytes) {
+            (None | Some(BlockHole::Content), _) => true,
+            (Some(BlockHole::Header(HeaderMismatch::Key)), Some(bytes)) => {
+                verifies(crc, other, block, reader, bytes)
+            }
+            _ => false,
         }
     }
 
@@ -2349,9 +2370,6 @@ impl ReplayJob {
         open(crc, write, block, reader, &mut unit, Vec::new()).err()
     }
 
-    /// `once` pairs each qualifying block outside `withheld` with its read. A block qualifies when the latest issue
-    /// lacks its bytes or returns bytes distinct from every earlier issue. For each range of `checked`, the search
-    /// covers the blocks of the range and the blocks of its suffix in reads issued more than once.
     fn once(&self, checked: &[(u64, u64)]) -> Vec<(u64, (u64, u64))> {
         let mut once = Vec::new();
         for &(from, at) in checked {
@@ -2367,9 +2385,10 @@ impl ReplayJob {
                     let Some((latest, earlier)) = images.split_last() else {
                         continue;
                     };
-                    let twice = latest.is_some() && earlier.contains(latest);
+                    let whole = images.iter().all(Option::is_some);
+                    let twice = earlier.contains(latest);
                     let held = self.withheld.binary_search(&lsn).is_ok();
-                    if (reread || (from..=at).contains(&lsn)) && !twice && !held {
+                    if (reread || (from..=at).contains(&lsn)) && whole && !twice && !held {
                         once.push((lsn, (read, count)));
                     }
                 }
