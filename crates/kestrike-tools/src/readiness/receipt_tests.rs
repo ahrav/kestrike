@@ -3138,3 +3138,92 @@ fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_senten
     let value = called(&mut judges, |_| read(usize::MAX));
     assert_eq!(Ok(value), read(usize::MAX));
 }
+
+/// The recorded row lifts the `runbooks` gate over a pinned catalog whose one paging row names
+/// `RB-hold-device`, a `VERIFIED` entry at the game-day rung, and leaves `operator-procedures`
+/// unresolved. Each judgment here sets the kind `rehearsal` and the source `runbooks` on
+/// `runbook-coverage`, drops the row's review of that item, the tenth of its reviews, and runs
+/// `judge`. The expected grades are worked by hand from the index entry of the row. A grader that
+/// reads the index alone verifies the third judgment, whose catalog names a runbook with no
+/// entry, and a lift that reads `runbook:` items alone leaves `runbook-coverage` out of the second.
+#[test]
+fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate_to_it() {
+    let name = "test_a_lifted_runbooks_gate_with_operator_procedures_ungraded_is_contradicted";
+    let (judgment, planted) = (judgment_of(name), planted());
+    let digest = "d".repeat(64);
+    let judged = |supplied: bool, more: &str| {
+        let mut full = full(judgment, None);
+        let mut edit = |key: &str, steps: String| {
+            apply(full.get_mut(key).expect("a member"), &parsed(&steps));
+        };
+        let sourced = r#"[["set", ["items", 24, "kind"], "rehearsal"],
+            ["set", ["items", 24, "source"], "runbooks"]]"#;
+        edit("record", sourced.to_owned());
+        edit("inputs", r#"[["drop", ["reviews", 9]]]"#.to_owned());
+        if supplied {
+            let record = format!(r#"{{"value": {{"record_sha256": "{digest}"}}}}"#);
+            edit(
+                "inputs",
+                r#"[["set", ["runbooks"], {"RB-hold-device": "rehearsal"}]]"#.to_owned(),
+            );
+            edit("results", format!(r#"[["set", ["rehearsal"], {record}]]"#));
+        }
+        if !more.is_empty() {
+            let paged = r#"{"id": "hold-device", "severity": "page", "runbook": "RB-hold-device",
+                "basis": {"window.reports": "derived"}}"#;
+            let catalog = format!(r#"{{"rows": [{paged}, {more}]}}"#);
+            let pin = python::hexdigest(catalog.as_bytes());
+            let text = json::line(&word(&catalog));
+            edit(
+                "context.files",
+                format!(r#"[["set", ["alarms_sha256"], {text}]]"#),
+            );
+            edit(
+                "record",
+                format!(
+                    r#"[["set", ["pins", "alarms_sha256"], "{pin}"],
+                ["set", ["gates", "runbooks", "lifted"], false]]"#
+                ),
+            );
+        }
+        let results = members(full.get("results").expect("results")).clone();
+        let owning = members(passing("owning")).clone();
+        let mut judges = StandIn::new(results);
+        let got = ran_with(judgment, &full, &planted, &mut judges, &mut || {
+            Ok(owning.clone())
+        });
+        let receipt = got.expect("a receipt");
+        let item = members(at(&receipt, &["items", "runbook-coverage"])).clone();
+        let lift = members(at(&receipt, &["contradicted"]))
+            .get("runbooks")
+            .cloned();
+        (item, lift)
+    };
+    let (item, lift) = judged(true, "");
+    let identity = parsed(&format!(
+        r#"{{"record_sha256": "{digest}", "date": "2026-11-21"}}"#
+    ));
+    assert_eq!(item.get("grade"), Some(&word("VERIFIED")));
+    assert_eq!(
+        item.get("reason"),
+        Some(&word("runbook RB-hold-device is VERIFIED"))
+    );
+    assert_eq!(item.get("identity"), Some(&identity));
+    assert_eq!(item.get("oldest_rehearsal"), Some(&word("2026-11-21")));
+    let one = "gate runbooks is lifted while its items ['operator-procedures'] are unresolved";
+    assert_eq!(lift, Some(word(one)));
+    let (item, lift) = judged(false, "");
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    let unsupplied = "no rehearsal record for runbook RB-hold-device";
+    assert_eq!(item.get("reason"), Some(&word(unsupplied)));
+    let both = "gate runbooks is lifted while its items ['runbook-coverage', \
+                'operator-procedures'] are unresolved";
+    assert_eq!(lift, Some(word(both)));
+    let ticket = r#"{"id": "t-none", "severity": "ticket", "runbook": "RB-none",
+        "basis": {"window.reports": "derived"}}"#;
+    let (item, lift) = judged(true, ticket);
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    let uncovered = "alarm t-none names runbook RB-none, which has no index entry";
+    assert_eq!(item.get("reason"), Some(&word(uncovered)));
+    assert_eq!(lift, None);
+}

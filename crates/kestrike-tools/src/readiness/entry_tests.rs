@@ -2429,7 +2429,9 @@ const LIMITED: (&str, [&str; 1]) = (
 /// The page holds two step headings and the entry's own paths name neither. A rule that holds
 /// every verified status to the steps refuses the entry with limitations, one that reads the
 /// first step alone passes the entry whose paths name it, and one that runs ahead of the digest
-/// refuses the last row, whose steps were added after its digest was recorded.
+/// refuses the row whose steps were added after its digest was recorded. The last page holds two
+/// headings of level three that open with `Step` and are no steps beside a lettered step: a rule
+/// that takes every anchor that opens with `step-` asks for all three.
 #[test]
 fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     let planted = planted();
@@ -2452,6 +2454,13 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     assert_eq!(stepped(plain, &[], &both, STEPS, true), Ok(false));
     assert_eq!(stepped(LIMITED.0, &LIMITED.1, &[], STEPS, true), Ok(false));
     assert_eq!(stepped(plain, &[], &[], STEPS, false), Ok(true));
+    let titled = "\n### Step-down of a host\n\n### Step notes\n\n### Step G2: Act\n";
+    let lettered = left("['step-g2-act']");
+    assert_eq!(stepped(plain, &[], &[], titled, true), lettered);
+    assert_eq!(
+        stepped(plain, &[], &["step-g2-act"], titled, true),
+        Ok(false)
+    );
 }
 
 /// The first page holds its second step behind a fence that a list item opens at two columns and

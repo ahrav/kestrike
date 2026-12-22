@@ -955,20 +955,53 @@ fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name
 /// `RB-a` is 11 days old on the judging day and `RB-b` 21. A grader that ages the first entry
 /// alone, or the entry it shows, verifies the two rows of 15 days where `RB-b` stands second, and
 /// one that bounds the receipt by the entry it shows gives 2026-12-20 where `RB-a` stands first.
+/// Each aged reason names its runbook, and the row of three names the draft entry behind the
+/// stale one it shows; a grader that takes the first unresolved entry shows the draft there.
 #[test]
 fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehearsal() {
     let (a, b) = ("runbook RB-a is VERIFIED", "runbook RB-b is VERIFIED");
     let (both, one) = (Some("t1:RB-a t2:RB-b"), Some("t1:RB-a"));
     let (ab, ba, last) = ("RB-a RB-b", "RB-b RB-a", Some("2026-12-10"));
-    let expired = "the evidence of 2026-11-10 is older than 15 days";
-    let undated = "the inputs or the evidence name no date to age it by";
-    let ahead = "the evidence is dated 2026-11-20, after the judging day 2026-11-15";
+    let expired = "runbook RB-b: the evidence of 2026-11-10 is older than 15 days";
+    let undated = "runbook RB-a: the inputs or the evidence name no date to age it by";
+    let ahead = "runbook RB-a: the evidence is dated 2026-11-20, after the judging day 2026-11-15";
+    let three = Some("t1:RB-a t2:RB-b t3:RB-draft");
+    let two = "runbook RB-b: the evidence of 2026-11-10 is older than 15 days; also unresolved: \
+               RB-draft";
     coverage_holds(&[
         (both, ab, "15", DAY, "STALE", expired, None),
         (both, ba, "15", DAY, "STALE", expired, None),
+        (three, "RB-draft RB-b RB-a", "15", DAY, "STALE", two, None),
         (both, ab, "30", DAY, V, a, last),
         (both, ba, "30", DAY, V, b, last),
         (one, "RB-a", "30", N, U, undated, None),
         (one, "RB-a", "30", r#""2026-11-15""#, U, ahead, None),
     ]);
+}
+
+/// `source_grade` holds no judging day and reads no age: over an item with no `max_age_days` it
+/// gives the unaged grade, where a reader of the member faults.
+#[test]
+fn the_runbooks_source_is_graded_unaged_over_an_item_without_an_age() {
+    let mut row = arrangement(named("a verified runbook"));
+    let text = |text: &str| Value::String(Text::from(text));
+    row.insert("item", text("runbook-coverage"));
+    let sourced = r#"[["set", ["source"], "runbooks"], ["drop", ["max_age_days"]]]"#;
+    row.insert("item_steps", steps(sourced));
+    let (_, record, item) = argued(&row);
+    assert!(item.get("max_age_days").is_none());
+    let mut ctx = committed(&row);
+    let catalog = br#"{"rows": [{"id": "t1", "severity": "ticket", "runbook": "RB-hold-device"}]}"#;
+    let pinned = ctx
+        .context
+        .files
+        .iter_mut()
+        .find(|(key, _)| *key == "alarms_sha256");
+    pinned.expect("the context holds the catalog's pin").1 = Some(catalog.to_vec());
+    let revision = Text::from("c".repeat(40));
+    let (ev, entries) = (ev_of(&row), entries_of(&row));
+    let graded = source_grade(&item, &record, &ctx, &ev, &revision, &entries, &[]);
+    let graded = graded.expect("the source grades the item");
+    assert_eq!(graded.get("grade"), Some(&text("VERIFIED")));
+    assert_eq!(graded.get("oldest_rehearsal"), Some(&text("2026-11-20")));
 }

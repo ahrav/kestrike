@@ -283,7 +283,8 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
 /// returns the report of [`check`] in document order at an indent of one and a line feed: one JSON
-/// document, whose `verdict` member holds the verdict.
+/// document, whose `verdict` member holds the verdict. A refusal of [`check`] passes through
+/// [`placed`], which adds the place of a runbook index entry's slip as a second line.
 ///
 /// # Errors
 ///

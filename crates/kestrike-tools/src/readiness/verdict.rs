@@ -625,8 +625,12 @@ fn monitor_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
     Ok(is(read("domain")?, "observability") || is(read("floor")?, "safety-alarms"))
 }
 
+/// The items a lift of the `runbooks` gate rests on: `operator-procedures`, each item of one
+/// runbook (`runbook:<id>`) and the item that cites [`RUNBOOKS_SOURCE`].
 fn runbook_item(id: &Text, item: &Value) -> Result<bool, Refusal> {
-    Ok(*id == "operator-procedures" || prefixed(item, "runbook:")?)
+    Ok(*id == "operator-procedures"
+        || prefixed(item, "runbook:")?
+        || is(field(item, "source", AN_ITEM)?, RUNBOOKS_SOURCE))
 }
 
 fn hit_gate_item(_: &Text, item: &Value) -> Result<bool, Refusal> {

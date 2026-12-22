@@ -25,6 +25,11 @@ use crate::python;
 use crate::recovery_packages;
 use crate::text::{Text, text};
 
+/// A step heading as the README's step contract writes it, `### Step N: <name>`: a heading of level
+/// three whose text opens with `Step` and a label of letters, if any, and then a digit, as `1`,
+/// `G2` and `4 (exit A)` are.
+static STEP: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z]*[0-9]"));
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -527,8 +532,9 @@ pub fn check_entry(
 }
 
 /// `unexercised` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a
-/// step heading of `content`, the text of its runbook at `path`: a heading of level three whose
-/// anchor opens with `step-`, as the README's step contract writes `### Step N: <name>`. The
+/// step heading of `content`, the text of its runbook at `path`: a heading that `STEP` matches,
+/// as the README's step contract writes `### Step N: <name>`. A heading of level three that
+/// opens with another word, as `### Step-down of a host` does, is no step. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
 /// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
@@ -559,9 +565,10 @@ fn unexercised(
         )));
     }
     let paths = member(entry, "paths")?;
+    let page = lines(content);
     let left: Vec<Value> = marks(content)
         .into_iter()
-        .filter(|(_, anchor, level)| *level == 3 && anchor.starts_with("step-"))
+        .filter(|(line, _, level)| *level == 3 && STEP.is_match(page[*line]))
         .filter(|(_, anchor, _)| holds(paths, anchor) != Some(true))
         .map(|(_, anchor, _)| Value::String(Text::from(anchor.as_str())))
         .collect();
