@@ -615,6 +615,23 @@ fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Erro
     Ok(())
 }
 
+/// `check_config` applies the build-shaping rules of [`config_held`] to the entry that
+/// [`Evidence::entry`] caches for `cargo-config.json`. Where `Evidence::entry` returns an entry,
+/// the judgment and the receipt's digest rest on that one read, whether `config_held` accepts its
+/// bytes or refuses them; an error of `Evidence::entry` leaves the cache without an entry, and a
+/// later call reads the file again. [`crate::genmc::evidence::check_config`], the GenMC check of
+/// the same name, reads the file by its path.
+///
+/// # Errors
+///
+/// `check_config` returns the errors of [`Evidence::entry`], the refusals of [`config_held`] for the
+/// text it parses, and these tool failures:
+///
+/// - `the lane left no recorded cargo configuration` for an absent or irregular entry;
+/// - `the recorded cargo configuration is unreadable: stream did not contain valid UTF-8` for bytes
+///   that are no UTF-8;
+/// - `malformed evidence: the bytes of cargo-config.json were taken` for an entry whose bytes
+///   [`Evidence::take`] handed to its caller.
 pub fn check_config(evidence: &Evidence) -> Result<(), Error> {
     let name = "cargo-config.json";
     let entry = evidence.entry(OsStr::new(name))?;

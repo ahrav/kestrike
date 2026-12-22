@@ -402,9 +402,11 @@ fn arm_file(
 /// # Errors
 ///
 /// `compared_runs` returns a tool failure where an argv is other than the lane's comparison of its
-/// harnesses without the `cbmc` arguments or under them, where a run records no exit code or exits
-/// other than 0, and where the two argv name different harnesses. The run without the arguments is
-/// read first, so its refusal stands where both runs fail.
+/// harnesses without the `cbmc` arguments or under them, where a run's `compare-<arm>.exit` holds
+/// no status or a status other than 0, and where the two argv name different harnesses. That status
+/// is the one the lane's supervisor returned for the run, which can end the run ahead of its
+/// command. The run without the arguments is read first, so its refusal stands where both runs
+/// fail.
 ///
 /// `compared_runs` also returns the tool failures `arm_file` gives for an argv under `ARGV_BOUND`
 /// and for an exit code under `EXIT_BOUND`: `<name> is a symbolic link in the evidence directory`,
