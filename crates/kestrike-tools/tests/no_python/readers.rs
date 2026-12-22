@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -7,7 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use kestrike_tools::tools::no_python::{
-    FOUND, NAME, Tree, WHOLE, output_within, read_within, tips,
+    FOUND, Finding, Held, LEFT_PATH, NAME, Tree, WHOLE, output_within, read_among, read_within,
+    tips,
 };
 
 use super::entries::{
@@ -838,4 +839,152 @@ fn each_reply_of_a_batch_restarts_the_limit() {
     assert!(began.elapsed() > limit, "{:?}", began.elapsed());
     let start = scripted(&repo, r#"exec git "$@""#, &started);
     assert_eq!(read_within(&start, Tree::Staged, limit), Ok(held));
+}
+
+/// A start that runs Git as it is asked and counts the batch children it started.
+fn counted<'a>(
+    repo: &'a Repo,
+    batches: &'a Cell<usize>,
+) -> impl Fn(&[&str], bool) -> io::Result<Child> + 'a {
+    move |args, piped| {
+        if args.first() == Some(&"cat-file") {
+            batches.set(batches.get() + 1);
+        }
+        repo.command("git")
+            .args(args)
+            .stdin(if piped { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    }
+}
+
+/// The port list of the shared tree, a list of no rows.
+const NO_ROWS: &str = "pub const LEFT: &[(&str, &str)] = &[\n];\n";
+
+/// `shared_tree` stages eight files beside the three of the scratch repository's base. In the
+/// order of the paths' bytes the index then lists `Cargo.toml`, `a.py`, `b/run.sh`, `c.py`, the
+/// base's two files under `crates/demo/`, the port list, `d.py`, `scripts/e`, `t.py` and `z.py`.
+fn shared_tree(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    for path in ["z.py", "a.py", "t.py", "c.py", "d.py"] {
+        added(&repo, path, "x = 1\n");
+    }
+    added(&repo, "b/run.sh", "echo\n");
+    added(&repo, "scripts/e", "python3 two\npython3 one\n");
+    added(&repo, LEFT_PATH, NO_ROWS);
+    repo
+}
+
+/// The findings of the shared tree, written by hand in the order of the index: each path's
+/// findings stand together, and the two starting lines of `scripts/e` in the file's order,
+/// which is not the order of their bytes.
+fn shared_findings() -> Vec<Finding> {
+    let path = |path: &str| path.as_bytes().to_vec();
+    vec![
+        Finding::Named(path("a.py")),
+        Finding::Shell(path("b/run.sh")),
+        Finding::Named(path("c.py")),
+        Finding::Named(path("d.py")),
+        Finding::Starts(path("scripts/e"), b"python3 two".to_vec()),
+        Finding::Starts(path("scripts/e"), b"python3 one".to_vec()),
+        Finding::Named(path("t.py")),
+        Finding::Named(path("z.py")),
+    ]
+}
+
+/// A read through any count of batch children gives what one child gives: the findings in the
+/// index's order and the port list, whichever child read it. With four children the port list,
+/// the seventh entry, is the third child's, and with sixteen five children are asked nothing.
+/// A reader that joins the children's findings child by child gives `b/run.sh` first at two
+/// children, one that orders the joined findings by their own bytes gives `python3 one` ahead
+/// of `python3 two`, and one that takes the port list from its first child gives none at four.
+#[test]
+fn a_tree_read_through_several_children_gives_the_findings_and_the_port_list_of_one() {
+    let repo = shared_tree("no-python-shares");
+    let whole = Held {
+        found: shared_findings(),
+        list: Some(NO_ROWS.as_bytes().to_vec()),
+    };
+    for children in [1, 2, 3, 4, 5, 16] {
+        let batches = Cell::new(0);
+        let start = counted(&repo, &batches);
+        let held = read_among(&start, Tree::Staged, PROMPT, children);
+        assert_eq!(held.as_ref(), Ok(&whole), "{children} children");
+        assert_eq!(batches.get(), children, "the batch children started");
+    }
+    let batches = Cell::new(0);
+    let start = counted(&repo, &batches);
+    assert_eq!(read_within(&start, Tree::Staged, PROMPT), Ok(whole));
+    assert_eq!(batches.get(), 1, "a tree of eleven entries is read by one");
+}
+
+/// A reply that one child of four refuses leaves the tree without a verdict, and no child
+/// outlives the read: the third child answers its first id with a line that is no header and
+/// sleeps, and the three others answer as Git does. A reader that takes the first child's
+/// result returns the findings, and one that returns at the refusal ahead of the join of the
+/// other shares can leave their children unreaped.
+#[test]
+fn a_reply_that_one_child_of_several_refuses_leaves_no_verdict_and_no_child() {
+    let repo = shared_tree("no-python-share-refused");
+    let started = RefCell::new(Vec::new());
+    let began = Instant::now();
+    let start = |args: &[&str], piped: bool| -> io::Result<Child> {
+        let batch = args.first() == Some(&"cat-file");
+        let mut command = if batch && started.borrow().len() == 2 {
+            let mut shell = repo.command("sh");
+            shell.args(["-c", "echo bogus; exec sleep 120"]);
+            shell
+        } else {
+            let mut git = repo.command("git");
+            git.args(args);
+            git
+        };
+        let child = command
+            .stdin(if piped { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if batch {
+            started.borrow_mut().push(child.id());
+        }
+        Ok(child)
+    };
+    let refused = read_among(&start, Tree::Staged, PROMPT, 4);
+    let sentence = refused.expect_err("the reply is refused");
+    assert!(
+        sentence.contains("which is not that blob's header and bytes"),
+        "{sentence}"
+    );
+    assert_eq!(started.borrow().len(), 4, "the batch children started");
+    for child in started.borrow().iter() {
+        assert!(gone(*child), "the batch child {child}");
+    }
+    assert!(began.elapsed() < PROMPT, "{:?}", began.elapsed());
+}
+
+/// The findings of a tree are held to their bound over the children together. Each of two
+/// files under `scripts/` holds 700,000 starting lines, and a finding of one line is charged
+/// its path of nine bytes, its line of six, the two allocations' 64 bytes and the size of a
+/// finding, which is at least its two vectors' 48 bytes: 127 bytes or more, so one file's
+/// findings take at least 88,900,000 bytes and, a finding being no larger than 64 bytes, at
+/// most 100,100,000, under the bound of 134,217,728, and the two files' take at least
+/// 177,800,000, above it. Read through two children, each child reads one file. A reader that
+/// holds each child to the bound and never the tree returns 1,400,000 findings.
+#[test]
+fn the_findings_of_a_tree_are_held_within_their_bound_over_its_children() {
+    let repo = Repo::new("no-python-share-findings");
+    let lines = "python\n".repeat(700_000);
+    added(&repo, "scripts/a", &lines);
+    let batches = Cell::new(0);
+    let start = counted(&repo, &batches);
+    let held = read_among(&start, Tree::Staged, PROMPT, 2).expect("one file is within the bound");
+    assert_eq!(held.found.len(), 700_000);
+    drop(held);
+    added(&repo, "scripts/b", &lines);
+    // The index lists the base's three files ahead of `scripts/a` and `scripts/b`, its fourth
+    // and fifth entries, so the two files are asked of different children.
+    let sentence =
+        format!("the findings of the tree take more than the {FOUND} bytes the rule holds");
+    assert_eq!(read_among(&start, Tree::Staged, PROMPT, 2), Err(sentence));
 }

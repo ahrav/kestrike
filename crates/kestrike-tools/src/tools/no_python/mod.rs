@@ -37,8 +37,9 @@ pub use rule::{
     source, starts,
 };
 pub use tree::{
-    Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
-    output, output_of, output_within, read, read_within, rows, verdict,
+    CHILDREN, Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered,
+    is_object_id, judged, output, output_of, output_within, read, read_among, read_within, rows,
+    verdict,
 };
 use tree::{STALL, full};
 

@@ -1,7 +1,10 @@
 //! [`judged`] reads one tree out of Git and returns its faults by the rule.
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
-//! and one `git cat-file --batch` gives each regular file's bytes. Line checks, the check of a
+//! and `git cat-file --batch` gives each regular file's bytes: one child for a tree of few
+//! entries, and up to [`CHILDREN`] side by side for a larger one, each asked for its own share
+//! of the entries, so every read of a tree still takes each of its blobs from Git.
+//! Line checks, the check of a
 //! Rust source and the port list require the whole file. For other files, the rule reads the first line if the file
 //! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
 //! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
@@ -13,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::num::NonZero;
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -98,7 +102,8 @@ enum Sign {
     Asked(io::Result<()>),
     /// The reader signals progress after each complete batch reply.
     Reply,
-    Read(Result<Held, String>),
+    /// What one batch child's replies gave, with the room its findings left of [`FOUND`].
+    Read(Result<(Held, u64), String>),
 }
 
 /// The caller drops the handle so it can continue while a process that outlives a killed Git
@@ -617,12 +622,19 @@ fn listing(tree: Tree<'_>) -> Result<Vec<&str>, String> {
 
 const BATCH: &str = "git cat-file --batch";
 
+/// The refusal of a tree whose findings take more than [`FOUND`] bytes.
+fn crowded() -> String {
+    format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+}
+
+/// `replied` reads the replies of one batch child for `listed`, the entries asked of it, and
+/// returns their findings with the room they leave of [`FOUND`].
 fn replied(
     mut replies: impl BufRead,
     listed: &[Entry],
     send: &Sender<Sign>,
     judged: bool,
-) -> Result<Held, String> {
+) -> Result<(Held, u64), String> {
     let mut held = Held {
         found: Vec::new(),
         list: None,
@@ -647,9 +659,7 @@ fn replied(
             false => shells(path, first, &mut room),
         };
         let found = found.map_err(|spent| match spent {
-            Spent::Room => {
-                format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
-            }
+            Spent::Room => crowded(),
             Spent::Scratch => format!(
                 "{}: the pieces of the Rust source and the lists read from them take more than the \
                  {SCRATCH} bytes the rule holds for one file, or the memory for them is refused",
@@ -666,7 +676,7 @@ fn replied(
     }
     let mut rest = [0];
     match replies.read(&mut rest) {
-        Ok(0) => Ok(held),
+        Ok(0) => Ok((held, room)),
         Ok(_) => Err(format!("{BATCH}: bytes follow the last reply")),
         Err(error) => Err(format!("{BATCH}: {error}")),
     }
@@ -700,7 +710,7 @@ fn answered(
     listed: Vec<Entry>,
     limit: Duration,
     judged: bool,
-) -> Result<Held, String> {
+) -> Result<(Held, u64), String> {
     let failed = |error: io::Error| format!("{BATCH}: {error}");
     let child = &mut git.child;
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -762,8 +772,9 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     entered_within(start, tree, STALL)
 }
 
-/// `read_within` lists the entries of `tree` and reads each regular file from one
-/// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
+/// `read_within` lists the entries of `tree` and reads each regular file from
+/// `git cat-file --batch`, through as many children as [`children`] gives the listing. It
+/// returns the entries' findings and, when [`LEFT_PATH`] is
 /// present, the port-list bytes. `limit` bounds each wait for a stream result, for a batch
 /// reply and for a child's exit.
 ///
@@ -785,9 +796,29 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The charges for the findings exceed [`FOUND`] bytes.
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
+///
+/// Where the children of one read refuse more than one entry, the error is the one of the
+/// child with the earliest share, which need not be the earliest refused entry of the listing.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
     let listed = entered_within(start, tree, limit)?;
-    batched(start, listed, limit, true)
+    let children = children(listed.len());
+    batched(start, listed, limit, true, children)
+}
+
+/// `read_among` reads `tree` as [`read_within`] does, through `children` batch children, and
+/// through one where `children` is zero.
+///
+/// # Errors
+///
+/// `read_among` returns an error in each case that [`read_within`] lists.
+pub fn read_among(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    limit: Duration,
+    children: usize,
+) -> Result<Held, String> {
+    let listed = entered_within(start, tree, limit)?;
+    batched(start, listed, limit, true, children.max(1))
 }
 
 /// `compared` reads of `tree` what the range check compares of a commit's first parent: the
@@ -815,19 +846,138 @@ pub fn compared(
             *id = None;
         }
     }
-    batched(start, listed, STALL, false)
+    let children = children(listed.len());
+    batched(start, listed, STALL, false, children)
 }
 
+/// [`CHILDREN`] caps the `git cat-file --batch` children that read one tree side by side. Each
+/// child holds at most one file of [`WHOLE`] bytes at a time, and the findings of each child's
+/// share are held within [`FOUND`] while it reads, so a read holds at most [`CHILDREN`] times
+/// either bound until its shares are joined, where the tree's findings are held to [`FOUND`].
+pub const CHILDREN: usize = 16;
+
+/// [`SHARE`] is the count of listed entries a tree holds for each child that reads it, so a
+/// tree of fewer than twice [`SHARE`] entries, and each comparison's few entries, start one
+/// batch child.
+const SHARE: usize = 256;
+
+/// `children` is the count of batch children a listing of `entries` entries is read through:
+/// the parallelism the host gives this process, at most [`CHILDREN`], at most one child for
+/// each [`SHARE`] entries, and at least one.
+fn children(entries: usize) -> usize {
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    cores.min(CHILDREN).min(entries / SHARE).max(1)
+}
+
+/// The path a finding names.
+fn named(finding: &Finding) -> &[u8] {
+    match finding {
+        Finding::Named(path)
+        | Finding::Interpreter(path)
+        | Finding::Starts(path, _)
+        | Finding::Launches(path, _)
+        | Finding::Shell(path) => path,
+    }
+}
+
+/// `shared` reads one child's share of a listing and stops the child behind a refusal.
+fn shared(
+    git: &mut Git,
+    share: Vec<Entry>,
+    limit: Duration,
+    judged: bool,
+) -> Result<(Held, u64), String> {
+    answered(git, share, limit, judged).map_err(|sentence| git.refused(sentence))
+}
+
+/// `batched` reads `listed` through `children` batch children and returns what one child gives
+/// for the whole listing: the findings in the listing's order and the port list.
+///
+/// EVERY BLOB IS READ IN EVERY READ: entry `at` of the listing is asked of child
+/// `at % children`, so each regular file is asked of exactly one child, whose replies are held
+/// to the ids asked of it in their order, and the children read about the same count of bytes
+/// wherever the tree's large files stand. Every child is started on the calling thread, the
+/// first share is read there, and each other share on a thread of its own that ends inside this
+/// call. A refusal of any share is the read's, behind the join of every share and the stop of
+/// every child.
+///
+/// THE FINDINGS KEEP THE LISTING'S ORDER: a listing's paths ascend by their bytes, which
+/// [`entries`] holds each listing to, and one child gives every finding of a path in the
+/// rule's order, so the shares' findings in a stable order of their paths are the findings of
+/// one child. The tree's findings are held to [`FOUND`] where the shares are joined, by the
+/// sum of what each share charged.
 fn batched(
     start: Start<'_>,
     listed: Vec<Entry>,
     limit: Duration,
     judged: bool,
+    children: usize,
 ) -> Result<Held, String> {
-    let child =
-        start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
-    let mut git = Git { child, stop: None };
-    answered(&mut git, listed, limit, judged).map_err(|sentence| git.refused(sentence))
+    let failed = |error: io::Error| format!("{BATCH}: {error}");
+    let mut shares: Vec<Vec<Entry>> = (0..children).map(|_| Vec::new()).collect();
+    for (at, entry) in listed.into_iter().enumerate() {
+        shares[at % children].push(entry);
+    }
+    let mut gits: Vec<Git> = Vec::new();
+    for _ in 0..children {
+        match start(&["cat-file", "--batch"], true) {
+            Ok(child) => gits.push(Git { child, stop: None }),
+            Err(error) => {
+                let ended = |sentence, git: &mut Git| git.refused(sentence);
+                return Err(gits.iter_mut().fold(failed(error), ended));
+            }
+        }
+    }
+    let results: Vec<Result<(Held, u64), String>> = thread::scope(|scope| {
+        let mut pairs = gits.iter_mut().zip(shares);
+        let first = pairs.next();
+        let beside: Vec<_> = pairs
+            .map(|(git, share)| {
+                let read = move || shared(git, share, limit, judged);
+                thread::Builder::new().spawn_scoped(scope, read)
+            })
+            .collect();
+        let first = first.map(|(git, share)| shared(git, share, limit, judged));
+        let beside = beside.into_iter().map(|started| match started {
+            Ok(reader) => reader.join().unwrap_or_else(|_| {
+                Err(format!(
+                    "{BATCH}: a thread that reads a share ended with no result"
+                ))
+            }),
+            Err(error) => Err(failed(error)),
+        });
+        first.into_iter().chain(beside).collect()
+    });
+    let mut held = Held {
+        found: Vec::new(),
+        list: None,
+    };
+    let mut spent = 0_u64;
+    let mut refusal = None;
+    for result in results {
+        match result {
+            Ok((share, left)) => {
+                spent = spent.saturating_add(FOUND.saturating_sub(left));
+                held.found.extend(share.found);
+                held.list = held.list.or(share.list);
+            }
+            Err(sentence) => refusal = refusal.or(Some(sentence)),
+        }
+    }
+    if let Some(sentence) = refusal.or_else(|| (spent > FOUND).then(crowded)) {
+        // A share whose thread did not start left its child unread, so behind a refusal every
+        // child that no share stopped is stopped here, with the note of a stop that failed; a
+        // child that has exited is left as it is.
+        let ended = |sentence, git: &mut Git| match git.stop {
+            None => git.refused(sentence),
+            Some(_) => sentence,
+        };
+        return Err(gits.iter_mut().fold(sentence, ended));
+    }
+    if children > 1 {
+        held.found.sort_by(|a, b| named(a).cmp(named(b)));
+    }
+    Ok(held)
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.

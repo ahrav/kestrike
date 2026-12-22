@@ -2161,10 +2161,12 @@ index, and so does an index file whose modification time is older than the last 
 is not named `build.rs`: a target directory that holds a run of a script of that name, as the
 script was before it ran in every build, compiles and runs this one anew.
 
-Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
-takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
-in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
-2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+Cost: with one Git child reading the blobs, `cargo check --workspace` with nothing else to do took
+0.80 s on the campaign's aarch64 host against 0.10 s with a watched index. Git sends each regular
+blob of the index whole in every build, so the cost follows the blobs' bytes and not the count of
+files, and the children that read a tree side by side divide it among the host's CPUs. The
+entries of 2026-12-11 and 2026-12-22 in `docs/DECISIONS.md` hold the runs, what they leave
+unmeasured and what the children change.
 
 The script stops the build with one line for each fault, and with `the index has no verdict` where
 the directory is not the top of a Git work tree: a copy of the tree without its repository, or
@@ -2176,12 +2178,18 @@ which reads the whole index from any directory of the work tree, under a relativ
 their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
-abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
+abbreviation. Git sends each regular blob in full, through `git cat-file --batch`: one child for a
+tree of fewer than 512 entries, and for a larger tree one child for each 256 entries, at most
+sixteen and at most the parallelism the host gives the process, side by side. Entry `i` of the
+listing is asked of child `i mod n`, so each blob is asked of one child in every read, and each
+child's replies are held to the ids asked of it. The reader keeps the whole blob for the port
 list, for a file the rule selects by its path, a Rust source among them, and for a script. Of any other file it keeps the
 first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
 at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
-each with its path and its line, and a tree whose findings take more has no verdict. The pieces
+each with its path and its line, and a tree whose findings take more has no verdict. A read
+through several children holds one file for each child at a time, and each child's findings within
+that bound until the children's reads are joined, where their sum is held to it. The pieces
 that the rule cuts one Rust source into are held to 134,217,728 bytes. The bytes counted are the
 room the reader asks for the pieces ahead of each growth, not the bytes the pieces fill, so a
 source whose pieces would fit in less can pass the limit; a source whose request passes it, and
@@ -2205,7 +2213,11 @@ end of a listing, one reply of the batch read and judged, or the child's exit af
 so the limit runs from one sign to the next and is no limit on the whole read. Every read that
 ends in an error kills its child where the child's status says it still runs, and waits at most
 five seconds for its exit; a child whose status cannot be read gets no signal, and the refusal
-says what the stop found. The threads that read a child's streams are not joined, so a refusal
+says what the stop found. Each batch child of a read is held to the limit by its own signs, a
+refusal of one leaves the tree without a verdict, and the read returns behind the join of every
+child's share with every child stopped; where several children refuse, the refusal named is the
+one of the child with the lowest remainder `i mod n`, which need not hold the listing's earliest
+refused entry. The threads that read a child's streams are not joined, so a refusal
 returns while another process holds a stream open, and such a thread stays until that process
 closes the stream or the tool exits. On Linux the tool refuses a start with SIGCHLD ignored, under
 which the kernel reaps a child and may give its process id to another process.
