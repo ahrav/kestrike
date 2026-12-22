@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json;
-use crate::measurement_frame::edits_support::{name, string};
+use crate::measurement_frame::edits_support::{apply, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::inputs_support::{accepted, arranged, evidence, head, rows, vocabulary};
 
@@ -778,4 +778,250 @@ fn the_vocabulary_holds_the_script_s_values() {
         })
         .collect();
     assert_eq!(verdicts, VERDICT_GRADES);
+}
+
+const DAY: &str = ", where it takes a day as YYYY-MM-DD";
+
+const GRADE: &str = ", where it takes one of VERIFIED, FAILED, STALE, MISSING and UNVERIFIED";
+
+/// Each row: the edits that `apply` makes to the passing inputs, and the place `misplaced` names.
+const PLACES: [(&str, &str); 32] = [
+    (
+        r#"[["drop", ["revision"]]]"#,
+        "the key 'revision' is absent",
+    ),
+    (
+        r#"[["set", ["notes"], "x"]]"#,
+        "the key 'notes' is none of them",
+    ),
+    (
+        r#"[["set", [], [1]]]"#,
+        "the top level holds a list, where it takes an object",
+    ),
+    (
+        r#"[["set", ["revision"], "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"]]"#,
+        "revision holds 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', where it takes 40 digits of \
+         0-9 and a-f",
+    ),
+    (
+        r#"[["set", ["date"], "18-12-2026"]]"#,
+        "date holds '18-12-2026', where it takes a day as YYYY-MM-DD",
+    ),
+    (
+        r#"[["set", ["date"], 20261218]]"#,
+        "date holds a number, where it takes a day as YYYY-MM-DD",
+    ),
+    (
+        r#"[["set", ["hit_gate"], ""]]"#,
+        "hit_gate holds '', where it takes a file's path",
+    ),
+    (
+        r#"[["set", ["lanes"], {}]]"#,
+        "lanes holds an object, where it takes a list",
+    ),
+    (
+        r#"[["set", ["lanes", 0, "job"], ""]]"#,
+        "lanes[0].job holds '', where it takes a job's name",
+    ),
+    (
+        r#"[["drop", ["lanes", 0, "module"]]]"#,
+        "lanes[0] lacks the key 'module'",
+    ),
+    (
+        r#"[["push", ["lanes"], {"job": "workspace", "module": null, "evidence": "lane-2"}]]"#,
+        "lanes[1] repeats the job and module of an entry above it",
+    ),
+    (
+        r#"[["set", ["fis"], []]]"#,
+        "fis holds a list, where it takes an object",
+    ),
+    (
+        r#"[["set", ["fis", "no-profile"], {"episode": "e", "lane": null}]]"#,
+        "fis['no-profile'] names no profile of the fault-injection manifest",
+    ),
+    (
+        r#"[["set", ["fis", "fis-pause", "lane"], 3]]"#,
+        "fis['fis-pause'].lane holds a number, where it takes null or a lane receipt's path",
+    ),
+    (
+        r#"[["set", ["gamedays", 0, "id"], "GD-15"]]"#,
+        "gamedays[0].id holds 'GD-15', where it takes one of GD-1 to GD-14",
+    ),
+    (
+        r#"[["drop", ["gamedays", 2, "package_sha256"]]]"#,
+        "gamedays[2] lacks the key 'package_sha256'",
+    ),
+    (
+        r#"[["set", ["gamedays", 1, "seal_sha256"], "dd"]]"#,
+        "gamedays[1].seal_sha256 holds 'dd', where it takes 64 digits of 0-9 and a-f",
+    ),
+    (
+        r#"[["set", ["gamedays", 0, "evidence"], null]]"#,
+        "gamedays[0] holds the key 'evidence', which it does not take",
+    ),
+    (
+        r#"[["set", ["gamedays", 3, "id"], "GD-1"]]"#,
+        "gamedays[3].id repeats 'GD-1' of an entry above it",
+    ),
+    (
+        r#"[["set", ["runbooks"], {"RB-activate": "rec"}]]"#,
+        "runbooks['RB-activate'] names no entry of the runbook index",
+    ),
+    (
+        r#"[["set", ["runbooks"], {"RB-hold-device": 7}]]"#,
+        "runbooks['RB-hold-device'] holds a number, where it takes a rehearsal record's path",
+    ),
+    (
+        r#"[["set", ["reviews"], null]]"#,
+        "reviews holds null, where it takes a list",
+    ),
+    (
+        r#"[["drop", ["reviews", 0, "reviewer"]]]"#,
+        "reviews[0] lacks the key 'reviewer'",
+    ),
+    (
+        r#"[["drop", ["reviews", 0, "reviewer"]], ["set", ["reviews", 0, "reviwer"], "r"]]"#,
+        "reviews[0] lacks the key 'reviewer'",
+    ),
+    (
+        r#"[["set", ["reviews", 1, "note"], "x"]]"#,
+        "reviews[1] holds the key 'note', which it does not take",
+    ),
+    (
+        r#"[["set", ["reviews", 0, "item"], "host-share"]]"#,
+        "reviews[0].item holds 'host-share', where it takes the id of an item whose source is \
+         review",
+    ),
+    (
+        r#"[["set", ["reviews", 0, "grade"], "PASS"]]"#,
+        "reviews[0].grade holds 'PASS'",
+    ),
+    (
+        r#"[["set", ["reviews", 0, "reason"], " "]]"#,
+        "reviews[0].reason holds ' ', where it takes a reason",
+    ),
+    (
+        r#"[["set", ["reviews", 1, "item"], "support-model"]]"#,
+        "reviews[1].item repeats the item of a review above it",
+    ),
+    (
+        r#"[["set", ["reviews", 1, "item"], "support-model"],
+            ["set", ["reviews", 2, "grade"], "pass"]]"#,
+        "reviews[2].grade holds 'pass'",
+    ),
+    (
+        r#"[["set", ["exceptions"], {}]]"#,
+        "exceptions holds an object, where it takes a list",
+    ),
+    (
+        r#"[["set", ["exceptions"], [{"item": "a"}, {"reason": "r"}]]]"#,
+        "exceptions[1] lacks the key 'item'",
+    ),
+];
+
+fn place_of(inputs: &Value) -> Option<String> {
+    let (_, record, ctx, ids) = arranged(row("the passing inputs"));
+    let found = misplaced(inputs, &record, &ctx, &ids).expect("the rules give no fault");
+    let refused = check_inputs(inputs, &record, &ctx, &ids).is_err();
+    assert_eq!(found.is_some(), refused, "a place stands behind a refusal");
+    found.map(|found| found.place().to_string())
+}
+
+fn edited(steps: &str) -> Value {
+    let (mut inputs, ..) = arranged(row("the passing inputs"));
+    apply(
+        &mut inputs,
+        &json::parse(steps).expect("the steps are JSON"),
+    );
+    inputs
+}
+
+#[test]
+fn a_place_names_the_member_at_fault_with_what_it_holds_and_what_it_takes() {
+    assert_eq!(place_of(&edited("[]")), None);
+    for (steps, place) in PLACES {
+        let place = match place.strip_suffix("holds 'PASS'") {
+            Some(path) => format!("{path}holds 'PASS'{GRADE}"),
+            None => match place.strip_suffix("holds 'pass'") {
+                Some(path) => format!("{path}holds 'pass'{GRADE}"),
+                None => place.to_owned(),
+            },
+        };
+        assert_eq!(place_of(&edited(steps)), Some(place), "{steps}");
+    }
+}
+
+#[test]
+fn a_place_cuts_a_quoted_text_at_its_bound() {
+    let long = "x".repeat(SHOWN + 36);
+    let place = place_of(&edited(&format!(r#"[["set", ["date"], "{long}"]]"#)));
+    let kept = "x".repeat(SHOWN - 1);
+    assert_eq!(place, Some(format!("date holds '{kept}...{DAY}")));
+    let fits = "x".repeat(SHOWN - 2);
+    let place = place_of(&edited(&format!(r#"[["set", ["date"], "{fits}"]]"#)));
+    assert_eq!(place, Some(format!("date holds '{fits}'{DAY}")));
+    let fed = place_of(&edited(r#"[["set", ["notes\nnotes"], 1]]"#));
+    assert_eq!(
+        fed,
+        Some(r"the key 'notes\nnotes' is none of them".to_owned())
+    );
+}
+
+/// The opening of each rule's sentence, with the openings a place of that rule can have.
+const RULE_PLACES: [(&str, &[&str]); 10] = [
+    ("keys within ", &["the top level holds ", "the key "]),
+    ("no 40-hex revision", &["revision holds "]),
+    ("date is no ", &["date holds "]),
+    (
+        "acceptance and hit_gate ",
+        &["acceptance holds ", "hit_gate holds "],
+    ),
+    ("lanes are no ", &["lanes holds ", "lanes["]),
+    ("fis maps ", &["fis holds ", "fis["]),
+    ("gamedays are no ", &["gamedays holds ", "gamedays["]),
+    ("runbooks map ", &["runbooks holds ", "runbooks["]),
+    ("reviews are no ", &["reviews holds ", "reviews["]),
+    ("exceptions are no ", &["exceptions holds ", "exceptions["]),
+];
+
+#[test]
+fn every_refused_row_has_one_line_of_place_under_its_rule_and_no_other_row_has_a_place() {
+    let mut placed = 0;
+    let checked = rows()
+        .iter()
+        .filter(|row| *string(field(row, "function")) == "check_inputs");
+    for row in checked {
+        let named = name(row);
+        let (inputs, record, ctx, ids) = arranged(row);
+        let found = misplaced(&inputs, &record, &ctx, &ids);
+        match check_inputs(&inputs, &record, &ctx, &ids) {
+            Ok(()) => assert!(matches!(found, Ok(None)), "{named}: {found:?}"),
+            Err(refusal) if refusal.kind() == Kind::Fault => {
+                assert_eq!(found.err(), Some(refusal), "{named}");
+            }
+            Err(refusal) => {
+                let found = found.expect("a refused row gives no fault");
+                let place = found
+                    .expect("a refused row has a place")
+                    .place()
+                    .to_string();
+                let sentence = refusal.sentence().to_string();
+                let rule = sentence
+                    .strip_prefix("malformed inputs file: ")
+                    .unwrap_or_else(|| panic!("{named}: {sentence}"));
+                let (_, openings) = RULE_PLACES
+                    .iter()
+                    .find(|(opening, _)| rule.starts_with(opening))
+                    .unwrap_or_else(|| panic!("{named}: {rule}"));
+                assert!(
+                    openings.iter().any(|opening| place.starts_with(opening)),
+                    "{named}: {place}"
+                );
+                assert!(!place.contains('\n'), "{named}: {place}");
+                assert!(place.chars().count() <= 4 * SHOWN, "{named}: {place}");
+                placed += 1;
+            }
+        }
+    }
+    assert_eq!(placed, 185);
 }
