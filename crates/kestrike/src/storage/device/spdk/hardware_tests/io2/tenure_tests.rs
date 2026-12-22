@@ -2945,11 +2945,13 @@ fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
     &source[item.expect("the function").span().byte_range()]
 }
 
+/// `block_commented` preserves the text of the top-level function `name` in `source` as a block comment.
 pub(in super::super) fn block_commented(source: &str, name: &str) -> String {
     let text = function_text(source, name);
     source.replacen(text, &format!("/*\n{text}\n*/"), 1)
 }
 
+/// `doubled` appends a second copy of the top-level function `name` to `source`.
 pub(in super::super) fn doubled(source: &str, name: &str) -> String {
     format!("{source}\n{}\n", function_text(source, name))
 }
