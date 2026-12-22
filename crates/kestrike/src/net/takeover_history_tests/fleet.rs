@@ -1578,8 +1578,6 @@ pub(crate) struct ShardReport {
     pub(crate) requested: Vec<u8>,
     /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
-    /// Each eligible object a sweep's exact count excludes, with the sweeping tenure, in send order. A sweep's
-    /// exact count is its eligible count less its entries here.
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
