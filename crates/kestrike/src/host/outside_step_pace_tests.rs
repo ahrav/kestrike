@@ -29,6 +29,7 @@ fn pace(bounds: SuffixBounds, steps: usize) -> Paced {
         let storage = stage.storage;
         let mut churn = Churn::new();
         let ended = Cell::new(false);
+        let mut turns = 0u32;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if ended.get() {
@@ -36,6 +37,8 @@ fn pace(bounds: SuffixBounds, steps: usize) -> Paced {
                 }
             },
             |owner, now| {
+                turns += 1;
+                assert!(turns < 10_000, "{turns} turns: {heads:?}");
                 let at = duties.step_at;
                 let exit = duties.turn(owner, now);
                 if duties.open != Open::Opened {
