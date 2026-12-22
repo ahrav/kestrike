@@ -2108,15 +2108,14 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
     }
 }
 
-/// `digest_stated` reads the digest for `name` from the recipe line `<digest>  $tree/$cell/<name>`.
-fn digest_stated(name: &str) -> &'static str {
+fn digest_stated(file: &str) -> &'static str {
     let recipe = include_str!("start-commit-recipe.md");
-    let suffix = format!("  $tree/$cell/{name}");
+    let suffix = format!("  $tree/{file}");
     let mut digests = (recipe.lines()).filter_map(|line| line.strip_suffix(suffix.as_str()));
     let digest = digests
         .next()
-        .unwrap_or_else(|| panic!("no digest of {name}"));
-    assert!(digests.next().is_none(), "{name} has two digests");
+        .unwrap_or_else(|| panic!("no digest of {file}"));
+    assert!(digests.next().is_none(), "{file} has two digests");
     digest
 }
 
@@ -2155,7 +2154,10 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
         let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
         assert_eq!(runs.count(), 1, "{added:#?}");
     }
-    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("warmed.patch"));
+    assert_eq!(
+        sha256_of(patch.as_bytes()),
+        digest_stated("$cell/warmed.patch")
+    );
     let added = &hunks[1];
     let accessor = [
         "pub(crate) fn install_run() -> usize {",
@@ -2166,51 +2168,144 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
     assert_eq!(returns.count(), 1, "{added:#?}");
 }
 
-fn patched(start: &str, patch: &str, path: &str) -> String {
-    let lines: Vec<&str> = start.split_inclusive('\n').collect();
-    let header = format!("+++ b/{path}\n");
-    let section = patch
-        .split("\n--- a/")
-        .find(|section| section.contains(&header))
-        .unwrap_or_else(|| panic!("the patch changes {path}"));
-    let (mut out, mut at) = (String::new(), 0);
-    for hunk in section.split("\n@@ -").skip(1) {
-        let (range, body) = hunk.split_once('\n').expect("a hunk's body");
-        let counts: Vec<usize> = (range.split(" @@").next())
-            .into_iter()
-            .flat_map(|ranges| ranges.split([' ', ',', '+']))
-            .filter(|word| !word.is_empty())
-            .map(|word| word.parse().expect("a hunk's range is four numbers"))
-            .collect();
-        let [first, old, _, new] = counts[..] else {
-            panic!("{path}: the hunk's range {range:?} is no -a,b +c,d");
+struct Hunk<'p> {
+    first: usize,
+    old: usize,
+    lines: Vec<(char, &'p str)>,
+}
+
+fn hunk_number(text: &str) -> Option<(usize, &str)> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let number = text[..digits].parse().ok()?;
+    Some((number, &text[digits..]))
+}
+
+fn hunk_range<'t>(text: &'t str, closing: &str) -> Option<((usize, usize), &'t str)> {
+    let (first, rest) = hunk_number(text)?;
+    let (count, rest) = match rest.strip_prefix(',') {
+        Some(rest) => hunk_number(rest)?,
+        None => (1, rest),
+    };
+    Some(((first, count), rest.strip_prefix(closing)?))
+}
+
+fn hunk_header(line: &str) -> Result<[usize; 4], String> {
+    let refused = || format!("{line:?} is no hunk header");
+    let ranges = line.strip_prefix("@@ -").ok_or_else(refused)?;
+    let ((first, old), ranges) = hunk_range(ranges, " +").ok_or_else(refused)?;
+    let ((second, new), _) = hunk_range(ranges, " @@").ok_or_else(refused)?;
+    Ok([first, old, second, new])
+}
+
+type PatchFile<'p> = (&'p str, Vec<Hunk<'p>>);
+
+fn patch_files(patch: &str) -> Result<Vec<PatchFile<'_>>, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum At {
+        Outside,
+        Headed,
+        Old,
+        Named,
+        Hunked,
+    }
+    let mut files: Vec<PatchFile<'_>> = Vec::new();
+    let mut at = At::Outside;
+    let mut lines = patch.split_inclusive('\n').enumerate();
+    while let Some((index, line)) = lines.next() {
+        let number = index + 1;
+        let text = line
+            .strip_suffix('\n')
+            .ok_or_else(|| format!("line {number} has no line feed"))?;
+        let opens = text.starts_with("diff --git ");
+        at = match at {
+            At::Outside | At::Hunked if opens => At::Headed,
+            At::Headed if text.starts_with("--- ") => At::Old,
+            At::Headed if !opens && !text.starts_with("@@ -") => At::Headed,
+            At::Old if text.starts_with("+++ b/") => {
+                files.push((&text["+++ b/".len()..], Vec::new()));
+                At::Named
+            }
+            At::Named | At::Hunked if text.starts_with("@@ -") => {
+                let [first, old, _, new] =
+                    hunk_header(text).map_err(|refusal| format!("line {number}: {refusal}"))?;
+                let (mut old_left, mut new_left) = (old, new);
+                let mut body = Vec::new();
+                while old_left > 0 || new_left > 0 {
+                    let short = || {
+                        format!(
+                            "line {number}: the hunk ends {old_left} old and {new_left} new lines short"
+                        )
+                    };
+                    let (index, line) = lines.next().ok_or_else(short)?;
+                    let number = index + 1;
+                    let text = line
+                        .strip_suffix('\n')
+                        .ok_or_else(|| format!("line {number} has no line feed"))?;
+                    let (sign, text) = match text.chars().next() {
+                        None => (' ', ""),
+                        Some(sign @ (' ' | '-' | '+')) => (sign, &text[1..]),
+                        Some(_) => {
+                            return Err(format!("line {number}: {text:?} is no line of a hunk"));
+                        }
+                    };
+                    let (in_old, in_new) = (sign != '+', sign != '-');
+                    if (in_old && old_left == 0) || (in_new && new_left == 0) {
+                        return Err(format!(
+                            "line {number}: {text:?} stands past its hunk's count"
+                        ));
+                    }
+                    old_left -= usize::from(in_old);
+                    new_left -= usize::from(in_new);
+                    body.push((sign, text));
+                }
+                let (_, hunks) = files.last_mut().expect("a named file");
+                hunks.push(Hunk {
+                    first,
+                    old,
+                    lines: body,
+                });
+                At::Hunked
+            }
+            _ => {
+                return Err(format!(
+                    "line {number}: {text:?} stands outside a file's patch"
+                ));
+            }
         };
-        let body: Vec<&str> = body
-            .lines()
-            .take_while(|line| !line.starts_with("--- "))
-            .collect();
-        let kept = |sign: char| body.iter().filter(|line| !line.starts_with(sign)).count();
-        assert_eq!((kept('+'), kept('-')), (old, new), "{path}: {range}");
-        let from = if old == 0 { first } else { first - 1 };
+    }
+    match at {
+        At::Hunked => Ok(files),
+        _ => Err("the patch ends ahead of a file's first hunk".to_owned()),
+    }
+}
+
+fn patched(start: &str, patch: &str, path: &str) -> String {
+    let files = patch_files(patch).unwrap_or_else(|refusal| panic!("{path}: {refusal}"));
+    let mut named = files.into_iter().filter(|(file, _)| *file == path);
+    let (_, hunks) = named
+        .next()
+        .unwrap_or_else(|| panic!("the patch changes {path}"));
+    assert!(named.next().is_none(), "the patch names {path} twice");
+    let lines: Vec<&str> = start.split_inclusive('\n').collect();
+    let (mut out, mut at) = (String::new(), 0);
+    for hunk in hunks {
+        let from = match hunk.old {
+            0 => Some(hunk.first),
+            _ => hunk.first.checked_sub(1),
+        };
+        let from = from.filter(|from| (at..=lines.len()).contains(from));
+        let from = from.unwrap_or_else(|| panic!("{path}: a hunk at line {}", hunk.first));
         out.extend(lines[at..from].iter().copied());
         at = from;
-        for line in body {
-            if let Some(added) = line.strip_prefix('+') {
-                out.push_str(added);
+        for (sign, text) in hunk.lines {
+            if sign == '+' {
+                out.push_str(text);
                 out.push('\n');
                 continue;
             }
-            let (kept, removed) = match line.strip_prefix('-') {
-                Some(removed) => (removed, true),
-                None => (line.strip_prefix(' ').expect("a context line"), false),
-            };
-            assert_eq!(
-                lines[at].strip_suffix('\n'),
-                Some(kept),
-                "{path}: line {}",
-                at + 1
-            );
-            if !removed {
+            let held = lines.get(at).and_then(|line| line.strip_suffix('\n'));
+            assert_eq!(held, Some(text), "{path}: line {}", at + 1);
+            if sign == ' ' {
                 out.push_str(lines[at]);
             }
             at += 1;
@@ -2220,39 +2315,198 @@ fn patched(start: &str, patch: &str, path: &str) -> String {
     out
 }
 
-fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
-    let suffix = format!("  $tree/{file}");
-    let mut pins = recipe
-        .lines()
-        .filter_map(|line| line.strip_suffix(suffix.as_str()));
-    let pin = pins.next().unwrap_or_else(|| panic!("no pin of {file}"));
-    assert!(pins.next().is_none(), "{file} has two pins");
-    pin
+fn git_takes(dir: &std::path::Path, patch: &str) -> bool {
+    let file = dir.join("case.patch");
+    std::fs::write(&file, patch).unwrap();
+    let told = git_in(dir, &["apply", "--check", "case.patch"]);
+    std::fs::remove_file(&file).unwrap();
+    told.status.success()
 }
 
-fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+#[test]
+fn a_hunk_header_is_read_as_git_apply_reads_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("tree");
+    repository(&dir, &[]);
+    written(dir.join("file"), "one\ntwo\nthree\n");
+    let whole = " one\n-two\n+2\n three\n";
+    let changed = "one\n2\nthree\n";
+    let taken: [(&str, &str, [usize; 4], &str); 6] = [
+        ("@@ -1,3 +1,3 @@", whole, [1, 3, 1, 3], changed),
+        ("@@ -1,3 +1,3 @@ fn f() {", whole, [1, 3, 1, 3], changed),
+        (
+            "@@ -1,3 +1,3 @@@@ -9,9 +9,9 @@",
+            whole,
+            [1, 3, 1, 3],
+            changed,
+        ),
+        ("@@ -01,003 +1,3 @@", whole, [1, 3, 1, 3], changed),
+        (
+            "@@ -3 +3,2 @@",
+            " three\n+four\n",
+            [3, 1, 3, 2],
+            "one\ntwo\nthree\nfour\n",
+        ),
+        (
+            "@@ -2,2 +2 @@",
+            " two\n-three\n",
+            [2, 2, 2, 1],
+            "one\ntwo\n",
+        ),
+    ];
+    let refused = [
+        "@@ -1,3 +1,3",
+        "@@ -1,3 +1,3@@",
+        "@@ -1,3 +1,3  @@",
+        "@@ -1 3 +1,3 @@",
+        "@@ -1,3,+1,3 @@",
+        "@@ -1,3  +1,3 @@",
+        "@@ -1,3 1,3 @@",
+        "@@ -1,3 -1,3 @@",
+        "@@ -,3 +1,3 @@",
+        "@@ -1, +1,3 @@",
+        "@@ -1,3 +,3 @@",
+        "@@ -1,3 +1, @@",
+        "@@ -+1,3 +1,3 @@",
+        "@@ --1,3 +1,3 @@",
+        "@@ -1,x +1,3 @@",
+        "@@ -1,3 +1,3x @@",
+        "@@ -1.3 +1.3 @@",
+        "@@ - 1,3 +1,3 @@",
+        "@@ +1,3 -1,3 @@",
+        "@@-1,3 +1,3 @@",
+        "@ -1,3 +1,3 @@",
+    ];
+    let patch = |header: &str, body: &str| {
+        format!("diff --git a/file b/file\n--- a/file\n+++ b/file\n{header}\n{body}")
+    };
+    for (header, body, ranges, result) in taken {
+        assert_eq!(hunk_header(header), Ok(ranges), "{header}");
+        let patch = patch(header, body);
+        assert!(git_takes(&dir, &patch), "git apply refuses {header}");
+        assert_eq!(
+            patched("one\ntwo\nthree\n", &patch, "file"),
+            result,
+            "{header}"
+        );
+    }
+    for header in refused {
+        assert!(hunk_header(header).is_err(), "{header}");
+        let patch = patch(header, whole);
+        assert!(!git_takes(&dir, &patch), "git apply takes {header}");
+        assert!(patch_files(&patch).is_err(), "{header}");
+    }
+    let miscounted = [
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n"),
+        ("@@ -1,2 +1,3 @@", whole),
+        ("@@ -1,3 +1,2 @@", whole),
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n three"),
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n=three\n"),
+    ];
+    for (header, body) in miscounted {
+        let patch = patch(header, body);
+        assert!(
+            !git_takes(&dir, &patch),
+            "git apply takes {header} over {body:?}"
+        );
+        assert!(patch_files(&patch).is_err(), "{header} over {body:?}");
+    }
+}
+
+#[test]
+fn a_patch_of_two_files_gives_each_file_the_hunks_behind_its_own_header() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("tree");
+    repository(&dir, &[]);
+    let first = "a\nb\n-- note\nc\nd\ne\nf\ng\nh\ni\nj\n";
+    let second = "one\ntwo\nthree\n";
+    let patch = concat!(
+        "diff --git a/src/first.rs b/src/first.rs\n",
+        "index 1111111..2222222 100644\n",
+        "--- a/src/first.rs\n",
+        "+++ b/src/first.rs\n",
+        "@@ -2,3 +2,3 @@ a\n",
+        " b\n",
+        "--- note\n",
+        "+++ noted\n",
+        " c\n",
+        "@@ -10,2 +10,3 @@\n",
+        " i\n",
+        "+tail\n",
+        " j\n",
+        "diff --git a/src/second.rs b/src/second.rs\n",
+        "index 3333333..4444444 100644\n",
+        "--- a/src/second.rs\n",
+        "+++ b/src/second.rs\n",
+        "@@ -1,3 +1,3 @@\n",
+        " one\n",
+        "-two\n",
+        "+2\n",
+        " three\n",
+    );
+    let files = patch_files(patch).unwrap();
+    let hunks: Vec<(&str, usize)> = files
+        .iter()
+        .map(|(path, hunks)| (*path, hunks.len()))
+        .collect();
+    assert_eq!(hunks, [("src/first.rs", 2), ("src/second.rs", 1)]);
+    let first_patched = "a\nb\n++ noted\nc\nd\ne\nf\ng\nh\ni\ntail\nj\n";
+    let second_patched = "one\n2\nthree\n";
+    assert_eq!(patched(first, patch, "src/first.rs"), first_patched);
+    assert_eq!(patched(second, patch, "src/second.rs"), second_patched);
+    written(dir.join("src/first.rs"), first);
+    written(dir.join("src/second.rs"), second);
+    written(dir.join("case.patch"), patch);
+    let applied = git_in(&dir, &["apply", "case.patch"]);
+    assert!(applied.status.success(), "{}", git_said(&applied));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("src/first.rs"), first_patched);
+    assert_eq!(read("src/second.rs"), second_patched);
+    for cut in [
+        "diff --git a/src/second.rs b/src/second.rs\n",
+        "--- a/src/second.rs\n",
+        "+++ b/src/second.rs\n",
+        "@@ -1,3 +1,3 @@\n",
+        "@@ -1,3 +1,3 @@\n one\n-two\n",
+    ] {
+        let end = patch.find(cut).unwrap() + cut.len();
+        assert!(patch_files(&patch[..end]).is_err(), "{cut:?}");
+    }
+    assert!(patch_files(&patch[patch.find("--- a/src/first.rs").unwrap()..]).is_err());
+}
+
+fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command {
     let mut git = std::process::Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"GIT_") {
             git.env_remove(name);
         }
     }
-    git.arg("-C")
+    let own = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut safe = std::ffi::OsString::from("safe.directory=");
+    safe.push(own);
+    git.arg("-c")
+        .arg(safe)
+        .arg("-C")
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_NO_REPLACE_OBJECTS", "1");
-    output_quiet(&mut git).expect("git starts")
+    git
+}
+
+fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+    output_quiet(&mut git_command(root, words)).expect("git starts")
+}
+
+fn git_said(ran: &std::process::Output) -> String {
+    String::from_utf8_lossy(&ran.stderr).into_owned()
 }
 
 fn shallow(root: &std::path::Path) -> bool {
     let told = git_in(root, &["rev-parse", "--is-shallow-repository"]);
-    assert!(
-        told.status.success(),
-        "{}",
-        String::from_utf8_lossy(&told.stderr)
-    );
+    assert!(told.status.success(), "{}", git_said(&told));
     match told.stdout.as_slice() {
         b"true\n" => true,
         b"false\n" => false,
@@ -2263,22 +2517,14 @@ fn shallow(root: &std::path::Path) -> bool {
     }
 }
 
-#[test]
-fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
-    let scratch = Scratch::new();
-    let source = scratch.path().join("source");
-    let clone = scratch.path().join("clone");
-    std::fs::create_dir(&source).expect("the source directory");
+fn repository(dir: &std::path::Path, messages: &[&str]) {
+    std::fs::create_dir(dir).expect("the repository's directory");
     let made = |words: &[&str]| {
-        let told = git_in(&source, words);
-        assert!(
-            told.status.success(),
-            "{words:?}: {}",
-            String::from_utf8_lossy(&told.stderr)
-        );
+        let told = git_in(dir, words);
+        assert!(told.status.success(), "{words:?}: {}", git_said(&told));
     };
-    made(&["init", "--quiet"]);
-    for message in ["one", "two"] {
+    made(&["init", "--quiet", "--template="]);
+    for message in messages {
         made(&[
             "-c",
             "user.name=cell",
@@ -2291,34 +2537,154 @@ fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
             message,
         ]);
     }
-    let url = format!("file://{}", source.display());
-    let cloned = git_in(
-        scratch.path(),
-        &["clone", "--quiet", "--depth", "1", &url, "clone"],
-    );
-    assert!(
-        cloned.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cloned.stderr)
-    );
-    assert!(shallow(&clone));
-    assert!(!shallow(&source));
 }
 
-/// The test skips shallow clones because their history may omit the recipe's `start` commit.
+fn cloned_at_depth_one(source: &std::path::Path, clone: &std::path::Path) {
+    let url = format!("file://{}", source.display());
+    let (parent, name) = (clone.parent().unwrap(), clone.file_name().unwrap());
+    let words = ["clone", "--quiet", "--template=", "--depth", "1", &url];
+    let mut git = git_command(parent, &words);
+    git.arg(name);
+    let cloned = output_quiet(&mut git).expect("git starts");
+    assert!(cloned.status.success(), "{}", git_said(&cloned));
+}
+
+fn hooks(repository: &std::path::Path) -> Vec<std::ffi::OsString> {
+    match std::fs::read_dir(repository.join(".git/hooks")) {
+        Ok(entries) => entries.map(|entry| entry.unwrap().file_name()).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", repository.display()),
+    }
+}
+
 #[test]
-fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
-    let recipe = include_str!("start-commit-recipe.md");
-    let start = (recipe.lines())
-        .find_map(|line| line.strip_prefix("start="))
-        .expect("the recipe names its start");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let held = git_in(&root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
-    if !held.status.success() && shallow(&root) {
-        eprintln!("the shallow clone holds no start commit {start}");
+fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    cloned_at_depth_one(&source, &clone);
+    assert!(shallow(&clone));
+    assert!(!shallow(&source));
+    assert_eq!(hooks(&source), Vec::<std::ffi::OsString>::new());
+    assert_eq!(hooks(&clone), Vec::<std::ffi::OsString>::new());
+}
+
+/// `start_read` is false only for a shallow clone at `root` that holds no commit `start`.
+fn start_read(root: &std::path::Path, start: &str) -> bool {
+    let held = git_in(root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    held.status.success() || !shallow(root)
+}
+
+#[test]
+fn the_overlay_case_passes_over_a_shallow_clone_that_lacks_the_start_commit_and_over_no_other() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    cloned_at_depth_one(&source, &clone);
+    let commit = |name: &str| {
+        let told = git_in(&source, &["rev-parse", "--verify", "--quiet", name]);
+        assert!(told.status.success(), "{name}: {}", git_said(&told));
+        String::from_utf8(told.stdout).unwrap().trim().to_owned()
+    };
+    let (first, second) = (commit("HEAD~1"), commit("HEAD"));
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    assert_ne!(first, second);
+    assert!(!start_read(&clone, &first));
+    assert!(!start_read(&clone, absent));
+    assert!(start_read(&clone, &second));
+    assert!(start_read(&source, &first));
+    assert!(start_read(&source, absent));
+    let shown = git_in(&source, &["show", &format!("{absent}:file")]);
+    assert!(!shown.status.success());
+}
+
+const SCRUBBED: &str = "storage::device::spdk::hardware_tests::cell::binding_tests::the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another";
+
+#[test]
+fn the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another() {
+    if !crate::exact_child::is_child(SCRUBBED) {
+        let scratch = Scratch::new();
+        let other = scratch.path().join("other");
+        repository(&other, &["other"]);
+        let git_dir = other.join(".git");
+        let env = [
+            ("GIT_DIR", git_dir.to_str().unwrap()),
+            ("GIT_WORK_TREE", other.to_str().unwrap()),
+            ("GIT_INDEX_FILE", "/nonexistent/index"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.bare"),
+            ("GIT_CONFIG_VALUE_0", "true"),
+        ];
+        super::tools_tests::told_by_a_child_this_process_reaps(SCRUBBED, &env);
         return;
     }
-    let blob = |path: &str| {
+    crate::exact_child::report(&crate::exact_child::entered(SCRUBBED));
+    let named = std::env::var_os("GIT_DIR").expect("premise: the child holds GIT_DIR");
+    let other = std::path::Path::new(&named).parent().unwrap().to_path_buf();
+    let scratch = Scratch::new();
+    let own = scratch.path().join("own");
+    repository(&own, &["own"]);
+    let read = |root: &std::path::Path, words: &[&str]| {
+        let told = git_in(root, words);
+        assert!(told.status.success(), "{words:?}: {}", git_said(&told));
+        String::from_utf8(told.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let top = std::fs::canonicalize(&own).unwrap();
+    assert_eq!(
+        read(&own, &["rev-parse", "--show-toplevel"]),
+        top.to_str().unwrap()
+    );
+    assert_eq!(read(&own, &["rev-parse", "--is-bare-repository"]), "false");
+    assert_eq!(read(&own, &["log", "-1", "--format=%s"]), "own");
+    assert_eq!(read(&other, &["log", "-1", "--format=%s"]), "other");
+    assert_eq!(read(&other, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn the_overlay_case_s_git_reads_a_repository_that_git_takes_for_another_user_s() {
+    let scratch = Scratch::new();
+    let own = scratch.path().join("own");
+    let elsewhere = scratch.path().join("elsewhere");
+    repository(&own, &["own"]);
+    std::fs::create_dir(&elsewhere).unwrap();
+    let ran = |root: &std::path::Path, words: &[&str]| {
+        let mut git = git_command(root, words);
+        git.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        output_quiet(&mut git).expect("git starts")
+    };
+    let words = ["rev-parse", "--is-shallow-repository"];
+    let read = ran(&own, &words);
+    assert!(read.status.success(), "{}", git_said(&read));
+    assert_eq!(read.stdout, b"false\n");
+    let reached = ["-C", own.to_str().unwrap(), words[0], words[1]];
+    let refused = ran(&elsewhere, &reached);
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = git_said(&refused);
+    assert!(said.contains("dubious ownership"), "{said}");
+    let plain = git_in(&elsewhere, &reached);
+    assert!(plain.status.success(), "{}", git_said(&plain));
+}
+
+fn recipe_start() -> &'static str {
+    let recipe = include_str!("start-commit-recipe.md");
+    (recipe.lines())
+        .find_map(|line| line.strip_prefix("start="))
+        .expect("the recipe names its start")
+}
+
+fn start_files() -> Option<impl Fn(&str) -> String> {
+    let start = recipe_start();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !start_read(&root, start) {
+        eprintln!("the shallow clone holds no start commit {start}");
+        return None;
+    }
+    Some(move |path: &str| {
         let shown = git_in(
             &root,
             &["show", &format!("{start}:crates/kestrike/src/{path}")],
@@ -2326,9 +2692,18 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         assert!(
             shown.status.success(),
             "{path} at {start}: {}",
-            String::from_utf8_lossy(&shown.stderr)
+            git_said(&shown)
         );
         String::from_utf8(shown.stdout).expect("the start's file is UTF-8")
+    })
+}
+
+/// The case returns early in a shallow clone that holds no commit `start`. In every other clone
+/// the case attempts to read the start commit's files.
+#[test]
+fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
+    let Some(blob) = start_files() else {
+        return;
     };
     let cycle = "storage/volume/warm_cycle_tests.rs";
     let cycle_file = patched(
@@ -2350,7 +2725,7 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         ("$volume/warm.rs", &warm_file),
         ("$parent", &parent_file),
     ] {
-        assert_eq!(sha256_of(text.as_bytes()), pinned(recipe, file), "{file}");
+        assert_eq!(sha256_of(text.as_bytes()), digest_stated(file), "{file}");
     }
 }
 
@@ -2422,7 +2797,10 @@ fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
     let patch = include_str!("tick.patch");
     let file = include_str!("../../../../volume/warm.rs");
     assert_eq!(one_hunk(patch, file), Ok(()));
-    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("tick.patch"));
+    assert_eq!(
+        sha256_of(patch.as_bytes()),
+        digest_stated("$cell/tick.patch")
+    );
     let removed = "pub(super) const INSTALL_RUN: usize = 16;";
     assert_eq!(patch.matches(&format!("\n-{removed}\n")).count(), 1);
     let changed = patch.replacen("b\"shipped\" => 1 << 20,", "b\"shipped\" => 1 << 19,", 1);
@@ -2535,6 +2913,68 @@ fn tick_uses(warm: &str) -> Vec<String> {
     (code.lines().filter(live).filter(named))
         .map(|line| line.trim_start().to_owned())
         .collect()
+}
+
+#[test]
+fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
+    let Some(blob) = start_files() else {
+        return;
+    };
+    let fixture = blob("storage/store_tests.rs");
+    let planned = super::binding::planned_record();
+    let (spare, spare_host) = planned.spare.expect("a spare");
+    let named = [
+        format!("pub(crate) const OWNER: u64 = {};\n", planned.owner.get()),
+        format!("pub(crate) const SPARE: u64 = {};\n", spare_host.get()),
+        format!(
+            "pub(crate) fn shard() -> Shard {{\n    Shard::new({}).unwrap()\n}}\n",
+            planned.shard.get()
+        ),
+    ];
+    for stated in &named {
+        assert_eq!(fixture.matches(stated.as_str()).count(), 1, "{stated}");
+    }
+    let opening = "pub(crate) fn record() -> ShardRecord {\n    ShardRecord {\n";
+    assert_eq!(fixture.matches(opening).count(), 1);
+    let body = &fixture[fixture.find(opening).expect("the fixture") + opening.len()..];
+    let body = &body[..body.find("    }\n}\n").expect("the fixture's end")];
+    let members: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let stated = [
+        "shard: shard(),".to_owned(),
+        format!(
+            "generation: ShardGeneration::new({}).unwrap(),",
+            planned.generation.get()
+        ),
+        format!(
+            "active: VolumeId::new({:?}).unwrap(),",
+            planned.active.as_str()
+        ),
+        "owner: Host::new(OWNER).unwrap(),".to_owned(),
+        format!("attempts: {},", planned.attempts),
+        format!(
+            "spare: Some((VolumeId::new({:?}).unwrap(), Host::new(SPARE).unwrap())),",
+            spare.as_str()
+        ),
+        format!("checkpoint: {:?},", planned.checkpoint),
+        format!("cut: {},", planned.cut),
+        format!("pages: NonZeroU16::new({}).unwrap(),", planned.pages),
+        format!("page_cap: NonZeroU32::new({}).unwrap(),", planned.page_cap),
+        "namespace: crate::storage::store::sim::NAMESPACE,".to_owned(),
+        "ancestry: Default::default(),".to_owned(),
+        format!("standby: {:?},", planned.standby),
+    ];
+    assert_eq!(members, stated);
+    assert_eq!(planned.namespace, crate::storage::store::sim::NAMESPACE);
+    assert_eq!(planned.ancestry, Default::default());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let shown = format!("{planned:?}");
+    let later = "standby: None, reach: Shared, label: None, binding: None }";
+    assert_eq!(shown.ends_with(later), head_form, "{shown}");
+    assert_eq!(shown.ends_with("standby: None }"), !head_form, "{shown}");
 }
 
 #[test]
