@@ -18,6 +18,14 @@
 //! module map reports the declaration as it reports any path with no
 //! scanned source.
 //!
+//! Two bounds of the read. A module's path with a `..` behind a name is
+//! resolved by its text, as the module map resolves it under `src`, so a
+//! link at the directory that the `..` leaves is not seen; the reader holds
+//! the directories of the key alone. And the reader examines each
+//! directory of a key once and then opens the file by its path, so a
+//! directory replaced by a link between the two is followed, where the
+//! shared walk compares a directory's identity around its listing.
+//!
 //! Where the reader cannot hold the corpus to what the build compiles, it
 //! ends the read: at a link or an unreadable entry on the way to a file;
 //! at a plain declaration that names no file outside `src`, which the
@@ -145,12 +153,12 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
                 scope.spawn(move || sources.iter().flat_map(of_each).collect::<Vec<_>>())
             })
             .collect();
-        let joined = |worker: std::thread::ScopedJoinHandle<'_, Vec<Named>>| {
+        let ended = |worker: std::thread::ScopedJoinHandle<'_, Vec<Named>>| {
             worker
                 .join()
                 .unwrap_or_else(|ended| std::panic::resume_unwind(ended))
         };
-        workers.into_iter().flat_map(joined).collect()
+        workers.into_iter().flat_map(ended).collect()
     })
 }
 
@@ -173,15 +181,10 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
             parsed.possible_modules.is_empty() && parsed.item_macros.is_empty(),
             "{source}: a macro of a file outside the source root can declare a module"
         );
-        let under = parsed
-            .includes
-            .iter()
-            .find(|key| !Path::new(key).starts_with(".."));
-        assert!(
-            under.is_none(),
-            "{source}: an include of a file outside the source root names {} under it",
-            under.map_or("", String::as_str)
-        );
+        let under = |key: &&String| !Path::new(key).starts_with("..");
+        if let Some(key) = parsed.includes.iter().find(under) {
+            panic!("{source}: an include of a file outside the source root names {key} under it");
+        }
     }
     let live = |declaration: &&modules::Declaration| !declaration.is_inline && declaration.active;
     let leaving = |declaration: &modules::Declaration| {
@@ -227,8 +230,8 @@ fn outside(source: &str, declaration: &modules::Declaration, loaded_by_path: boo
 /// (`crate::oracle::guard_tests::sources_within`) for one file: no link, a
 /// regular file that is the same file once opened, at most [`SOURCE_MAX`]
 /// bytes, and text. It holds each directory from the workspace's root to
-/// the file to a directory that is no link, since an open by path follows
-/// one.
+/// the file to a directory that is no link at the time it is examined,
+/// since an open by path follows one.
 ///
 /// # Panics
 ///

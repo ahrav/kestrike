@@ -19,10 +19,10 @@ fn raises(rule: &str) -> String {
 /// A workspace in a directory of its own that holds `files`, each a path
 /// from the workspace's root and its text: a crate `app` whose binary root
 /// takes a file under its `benches` by a `path`, and through an inline
-/// module with a `path` a plain module there; that file's two plain
-/// children, one in each layout, and a file of the crate `other` that it
-/// takes by a `path` of its own; and a file beside it that nothing
-/// declares.
+/// module with a `path` a plain module there, which has a plain child of
+/// its own; that file's two plain children, one in each layout, and a
+/// file of the crate `other` that it takes by a `path` of its own; and a
+/// file beside it that nothing declares.
 fn workspace(files: &[(&str, &str)]) -> PathBuf {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "narrate-corpus", 0o700);
     let tool = "#[path = \"../../benches/tool/entry.rs\"]\nmod entry;\n\
@@ -38,7 +38,11 @@ fn workspace(files: &[(&str, &str)]) -> PathBuf {
         ("crates/app/benches/tool/child.rs", raises("child")),
         ("crates/app/benches/tool/nested/mod.rs", raises("nested")),
         ("crates/app/benches/tool/sibling.rs", raises("sibling")),
-        ("crates/app/benches/under.rs", raises("under")),
+        (
+            "crates/app/benches/under.rs",
+            format!("{}mod deep;\n", raises("under")),
+        ),
+        ("crates/app/benches/under/deep.rs", raises("deep")),
         (FAR, raises("far")),
     ];
     let planted = files.iter().map(|&(path, text)| (path, text.to_owned()));
@@ -66,8 +70,9 @@ fn refusal(root: &Path) -> Option<String> {
 /// over them finds the rule each raises, under the label its declaration
 /// gives it. A reader that follows no path out of the root, that follows
 /// one level alone, that looks for a followed file's child under a
-/// directory of the file's name, that drops a `..` of a key, or that reads
-/// a directory whole, each gives other keys or other rules.
+/// directory of the file's name, or for the child of a file a plain
+/// declaration loads beside that file, that drops a `..` of a key, or that
+/// reads a directory whole, each gives other keys or other rules.
 #[test]
 fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_other() {
     let root = workspace(&[]);
@@ -82,6 +87,7 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
             "../benches/tool/entry.rs",
             "../benches/tool/nested/mod.rs",
             "../benches/under.rs",
+            "../benches/under/deep.rs",
             "bin/tool.rs",
             "lib.rs",
         ]
@@ -93,6 +99,7 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
         ("../benches/tool/nested/mod.rs", "bin/tool/entry/nested/"),
         ("../../other/src/far.rs", "bin/tool/entry/far/"),
         ("../benches/under.rs", "bin/tool/held/under/"),
+        ("../benches/under/deep.rs", "bin/tool/held/under/deep/"),
     ];
     for (key, label) in labels {
         assert_eq!(corpus.modules[key], label, "{key}");
@@ -100,73 +107,117 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
     let report = corpus.scan();
     assert!(report.failures.is_empty(), "{report:?}");
     let rules: Vec<&str> = report.rules.iter().map(String::as_str).collect();
-    assert_eq!(rules, ["child", "entry", "far", "lib", "nested", "under"]);
+    assert_eq!(
+        rules,
+        ["child", "deep", "entry", "far", "lib", "nested", "under"]
+    );
 }
 
-/// A path that names no file, and a path that leaves the root and names a
-/// file under it again, are read under no key: the module map reports each
-/// as a path with no scanned source. Two layouts of one child are both
-/// read, and the map reports the ambiguity. A reader that took the second
-/// key of a file under the root would give that file to two modules, and
-/// one that took the first layout it met would guess.
+/// A path that names no file, a path that leaves the root and names a
+/// file under it again, and a path that leaves the workspace are read
+/// under no key: the module map reports each as a path with no scanned
+/// source. Two layouts of one child are both read, and the map reports the
+/// ambiguity. An `include!` of a followed file is not followed: the map
+/// fails on it as a path with no scanned source, or as a file of two
+/// modules where a declaration names the same file. A reader that took the
+/// second key of a file under the root would give that file to two
+/// modules, one that took the first layout it met would guess, and one
+/// that read above the workspace would read under a key that names no
+/// such file.
 #[test]
 fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
+    const TOOL: &str = "crates/app/src/bin/tool.rs";
     let absent = "#[path = \"../../benches/absent.rs\"]\nmod absent;\n";
     let back = "#[path = \"../../src/lib.rs\"]\nmod back;\n";
-    for (tool, failure) in [
+    let above = "#[path = \"../../../../../top.rs\"]\nmod top;\n";
+    let top = raises("top");
+    let rows: [(&[(&str, &str)], &str); 3] = [
         (
-            absent,
+            &[(TOOL, absent)],
             "bin/tool.rs:2:5: module path ../benches/absent.rs has no scanned source",
         ),
         (
-            back,
+            &[(TOOL, back)],
             "bin/tool.rs:2:5: module path ../src/lib.rs has no scanned source",
         ),
-    ] {
-        let root = workspace(&[("crates/app/src/bin/tool.rs", tool)]);
+        (
+            &[(TOOL, above), ("top.rs", &top)],
+            "bin/tool.rs:2:5: module path ../../../../top.rs has no scanned source",
+        ),
+    ];
+    for (planted, failure) in rows {
+        let root = workspace(planted);
         let files = read(&root);
         fs::remove_dir_all(&root).unwrap();
         assert!(
             files.iter().all(|(key, _)| !key.starts_with("..")),
-            "{tool}"
+            "{failure}"
         );
         assert_eq!(Corpus::new(&files, false).scan().failures, [failure]);
     }
-    let root = workspace(&[("crates/app/benches/tool/child/mod.rs", &raises("second"))]);
-    let files = read(&root);
-    fs::remove_dir_all(&root).unwrap();
-    let failures = Corpus::new(&files, false).scan().failures;
+    let failures = |planted: &[(&str, &str)], crates: &str| {
+        let root = workspace(planted);
+        let files = read_from(&root.join(crates), &root.join("crates/app/src"));
+        fs::remove_dir_all(&root).unwrap();
+        Corpus::new(&files, false).scan().failures
+    };
     assert_eq!(
-        failures,
+        failures(&[], "crates/app"),
+        ["../benches/tool/entry.rs:5:5: module path ../../other/src/far.rs has no scanned source"]
+    );
+    let second = raises("second");
+    assert_eq!(
+        failures(&[("crates/app/benches/tool/child/mod.rs", &second)], ""),
         ["../benches/tool/entry.rs:2:5: ambiguous module file"]
+    );
+    let included = format!("{}include!(\"sibling.rs\");\n", raises("entry"));
+    assert_eq!(
+        failures(&[(ENTRY, &included)], ""),
+        ["../benches/tool/entry.rs: include path ../benches/tool/sibling.rs has no scanned source"]
+    );
+    let declared = format!("mod sibling;\n{included}");
+    assert_eq!(
+        failures(&[(ENTRY, &declared)], ""),
+        ["../benches/tool/sibling.rs: an included file stands in more than one module"]
     );
 }
 
 /// The reader ends its read where the corpus would differ from what the
 /// build compiles and the module map would not say so: a plain
-/// declaration outside the root with no file, a macro in item position of
-/// a followed file, an `include!` of a followed file that climbs past
-/// every `..` of the file's own key and so is joined to a file under the
-/// root, a declaration under the root whose key outside it differs with
-/// how its file is loaded, a link at a file or at a directory on the way,
+/// declaration outside the root with no file, gated on `test` or not; a
+/// macro of a followed file that can declare a module, in item position
+/// or with a `mod` in its input; an `include!` of a followed file that
+/// climbs past every `..` of the file's own key and so is joined to a file
+/// under the root; a declaration under the root whose key outside it
+/// differs with how its file is loaded, in a source that spells the
+/// attribute with a space; a link at a file or at a directory on the way;
 /// and a file that is no text. A reader that passed any of them by would
 /// return a corpus that the scan judges with no failure.
 #[test]
 fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let ghost = format!("{}mod ghost;\n", raises("entry"));
+    let gated = format!("{}#[cfg(test)]\nmod ghost;\n", raises("entry"));
     let opaque = format!("{}declare!();\n", raises("entry"));
+    let hidden = format!(
+        "{}fn f() {{ declare! {{ mod hidden; }} }}\n",
+        raises("entry")
+    );
     let climbs = format!("{}include!(\"../../../loose.rs\");\n", raises("entry"));
     let loose = raises("loose");
-    let loaded = "mod m {\n    #[path = \"../../benches/under.rs\"]\n    mod under;\n}\n";
-    let rows: [(&[(&str, &str)], &str); 4] = [
+    let loaded = "mod m {\n    #[ path = \"../../benches/under.rs\" ]\n    mod under;\n}\n";
+    let macros =
+        "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
+    let rows: [(&[(&str, &str)], &str); 6] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
         ),
         (
-            &[(ENTRY, &opaque)],
-            "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module",
+            &[(ENTRY, &gated)],
+            "../benches/tool/entry.rs:3:5: module ghost names no file outside the source root",
         ),
+        (&[(ENTRY, &opaque)], macros),
+        (&[(ENTRY, &hidden)], macros),
         (
             &[(ENTRY, &climbs), ("crates/app/src/loose.rs", &loose)],
             "../benches/tool/entry.rs: an include of a file outside the source root names loose.rs under it",

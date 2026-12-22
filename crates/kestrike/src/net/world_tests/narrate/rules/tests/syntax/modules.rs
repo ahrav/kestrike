@@ -5,9 +5,12 @@
 //!
 //! A file's key is its path from the source root. A module's path that
 //! leaves the root keeps each `..` it cannot apply ([`reached`]), so the
-//! key of a file outside the root is zero or more `..` and then names, and
-//! no file has two keys. An `include!` keeps the join that refuses a path
-//! out of the root ([`joined`]).
+//! key of a file outside the root is one or more `..` and then names, and
+//! no `..` cancels another. A path can still name one file by more than
+//! one such key; the corpus reader reads a file under the key with the
+//! fewest `..`. An `include!` keeps its join ([`joined`]), which takes a
+//! `..` off the directory it starts from and refuses one only where that
+//! directory is the root.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
