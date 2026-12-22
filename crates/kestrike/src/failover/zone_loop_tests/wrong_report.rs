@@ -241,6 +241,11 @@ impl Lab {
             }
             self.cell.fixture.publish(number, &entries);
         }
+        self.close()
+    }
+
+    /// `close` runs one survey over `fixture.world.reports`, actuates the survey's plan, and counts the round.
+    fn close(&mut self) -> (Survey, Vec<Outcome>) {
         cures::FOLLOWS.set(self.cure.0);
         cures::IDLE_FAILS.set(self.cure.1);
         cures::LEAVES_OUT.set(self.leaves_out);
@@ -928,3 +933,4 @@ fn two_prototype_rules_for_a_slot_that_takes_no_step() {
 }
 
 mod at_scale;
+mod own_word;

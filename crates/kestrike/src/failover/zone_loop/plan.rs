@@ -1033,6 +1033,10 @@ impl<'a> Zone<'a> {
     /// needs a live named standby attached to the active volume.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
+        #[cfg(test)]
+        if record.reach == Reach::Shared && record.standby.is_some_and(cures::declares) {
+            return false;
+        }
         record.reach != Reach::Shared
             || record.standby.is_some_and(|standby| {
                 self.verdict(standby) == HostEvidence::Live
@@ -1322,6 +1326,8 @@ impl<'a> Zone<'a> {
         let host_side = self.host_side(records, owner);
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
+            #[cfg(test)]
+            None if record.standby.is_some_and(cures::declares) => Need::Standby,
             None if self.displaced(records).is_some() => Need::Standby,
             None => {
                 return match protected {
@@ -1375,6 +1381,8 @@ impl<'a> Zone<'a> {
         let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let named = (record.standby)
             .filter(|&standby| volume.live(standby).is_some() && !self.lost(standby));
+        #[cfg(test)]
+        let named = named.filter(|&standby| !cures::declares(standby));
         (slot.map(|slot| slot.host))
             .filter(|&host| host != record.owner && !failed(host))
             .or(named)
@@ -3292,12 +3300,20 @@ pub(crate) mod cures {
         static REQUESTED: RefCell<BTreeSet<(VolumeId, u32)>> = const { RefCell::new(BTreeSet::new()) };
         static SINCE: RefCell<BTreeMap<(Shard, Host), u64>> = const { RefCell::new(BTreeMap::new()) };
         static FAILED: RefCell<BTreeSet<(Shard, Host)>> = const { RefCell::new(BTreeSet::new()) };
+        /// The plan treats a host in `DECLARING` as failed in every census slot that names it, seeks a successor
+        /// when the host is a shard's named standby, and skips the host in `Zone::choose`.
+        pub(crate) static DECLARING: RefCell<BTreeSet<Host>> = const { RefCell::new(BTreeSet::new()) };
     }
 
     pub(crate) fn reset() {
         REQUESTED.take();
         SINCE.take();
         FAILED.take();
+        DECLARING.take();
+    }
+
+    pub(super) fn declares(host: Host) -> bool {
+        DECLARING.with_borrow(|hosts| hosts.contains(&host))
     }
 
     pub(super) fn requested(entry: (VolumeId, u32)) -> bool {
@@ -3305,11 +3321,12 @@ pub(crate) mod cures {
     }
 
     pub(crate) fn failed(shard: Shard, host: Host) -> bool {
-        IDLE_FAILS.get() && FAILED.with_borrow(|failed| failed.contains(&(shard, host)))
+        let idle = IDLE_FAILS.get() && FAILED.with_borrow(|failed| failed.contains(&(shard, host)));
+        idle || declares(host)
     }
 
     pub(super) fn left_out(shard: Shard, host: Host) -> bool {
-        LEAVES_OUT.get() && failed(shard, host)
+        (LEAVES_OUT.get() && failed(shard, host)) || declares(host)
     }
 
     pub(super) fn judge(
