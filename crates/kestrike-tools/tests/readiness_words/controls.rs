@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
 use kestrike_tools::json::{self, Value};
@@ -19,15 +19,18 @@ use super::walking::{Kind, tbd_holds, walk};
 use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
-/// A directory of mode 0700 that the case made under a fresh name in the scratch root; drop removes it.
-pub(super) struct Tree(PathBuf);
+/// A directory of mode 0700 that the case made under a fresh name in the scratch root, with the
+/// device and inode numbers it had when it was made; drop removes it while its name holds that
+/// directory.
+pub(super) struct Tree(PathBuf, (u64, u64));
 
 impl Tree {
     pub(super) fn new() -> Self {
-        Self(
-            make_temp_dir("readiness-words-", scratch_root())
-                .expect("the scratch directory is made"),
-        )
+        let made = make_temp_dir("readiness-words-", scratch_root())
+            .expect("the scratch directory is made");
+        let status =
+            std::fs::symlink_metadata(&made).expect("the scratch directory's status reads");
+        Self(made, (status.dev(), status.ino()))
     }
 
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
@@ -77,11 +80,47 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.0);
+        let removed = removed_if_made(&self.0, self.1);
         if !std::thread::panicking() {
             removed.expect("the case's directory is removed");
         }
     }
+}
+
+/// `removed_if_made` removes the directory at `at` where the entry at that name has the device and
+/// inode numbers `made`, and returns an error with the entry left as it stands otherwise.
+fn removed_if_made(at: &Path, made: (u64, u64)) -> io::Result<()> {
+    let status = std::fs::symlink_metadata(at)?;
+    if (status.dev(), status.ino()) != made {
+        return Err(io::Error::other(
+            "another entry stands at the directory's name",
+        ));
+    }
+    std::fs::remove_dir_all(at)
+}
+
+#[test]
+fn a_tree_leaves_an_entry_that_took_its_directory_s_name_as_it_stands() {
+    let (tree, holder) = (Tree::new(), Tree::new());
+    let aside = holder.0.join("aside");
+    std::fs::rename(&tree.0, &aside).expect("the case's directory moves aside");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&tree.0)
+        .expect("another directory takes the name");
+    tree.write("kept", b"kept");
+    let refused = removed_if_made(&tree.0, tree.1).expect_err("the name holds another entry");
+    assert_eq!(
+        refused.to_string(),
+        "another entry stands at the directory's name"
+    );
+    assert_eq!(
+        std::fs::read(tree.0.join("kept")).ok(),
+        Some(b"kept".to_vec())
+    );
+    std::fs::remove_dir_all(&tree.0).expect("the other directory is removed");
+    std::fs::rename(&aside, &tree.0).expect("the case's directory moves back");
+    assert_eq!(removed_if_made(&aside, tree.1).ok(), None);
 }
 
 /// `os` is the text the standard library writes for the system error `code`.
