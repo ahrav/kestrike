@@ -1096,7 +1096,7 @@ fn an_action_source_the_first_look_missed_is_never_read_for_its_anchor() {
         &mut built(&planted.root, &planted.tools),
     );
     holds(row, &planted.root, &got);
-    let moved = fs::symlink_metadata(planted.root.join("scripts/test-tool.py"))
+    let moved = fs::symlink_metadata(planted.root.join("scripts/test-tool.rs"))
         .expect("the moved path stands");
     assert!(moved.file_type().is_symlink());
 }

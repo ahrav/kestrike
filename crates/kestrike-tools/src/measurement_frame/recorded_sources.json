@@ -4095,8 +4095,8 @@
        "def real():\n    pass\n"
       ],
       [
-       "test-tool.py",
-       "def real():\n    pass\n"
+       "test-tool.rs",
+       "pub fn real() {}\n"
       ],
       [
        "tests/notes.md",
@@ -4627,10 +4627,10 @@
       {
        "source": {
         "kind": "producer",
-        "path": "test-tool.py",
-        "symbol": "def real"
+        "path": "test-tool.rs",
+        "symbol": "pub fn real"
        },
-       "problem": "source test-tool.py is a Python file, and this check reads Rust sources alone"
+       "problem": "producer test-tool.rs is test code"
       },
       {
        "source": {
