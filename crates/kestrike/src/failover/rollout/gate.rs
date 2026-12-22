@@ -1483,7 +1483,7 @@ impl Gate {
     /// owners, the members, the names and each move with lapsed evidence, and it takes no record of owners or
     /// members from a rebuild. Its next successful rebuild abandons each unverified row that the log leaves out,
     /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
-    /// and, for a handoff, its receipt.
+    /// and, for a handoff, its receipt. The caller reopens under bounds that `earlier` fits ([`Gate::fits`]).
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         if earlier.halt.is_none() {
             return Self::new(bounds);
@@ -1496,6 +1496,41 @@ impl Gate {
         gate.began = Began::default();
         gate.moves.values_mut().for_each(Move::lapse);
         gate
+    }
+
+    /// Whether the state that a reopen over this gate's latched halt keeps fits `bounds`. A gate with no halt
+    /// fits any bounds, since a reopen over it gives a new gate.
+    ///
+    /// # Errors
+    ///
+    /// [`Reason::HostCap`] when more hosts than the host cap of `bounds` hold an unreleased or a verified restart
+    /// of the unsettled installed release and are not recorded finished. Each of them holds a slot of the wave or
+    /// can come to hold one ([`Gate::slotted`]), a slot leaves the flight only by its host's next restart, and
+    /// [`room`] refuses every admission while the flight stands above a cap. [`Reason::Spacing`] when `bounds`
+    /// holds a wider spacing than the gate's: [`Gate::forget`] drops a row once the gate's spacing has passed, so
+    /// the gate may hold no row of an admission that the wider spacing still reads. The count reads the gate's
+    /// rows and no view, so it includes a host whose last owed restart verified under the halt, which holds no
+    /// slot and is recorded finished only by a tick that advances ([`Gate::finish`]).
+    pub fn fits(&self, bounds: &Bounds) -> Result<(), Reason> {
+        if self.halt.is_none() {
+            return Ok(());
+        }
+        if let Some(started) = self.wave.as_ref().filter(|started| !started.settled()) {
+            let live =
+                |progress| matches!(progress, Progress::Unverified | Progress::Verified { .. });
+            let holders: BTreeSet<Host> = (self.actions.iter())
+                .filter(|admitted| admitted.of(started.release.id) && live(admitted.progress))
+                .map(|admitted| admitted.action.host)
+                .filter(|host| !started.finished_hosts.contains(host))
+                .collect();
+            if holders.len() > bounds.hosts.get() as usize {
+                return Err(Reason::HostCap);
+            }
+        }
+        match bounds.spacing_us > self.bounds.spacing_us {
+            true => Err(Reason::Spacing),
+            false => Ok(()),
+        }
     }
 
     /// Takes the controller's log of the actions admitted before this gate started, each unverified until graded.
