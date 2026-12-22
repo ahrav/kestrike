@@ -17014,3 +17014,112 @@ fn the_row_of_a_shard_number_the_report_holds_no_row_at_is_none() {
     assert!(hosts::row_of(&report, 0).is_none());
     assert!(hosts::row_of(&report, rows + 1).is_none());
 }
+
+fn h0_lost_beside_a_stray(crash: bool, stray: bool) -> Report {
+    let mut script = match crash {
+        true => Scenario::HostLoss.episodes(false),
+        false => Scenario::OwnerPause.episodes(false),
+    };
+    let at_the_loss = |episode: Episode| Episode {
+        trigger: Trigger::When(hosts::acknowledged_on_h0),
+        ..episode
+    };
+    if stray {
+        let attached = Scenario::ForeignAttach.episodes(false).into_iter();
+        script.extend(attached.map(at_the_loss));
+    }
+    scripted(&Config::foreign_attach(1), script)
+}
+
+fn ends_of_h0_on_s0(report: &Report) -> Vec<crate::failover::zone_loop::actuate::Verdict> {
+    use crate::failover::zone_loop::plan::Step;
+    let s0 = report.shards[0].placement.shard.get();
+    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host } if shard.get() == s0 && host.get() == H0);
+    (report.recon.outcomes.iter().filter(of_h0))
+        .map(|stepped| stepped.verdict)
+        .collect()
+}
+
+fn fired_over(report: &Report) -> Vec<crate::failover::report::alarm_tests::Fired> {
+    let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "{}", report.summary());
+    super::alarms::fired(&crate::failover::report::alarm_tests::catalog(), &inputs)
+}
+
+#[test]
+fn a_stray_attachment_at_a_paused_owner_s_loss_holds_its_end_and_the_owner_s_return_withdraws_under_its_pages()
+ {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as Step};
+    let report = h0_lost_beside_a_stray(false, true);
+    let s0 = report.shards[0].placement.shard.get();
+    let ends = ends_of_h0_on_s0(&report);
+    assert!(
+        !ends.contains(&Step::Advance),
+        "the End of H0's attach: {ends:?}"
+    );
+    assert!(
+        ends.contains(&Step::Alarm(Reason::Foreign)),
+        "the End's stop: {ends:?}"
+    );
+    assert!(
+        !taken(&report).iter().any(|(shard, _)| *shard == s0),
+        "no standby takes s0 over: {:?}",
+        taken(&report)
+    );
+    let retired = (report.duties.exits.iter())
+        .any(|(at, _, exit, _)| *at == s0 && matches!(exit, crate::host::Exit::Retire(_)));
+    assert!(retired, "H0's tenure of s0 withdraws with its flip request");
+    let fired = super::alarms::rows(&fired_over(&report));
+    for row in [
+        "enumeration-foreign",
+        "retirement-requested",
+        "fence-foreign",
+    ] {
+        assert!(fired.contains(row), "{row}: {fired:?}");
+    }
+    let clean = h0_lost_beside_a_stray(false, false);
+    assert!(ends_of_h0_on_s0(&clean).contains(&Step::Advance));
+    assert!(taken(&clean).iter().any(|(shard, _)| *shard == s0));
+}
+
+#[test]
+fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_with_none_reads_it_silent()
+ {
+    use crate::failover::report::status::{ALARMS, Alarmed, StatusReader};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as Step};
+    let report = h0_lost_beside_a_stray(true, true);
+    let s0 = report.shards[0].placement.shard.get();
+    let ends = ends_of_h0_on_s0(&report);
+    assert!(
+        !ends.contains(&Step::Advance),
+        "the End of H0's attach: {ends:?}"
+    );
+    assert!(ends.contains(&Step::Alarm(Reason::Foreign)), "{ends:?}");
+    let slot = (ALARMS.iter()).position(|reason| *reason == Alarmed::Foreign);
+    let slot = slot.expect("the table lists the foreign label");
+    let mut reader = StatusReader::default();
+    let statuses = (report.alarm_log.sealed.iter())
+        .filter(|sealed| sealed.source == super::alarms::Source::Status);
+    let mut counted = statuses.filter_map(|sealed| {
+        let accepted = reader.accept(
+            &sealed.bytes,
+            crate::failover::report::status::tests::key_of,
+        );
+        let part = accepted.ok()?.zones.into_iter().next()?;
+        Some((sealed.at_us, part.events.alarms[slot]))
+    });
+    let first = counted.find(|(_, count)| *count > 0);
+    let (counted_at, _) = first.expect("a status counts the End's stop");
+    let fired = fired_over(&report);
+    let first_firing = (fired.iter()).find(|fired| fired.row == "fence-foreign");
+    let fired_at = first_firing.expect("fence-foreign fires").at_us;
+    assert_eq!(
+        fired_at, counted_at,
+        "the row fires on the status that first counts the stop"
+    );
+    let clean = h0_lost_beside_a_stray(true, false);
+    assert!(ends_of_h0_on_s0(&clean).contains(&Step::Advance));
+    assert!(taken(&clean).iter().any(|(shard, _)| *shard == s0));
+    let silent = super::alarms::rows(&fired_over(&clean));
+    assert!(!silent.contains("fence-foreign"), "{silent:?}");
+}
