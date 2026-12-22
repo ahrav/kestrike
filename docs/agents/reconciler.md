@@ -279,9 +279,10 @@ binds once its live entries hold their instances, the record step waits
 `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
 host's own attachment under a row that names another instance, or an
 attachment that the volume record binds for no host while the host's own
-attachment has ended. One listing separates the two: compare the directory
-instance of each host whose live attach entry names no instance with the
-volume's attachment listing. The entry then stays unbound, and each later
+attachment has ended. The listing reads the same under both causes: it
+omits the row's instance and shows another. Which instance the host runs
+on is verified from a source other than the directory and that listing.
+The entry then stays unbound, and each later
 record step judges its own listing. Under a row that names the host's
 attached instance, the wait ends once the other listed instance detaches.
 A row that names another instance takes a corrected directory: a later
