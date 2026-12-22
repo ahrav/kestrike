@@ -122,7 +122,7 @@ fn stray_case(mutations: &[(&str, &str)]) -> Case {
             .iter()
             .map(|&(old, new)| (old.into(), new.into()))
             .collect(),
-        ..declared("preserve", "stray".into())
+        ..forms::declaration("preserve", "stray".into())
     })
     .unwrap()
 }
@@ -241,7 +241,7 @@ fn a_runs_checks_stand_in_ascending_turn_order_and_one_check_outside_the_recipe_
 fn the_registered_preserve_line_refuses_settings_as_the_dispatch_orders_and_an_empty_step_names_none()
  {
     let stray = |f: CaseFields| Case::try_from(f).unwrap();
-    let mut unknown = declared("preserve", "stray".into());
+    let mut unknown = forms::declaration("preserve", "stray".into());
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
     assert_eq!(
@@ -251,7 +251,7 @@ fn the_registered_preserve_line_refuses_settings_as_the_dispatch_orders_and_an_e
             .to_string(),
         "stray: settings ['BOUNDS'] name no preserve constant"
     );
-    let mut typecheck = declared("preserve", "stray".into());
+    let mut typecheck = forms::declaration("preserve", "stray".into());
     typecheck.command = super::super::Command::Typecheck;
     typecheck.settings.insert("BOUND".into(), "9".into());
     assert_eq!(
@@ -261,7 +261,7 @@ fn the_registered_preserve_line_refuses_settings_as_the_dispatch_orders_and_an_e
             .to_string(),
         "stray: a typecheck applies no settings"
     );
-    let mut replay = declared("preserve", "stray".into());
+    let mut replay = forms::declaration("preserve", "stray".into());
     replay.command = super::super::Command::Replay;
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
@@ -270,7 +270,7 @@ fn the_registered_preserve_line_refuses_settings_as_the_dispatch_orders_and_an_e
         .constants(&forms::safety("preserve").unwrap())
         .unwrap();
     assert_eq!(constants.entries(), &[("BOUND".into(), "9".into())]);
-    let mut empty = declared("preserve", "stray".into());
+    let mut empty = forms::declaration("preserve", "stray".into());
     empty.invariant = Some("safety".into());
     empty.step = Some(String::new());
     let argv = DISPATCH

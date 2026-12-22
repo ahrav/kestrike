@@ -255,7 +255,7 @@ impl Handle {
 
     /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
     ///
-    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A caller held to the product's latency polls [`take`](Self::take).
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls [`take`](Self::take).
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }

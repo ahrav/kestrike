@@ -709,6 +709,8 @@ const MODEL_WITNESSES: [&str; 8] = [
     "extent", "grace", "lookup", "mint", "pool", "reclaim", "register", "report",
 ];
 
+const UNRENDERED_REPLAYS: [&str; 1] = ["loss"];
+
 const SEVEN: [&str; 7] = [
     "episode",
     "identity",
@@ -831,9 +833,11 @@ pub(super) fn sixteen_fields(row: &Value) -> bool {
     row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
 }
 
-/// Compares the recording with the family's cases, argv and input texts read under `top`. The
-/// returned notice lists the checks `compare` skips while the model blob differs.
-fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
+/// Compares the recording with the family's cases, argv and input texts read under `top`.
+/// `compare` subtracts the family's entries in `added_cases.json` from its case set before
+/// comparing the remaining cases. The returned notice lists the checks `compare` skips while the
+/// model blob differs.
+pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -878,7 +882,12 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     }
     let recorded: Vec<CaseFields> = cases.iter().map(fields).collect();
     let frozen: Vec<_> = recorded.iter().filter(held).collect();
-    let declared: Vec<_> = listed.iter().map(Case::fields).filter(held).collect();
+    let declared: Vec<_> = listed
+        .iter()
+        .map(Case::fields)
+        .filter(|f| !names_tests::added(&f.name))
+        .filter(held)
+        .collect();
     let follows =
         |(declared, frozen): (&&CaseFields, &&CaseFields)| departs(declared, frozen).is_ok();
     if declared.len() != frozen.len() || !declared.iter().zip(&frozen).all(follows) {
@@ -921,6 +930,13 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         };
         let texts = member(input, "texts")?;
         if matches!(texts, Value::Null) {
+            let bound = matches!(DISPATCH.replay_traces(&probe), Ok(Some(_)));
+            if bound && UNRENDERED_REPLAYS.contains(&name) {
+                DISPATCH
+                    .inputs(&probe, &source)
+                    .map_err(|e| format!("{n}: the dispatch refuses the bound replay: {e}"))?;
+                continue;
+            }
             let wanted = format!("{n}: the {name} replay requires committed traces");
             match DISPATCH.inputs(&probe, &source) {
                 Err(refusal) if refusal.to_string() == wanted => continue,
@@ -966,6 +982,24 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         same,
         notice,
     })
+}
+
+#[test]
+fn a_bound_replay_s_recorded_texts_taken_out_fail_the_family_whose_recorder_gave_them() {
+    let document = include_str!("creation_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with(r#"{"name": "creation-replay", "argv""#))
+        .unwrap();
+    let at = row.find(r#""texts": "#).unwrap();
+    let end = row.rfind('}').unwrap();
+    let emptied = format!("{}\"texts\": null{}", &row[..at], &row[end..]);
+    let changed = document.replacen(row, &emptied, 1);
+    assert_ne!(changed, document);
+    assert_eq!(
+        compare(&changed, "creation", &top()).unwrap_err(),
+        "creation-replay: the dispatch gives inputs the recording has none of"
+    );
 }
 
 /// Prints a notice when the checkout's model blob differs from the recorded blob.
