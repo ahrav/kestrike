@@ -17,7 +17,7 @@
  * there, and the program then goes on through the calls below.
  */
 
-#include "kestrike.h"
+#include <kestrike.h>
 
 #include <inttypes.h>
 #include <stdio.h>

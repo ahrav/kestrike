@@ -236,7 +236,7 @@ extern "C" {
 #define KESTRIKE_CAUSE_INVALID 2
 /* The runtime's stop began. */
 #define KESTRIKE_CAUSE_STOPPED 3
-/* The runtime is contained. No call of this header writes it yet. */
+/* The runtime is contained. No call of this header writes it. */
 #define KESTRIKE_CAUSE_CONTAINED 4
 
 /* What a take or a wait found under a ticket. */
