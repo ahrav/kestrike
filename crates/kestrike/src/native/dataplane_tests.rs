@@ -115,7 +115,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -176,6 +176,15 @@ fn the_startup_report_records_every_setting() {
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
+    let unread = StartupReport {
+        allowances: None,
+        ..report.clone()
+    }
+    .to_string();
+    assert!(
+        unread.ends_with("\nallowances None"),
+        "a read that gave no count states none: {unread}"
+    );
     let budget = HostBudget {
         enis: 2,
         cores: 4,
