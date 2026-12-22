@@ -206,7 +206,7 @@
   (`TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
-  `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
+  `Directory`): apply the README's rule for a refusal, then start the old host's processes again,
   which the reversible stop allows, and enter this step again. While they stay stopped, each shard that names the
   host standby runs without a standby that can act. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
