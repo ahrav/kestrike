@@ -1235,8 +1235,40 @@ fn the_gate_of_a_reopen_answers_each_command_as_the_gate_it_replaces() {
     }
 }
 
+/// One tick of `commands` on the reopened gate behind its first rebuild, from `log`, beside one tick of the
+/// replaced gate that takes an `Abandon` of each action of `ended` ahead of the same commands: each gate with
+/// its tick's outcome, the decisions of the `Abandon`s left out.
+fn ended_alike(
+    (replaced, bounds): (&Gate, Bounds),
+    world: &World,
+    log: &[Action],
+    ended: &[Action],
+    commands: &[Command],
+) -> [(Gate, TickOutcome); 2] {
+    let mut standing = replaced.clone();
+    let abandons = (ended.iter()).map(|action| Command::Abandon { id: action.id });
+    let sent = abandons.chain(commands.iter().cloned()).collect();
+    let mut on_replaced = tick(&mut standing, &mut world.clone(), sent);
+    let accepted = vec![Decision::Accepted; ended.len()];
+    assert_eq!(on_replaced.decisions[..ended.len()], accepted[..]);
+    on_replaced.decisions.drain(..ended.len());
+    on_replaced.details.drain(..ended.len());
+    let mut gate = Gate::succeeding(bounds, replaced);
+    let rebuilt = gate.rebuild(log.iter().copied(), [], [], None, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    let on_reopened = tick(&mut gate, &mut world.clone(), commands.to_vec());
+    [(standing, on_replaced), (gate, on_reopened)]
+}
+
+/// A restart resumed in place and took its retry, which stands unreleased as its release's canary when the halt
+/// latches. The first rebuild behind the reopen whose log leaves the retry out ends it as an `Abandon` of it
+/// ends it on the replaced gate: the retry stays abandoned in the canary's place, so behind a `Resume` the
+/// release admits no further restart. A log that holds the replaced restart alone supplies its retry, which
+/// stays unreleased. A rebuild that deletes the omitted retry keeps the replaced restart with no row in its
+/// place: it reads no canary, admits host 1's next restart behind the `Resume`, and never proposes shard 1 at
+/// its tenure again.
 #[test]
-fn the_rebuild_of_a_reopen_ends_or_restores_a_replaced_restart_with_the_retry_its_log_leaves_out() {
+fn the_first_rebuild_of_a_reopen_abandons_a_retry_that_its_log_leaves_out() {
     let mut world = solo();
     let mut replaced = gate();
     let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
@@ -1249,32 +1281,110 @@ fn the_rebuild_of_a_reopen_ends_or_restores_a_replaced_restart_with_the_retry_it
     assert_eq!(unreleased_rows(&replaced), retry);
     alarmed(&mut replaced, &mut world);
 
-    let mut ended = Gate::succeeding(bounds(), &replaced);
-    assert_eq!(ended.rebuild([], [], [], None, world.now_us), Ok(()));
-    assert_eq!(unreleased_rows(&ended), []);
-    let mut view = world.clone();
-    view.later(1);
-    let resumed = tick(&mut ended, &mut view, vec![Command::Resume]);
+    let resume = [Command::Resume];
+    let [(standing, on_replaced), (gate, on_reopened)] =
+        ended_alike((&replaced, bounds()), &world, &[], &retry, &resume);
+    let waiting = (State::Verifying, Some(Reason::Canary));
     assert_eq!(
-        (
-            read(&resumed),
-            pairs_of(&resumed.admitted),
-            resumed.decisions
-        ),
-        (
-            (State::Admitting, None),
-            vec![(1, 1)],
-            vec![Decision::Accepted]
-        ),
-        "a log that leaves out the retry and its replaced restart ends both, and the wave restarts the shard"
+        (read(&on_replaced), on_replaced.admitted.len()),
+        (waiting, 0),
+        "behind the abandon of its canary's retry the replaced gate admits no further restart"
+    );
+    assert_eq!(
+        (on_reopened, gate.halt(), gate.members()),
+        (on_replaced, standing.halt(), standing.members()),
+        "the retry that the log leaves out ends as its abandon ends it on the replaced gate"
     );
 
-    let mut restored = Gate::succeeding(bounds(), &replaced);
-    let taken = restored.rebuild([first[0]], [], [], None, world.now_us);
+    let mut supplied = Gate::succeeding(bounds(), &replaced);
+    let parent_alone = supplied.rebuild([first[0]], [], [], None, world.now_us);
     assert_eq!(
-        (taken, unreleased_rows(&restored)),
-        (Ok(()), first),
-        "a log that holds the replaced restart and leaves out its retry restores the restart unreleased"
+        (parent_alone, unreleased_rows(&supplied)),
+        (Ok(()), retry),
+        "a log that holds the replaced restart keeps the retry that stands in its place"
+    );
+}
+
+/// A handoff of shard 5 stands unreleased when the halt latches. The first rebuild behind the reopen whose log
+/// leaves it out ends it and keeps its row, so a copy of the `Handoff` behind a `Resume` answers from the
+/// receipt with the first admission's action and admits nothing, as on the replaced gate behind the handoff's
+/// `Abandon`. A rebuild that deletes the omitted row admits the copy as a new handoff.
+#[test]
+fn the_first_rebuild_of_a_reopen_keeps_the_receipt_of_a_handoff_that_its_log_leaves_out() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let command = handoff(&world, 5, 7);
+    let moved = tick(&mut replaced, &mut world, vec![command.clone()]).admitted;
+    assert_eq!(pairs_of(&moved), [(1, 5)]);
+    alarmed(&mut replaced, &mut world);
+
+    let copy = [Command::Resume, command];
+    let [(_, on_replaced), (gate, on_reopened)] =
+        ended_alike((&replaced, bounds()), &world, &[], &moved, &copy);
+    let answered = vec![Decision::Accepted, Decision::Admitted(moved[0])];
+    assert_eq!(
+        (&on_reopened.decisions, &on_reopened.details[1]),
+        (&answered, &Some(Detail::Receipt)),
+        "the copy answers from the receipt of the handoff's first admission"
+    );
+    assert_eq!(
+        (on_reopened.admitted.len(), gate.unreleased().count()),
+        (0, 0),
+        "the copy admits no second handoff under the identity"
+    );
+    assert_eq!(on_reopened, on_replaced);
+}
+
+/// Under a spacing of 1,000 µs, host 1's restart stands unreleased when the halt latches two microseconds behind
+/// its admission. The first rebuild behind the reopen whose log leaves the restart out keeps its row, so a
+/// handoff of host 1's other shard three microseconds behind that admission reads `Spacing`, as on the replaced
+/// gate behind the restart's `Abandon`. A rebuild that deletes the omitted row admits the handoff.
+#[test]
+fn the_first_rebuild_of_a_reopen_spaces_a_host_from_an_admission_that_its_log_leaves_out() {
+    let mut world = solo();
+    let mut replaced = rebuilt(spaced());
+    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&first), [(1, 1)]);
+    alarmed(&mut replaced, &mut world);
+    world.later(1);
+    assert_eq!(world.now_us, first[0].admitted_us + 3);
+
+    let next = [Command::Resume, handoff(&world, 5, 7)];
+    let [(_, on_replaced), (_, on_reopened)] =
+        ended_alike((&replaced, spaced()), &world, &[], &first, &next);
+    let spaced_out = vec![Decision::Accepted, Decision::Refused(Reason::Spacing)];
+    assert_eq!(
+        (&on_reopened.decisions, on_reopened.admitted.len()),
+        (&spaced_out, 0),
+        "host 1's last admission stands three microseconds back"
+    );
+    assert_eq!(on_reopened, on_replaced);
+}
+
+/// Host 1's restart of shard 1 stands unreleased when the halt latches. A first rebuild behind the reopen whose
+/// log leaves that restart out and holds a restart of shard 1 under its next tenure succeeds, since the logged
+/// row is then the one unreleased row of the shard. A rebuild that checks its log against the rows it is about
+/// to end refuses that log `Predecessor`.
+#[test]
+fn the_first_rebuild_of_a_reopen_checks_its_log_against_the_rows_that_stay_in_flight() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&first), [(1, 1)]);
+    alarmed(&mut replaced, &mut world);
+    let (at, generation, attempts) = first[0].shard;
+    let later = Action {
+        id: operation(9),
+        shard: (at, generation, attempts + 1),
+        ..first[0]
+    };
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(
+        (
+            gate.rebuild([later], [], [], None, world.now_us),
+            unreleased_rows(&gate)
+        ),
+        (Ok(()), vec![later])
     );
 }
 

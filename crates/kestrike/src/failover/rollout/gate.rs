@@ -1331,8 +1331,8 @@ pub struct Gate {
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart, transfer and removal [`Reason::Inventory`] from that tick on.
     unkept: bool,
-    /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and keeps an unverified row only
-    /// where its log holds that row's identity.
+    /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and abandons each unverified row
+    /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
 }
 
@@ -1481,7 +1481,9 @@ impl Gate {
     /// The gate of a reopened deploy phase. Over a gate with no halt it is a new gate. Over a latched halt it is
     /// `earlier` under `bounds` in its rebuild wait (WAIT): it keeps the halt, the wave, every row, the recorded
     /// owners, the members, the names and each move with lapsed evidence, and it takes no record of owners or
-    /// members from a rebuild. Its next successful rebuild keeps an unverified row only where the log holds it.
+    /// members from a rebuild. Its next successful rebuild abandons each unverified row that the log leaves out,
+    /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
+    /// and, for a handoff, its receipt.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         if earlier.halt.is_none() {
             return Self::new(bounds);
@@ -1572,9 +1574,6 @@ impl Gate {
         members: Option<Members>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
-        // The log is read up to one row past `MAX_HOSTS`, the row at which `staged` returns `Length`.
-        let log: Vec<Action> = log.into_iter().take(MAX_HOSTS + 1).collect();
-        let logged: BTreeSet<[u8; 16]> = log.iter().map(|action| action.id.bytes()).collect();
         match self.stage(log, moves, kept, members, now_us) {
             Ok(((actions, restored), moves, kept, members)) => {
                 if !restored.is_empty() || !moves.is_empty() {
@@ -1595,31 +1594,7 @@ impl Gate {
                     }
                 }
                 self.actions = actions;
-                if std::mem::take(&mut self.unsupplied) {
-                    let mut ended = BTreeSet::new();
-                    self.actions.retain(|admitted| {
-                        let kept = admitted.progress != Progress::Unverified
-                            || logged.contains(&admitted.action.id.bytes());
-                        if !kept {
-                            ended.insert(admitted.action.id.bytes());
-                        }
-                        kept
-                    });
-                    // A replaced row whose retry the rebuild ended follows the log: a logged row stands
-                    // unverified again, and any other row ends with its retry.
-                    self.actions.retain_mut(|admitted| {
-                        let retry = retry_identity(admitted.action.id, 1).bytes();
-                        if admitted.progress != Progress::Replaced || !ended.contains(&retry) {
-                            return true;
-                        }
-                        admitted.progress = Progress::Unverified;
-                        logged.contains(&admitted.action.id.bytes())
-                    });
-                    let held: BTreeSet<[u8; 16]> = (self.actions.iter())
-                        .map(|admitted| admitted.action.id.bytes())
-                        .collect();
-                    self.dispatched.retain(|id| held.contains(id));
-                }
+                self.unsupplied = false;
                 if !self.seeded {
                     self.recovered = members;
                 }
@@ -1735,6 +1710,22 @@ impl Gate {
         now_us: u64,
     ) -> Result<Restored, RebuildError> {
         let mut actions = self.actions.clone();
+        // The log is read up to one row past `MAX_HOSTS`, the row at which the loop below returns `Length`.
+        let log: Vec<Action> = log.into_iter().take(MAX_HOSTS + 1).collect();
+        if self.unsupplied {
+            // The log supplies a row by that row's identity, and a retry also by the identity of the row it
+            // replaced. A row it leaves out ends ahead of the checks below, which read the rows that stay in flight.
+            let supplied: BTreeSet<[u8; 16]> = (log.iter())
+                .flat_map(|action| [action.id, retry_identity(action.id, 1)])
+                .map(|id| id.bytes())
+                .collect();
+            for admitted in &mut actions {
+                let omitted = !supplied.contains(&admitted.action.id.bytes());
+                if admitted.progress == Progress::Unverified && omitted {
+                    admitted.progress = Progress::Abandoned { past: false };
+                }
+            }
+        }
         let mut index: BTreeMap<[u8; 16], usize> = (actions.iter().enumerate())
             .map(|(at, admitted)| (admitted.action.id.bytes(), at))
             .collect();
