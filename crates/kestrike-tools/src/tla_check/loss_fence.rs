@@ -28,6 +28,12 @@ pub(super) const LOSS_FENCE_STALLED: &[(&str, &str)] = &[("MaxRestarts", "0"), (
 pub(super) const LOSS_FENCE_STALLED_ACTIONS: &[&str] = &["Look", "Witness", "Post", "Bar", "Listed", "Detach", "Rebar", "Rewrite",
                               "Send", "Reread", "Foreign", "Keep", "Flip", "Land", "BRead", "BWrite", "BBack", "BAdmit",
                               "BLand", "Hold", "HoldBack", "Relist", "Tick", "Leave"];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_LATE: &[(&str, &str)] = &[("MaxTime", "4"), ("Binders", "0"), ("Abandons", "0"), ("Aheads", "0"),
+                         ("Stalls", "1"), ("Lates", "1"), ("Pends", "1")];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_LATE_ACTIONS: &[&str] = &["Look", "Witness", "Post", "Bar", "Listed", "Detach", "Rebar", "Rewrite",
+                           "Send", "Keep", "Flip", "Land", "Restart", "Hold", "HoldBack", "Relist", "Tick", "Leave"];
 
 type Mutant<'a> = (&'a str, &'a str, &'a [&'a str], (&'a str, &'a str));
 
@@ -56,10 +62,12 @@ pub(super) fn cases() -> Vec<Case> {
     let live = pairs(LOSS_FENCE_LIVE);
     let turning = pairs(LOSS_FENCE_TURNING);
     let stalled = pairs(LOSS_FENCE_STALLED);
+    let late = pairs(LOSS_FENCE_LATE);
     let mut all = vec![
         loss_fence("loss-fence", &none, None),
         loss_fence("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
         loss_fence("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)),
+        loss_fence("loss-fence-late", &late, Some(LOSS_FENCE_LATE_ACTIONS)),
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
     ];
@@ -123,6 +131,10 @@ pub(super) fn cases() -> Vec<Case> {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
                         ends: owned(&[last]), ..loss_fence(name, &turning, Some(&[])) });
     }
+    all.push(Case { invariant: Some("FlipBehindDetaches".to_owned()),
+                    mutation: mutation("Pending \\/ (Pends = 1 /\\ ~held[l]) THEN Pending ELSE None", "Pending THEN Pending ELSE None"),
+                    expected: violation("FlipBehindDetaches"), ends: owned(&["Land"]),
+                    ..loss_fence("fresh-fence-not-pending", &late, Some(&[])) });
     all.push(Case { invariant: Some("FlipUnreachable".to_owned()),
                     mutation: mutation("    /\\ ~cur[l]\n    /\\ Rebarred(l)\n",
                                        "    /\\ ~cur[l]\n    /\\ Over(l) /\\ Shown(l) /\\ Unbarred\n"),

@@ -37,13 +37,15 @@
 (* displaced volume and writes the shard record back at its read, and its  *)
 (* attach is admitted in a step of its own and takes effect at any step up *)
 (* to a settle period behind that admission. The displaced owner can       *)
-(* relist: the provider shows its instance again with no store write. A    *)
-(* fence step can outlast its tick between its witness's read and its      *)
-(* barrier. A loop that reads the named spare's attaching host lost        *)
-(* abandons the attempt: it retires the spare, writes the shard record and *)
-(* the receipt's next attempt, and every fence of the earlier attempt      *)
-(* ends; the next attempt's spare stands on a live host behind a fence of  *)
-(* its own.                                                                *)
+(* relist: the provider shows its instance again with no store write.      *)
+(* Where a case allows it, a step can outlast its tick ahead of its        *)
+(* witness's read or between that read and its barrier, and a fence made   *)
+(* fresh, or made again over a moved version, holds its origin pending to  *)
+(* its loop's next survey. A loop that reads the named spare's attaching   *)
+(* host lost abandons the attempt: it retires the spare, writes the shard  *)
+(* record and the receipt's next attempt, and every fence of the earlier   *)
+(* attempt ends; the next attempt's spare stands on a live host behind a   *)
+(* fence of its own.                                                       *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -61,12 +63,15 @@ CONSTANTS
     Alarms,       \* 1 where a fence's bound can pass, else 0
     Floor,        \* the ticks a fence made fresh adds to its making survey's time
     Stalls,       \* 1 where a fence step can outlast its tick ahead of its barrier, else 0
+    Lates,        \* 1 where a step can outlast its tick ahead of its witness's read, else 0
+    Pends,        \* 1 where a fence made fresh or made again holds its origin pending, else 0
     Abandons      \* 1 where the named spare's host can be lost and its attempt abandoned, else 0
 
 ASSUME /\ {Settle, MaxTime, MaxRelists, MaxRestarts, Ends, Floor} \subseteq Nat
-       /\ {Binders, Holds, Turns, Aheads, Alarms, Stalls, Abandons} \subseteq {0, 1}
+       /\ {Binders, Holds, Turns, Aheads, Alarms, Stalls, Lates, Pends, Abandons} \subseteq {0, 1}
 
 None == -1
+Pending == -2
 Times == None..MaxTime
 Hosts == {"o", "b"}
 Phases == {"idle", "read", "wrote", "back", "admitted", "landed", "done"}
@@ -103,7 +108,7 @@ VARIABLES
     rcur,      \* each loop's stored witness read of the receipt is current
     went,      \* each loop's stored witness's bound entries
     origin,    \* each fence's settle origin, or None
-    kept,      \* each fence's first clean listing, or None
+    kept,      \* each fence's first clean listing, or None, or Pending while its origin is
     sent,      \* each loop sent a detach in its last survey
     due,       \* each fence owes the barrier behind a stamped return
     past,      \* each fence's bound has passed since its start
@@ -147,7 +152,7 @@ TypeOK ==
     /\ done \in [Loops -> BOOLEAN] /\ held \in [Loops -> BOOLEAN]
     /\ cur \in [Loops -> BOOLEAN] /\ rcur \in [Loops -> BOOLEAN]
     /\ went \in [Loops -> SUBSET Hosts]
-    /\ origin \in [Loops -> None..(MaxTime + Floor)] /\ kept \in [Loops -> Times]
+    /\ origin \in [Loops -> None..(MaxTime + Floor)] /\ kept \in [Loops -> Times \cup {Pending}]
     /\ sent \in [Loops -> BOOLEAN] /\ due \in [Loops -> BOOLEAN]
     /\ past \in [Loops -> BOOLEAN] /\ dmax \in Times /\ own \in [Loops -> BOOLEAN]
     /\ spast \in [Loops -> BOOLEAN]
@@ -259,7 +264,7 @@ Rebarred(l) ==
 \* The time of the survey loop `l`'s step belongs to.
 At(l) == now - late[l]
 
-Settled(l) == kept[l] # None /\ At(l) >= kept[l] + Settle
+Settled(l) == kept[l] \in Nat /\ At(l) >= kept[l] + Settle
 
 \* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
 \* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
@@ -271,6 +276,13 @@ Stamped(l) == IF sent[l] THEN Max(origin[l], now) ELSE origin[l]
 \* The settle origin of the fence a step holds: a fence made fresh takes its
 \* making survey's time plus a tick, as the loop's start floor does.
 Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], At(l) + Floor)
+
+\* What a step that takes no first listing leaves in `kept`. A fence made
+\* fresh holds its origin pending (`Fencing`'s `pending`): its witness can be
+\* read later than its survey, behind a detach the survey's time precedes. It
+\* keeps no first listing until the loop's next survey raises the origin
+\* (`Look`).
+Unkept(l) == IF kept[l] = Pending \/ (Pends = 1 /\ ~held[l]) THEN Pending ELSE None
 
 \* The fences of the loops in `S` end at a step of loop `l`, each with all its
 \* loop kept for it: the stored witness, the origin, the first listing, the
@@ -315,9 +327,9 @@ Look(l) ==
        ELSE /\ pc' = [pc EXCEPT ![l] = "look"]
             /\ sent' = [sent EXCEPT ![l] = FALSE]
             /\ due' = [due EXCEPT ![l] = due[l] \/ sent[l]]
-            /\ origin' = [origin EXCEPT ![l] = Stamped(l)]
+            /\ origin' = [origin EXCEPT ![l] = IF kept[l] = Pending THEN Max(Stamped(l), now + Floor) ELSE Stamped(l)]
             /\ lst' = [lst EXCEPT ![l] = att]
-            /\ kept' = [kept EXCEPT ![l] = IF att # {} THEN None ELSE kept[l]]
+            /\ kept' = [kept EXCEPT ![l] = IF kept[l] = Pending \/ att # {} THEN None ELSE kept[l]]
             /\ UNCHANGED << done, held, cur, rcur, went, past, own >>
     /\ UNCHANGED << store, world, binder, ghosts, dmax, commits, next >>
 
@@ -341,7 +353,7 @@ Witness(l) ==
                /\ rcur' = [rcur EXCEPT ![l] = TRUE]
                /\ went' = [went EXCEPT ![l] = dent]
                /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(origin[l], At(l) + Floor) ELSE origin[l]]
-               /\ kept' = [kept EXCEPT ![l] = IF renew THEN None ELSE kept[l]]
+               /\ kept' = [kept EXCEPT ![l] = IF moved /\ Pends = 1 THEN Pending ELSE IF renew THEN None ELSE kept[l]]
                /\ UNCHANGED << done, alarmed, lst >>
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << held, sent, due, past, dmax, own, commits, next >>
@@ -394,8 +406,10 @@ Sighted(l, owes, takes) ==
     LET made == IF takes THEN Made(l) ELSE origin[l]
     IN \/ /\ owes /\ ~Refused(l)
           /\ Sight(l, held[l] \/ takes)
+          /\ kept' = [kept EXCEPT ![l] = IF Pends = 1 /\ (Raised(l) \/ (takes /\ ~held[l])) THEN Pending ELSE kept[l]]
           /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], At(l) + Floor) ELSE made]
        \/ /\ IF owes THEN Missed(l) ELSE Shown(l)
+          /\ kept' = [kept EXCEPT ![l] = IF takes /\ ~held[l] THEN Unkept(l) ELSE kept[l]]
           /\ origin' = [origin EXCEPT ![l] = made]
           /\ IF takes /\ ~held[l]
              THEN /\ cur' = [cur EXCEPT ![l] = TRUE]
@@ -410,7 +424,7 @@ Sighted(l, owes, takes) ==
 Withheld(l, takes) ==
     /\ Owes(l) /\ Refused(l) /\ Rebarred(l)
     /\ went' = [went EXCEPT ![l] = IF takes THEN Seen(l) ELSE went[l]]
-    /\ UNCHANGED << due, origin >>
+    /\ UNCHANGED << due, origin, kept >>
 
 \* The unconfirmed wait (`ZoneLoop::fence_restaged`, then `fence_overdue`):
 \* a loop that holds no fence of the shard takes one, its witness and its
@@ -428,7 +442,7 @@ Wait(l) ==
        \/ Withheld(l, TRUE) /\ alarmed' = (alarmed \/ past[l])
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
     /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
-    /\ UNCHANGED << kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* A wait of the step ahead of its fence for the spare's state or its host's
 \* (`ZoneLoop::ahead_of_fence`), on the loss evidence the step admits or the
@@ -447,7 +461,7 @@ Ahead(l) ==
           \/ Withheld(l, FALSE) /\ alarmed' = (alarmed \/ alarm)
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
     /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
-    /\ UNCHANGED << held, kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << held, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* A return of the step behind the named spare that writes no barrier in
 \* the step (a layout refusal, a retired spare, the era's conflict, the
@@ -473,10 +487,10 @@ Post(l) ==
           /\ \/ Sighted(l, Owes(l), FALSE) /\ Ended(l, FALSE)
              \/ Withheld(l, FALSE) /\ UNCHANGED alarmed
        \/ /\ pc[l] = "held"
-          /\ Rebarred(l) /\ UNCHANGED << alarmed, went, due, origin >>
+          /\ Rebarred(l) /\ UNCHANGED << alarmed, went, due, origin, kept >>
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
     /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
-    /\ UNCHANGED << held, kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << held, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* The barrier owed behind a stamped return (`ZoneLoop::fence_bar_due`,
 \* then `Reconciler::bar`), ahead of the fence step of the same survey. A
@@ -489,7 +503,7 @@ Bar(l) ==
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ \/ /\ Barred(l) /\ BarReceipt(l)
           /\ due' = [due EXCEPT ![l] = FALSE]
-          /\ kept' = [kept EXCEPT ![l] = None]
+          /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
           /\ UNCHANGED << pc, done, alarmed, lst >>
        \/ /\ \/ Barred(l) /\ ~BarReceipt(l)
              \/ Unbarred /\ Missed(l)
@@ -511,7 +525,7 @@ Listed(l) ==
     /\ lst' = [lst EXCEPT ![l] = att \cup lst[l]]
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
-    /\ kept' = [kept EXCEPT ![l] = None]
+    /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
     /\ UNCHANGED << store, world, binder, ghosts, commits, next >>
     /\ UNCHANGED << done, cur, rcur, went, sent, due, past, dmax, own >>
 
@@ -609,7 +623,7 @@ Foreign(l) ==
     /\ att \cup lst[l] # {} /\ (att \cup lst[l]) \cap went[l] = {}
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
-    /\ kept' = [kept EXCEPT ![l] = None]
+    /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
     /\ Ended(l, FALSE)
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << cur, rcur, went, sent, due, past, dmax, own, commits, next >>
@@ -622,7 +636,8 @@ Keep(l) ==
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
     /\ kept' = [kept EXCEPT ![l] =
-                    IF kept[l] = None /\ At(l) >= Made(l) + Settle THEN At(l) ELSE kept[l]]
+                    IF Unkept(l) = Pending THEN Pending
+                    ELSE IF kept[l] = None /\ At(l) >= Made(l) + Settle THEN At(l) ELSE kept[l]]
     /\ Ended(l, FALSE)
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << cur, rcur, went, sent, due, past, dmax, own, commits, next >>
@@ -868,7 +883,7 @@ Abandon(l) ==
 \* followed the binder's write-back and an admitted attach has a tick left to
 \* take effect in. The clock stops at `MaxTime`, and surveys go on there.
 Tick ==
-    /\ \A l \in Loops : done[l] \/ (Stalls = 1 /\ pc[l] \in {"read", "bar", "rebar"})
+    /\ \A l \in Loops : done[l] \/ (Stalls = 1 /\ pc[l] \in {"read", "bar", "rebar"}) \/ (Lates = 1 /\ pc[l] = "look")
     /\ bph # "back" /\ ~(bph = "admitted" /\ now >= bby)
     /\ now' = IF now < MaxTime THEN now + 1 ELSE now
     /\ done' = [l \in Loops |-> FALSE]

@@ -1,8 +1,9 @@
 use std::fs;
 
 use super::{
-    LOSS_FENCE_ACTIONS, LOSS_FENCE_LIVE, LOSS_FENCE_LIVE_ACTIONS, LOSS_FENCE_STALLED,
-    LOSS_FENCE_STALLED_ACTIONS, LOSS_FENCE_TURNING, LOSS_FENCE_TURNING_ACTIONS, cases,
+    LOSS_FENCE_ACTIONS, LOSS_FENCE_LATE, LOSS_FENCE_LATE_ACTIONS, LOSS_FENCE_LIVE,
+    LOSS_FENCE_LIVE_ACTIONS, LOSS_FENCE_STALLED, LOSS_FENCE_STALLED_ACTIONS, LOSS_FENCE_TURNING,
+    LOSS_FENCE_TURNING_ACTIONS, cases,
 };
 use crate::json::{self, Value};
 use crate::red_green::tree::blob_id;
@@ -54,6 +55,8 @@ fn each_table_holds_its_recorded_value() {
             "LOSS_FENCE_TURNING_ACTIONS",
             values(LOSS_FENCE_TURNING_ACTIONS),
         ),
+        ("LOSS_FENCE_LATE", settings(LOSS_FENCE_LATE)),
+        ("LOSS_FENCE_LATE_ACTIONS", values(LOSS_FENCE_LATE_ACTIONS)),
         ("LOSS_FENCE_STALLED", settings(LOSS_FENCE_STALLED)),
         (
             "LOSS_FENCE_STALLED_ACTIONS",
@@ -66,7 +69,7 @@ fn each_table_holds_its_recorded_value() {
             "{name}"
         );
     }
-    assert_eq!(tables.iter().count(), 7);
+    assert_eq!(tables.iter().count(), 9);
 }
 
 #[test]
@@ -101,7 +104,7 @@ fn each_mutation_anchor_stands_once_in_the_model() {
         .into_iter()
         .filter_map(|case| case.mutation)
         .collect();
-    assert_eq!(mutated.len(), 19);
+    assert_eq!(mutated.len(), 20);
     for (anchor, replacement) in mutated {
         assert_eq!(model.matches(anchor.as_str()).count(), 1, "{anchor:?}");
         assert_ne!(
