@@ -4318,16 +4318,19 @@ struct ScriptName {
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
 /// the library's target, or [`SEARCHED`] alone where the step hands the name to no test command,
-/// and whether each name is a test's whole name, one that the command takes
-/// under `--exact` or one whose own line the step requires of a run's output.
-type Declared = (&'static str, &'static [&'static str], bool);
+/// whether each name is a test's whole name, one that the command takes
+/// under `--exact` or one whose own line the step requires of a run's output, and whether the
+/// declaration is a list in parentheses, where the step reads its value as an array, or one
+/// plain word.
+type Declared = (&'static str, &'static [&'static str], bool, bool);
 
 /// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
 /// the step searches a report for the row's name and hands the name to no test command.
 const SEARCHED: &str = "a report";
 
 /// `DECLARED` is the table of the lane script's declarations whose names the reader takes. The
-/// command of each row is one of the kernel package that selects the library's target.
+/// command of each row but the frame's is one of the kernel package that selects the library's
+/// target.
 /// - `TSAN_FILTERS` holds the filters of the ThreadSanitizer step's run, a command of the
 ///   library's target and `storage_unit`.
 /// - `TSAN_POSITIVE` is the test whose passing line the step requires of that run's output.
@@ -4341,11 +4344,11 @@ const SEARCHED: &str = "a report";
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit"], false),
-    ("TSAN_POSITIVE", &["storage_unit"], true),
-    ("TSAN_CONTROL", &[], true),
-    ("TSAN_FRAME", &[SEARCHED], false),
-    ("LITMUS_TESTS", &[], true),
+    ("TSAN_FILTERS", &["storage_unit"], false, true),
+    ("TSAN_POSITIVE", &["storage_unit"], true, false),
+    ("TSAN_CONTROL", &[], true, false),
+    ("TSAN_FRAME", &[SEARCHED], false, false),
+    ("LITMUS_TESTS", &[], true, true),
 ];
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
@@ -4354,41 +4357,67 @@ const DECLARED: [Declared; 5] = [
 const REPLAY: &str = "REPLAY_TEST";
 
 /// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
-/// code, with the offset at which those words end. A declaration opens with the row's name and
-/// `=` or `+=` as the line's first word. A value that opens with `(` is a list, which runs to the
-/// first word that holds `)` outside quotes, on that line or a later one; `open` carries a list
-/// that its line leaves open to the next line. Any other value ends with the first word. A word
-/// that holds one of `;&|<>` outside quotes glues a further command to the declaration, and the
-/// reader cuts no word: it takes no declaration from such a first word of a plain value and ends
-/// a list ahead of such a closing word, so each path of that word stands in no declaration.
+/// code, with the offset at which those words end. A declaration is an assignment that Bash
+/// keeps, in the form of its row, with the row's name as the line's first word. Every such
+/// assignment is read, wherever it stands in the script: the reader follows no order of the
+/// script's lines.
+/// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
+///   operator, no parenthesis and no quote left open, and every later word of the line is an
+///   assignment: ahead of a command's word Bash sets the value for that command alone.
+/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the
+///   first word whose one mark is a closing `)` at its end, on that line or a later one, behind
+///   which assignments alone may stand on the line; `open` carries a list that its line leaves
+///   open to the next line. The reader cuts no word and follows no expansion and no quote into
+///   the next line: a word that holds another mark, an operator, a `$`, a backquote, a brace or
+///   glob character, text behind its `)` or a quote or backslash left open, ends the list
+///   ahead of itself, so each path of that word and behind it stands in no declaration.
+///
+/// Any other form of a row's name declares nothing.
 fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(Declared, usize)> {
-    let glued = |word: &Word| word.shell.contains([';', '&', '|', '<', '>']);
-    let row = match open.take() {
-        Some(row) => row,
+    let assigns = |word: &Word| {
+        let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
+        let name = name.strip_suffix('+').unwrap_or(name);
+        let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit())
+    };
+    let (row, opened) = match open.take() {
+        Some(row) => (row, false),
         None => {
             let first = words.first()?;
             let assigned = &code[first.range.clone()];
             let (row, value) = DECLARED.iter().find_map(|row| {
                 let rest = assigned.strip_prefix(row.0)?;
-                let value = rest.strip_prefix("+=").or_else(|| rest.strip_prefix('='))?;
+                let added = rest.strip_prefix("+=").filter(|_| row.3);
+                let value = added.or_else(|| rest.strip_prefix('='))?;
                 Some((*row, value))
             })?;
-            if !value.starts_with('(') {
-                return (!glued(first)).then_some((row, first.range.end));
+            if value.starts_with('(') != row.3 {
+                return None;
             }
-            row
+            if !row.3 {
+                let alone = first.shell.is_empty() && words[1..].iter().all(assigns);
+                return alone.then_some((row, first.range.end));
+            }
+            (row, true)
         }
     };
-    let closing = words.iter().find(|word| word.shell.contains(')'));
-    if closing.is_none() {
-        *open = Some(row);
+    for (at, word) in words.iter().enumerate() {
+        let marks = match word.shell.strip_prefix('(') {
+            Some(marks) if opened && at == 0 => marks,
+            _ => word.shell.as_str(),
+        };
+        if marks.is_empty() {
+            continue;
+        }
+        let written = &code[word.range.clone()];
+        if marks != ")" || !written.ends_with(')') || written.ends_with("\\)") {
+            return Some((row, word.range.start));
+        }
+        let alone = words[at + 1..].iter().all(assigns);
+        return alone.then_some((row, word.range.end));
     }
-    let end = match closing {
-        None => code.len(),
-        Some(word) if glued(word) => word.range.start,
-        Some(word) => word.range.end,
-    };
-    Some((row, end))
+    *open = Some(row);
+    Some((row, code.len()))
 }
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the

@@ -8598,7 +8598,8 @@ fn a_filter_answers_for_a_keeper_only_where_the_lists_place_a_test_below_it() {
 /// The ThreadSanitizer step searches the control's report for the frame and hands the frame's
 /// text to no test command, so the frame's declaration answers for no keeper. With the
 /// registry's rows of the keeper of [`CHURN_CASE`] gone, that name in a declaration of the
-/// positive case, which the step hands to a test command, is the one name a lane holds of the
+/// positive case, whose passing line the step requires of the run of both targets, is the one
+/// name a lane holds of the
 /// keeper and leaves no problem. In a declaration of the frame the name is still read and held
 /// to the control's executable, the library's, which builds it: the line gets no refusal, and
 /// the keeper keeps its problem that no lane names a test of it. A name of `storage_unit`'s
@@ -8615,6 +8616,66 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
         (format!("TSAN_POSITIVE={CHURN_CASE}\n"), vec![]),
         (format!("TSAN_FRAME={CHURN_CASE}\n"), vec![unnamed.clone()]),
         (format!("TSAN_FRAME={MOVED_CASE}\n"), vec![moved, unnamed]),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(line, _)| (line.clone(), sole_line(line)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// A declaration is an assignment that Bash keeps, in the form of its row: one plain word of
+/// text behind `=` for the control, the positive case and the frame, and a list in parentheses
+/// behind `=` or `+=` for the filters and the litmus list, with assignments alone behind it on
+/// its line. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name in the
+/// control's place and as an element of the filters is the one name a lane holds of the keeper
+/// and leaves no problem. Each other row is no declaration, so the name is refused as one that
+/// no command explains and the keeper keeps its problem:
+/// - an assignment ahead of a command's word, which Bash sets for that command alone, for a
+///   plain value and for a list;
+/// - a list in the control's place, `+=` on the control, and a plain value added to the filters;
+/// - a substitution among a list's elements, whose `)` would end the list early, and a
+///   substitution as a plain value;
+/// - a further assignment glued behind the list's closing parenthesis;
+/// - an element whose quote stays open at its line's end, behind which the reader, which judges
+///   each line alone, cannot tell where the list closes.
+#[test]
+fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let refused = vec![unnamed, unread];
+    let rows = [
+        (format!("TSAN_CONTROL={CHURN_CASE}\n"), vec![]),
+        (format!("TSAN_FILTERS+=(index:: {CHURN_CASE})\n"), vec![]),
+        (format!("TSAN_CONTROL={CHURN_CASE} true\n"), refused.clone()),
+        (
+            format!("TSAN_FILTERS+=(index:: {CHURN_CASE}) true\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_CONTROL=(index:: {CHURN_CASE})\n"),
+            refused.clone(),
+        ),
+        (format!("TSAN_CONTROL+={CHURN_CASE}\n"), refused.clone()),
+        (format!("TSAN_FILTERS+={CHURN_CASE}\n"), refused.clone()),
+        (
+            format!("TSAN_FILTERS+=($( : {CHURN_CASE}; ) index::)\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_CONTROL=\"$(: {CHURN_CASE})\"\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_FILTERS+=(index::)TSAN_EXTRA={CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (
+            format!("TSAN_FILTERS+=(\"index::\\\n\")\nTSAN_EXTRA={CHURN_CASE}\n"),
+            refused,
+        ),
     ];
     let found: Vec<_> = rows
         .iter()
