@@ -123,8 +123,8 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
     Transfer {
         gate: StandbyGate,
         read: Read<ShardRecord>,

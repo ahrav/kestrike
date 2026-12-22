@@ -1215,8 +1215,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// acknowledged Publish named, and the caller stopped emitting and withdrew its authority before this call.
     /// `outgoing` names the tenure of an activated session, so a transfer conditions on that tenure only. This method
     /// reads no volume record: the caller reads the volume record of `read`'s active volume after `read` and calls
-    /// it only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. That read and
-    /// this write are two requests, so an attach end that commits between them is not excluded.
+    /// this method only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. The
+    /// volume read and the shard write are separate requests, so an attach end can commit between them.
     ///
     /// [`Job::Transfer`]: crate::host::lane::Job::Transfer
     ///
