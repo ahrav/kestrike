@@ -3976,6 +3976,14 @@ impl Script {
             |(archive, _): &(PathBuf, PathBuf)| archive.file_name() == Some(OsStr::new(file));
         planned.into_iter().find(named).unwrap().1
     }
+
+    /// Cargo reruns a build script for a watched path whose modification time is later than that
+    /// of the run's `output` file, which Cargo sets to the script's start.
+    fn started(&self) -> std::time::SystemTime {
+        let output = self.out.with_file_name("output");
+        let started = std::fs::metadata(&output).and_then(|found| found.modified());
+        started.unwrap_or_else(|error| std::panic!("{}: {error}", output.display()))
+    }
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -3991,6 +3999,7 @@ struct Warm {
     tree: Tree,
     lib: PathBuf,
     headers: PathBuf,
+    target: PathBuf,
     modules: std::ffi::OsString,
     path: std::ffi::OsString,
 }
@@ -4180,6 +4189,16 @@ impl Warm {
     fn new(case: &str) -> Self {
         let tree = Tree::new(case);
         let root = &tree.0;
+        for (name, home) in homes() {
+            for kept in ["git", "registry"] {
+                assert!(
+                    name != "CARGO_HOME" || !root.starts_with(home.join(kept)),
+                    "the case's tree {} stands under {kept} of Cargo's home, where Cargo reads no \
+                     file's time for a rerun",
+                    root.display()
+                );
+            }
+        }
         let pc = std::env::var("SPDK_PKG_CONFIG_PATH")
             .unwrap_or_else(|_| "/usr/local/lib/pkgconfig".to_string());
         let variable = |name: &str| {
@@ -4238,6 +4257,7 @@ impl Warm {
             }
         }
         Self {
+            target: root.join("target"),
             tree,
             lib,
             headers,
@@ -4246,9 +4266,10 @@ impl Warm {
         }
     }
 
-    /// `CARGO_BUILD_BUILD_DIR` overrides the caller's build directory so nested build scripts
-    /// write under the case's `target`. `digest` is the value of `SPDK_SYS_ARCHIVES`, and `None`
-    /// starts Cargo with the variable unset.
+    /// The case's config file names the build directory relative to its own place, so nested
+    /// build scripts write under the case's `target` whatever build directory the caller
+    /// configures, and Cargo treats the case's path as literal text. `digest` is the value of
+    /// `SPDK_SYS_ARCHIVES`, and `None` starts Cargo with the variable unset.
     fn cargo<'d>(
         &self,
         words: &[&str],
@@ -4256,15 +4277,24 @@ impl Warm {
         searched: Option<&Path>,
     ) -> Ran {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let target = self.tree.0.join("target");
+        let target = &self.target;
+        let base = target.parent().unwrap().join(".cargo");
+        let config = base.join("config.toml");
+        if !config.is_file() {
+            private(&base);
+            let name = target.file_name().unwrap().to_str().unwrap();
+            let text = std::format!("[build]\nbuild-dir = \"{name}\"\n");
+            std::io::Write::write_all(&mut owned(&config), text.as_bytes()).unwrap();
+        }
         let mut command = Command::new(cargo);
         command
             .args(words)
             .args(["--locked", "--offline", "-p", "spdk-sys"])
             .arg("--message-format=json-render-diagnostics")
+            .arg("--config")
+            .arg(&config)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_BUILD_BUILD_DIR", &target)
+            .env("CARGO_TARGET_DIR", target)
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
             .env_remove("SPDK_SYS_ARCHIVES")
@@ -4315,7 +4345,7 @@ impl Warm {
         });
         if let Some(script) = &script {
             assert!(
-                script.out.starts_with(&target),
+                script.out.starts_with(target),
                 "the build script wrote {}, outside this case's {}",
                 script.out.display(),
                 target.display()
@@ -4435,7 +4465,7 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
     use std::io::Write;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     let warm = Warm::new("warm-headers");
     let script = warm.built();
     let stood = standing(&script);
@@ -4444,9 +4474,9 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
     opened
         .write_all(b"#define KESTRIKE_STAND_IN_DEFINE 1\n")
         .unwrap();
-    // The later timestamp lets Cargo detect the header edit on the second build.
-    let later = SystemTime::now() + Duration::from_secs(1);
-    opened.set_modified(later).unwrap();
+    opened
+        .set_modified(script.started() + Duration::from_secs(1))
+        .unwrap();
     drop(opened);
     let refused = warm.cargo(&["build"], "measured", None);
     assert!(
@@ -4464,6 +4494,27 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         standing(&script) == stood,
         "the refused run wrote a checked copy or the link plan"
     );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_target_directory_under_a_name_of_a_build_directory_template_holds_the_build_script_s_output() {
+    let mut warm = Warm::new("target-template");
+    let braces = warm.tree.0.join("{workspace-path-hash}");
+    private(&braces);
+    warm.target = braces.join("target");
+    let script = warm.built();
+    assert!(
+        script.out.starts_with(&warm.target),
+        "{}",
+        script.out.display()
+    );
+    assert_eq!(
+        entries(&warm.tree.0),
+        ["pkgconfig", "prefix", "{workspace-path-hash}"],
+        "the nested build made a directory beside the case's own"
+    );
+    assert_eq!(entries(&braces), [".cargo", "target"]);
 }
 
 #[cfg(not(spdk_sys_asan))]
