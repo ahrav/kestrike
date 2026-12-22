@@ -25,13 +25,13 @@ pub(super) const SIX: PortCounts = PortCounts {
 };
 
 /// The six counts of `counts`, in the contract's order.
-pub(super) fn six(counts: PortCounts) -> [Option<u64>; 6] {
+fn six(counts: PortCounts) -> [Option<u64>; 6] {
     let [bw_in, bw_out, pps, conntrack, linklocal] = counts.allowances;
     [bw_in, bw_out, pps, conntrack, linklocal, counts.rx_missed]
 }
 
 /// The snapshot's seven members of the port, in the contract's order: the six counts, then the instant.
-pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
+fn seven(counters: &Counters) -> [Option<u64>; 7] {
     [
         counters.bw_in_allowance_exceeded,
         counters.bw_out_allowance_exceeded,

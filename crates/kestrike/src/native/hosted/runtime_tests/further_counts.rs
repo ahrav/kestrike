@@ -1,6 +1,6 @@
 //! What the hosted client's counters tell of a failed poll and of a recovery of the client's port: the four members behind the port's seven.
 //!
-//! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. The other cases each hold one sentence of the contract on the four.
+//! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run of a port or of a stepped thread shows in sequence.
 //!
 //! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it.
 
@@ -58,7 +58,7 @@ fn quiet_link(quiet: impl FnOnce(&Gate)) -> Counters {
 
 /// A failed receive or send of the client's own transport shows in the snapshot, and a silent owner does not. Over the simulated link, with the session open and no request, one run's transport fails each receive and each send of the client and the other run's owner takes no turn. Either way no reply reaches the client. The two snapshots differ: a snapshot that reads the same under both leaves a service no way to tell a transport that fails from an owner that does not answer.
 ///
-/// They differ in the count of failed polls and in the last failure, and in no other member. Under the silent owner no poll failed: its run has no request, so it shows a serving transport with nothing to carry, and the runs over the mock port, where the client's opening frame goes unanswered throughout, show the same of a frame that gets no answer. Under the failing transport at least eight of the nine turns failed their poll, since the turn in which the switch was set can have made its receive ahead of it, and the last failure is the transport's number, the receive's or a send's. The link has no port, so the port's two read absent in both runs while the driver's two stand.
+/// They differ in the count of failed polls and in the last failure, and in no other member. Under the silent owner no poll failed: its run has no request, so it shows a serving transport with nothing to carry, and the case of the looks over the mock port, whose port takes the client's opening frame with no owner to answer it, shows the same of a frame that gets no answer. Under the failing transport at least eight of the nine turns failed their poll, since the turn in which the switch was set can have made its receive ahead of it, and the last failure is the transport's number, the receive's or a send's. The link has no port, so the port's two read absent in both runs while the driver's two stand.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -211,67 +211,67 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// Each look writes the port's two as it finds them, with the seven where it writes the seven, and a look that finds nothing changed writes nothing. Over the mock port, turn by turn:
+/// A look writes the port's two with the seven where it writes the seven, and alone where it finds the two changed; a look that writes no seven and finds the two as they were writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run:
 ///
 /// - Ahead of the first turn all four read absent. That call leaves a note.
-/// - The first turn's look reads the port for the note and writes the seven and the two in one write: no recovery begun, none that left the link up. The second turn's look writes nothing.
-/// - The port announces a reset, which the third turn's service recovers with the link left up. That look's snapshot reads the seven absent and one recovery begun and one that left the link up: the write that ends the seven counts the recovery that ended them. The fourth turn's look writes nothing.
-/// - A second reset is recovered in the fifth turn: the two read two and two with the seven absent, by a write of the two alone.
-/// - A third reset meets a stop that is not proven, in the sixth turn: three begun and two that left the link up, one less, and no failed poll yet, since that turn's poll ran ahead of its service. The seventh turn's poll fails on the closed transport with no number, and the port's two stay.
+/// - The first turn's look reads the port for the note and writes the seven and the two in one write: no recovery begun, none that left the link up. The second turn's look writes nothing: the note the first step left asks no read inside the interval between two reads.
+/// - The port announces a reset, which the third turn's service recovers with the link left up. That look's snapshot reads the instant of the port's read absent, as the seven are, and one recovery begun and one that left the link up: the write that ends the seven counts the recovery that ended them. The fourth turn's look writes nothing.
+/// - A second reset is recovered in the fifth turn: the two read two and two, by a write of the two alone.
+/// - A third reset meets a stop that is not proven, in the sixth turn: three begun and two that left the link up, one less, and no failed poll yet, since that turn's poll ran ahead of its service. A fourth reset is announced on the lost link: the seventh turn begins no recovery, its poll fails on the closed transport with no number, and the port's two stay.
 /// - Behind the body's end the handle reads the four as the seventh turn left them.
 ///
-/// The case rejects a shell that takes the port's two from another copy of the transport's report than the look's that judges the seven, or writes them a turn behind the seven: the third turn's snapshot then reads the seven absent beside no recovery begun. It rejects a look that hands the two on only where it writes the seven, whose fifth turn reads one and one; a count of recoveries that left the link up taken from the link's state, whose sixth turn reads none; a board that writes ahead of the first turn; and a look that writes in every turn, whose writes pass the four the case counts.
+/// The case rejects a shell that takes the port's two from another copy of the transport's report than the look's that judges the seven, or writes them a turn behind the seven: the third turn's snapshot then reads that instant absent beside no recovery begun. It rejects a look that hands the two on only where it writes the seven, whose fifth turn reads one and one; a count of recoveries that left the link up taken from the link's state, whose sixth turn reads none; a board that writes ahead of the first turn; and a look that writes in every turn, whose writes pass the four the case counts.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn each_look_writes_the_port_s_two_as_it_finds_them_and_an_unchanged_look_writes_nothing() {
+fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_writes_nothing() {
     let mut last = None;
-    let ahead = |handle: &Handle| {
-        assert_eq!(four(&handle.counters()), (None, None, None, None));
-        assert_eq!(handle.port_writes(), 0, "no look ahead of the first turn");
-    };
+    let ahead = |handle: &Handle| assert_eq!(four(&handle.counters()), (None, None, None, None));
     let two_proven = |port: &mut MockPort| port.proven_stops = 2;
-    let ended = over_watched_mock_port(
+    let (link, report) = over_watched_mock_port(
         SIX,
         two_proven,
         mock::watch(),
         ahead,
         |script, handle, turn| {
-            // Whether the port's read stands, the recoveries begun and those that left the link up, the failed polls, and the looks that wrote.
-            let (read, begun, left_up, failed, writes) = match turn {
-                1 | 2 => (true, 0, 0, 0, 1),
-                3 | 4 => (false, 1, 1, 0, 2),
-                5 => (false, 2, 2, 0, 3),
-                6 => (false, 3, 2, 0, 4),
-                _ => (false, 3, 2, 1, 4),
+            // Whether the port's read stands, the four, and the looks that wrote so far.
+            let (read, counted, writes) = match turn {
+                1 | 2 => (true, (Some(0), None, Some(0), Some(0)), 1),
+                3 | 4 => (false, (Some(0), None, Some(1), Some(1)), 2),
+                5 => (false, (Some(0), None, Some(2), Some(2)), 3),
+                6 => (false, (Some(0), None, Some(3), Some(2)), 4),
+                _ => (false, (Some(1), Some(None), Some(3), Some(2)), 4),
             };
             let counters = handle.counters();
             assert_eq!(counters.port_read_us.is_some(), read, "turn {turn}");
-            let failure = (failed > 0).then_some(None);
-            let counted = (Some(failed), failure, Some(begun), Some(left_up));
             assert_eq!(four(&counters), counted, "turn {turn}");
+            let reads = script.reads.get();
+            assert_eq!(reads, 1, "turn {turn}: the premise: one read of the port");
             assert_eq!(handle.port_writes(), writes, "turn {turn}");
-            if matches!(turn, 2 | 4 | 5) {
+            if matches!(turn, 2 | 4 | 5 | 6) {
                 script.reset.set(true);
             }
             last = Some(handle.clone());
             turn < 7
         },
     );
-    let (link, report) = ended;
     assert_eq!(
         (link, report.resets, report.recoveries),
         (Link::Lost, 3, 2),
         "the premise: three recoveries, of which the last lost the link"
     );
+    assert!(
+        report.sent > 0,
+        "the premise: the port took a frame of the client, which no owner answered"
+    );
     let after = last.expect("seven turns finished").counters();
     assert_eq!(four(&after), (Some(1), Some(None), Some(3), Some(2)));
 }
 
-/// One port of a case whose recovery does not leave the link up: the link the recovery leaves, its script, the watch it runs under, and whether that watch refused it.
-type Ended = (Link, Recovery, fn() -> RecoveryWatch, bool);
+/// One row of the table of recoveries that do not leave the link up: the link the recovery leaves, its script, the watch it runs under, and whether that watch refused it.
+type Row = (Link, Recovery, fn() -> RecoveryWatch, bool);
 
 /// A recovery that does not leave the link up raises the count of recoveries begun alone, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails behind a proven stop; with the link lost, by a stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the second turn's snapshot reads one recovery begun and none that left the link up, and no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two stay as the recovery left them.
 ///
@@ -282,7 +282,7 @@ type Ended = (Link, Recovery, fn() -> RecoveryWatch, bool);
 )]
 #[test]
 fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_later_poll_fails() {
-    let ports: [Ended; 3] = [
+    let ports: [Row; 3] = [
         (
             Link::Down,
             |port| port.restart_error = Some(libc::EIO),
@@ -315,7 +315,7 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
     }
 }
 
-/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood.
+/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood.
 ///
 /// The case rejects a count of failed polls that takes the uncertain post or the full ring for a failure, and a recovery that shows a turn behind the post that began it.
 #[cfg_attr(

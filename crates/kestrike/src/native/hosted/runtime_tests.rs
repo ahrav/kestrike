@@ -263,8 +263,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
         if one && (self.spent || batch.is_empty()) {
-            let empty = usize::from(!batch.is_empty());
-            self.gate.empty_sends.fetch_add(empty, Ordering::SeqCst);
+            let took_none = usize::from(!batch.is_empty());
+            self.gate.empty_sends.fetch_add(took_none, Ordering::SeqCst);
             return Ok(0);
         }
         let offered = batch.len();
