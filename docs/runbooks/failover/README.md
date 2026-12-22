@@ -456,7 +456,7 @@ escalation owner.
 
 The commands print `pk:` and the key they read, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
-the format version the value carries, and the record's fields one a line, each
+the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
 numbers. `kestrike-record --help` lists each kind's lines. A shard record
 prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
