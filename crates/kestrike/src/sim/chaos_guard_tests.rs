@@ -24,8 +24,10 @@
 //! crate's own. Every other path that leaves `src` is a finding: one in
 //! another form or place, one that names a file outside that map, an
 //! absolute one, and each `include!`. The catalog guard's rules read `src`
-//! alone: the library does not export `chaos!`, so no source of a binary
-//! expands it, and the scan of the built binaries searches each for the
+//! alone, so the attempt guard holds each file it reaches outside `src` to
+//! no mention of `chaos`. The library does not export the macro: a module
+//! of the library could expand it from such a file, and a source of a
+//! binary cannot. The scan of the built binaries searches each for the
 //! marks.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +35,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
-use crate::clients_closed_tests::{declared_modules, string_fields, walk_files};
+use crate::clients_closed_tests::{follows, string_fields, walk_files};
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, sources, string_value, tokens,
 };
@@ -683,8 +685,9 @@ fn resolved(dir: &str, relative: &str) -> Option<String> {
 }
 
 /// Whether `file`, a path relative to the crate's `src`, stands outside
-/// it. No reader gives a key that enters `src` again behind a `..`, so a
-/// path that leaves `src` and returns names no file of the walk.
+/// it. No reader gives a key that names again a directory the path has
+/// left, so a path that leaves `src` and returns, or that leaves the crate
+/// and names it again, names no file of the walk.
 fn outside(file: &str) -> bool {
     file.split('/').next() == Some("..")
 }
@@ -727,10 +730,13 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 ///
 /// A `path` attribute that leaves `src` resolves to a file where the
 /// closed-clients guard's reader of declarations
-/// (`clients_closed_tests::declared_modules`) gives the declaration as one
-/// it follows, so the one form that leaves a `src` tree is stated there
-/// alone. Any other `path` attribute that leaves `src`, and each
-/// `include!` that does, is a finding.
+/// (`clients_closed_tests::follows`) gives the declaration as one it
+/// follows, so the one form that leaves a `src` tree is stated there
+/// alone. That reader judges a source whole: where the source holds a
+/// `path` attribute in another form, in a skipped range too, or an
+/// `include!` call, none of its paths out of `src` is followed. Any other
+/// `path` attribute that leaves `src`, and each `include!` that does, is a
+/// finding.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -765,12 +771,8 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                         } else {
                             below()
                         };
-                        let followed = |target: &str| {
-                            !outside(target)
-                                || declared_modules(unit.source).is_ok_and(|declared| {
-                                    declared.contains(&(Vec::new(), name, Some(path)))
-                                })
-                        };
+                        let followed =
+                            |target: &str| !outside(target) || follows(unit.source, name, path);
                         match resolved(&base, path).filter(|target| followed(target)) {
                             Some(target) => Ok((label, parent(&target).to_owned(), vec![target])),
                             None => Err(format!("{file}: {label} names a path outside `src`")),
@@ -950,12 +952,10 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
                         pending.push((target, owns));
                         continue;
                     }
-                    None => match candidates.as_slice() {
-                        [target] if outside(target) => {
-                            format!("{file}: {label} names a path outside `src`")
-                        }
-                        _ => format!("{file}: {label} resolves to no file"),
-                    },
+                    None if matches!(candidates.as_slice(), [target] if outside(target)) => {
+                        format!("{file}: {label} names a path outside `src`")
+                    }
+                    None => format!("{file}: {label} resolves to no file"),
                 },
                 Err(finding) => finding,
             };
@@ -976,7 +976,8 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
 /// that names a cataloged attempt; a row with an empty outcome; a declined
 /// row with an empty reason; an admitted row whose point has no row of
 /// `catalog` in its file, or that names the point of an earlier admitted
-/// row; and more than [`ADMITTED_MAX`] admitted rows.
+/// row; more than [`ADMITTED_MAX`] admitted rows; and a file outside `src`
+/// that names `chaos`, since the catalog guard reads `src` alone.
 /// A call is any mention of a kind's method name: a method or path call,
 /// a path or a bare name passed as a value, a closure called by that name,
 /// or a name a macro receives and may write a call from. Three mentions
@@ -993,6 +994,12 @@ fn attempt_violations(
     let mut held: Vec<(&str, String, Attempt)> = Vec::new();
     let mut defined: Vec<(&str, String)> = Vec::new();
     for file in &compiled {
+        if outside(file.file) && file.tokens.contains(&"chaos") {
+            found.push(format!(
+                "{}: names `chaos` outside `src`, where the catalog guard does not read",
+                file.file
+            ));
+        }
         let skipped = |i: usize| file.skipped.iter().any(|range| range.contains(&i));
         let functions = functions(file.source, &file.tokens);
         defined.extend(
@@ -1746,7 +1753,15 @@ fn the_declined_table_admits_the_credit_exchange_alone() {
 fn every_attempt_is_cataloged_or_declined() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    let found = attempt_violations(&attempt_sources(), &manifest, &CATALOG, &DECLINED);
+    let files = attempt_sources();
+    // A file of another crate stands under the key that `resolved` gives a
+    // path to it.
+    assert!(
+        files
+            .iter()
+            .any(|(file, _)| file == "../../kestrike-aws/src/lib.rs")
+    );
+    let found = attempt_violations(&files, &manifest, &CATALOG, &DECLINED);
     assert!(found.is_empty(), "{found:#?}");
 }
 
@@ -2016,6 +2031,24 @@ fn each_attempt_fixture_fails_its_own_rule() {
         ),
         [unnamed("../benches/probe/inner.rs")]
     );
+    // A followed file's own path resolves against its directory, past the
+    // crate, and the file holds no mention of `chaos`.
+    assert_eq!(
+        leaving(
+            leaves,
+            &[
+                (entry, "#[path = \"../../../other/src/far.rs\"]\nmod far;"),
+                ("../../other/src/far.rs", PROBE)
+            ]
+        ),
+        [unnamed("../../other/src/far.rs")]
+    );
+    assert_eq!(
+        leaving(leaves, &[(entry, "fn act() -> bool { chaos!(GateBusy) }")]),
+        [
+            "../benches/probe/entry.rs: names `chaos` outside `src`, where the catalog guard does not read"
+        ]
+    );
     // Every other path that leaves `src` keeps its finding, though the
     // map holds the file the compiler would read.
     for (declared, finding) in [
@@ -2041,7 +2074,14 @@ fn each_attempt_fixture_fails_its_own_rule() {
         ),
     ] {
         assert_eq!(
-            leaving(declared, &[(entry, PROBE), ("storage/x.rs", "")]),
+            leaving(
+                declared,
+                &[
+                    (entry, PROBE),
+                    ("../benches/probe\\x2Fentry.rs", PROBE),
+                    ("storage/x.rs", "")
+                ]
+            ),
             [format!("storage/mod.rs: {finding}")],
             "{declared}"
         );
