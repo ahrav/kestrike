@@ -3445,13 +3445,29 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
 /// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
 /// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
 /// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
-/// row).
+/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the two keys
+/// behind it receive no request, the error returns in its place, and with no mark raised no log write is made (the
+/// third row).
 #[test]
 fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
     let log_error = Err(StoreError::Log);
-    for (row, fails, answered) in [
-        ("the log records", false, [Ok(()); 3]),
-        ("the log fails", true, [Ok(()), log_error, log_error]),
+    let unavailable = Err(StoreError::Unavailable);
+    for (row, fails, faulted, answered, writes) in [
+        ("the log records", false, false, &[Ok(()); 3][..], 1),
+        (
+            "the log fails",
+            true,
+            false,
+            &[Ok(()), log_error, log_error],
+            1,
+        ),
+        (
+            "an error is refused",
+            false,
+            true,
+            &[Ok(()), unavailable],
+            0,
+        ),
     ] {
         let store = Shared::new();
         let keys = paged(&store, 4);
@@ -3459,21 +3475,19 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
         let mut owner = Client::open(store.clone(), log.clone()).unwrap();
         owner.read::<CoveragePage>(keys[0]).unwrap();
         let (opened, held) = (log.writes.get(), log.log.held());
-        let unread = store.0.borrow().requests(&keys[3]);
+        let asked = |key: &Key| store.0.borrow().requests(key);
+        let unread: Vec<u64> = keys.iter().map(asked).collect();
+        if faulted {
+            store.schedule(Arm::Pass);
+            store.schedule(Arm::Unavailable);
+        }
         log.log.fail.set(fails);
         let mut shown = 0;
         let results = owner.read_until::<CoveragePage>(&keys, |read| {
-            assert!(read.is_ok(), "{row}: result {shown} as its read returned");
             shown += 1;
-            shown == 3
+            read.is_err() || shown == 3
         });
         log.log.fail.set(false);
-        assert_eq!(shown, 3, "{row}: the results shown to the caller");
-        assert_eq!(
-            store.0.borrow().requests(&keys[3]),
-            unread,
-            "{row}: the key behind the refusal receives no request"
-        );
         assert_eq!(
             results
                 .iter()
@@ -3482,7 +3496,19 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
             answered,
             "{row}: the results of the keys read"
         );
-        assert_eq!(log.writes.get(), opened + 1, "{row}: one log write");
+        assert_eq!(
+            shown,
+            answered.len(),
+            "{row}: the results shown to the caller"
+        );
+        for at in shown..keys.len() {
+            assert_eq!(
+                asked(&keys[at]),
+                unread[at],
+                "{row}: key {at}, behind the refusal, receives no request"
+            );
+        }
+        assert_eq!(log.writes.get(), opened + writes, "{row}: the log writes");
         if fails {
             assert_eq!(log.log.held(), held, "{row}: the log keeps what it held");
             withdrawn(&mut owner);
