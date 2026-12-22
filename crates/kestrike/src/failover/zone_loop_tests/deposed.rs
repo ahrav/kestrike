@@ -35,9 +35,13 @@ fn waiting(cell: &Cell, host: Host) -> VolumeEntry {
     };
     let run = crate::host::link::tests::run(7);
     let status = crate::host::recover::standing((&holder, record.shard, run), &held, &record);
-    status
+    let entry = status
         .entry
-        .expect("a standby wait's status holds an entry")
+        .expect("a standby wait's status holds an entry");
+    VolumeEntry {
+        phase: Some(status.phase),
+        ..entry
+    }
 }
 
 fn round(cell: &mut Cell, others: &[(Host, VolumeEntry)]) -> Survey {

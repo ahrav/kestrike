@@ -40,15 +40,20 @@
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
   seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
   ended. The planner counts the former owner on each of the three. It counts it from the first such report
-  that the loop accepts in or behind the first survey that reads the transfer (`Zone::undated`), so a former
+  that advances in or behind the first survey that reads the transfer (`Zone::undated`), so a former
   owner whose agent sealed a report since the transfer is counted on that survey.
   On a tick that still holds an earlier
-  report, the planner reserves another host that passes its filters, and with no other live, active host the
+  report, where no census entry of the shard names the former owner, the planner reserves another host that
+  passes its filters, and with no other live, active host the
   shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
   a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,
-  `ControlPlaneUnavailable`, `Headroom`, or `Closed` with `AttachClosed`. A census entry at the shard record's
-  target that names the former owner takes no step on such a tick (`Zone::enroll`): the shard row reads
-  `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. Where the volume record
+  `ControlPlaneUnavailable`, `NoEligibleHost`, `Headroom`, or `Closed` with `AttachClosed`. A census entry
+  that names the former owner keeps its place on such a tick, until the later report arrives or the planner
+  moves the entry from the host, as it does once the host reads `Lost`. At the shard record's
+  target the entry takes no step (`Zone::enroll`): the shard row reads
+  `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. At an earlier target, which
+  an owner bump leaves, the entry fixes the shard's start to the former owner (`Zone::incumbent`), and the row
+  reads `NoCandidate` with `NoEligibleHost` whatever other hosts pass. Where the volume record
   closes the former owner's attach the row reads `Closed` with `AttachClosed`, and on a full volume the
   capacity end for its new attach waits (`Zone::crowded`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
