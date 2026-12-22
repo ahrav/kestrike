@@ -1055,6 +1055,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (fencing.bar_due && returned).then(|| self.fence_past(tick, shard))
     }
 
+    pub(super) fn fence_witness(
+        &self,
+        shard: Shard,
+        held: Option<&ShardRecords>,
+    ) -> Option<Displacement> {
+        let fencing = self.fences.get(&shard)?;
+        let stands = held.is_none_or(|held| fencing.stands(held));
+        stands.then(|| fencing.witness.clone())
+    }
+
     pub(super) fn fence_sighted(
         &self,
         tick: &Tick<'_>,

@@ -1128,6 +1128,7 @@ enum Seen {
     Bound,
     Unreadable,
     Refused,
+    Rebound,
 }
 
 fn barred_ahead_of_the_fence(ahead: Ahead) {
@@ -1172,6 +1173,15 @@ fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
             faults.volumes = true;
             faults.sightings = vec![(lost.active, vec![owner.as_str().to_owned()])];
         }
+        Seen::Rebound => {
+            let rebound = instance(9);
+            super::super::actuate::plant_stored(cell.store(), lost.active, |held| {
+                let own = held.events.iter_mut().filter(|event| event.host == lost.owner);
+                let attach = own.filter(|event| event.kind == EventKind::Attach).last();
+                attach.unwrap().instance = Some(rebound);
+            });
+            cell.fixture.world.attach(lost.active, rebound);
+        }
     }
     let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
     let commits = |cell: &Cell| keys.map(|key| cell.store().0.borrow().commit_count(&key));
@@ -1207,6 +1217,109 @@ fn an_unreadable_entry_seen_on_the_displaced_volume_writes_the_barrier() {
 #[test]
 fn a_relisting_a_refused_survey_read_writes_the_barrier() {
     barred_ahead_of_the_fence_by(Ahead::Unconfirmed, Seen::Refused, false);
+}
+
+#[test]
+fn a_relisting_whose_binding_the_kept_witness_predates_writes_the_barrier_over_a_witness_read_again() {
+    barred_ahead_of_the_fence_by(Ahead::Unhealthy, Seen::Rebound, false);
+}
+
+#[test]
+fn the_write_back_after_a_detach_s_return_lands_on_a_step_that_waits_ahead_of_the_fence() {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let barred = turn(&mut cell);
+    assert_eq!(barred.detaches, [(lost.active, owner)]);
+    let flipped_by_peer = parked_peer_flip(cell.store().clone());
+    assert_eq!(
+        flipped_by_peer,
+        Err(ReconcileError::Store(StoreError::Unknown))
+    );
+    let spare = cell.shard(1).spare.unwrap();
+    let healthy = (cell.fixture.world.volumes.iter())
+        .find(|row| row.volume == spare.0)
+        .map(|row| row.condition)
+        .unwrap();
+    cell.fixture.world.volume(spare.0, super::warning());
+    let before = shard_commits(&cell);
+    let returned = turn(&mut cell);
+    assert_eq!(verdict(&returned), Some(Verdict::Wait(Reason::Unhealthy)));
+    assert!(returned.detaches.is_empty());
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the step after the return writes the shard back"
+    );
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "a flip parked over the first barrier commits behind the detach's return"
+    );
+    assert!(!flipped(&cell, &lost));
+    cell.fixture.world.volume(spare.0, healthy);
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn a_barrier_refused_ahead_of_the_detach_leaves_the_relisting_to_the_tick_s_barrier() {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let store = cell.store().clone();
+    let moved = written_back(store.clone(), Key::Shard(shard(1)));
+    let plant: Box<dyn FnOnce()> = Box::new(move || {
+        moved();
+        parked_shard_write(store);
+    });
+    *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), plant));
+    let before = shard_commits(&cell);
+    let refused = turn(&mut cell);
+    assert!(cell.hook.borrow().is_none(), "the hook ran");
+    assert_eq!(verdict(&refused), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(refused.detaches, [], "a detach behind a refused barrier");
+    assert_eq!(
+        shard_commits(&cell),
+        before + 2,
+        "the peer's write-back and the tick's barrier each commit the shard"
+    );
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "a flip parked at the moved version commits behind the relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_over_the_kept_witness() {
+    let (mut cell, lost) = flip_tick();
+    parked_shard_write(cell.store().clone());
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let spare = cell.shard(1).spare.unwrap();
+    cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+    let before = shard_commits(&cell);
+    let unread = turn(&mut cell);
+    assert_eq!(verdict(&unread), None, "the plan holds no step for the shard");
+    assert_eq!(unread.detaches, []);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the tick's barrier writes the shard record back"
+    );
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked write commits behind a relisting beside a failed records read"
+    );
+    assert!(!flipped(&cell, &lost));
+    cell.faults.borrow_mut().unread = None;
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
 }
 
 /// The step waits `Unconfirmed` while the displaced volume reads in use.
