@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -346,6 +346,14 @@ statements, and what does not:
   ENI beside no controller address, beside two and beside one outside the address form; and the `record: refused:` line and no `ls`
   line for a relative `dir`. They ran 0 times as root, 0 times on a FUSE or network file system, and 0 times
   with a `find`, `head` or `ls` that passed its bound.
+- Step 2's revision read, as revision 35 writes it: it ran once on one aarch64 host (Linux 6.12, git 2.50.1) as an
+  unprivileged user, with a clone of the repository as `{bind_checkout}` and a `kestrike-bind` built there by the
+  build command of the tool's help. The tool printed `kestrike-bind` and the clone's commit and exited 0,
+  `rev-parse HEAD` printed the same 40 digits, and the status read printed no line. With a tracked file's time
+  changed ahead of the reads, the bytes of `.git/index` were the same behind them, where a plain `git status` in the
+  same clone rewrote the file. A build of the same clone given no value printed `unrecorded` in the commit's place and
+  exited 1. The tool's cases hold its answer, and no case runs the two `git` commands. The read ran 0 times as
+  root, 0 times on a host with a bound volume and 0 times ahead of a bind.
 - The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
   Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
   tool's own writer wrote. In those cases a record of the root's boot and instance that names the volume and the
@@ -819,7 +827,13 @@ done
   step 1's namespace, its partitions and the two character devices. The first heading holds the names of
   step 1's device lines, and the second heading holds their kinds and their numbers, in hexadecimal
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
-- **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script and of
+- **Action:** as root, in the host's PID namespace, from any directory, first make the revision read, three
+  commands that change nothing: `kestrike-bind --version`, the binary step 3 runs, then
+  `git --no-optional-locks -C {bind_checkout} rev-parse HEAD` and
+  `git --no-optional-locks -C {bind_checkout} status --porcelain --untracked-files=no`. The tool's answer opens no
+  file, and `--no-optional-locks` keeps the status read from the write of `.git/index` that a plain `git status`
+  makes after a tracked file's time changes. Then, only where the revision read holds what the Expected invariant
+  states of it, read the owners of the script and of
   each directory on the way to it, `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the
   file system of `/` and of each name the kernel passes on the way to the script, one name at a time as the kernel
   resolves the path, the names of each link's target among them:
@@ -829,9 +843,9 @@ done
   attribute or index entry of the checkout changes, and that second ID only where the script is a regular file:
   `git -C {bind_checkout} rev-parse --verify HEAD:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
   and run the command under these fields where the three reads hold what the Expected invariant states of them. Two
-  equal lines show that the script's bytes in the working tree equal the blob that `HEAD` holds, and that alone: no
-  build of `kestrike-bind` records the revision it was built from, so no read here compares `HEAD` with the binary's
-  revision. It runs the script of the checkout `{bind_checkout}`, which the operator file names: the checkout on
+  equal lines show that the script's bytes in the working tree equal the blob that `HEAD` holds, and the revision
+  read shows that `HEAD` is the revision `kestrike-bind` was built from, where its build recorded one.
+  It runs the script of the checkout `{bind_checkout}`, which the operator file names: the checkout on
   `{bind_host}` of the revision `kestrike-bind` was built from. `scripts/bind-holders.sh` is the read. It takes the
   controller's name, refuses a controller that does not list exactly one namespace, and prints two headings: the
   names and the device numbers it looks for. Behind its two headings it prints one line for each descriptor and each
@@ -875,7 +889,12 @@ done
   namespace of its own, where a mount over a process's directory hides that process with no error and a mount over a
   tree of `/sys` changes the names and numbers the read looks for. `kestrike-bind` judges the paths it reads against
   its own mount table, by its own rules.
-- **Expected invariant:** `namei` prints the script's path and one line for each name on the way to it, each
+- **Expected invariant:** the revision read: `kestrike-bind --version` prints a first line of `kestrike-bind`, a
+  blank and a revision of 40 or 64 hexadecimal digits with no `-dirty` behind them, and exits 0; `rev-parse HEAD`
+  prints that revision; and the status read prints no line. Or the tool's first line holds the word `unrecorded`
+  in the revision's place and it exits 1: its build recorded no revision, so the read compares nothing, and the
+  step goes on with the checkout the operator file names.
+  `namei` prints the script's path and one line for each name on the way to it, each
   line but a link's, whose mode begins with `l`, with the owner `root` and no `w` in the group's and the
   others' places of its mode. The type read prints one line for `/` and one for each name on the way, the names of each
   link's target among them, and no `path:`, `links:` or `link:` line, and each opens with a type of `LOCAL` in `bind/local_fs.rs` but overlayfs, in the hexadecimal `stat`
@@ -973,7 +992,16 @@ done
   a refusal of the kernel that the script's tests do not name: the shell lacks a capability, or a security module of
   the host denies the read. Take a root shell with every capability and run this step again. A holder that was
   stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie (`State:` with `Z`) and
-  `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included. A
+  `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included.
+  A first line of the tool with a revision other than the line of `rev-parse HEAD`: `{bind_checkout}` is a checkout
+  of another revision than the binary. Run no script. Where the operator file names the checkout of the binary's
+  revision, run this step again from its start with that path; otherwise escalate to `{escalation_owner}` with the
+  revision read's output. A revision that ends `-dirty`, or a line of the status read: the binary was built from a
+  tree whose tracked files differed from its commit, or the checkout's tracked files differ from `HEAD`, and no
+  checkout reproduces what runs. Run no script, and escalate to `{escalation_owner}` with the revision read's
+  output. Any other output of the revision read, as a first line of another form, an exit status of the tool other
+  than 0 behind a revision or other than 1 behind `unrecorded`, or an error line of `git`: the read shows no
+  revision to compare. Run no script, and escalate to `{escalation_owner}` with the output. A
   line of `namei` with another owner than `root`, or with a `w` in the group's or the others' place, on any name but
   a link: another user can change the script that runs as root, and its output shows nothing. Run no script, and
   escalate to `{escalation_owner}` with the lines. A line of the type read that opens with another type, as an
@@ -1007,8 +1035,10 @@ done
 - **Retry or reconcile:** repeat until a read prints no line behind two headings that hold step 1's device
   lines and exits 0. Each read stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** the output of `namei`, of the type read and of the `git` read, the checkout's revision,
-  `git -C {bind_checkout} rev-parse HEAD`, and each read's output, exit status and time. For a line by name, also
+- **Evidence:** the revision read: the first line of `kestrike-bind --version` with its exit status, and the output
+  of the two `git` commands; where that first line holds `unrecorded`, the evidence says that the
+  checkout is the operator file's word alone. The output of `namei`, of the type read and of the `git` read of the
+  script, and each read's output, exit status and time. For a line by name, also
   each read the Deviation asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the
   path: the command as run, its output, its exit status where it returned, or the time it was given up where it did
   not return within `{bind_wait}`, and the line it was made for, kept in `{evidence_store}` ahead of an escalation.
