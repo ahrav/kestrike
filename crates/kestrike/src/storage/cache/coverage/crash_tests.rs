@@ -1044,6 +1044,78 @@ fn fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent() {
     assert!(fencing.coverage().is_none());
 }
 
+/// `fence_all` holds each page to the tenure's page bound as its read returns. Two stored pages hold two entries
+/// each, written through the client under the shard's larger bound, and the store admits each as one item. A
+/// successor whose page bound is the stored pages' length fences both, with one read and one write of each (the
+/// control at the bound, first). A successor whose bound is one entry short withdraws as malformed for page 0 on
+/// that page's read alone: the store serves one page read and no write, so it is asked nothing of page 1, and both
+/// stored pages stand as written (the row above the bound, second).
+#[test]
+fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
+    let stored = page_len(2);
+    let done = Ok(Progress::Done);
+    let malformed = Err(Withdraw::Malformed { page: 0 });
+    for (row, cap, answer, served) in [
+        ("at the bound", stored, done, (2, 2)),
+        ("above the bound", page_len(1), malformed, (1, 0)),
+    ] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let writer = fenced(&mut client, &earlier());
+        let planted = [0, 1].map(|at| {
+            let mut sibling = entry(at, 1, 1);
+            sibling.0[31] ^= 1;
+            let basis = writer.known(at).unwrap();
+            let planted = CoveragePage {
+                entries: super::encode_entries(&[entry(at, 1, 1), sibling]),
+                ..basis.value().clone()
+            };
+            client.replace(basis, planted.clone()).unwrap();
+            assert_eq!(planted.encoded_len(), stored, "{row}: page {at}");
+            planted
+        });
+        let capped = ShardRecord {
+            page_cap: NonZeroU32::new(cap as u32).unwrap(),
+            ..record()
+        };
+        let requests = Requests::default();
+        let counting = Counting {
+            store: store.clone(),
+            requests: requests.clone(),
+        };
+        let mut successor = Client::open(counting, MemLog::default()).unwrap();
+        let opened = requests.seen();
+        let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
+        assert_eq!(
+            fencing.fence_all(&mut successor),
+            answer,
+            "{row}: the fence of every page"
+        );
+        let seen = requests.seen();
+        let (reads, writes) = (seen.0 - opened.0, seen.1 - opened.1);
+        assert_eq!(
+            (reads, writes),
+            served,
+            "{row}: the store served {reads} page reads and {writes} page writes"
+        );
+        for (at, planted) in (0..).zip(planted) {
+            assert_eq!(
+                fencing.known(at).is_some(),
+                answer.is_ok(),
+                "{row}: page {at}"
+            );
+            let stored = match answer {
+                Ok(_) => CoveragePage {
+                    fence: later().get(),
+                    ..planted
+                },
+                Err(_) => planted,
+            };
+            assert_eq!(page(&store, at), stored, "{row}: the stored page {at}");
+        }
+    }
+}
+
 /// REPLY-PAIRING: `cover_end` applies only the reply to the request its fencing awaits. An unsolicited re-read, the
 /// reply to a request a later `cover_begin` replaced, a reply another tenure's fencing awaits, and the committed reply
 /// of a second fencing of the same session over the same store at the same request count are each refused

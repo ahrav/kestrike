@@ -3440,6 +3440,58 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
     withdrawn(&mut owner);
 }
 
+/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
+/// pages: the fourth receives no request, the three results return in key order, and one log write records the
+/// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
+/// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
+/// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
+/// row).
+#[test]
+fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
+    let log_error = Err(StoreError::Log);
+    for (row, fails, answered) in [
+        ("the log records", false, [Ok(()); 3]),
+        ("the log fails", true, [Ok(()), log_error, log_error]),
+    ] {
+        let store = Shared::new();
+        let keys = paged(&store, 4);
+        let log = Counted::default();
+        let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+        owner.read::<CoveragePage>(keys[0]).unwrap();
+        let (opened, held) = (log.writes.get(), log.log.held());
+        let unread = store.0.borrow().requests(&keys[3]);
+        log.log.fail.set(fails);
+        let mut shown = 0;
+        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+            assert!(read.is_ok(), "{row}: result {shown} as its read returned");
+            shown += 1;
+            shown == 3
+        });
+        log.log.fail.set(false);
+        assert_eq!(shown, 3, "{row}: the results shown to the caller");
+        assert_eq!(
+            store.0.borrow().requests(&keys[3]),
+            unread,
+            "{row}: the key behind the refusal receives no request"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.as_ref().map(|_| ()).map_err(|&error| error))
+                .collect::<Vec<_>>(),
+            answered,
+            "{row}: the results of the keys read"
+        );
+        assert_eq!(log.writes.get(), opened + 1, "{row}: one log write");
+        if fails {
+            assert_eq!(log.log.held(), held, "{row}: the log keeps what it held");
+            withdrawn(&mut owner);
+        } else {
+            assert_eq!(&log.log.held(), owner.watermark(), "{row}");
+        }
+    }
+}
+
 /// A regression in the middle of a batched write withdraws the client: the earlier write returns with its mark
 /// durable, the regressed write returns the regression, and the later write returns [`StoreError::Withdrawn`]
 /// without reaching the store.

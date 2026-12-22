@@ -863,9 +863,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
-    /// log write after the last read; the results return after that write completes. Once a result withdraws the
-    /// client, every later key returns [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the
-    /// client before the unwind leaves the call.
+    /// log write after the last read; the results return after that write completes. It is [`Client::read_until`]
+    /// under a caller that refuses no result. Once a result withdraws the client, every later key returns
+    /// [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the client before the unwind leaves
+    /// the call.
     ///
     /// # Errors
     ///
@@ -873,7 +874,38 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| keys.iter().map(|&key| client.read_one(key)).collect());
+        self.read_until(keys, |_| false)
+    }
+
+    /// Reads `keys` in order as [`Client::read_all`] does and shows each result to `refuses` as its read returns,
+    /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
+    /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
+    /// and the results of the keys read return after that write completes, in key order, the refused one last.
+    /// `refuses` borrows a result whose mark the log may not hold yet, so what a caller decides from one stands
+    /// only with the returned result of the same key. A read or a `refuses` that unwinds withdraws the client
+    /// before the unwind leaves the call.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Client::read_all`] for the keys read: a failed log write replaces each `Ok` result of a raised
+    /// key with [`StoreError::Log`], the refused one included.
+    pub fn read_until<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        mut refuses: impl FnMut(Result<&Read<R>, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| {
+            let mut results = Vec::with_capacity(keys.len());
+            for &key in keys {
+                let read = client.read_one(key);
+                let refused = refuses(read.as_ref().map(|(read, _)| read).map_err(|&error| error));
+                results.push(read);
+                if refused {
+                    break;
+                }
+            }
+            results
+        });
         self.settle(results)
     }
 
