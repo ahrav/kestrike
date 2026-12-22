@@ -956,8 +956,9 @@ pub(crate) fn ended_by(
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
-        left.retain(|(unit, _)| listed.iter().any(|live| live.may_be(unit)));
-        asked.retain(|unit: &String| listed.iter().any(|live| live.may_be(unit)));
+        let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
+        left.retain(|(unit, _)| shown(unit));
+        asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         if !clock().is_some_and(|now| now < limit_us) {
