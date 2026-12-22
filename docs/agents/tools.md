@@ -2038,7 +2038,32 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   the word behind an `exec`, which ends at white space and at a shell operator, is such an absolute path. The name is `python`, alone or followed by
   digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
   `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
-  do not. A comment and a char literal hold no form. No row of the port list passes such a line.
+  do not. A comment and a char literal hold no form. No row of the port list passes such a line;
+- for each line of a regular file whose name ends in `.rs`, outside the rule's own two directories
+  `crates/kestrike-tools/src/tools/no_python/` and `crates/kestrike-tools/tests/no_python/`, whose
+  sources hold such texts as the rule's words and its cases, on which a string literal opens whose
+  text starts a Python interpreter in one of two forms, where the line is none of the item above.
+  Such a line is a starting line, as a line of the third item is, and passes on a row of the port
+  list. The text is the literal's bytes: the escapes `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` are
+  read as the bytes they spell and a backslash at a line's end as nothing, with the white space
+  behind it, and a raw literal's bytes stand as they are. The name is the name of the item above:
+  1. the text's first line, which ends at its first line feed, is a script line of a Python
+     interpreter by the test of the second item: `#!`, a word that does not open with `[`, and
+     `python` in any ASCII case, as the first line of a stand-in's text. A literal that opens with
+     a Rust attribute (`"#![python]"`) passes, as a file that opens with one does;
+  2. `exec` or `env`, one space or tab or more, and the name as the executable's one shell word:
+     `exec python3 "$@"`. The word ends at the text's end, at a space, a tab, a line feed and a
+     carriage return, and at `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick:
+     `exec python3</dev/null` holds the form and `exec cat>/tmp/python3` does not. The name is the
+     whole of the word's last part: a path may stand ahead of it, as in `env /usr/bin/python3`,
+     and nothing stands behind it, so `exec python3+custom` and
+     `cannot exec python3: permission denied` hold no form. A word that opens with `-`, or that
+     holds `=` ahead of its first `/`, is an option or an assignment and no executable. The form
+     reads `exec` and `env` at any byte of the text, also behind an escape, as in
+     `"shift\nexec python3"`, and at the end of a longer word, as in `pyenv python3`.
+
+  A form of the two is read in a string literal's text alone: code outside a literal holds none,
+  and neither does a comment.
 
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
@@ -2046,7 +2071,14 @@ library alone, as [Where the rule runs](#where-the-rule-runs) states, so the cra
 text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
 its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
 that holds the word `Command`, in each case with or without a backslash at a line's end between the
-two; every other source is held whole and read no further.
+two; every other source is held whole and read no further for that class. For the two forms of a
+literal's text the rule cuts a source, and reads a literal's bytes, only where the
+text, as the source spells it, holds the letters in a place a form holds them: on the first line of
+a text that opens with `#!`, which a backslash at a line's end carries on, or as the name behind a
+`/`, white space or the escape of a tab, with the text's end, a byte that ends a word or a backslash
+behind it, and with `exec` or `env` ahead of it on the same line of the source or on a line that a
+backslash carries on to it. A source in which no literal does is not cut into its pieces for them,
+and the verdict on a literal is that of its own bytes.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -2059,9 +2091,8 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
-  the `PATH`, a start behind another program or through a function other than `Command::new`, an
-  `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
-  `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
+  the `PATH`, a start behind another program or through a function other than `Command::new`,
+  a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
   a start through an alias of `Command`. Two texts are refused though they may start nothing: an
   `exec` of such a path in a comment of a script's text, and a start by a constant where another
@@ -2082,7 +2113,30 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
   path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
-  to read one;
+  to read one. An `exec` of the bare name in a script's text,
+  which the `PATH` resolves, and a script's text with no `#!` line are no form of the class on a
+  program's name, and the second form of a literal's text takes both;
+- in the text of a string literal of a Rust source, a start in another way than the two forms. A
+  line of a shell text that calls a file named `python3` by its bare name or by its path, with
+  neither `exec` nor `env` ahead of it, as `"#!/bin/sh\n/opt/scratch/python3 \"$@\"\n"`: a form
+  that refused it would read a path and a name with an argument behind them, and would take path
+  literals and recorded commands that start nothing. A name behind an option of `env`
+  (`env -i /usr/bin/python3`), behind an assignment of `env`
+  (`env PYTHONDONTWRITEBYTECODE=1 python3`) or behind an option of `exec` (`exec -a py python3`),
+  and a name behind a quote mark (`exec "python3"`), which the class on a program's name takes
+  only as an absolute path behind an `exec` of a script's text. A name that a format argument, a
+  shell variable or a constant fills (`exec {python}`, `exec "$PYTHON"`): no reader of text can
+  refuse it, since the name is no part of the text. A name that a literal spells in pieces: with a
+  backslash at a line's end inside it, with another escape than the seven the rule reads
+  (`"exec\x20python3"`), or through `concat!`. A script line behind a backslash at a line's end
+  that opens the literal: the first form reads a literal whose bytes between its quotes open with
+  `#!`. A literal whose first line opens `#![`, as
+  `"#![tools]/bin/python3"`, which passes as a file whose first line opens so does: the rule's test
+  of a script's first line reads `#![` as the opening of a Rust attribute. A form in a comment: a
+  line of a doc comment is a comment line to the reader, though `cargo test` compiles and runs its
+  fenced code as a doctest. And a form's place: a script line or an `exec` that stands on a later
+  line of a literal is reported at the line on which the literal opens, and a row of the port list
+  names that line;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
@@ -2100,7 +2154,13 @@ change that ports a line removes its row in the same commit. The last row left w
 hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
 row and a tree passes with no starting line. The list holds lines of the files the rule reads line
 by line: a line of a Rust source that names an interpreter as a program to start is a fault with or
-without a row. A listed line keeps its bytes and its path, white space included, until its port: a
+without a row. A line of a Rust source that a literal's text makes a starting line passes on a row
+as every starting line does; the list holds none, and the case
+`no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds the
+checkout's list to the files the rule reads line by line, so the change that lists such a line
+brings that case to it. A line that holds the first form of a literal's text can wait in no row,
+since a row's text ends at the first `"#` and such a line holds one: its cure is its removal.
+A listed line keeps its bytes and its path, white space included, until its port: a
 change of either leaves a row that no line takes and a line that no row takes, and the port, with
 the row's removal, is the cure of that fault.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
@@ -2183,7 +2243,10 @@ script was before it ran in every build, compiles and runs this one anew.
 Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
 takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
 in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
-2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured. Cargo builds a build script
+unoptimized, so the rule searches each Rust source for the letters through the standard library's
+byte search and cuts a source into its pieces only where the search finds them in a place a form
+holds them.
 
 The script stops the build with one line for each fault, and with `the index has no verdict` where
 the directory is not the top of a Git work tree: a copy of the tree without its repository, or
@@ -2248,7 +2311,7 @@ index is outside every entry until `git add` stages it.
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
 names an interpreter, a workflow line that starts one, a new starting line in
-`scripts/rust-lane.sh` and a Rust source that starts one, and hold the checkout's index and head to the rule through the tool. They
+`scripts/rust-lane.sh`, a Rust source that starts one and a Rust source whose literal execs one, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
 row, on a commit that lists lines its first parent holds, lacks at the row's path or holds once
@@ -2260,7 +2323,10 @@ fields and the repository's id length, the reads to the bound on one file, and e
 its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
 that stood in the tools crate before the class, each as it was written, to the two forms of a name
 looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
-start nothing, and hold its reader to sources worked by hand.
+start nothing, and hold its reader to sources worked by hand. They hold the reading of a literal's
+text to tables of lines that each form takes and that pass, to the rule's own two directories, to
+one finding of one class a line at the line on which the literal opens, and, over every text of up
+to four pieces of a literal, to the forms' own words read with no search ahead of them.
 
 ## The readiness word tables
 

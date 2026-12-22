@@ -1,7 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, listed, scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, Spent, faults, faults_within, invokes, launches, listed,
+    scanned, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -590,12 +591,8 @@ fn a_stand_in_on_a_scratch_path_and_a_word_that_starts_nothing_pass_the_class() 
         r#"    plant(&bin.join("python3"), "python3", &starts);"#,
         r#"            program: Path::new("python3"),"#,
         r#"    let started = Command::new(bin.join("python3")).status();"#,
-        // A script's text starts the bare name, which the case's `PATH` resolves.
-        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
-        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        // A script's text names the path behind another word than `exec` or `env`.
         r##"    script(&path, "#!/bin/sh\necho /usr/bin/python3\n");"##,
-        // No `#!` line opens the text.
-        r#"    let text = "exec /usr/bin/python3 \"$@\"\n";"#,
         // A word of a recorded command line and a value of an environment.
         r#"            ["/usr/bin/python3".to_owned(), "tla/check.py".to_owned()],"#,
         r#"        ("PYTHONEXECUTABLE", "/elsewhere/python3"),"#,
@@ -1660,4 +1657,440 @@ fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port
          from the list: {line}"
     );
     assert_eq!(faults(&held, &[("crates/a/src/b.rs", line)]), [fault, row]);
+}
+
+/// A Rust source outside the rule's own two directories.
+const SOURCE: &str = "crates/demo/src/run.rs";
+
+/// The text of a Rust source whose second line of three is `line`.
+fn around(line: &str) -> String {
+    format!("fn run() {{\n{line}\n}}\n")
+}
+
+/// The lines of `source` on which a string literal opens whose text starts an interpreter. The
+/// rule holds the pieces of each source of these cases, as it does for [`findings`].
+fn opened(source: &[u8]) -> Vec<&[u8]> {
+    invokes(source, usize::MAX).expect("the rule holds the pieces of the source")
+}
+
+/// The lines that the reading of a string literal's text takes in the source around `line`.
+fn invoked(line: &str) -> Vec<String> {
+    let source = around(line);
+    let lines = opened(source.as_bytes()).into_iter();
+    lines
+        .map(|line| String::from_utf8(line.to_vec()).expect("a line is UTF-8"))
+        .collect()
+}
+
+/// A reading that takes no text of a string literal passes each line of the first table. Each
+/// line of the second names the letters and opens with no script line of an interpreter: a
+/// reading that looks for the letters anywhere in a literal that opens with `#!`, or for a
+/// script line anywhere in the text, takes one of them.
+#[test]
+fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
+    for line in [
+        r##"const CONTROLLER: &str = "#!/usr/bin/env python3\nimport os\n";"##,
+        r##"    let text = r#"#!/opt/PyPy/bin/Python3.11 -u"##,
+        r##"    "#!/usr/bin/python""##,
+        r##"    plant("#!/usr/bin/env python3\n");"##,
+        r##"    plant(b"#! /usr/bin/env PYTHON3\n");"##,
+        // An escape is read as the byte it spells, so the tab stands on the first line.
+        r##"    plant("#!/bin/sh\t-- python");"##,
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+    }
+    for line in [
+        // The letters stand behind the first line of the script.
+        r##"const GUARD: &str = "#!/bin/sh\n: > \"$0.python-started\"\nexit 126\n";"##,
+        r##"    plant("#!/bin/sh\n/opt/scratch/python3 \"$@\"\n");"##,
+        r##"    plant("#!\npython3 tool");"##,
+        // The script line stands inside the text and does not open it.
+        r##"    assert_eq!(said, "expected \"#!/usr/bin/python3\"");"##,
+        r##"    plant(" #!/usr/bin/python3");"##,
+        // A backslash at a line's end opens the literal, so the bytes between its quotes open
+        // with no `#!`.
+        "    plant(\"\\\n#!/usr/bin/python3\\n\");",
+        // `#!` with no word behind it, and `#!` as the opening of a Rust attribute.
+        r##"    plant("#!/bin/sh");"##,
+        r##"    plant("#!", python);"##,
+        r##"    assert_eq!(first, b"#![python]");"##,
+        r##"    let text = "#! [allow(python_style)]";"##,
+        r##"    plant("#![tools]/bin/python3");"##,
+        // The text names the word and opens with no script line.
+        r##"    plant("python3 -c 'print(1)'");"##,
+        r##"    plant("python3");"##,
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    // A script line of another program hides no script line of an interpreter behind it.
+    let (shell, script) = (
+        r##"    plant("#!/bin/sh\n", "#!/bin/bash");"##,
+        r##"    plant("#!/usr/bin/python");"##,
+    );
+    let held = format!("{shell}\n{shell}\n{script}\n");
+    assert_eq!(opened(held.as_bytes()), [script.as_bytes()]);
+}
+
+/// A reading that takes no text of a string literal passes each line of the table. The name is
+/// the executable's one shell word behind an `exec` or an `env` and its blanks: a reading that
+/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone, or that
+/// reads an escape as the two bytes the source spells, passes one of them.
+#[test]
+fn a_literal_whose_text_execs_an_interpreter_is_taken() {
+    for line in [
+        r##"const STUB: &str = "name=$1\nshift\nexec python3 \"tools/$name\" \"$@\"\n";"##,
+        r##"    let text = "#!/bin/sh\nexec /usr/bin/env python3 \"$0\"\n";"##,
+        r##"    plant("exec python3");"##,
+        r##"    plant("exec python3\n");"##,
+        "    plant(\"exec\tpython3.12 -m venv v\");",
+        r##"    plant("exec\tpython3.12 -m venv v");"##,
+        "    plant(\"exec  \tpython3 x\");",
+        r##"    plant("exec /usr/bin/python3.12");"##,
+        r##"    plant("exec /opt/python-tools/bin/python3 run");"##,
+        r##"    plant("echo python3 ; exec python3");"##,
+        r##"    plant("exec {}/python3 \"$@\"");"##,
+        r##"    plant(r"exec python3");"##,
+        // No word bound stands ahead of `exec` or `env`.
+        r##"    plant("pyenv python3 tool");"##,
+        r##"    plant("$(env python3 -c 'print(1)')");"##,
+        r##"    plant("\nexec python3 x");"##,
+        // A byte that ends a shell word ends the name, and so does a carriage return.
+        r##"    plant("exec python3</dev/null");"##,
+        r##"    plant("env python3\n/bin/true");"##,
+        r##"    command.arg("exec python3").current_dir("/tmp");"##,
+        r##"    plant("exec /usr/bin/python3>/tmp/out");"##,
+        r##"    plant("exec python3\r\n");"##,
+        r##"    plant("exec python3\"");"##,
+        // A script's text that starts the bare name, which the `PATH` resolves, and a text
+        // with no `#!` line.
+        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
+        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        r##"    let text = "exec /usr/bin/python3 \"$@\"\n";"##,
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+    }
+}
+
+/// Each line names the word and holds no form: a reading that takes the word wherever a text
+/// holds it, that takes a word which only opens with the name, or that skips an option or an
+/// assignment to the word behind it, takes one of them.
+#[test]
+fn a_literal_whose_text_names_the_word_in_no_form_passes() {
+    for line in [
+        "",
+        // A module's name, a path that a call joins and a recorded argument word.
+        "mod python;",
+        "use crate::python::lines;",
+        r##"    let stand_in = bin.join("python3");"##,
+        r##"const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];"##,
+        r##"    command.args(["-c", "python3"]);"##,
+        // A name that an argument or a variable fills, and a name behind a quote mark.
+        r##"    plant("exec {python} \"$@\"");"##,
+        r##"    plant("exec \"$PYTHON\" tool");"##,
+        r##"    plant("exec \"/usr/bin/python3\"");"##,
+        // A redirection's target, an assignment and an option's value are no executable.
+        r##"    plant("exec cat>/tmp/python3");"##,
+        r##"    plant("env TOOL=/opt/python3 true");"##,
+        r##"    plant("env --chdir=/tmp/python3 pwd");"##,
+        r##"    plant("env -C/tmp/python3 pwd");"##,
+        // The name behind an option or an assignment is not the word behind the blanks.
+        r##"    plant("env -i /usr/bin/python3 tool");"##,
+        r##"    plant("env PYTHONDONTWRITEBYTECODE=1 python3");"##,
+        r##"    plant("exec -a py python3");"##,
+        // The word is longer than the name, or another word.
+        r##"    plant("cannot exec python3: permission denied");"##,
+        r##"    plant("exec python3+custom");"##,
+        r##"    plant("exec python3-config");"##,
+        r##"    plant("exec pythonic");"##,
+        r##"    plant("execute python3");"##,
+        r##"    plant("env python_path=1 tool");"##,
+        // No space or tab stands between: nothing, a line feed, a backslash that the text
+        // spells, and in a raw literal the two bytes of an escape.
+        r##"    plant("execpython3");"##,
+        r##"    plant("exec\npython3");"##,
+        r##"    plant("exec\\/usr/bin/python3");"##,
+        r##"    plant(r"exec\tpython3");"##,
+        // A method, a path literal, and a file called by its name with no `exec` or `env`.
+        "    command.exec();",
+        "    let error = command.exec(); // python",
+        r##"    let venv = PathBuf::from("venv/python3");"##,
+        r##"    plant("python3 -c 'print(1)'");"##,
+        // Code outside a literal and a comment hold no form.
+        "    sh!(exec python3 </dev/null);",
+        " \t/// exec python3 \"$@\"",
+        r##"    /* "exec python3" */ plant("run");"##,
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    // The whole-word reading of a shell file is not the reading of a Rust source.
+    let words = "    let line = \"python3 -c 'print(1)'\";";
+    let held = around(words);
+    assert_eq!(findings(b"src/lib.rs", Some(held.as_bytes())), []);
+    assert_eq!(
+        findings(b"scripts/run", Some(held.as_bytes())),
+        [starting("scripts/run", words)]
+    );
+}
+
+/// The start through `Command::new` is read by the class on a program's name and by no reading
+/// of a literal's text. The class takes each line of the first table and passes each of the
+/// second: a reading that ends a literal at a quote behind a backslash, or a raw literal at its
+/// first quote, takes the last line of the second table or passes the last of the first.
+#[test]
+fn a_start_through_command_new_is_read_by_the_class_on_a_program_s_name() {
+    for line in [
+        r##"    let mut command = Command::new("python3");"##,
+        r##"    let version = std::process::Command::new( "/usr/bin/python3.12")"##,
+        r##"    Command::new("python")"##,
+        r##"    let child = Command::new("python3").arg("-c").spawn();"##,
+        "    Command::new(\t\"venv/bin/python3.13t\")",
+        r##"    Command::new("/opt/my tools/python3")"##,
+        r##"    Command::new("/opt/a\"b/python3")"##,
+        r##"    Command::new(r"python3")"##,
+        r##"    Command::new(r#"/usr/bin/python3"#)"##,
+        r##"    Command::new(r#"/tmp/a"b/python3"#)"##,
+    ] {
+        let source = around(line);
+        let taken = launches(source.as_bytes(), usize::MAX);
+        assert_eq!(taken, Some(vec![line.as_bytes()]), "{line}");
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    for line in [
+        r##"    Command::new(bin.join("python3"))"##,
+        "    Command::new(PYTHON)",
+        r##"    plant("let child = Command::new(\"python3\");");"##,
+        r##"    Command::new("/bin/sh").arg("-c").arg("python3")"##,
+        r##"    Command::new("python3-config")"##,
+        r##"    Command::new("pythonw")"##,
+        r##"    Command::new("python3 x")"##,
+        r##"    // Command::new("python3") starts the host's interpreter"##,
+        r##"    Command::new("dir\\"); // /python3""##,
+    ] {
+        assert_eq!(
+            findings(SOURCE.as_bytes(), Some(around(line).as_bytes())),
+            []
+        );
+    }
+}
+
+/// The rule's own two directories hold the texts as the rule's words and its cases, so a
+/// literal's text is unread there. The class on a program's name is read there as everywhere.
+#[test]
+fn a_literal_s_text_is_read_outside_the_rule_s_own_two_directories() {
+    let text = r##"    plant("exec python3");"##;
+    let script = r##"    plant("#!/usr/bin/env python3\n");"##;
+    let held = format!("{text}\n{script}\n");
+    for path in [
+        "src/lib.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+        "crates/kestrike-tools/src/tools/no_python.rs",
+        "crates/kestrike-tools/tests/no_python.rs",
+        "vendor/crates/kestrike-tools/tests/no_python/rule.rs",
+        "build.rs",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [starting(path, text), starting(path, script)],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/tools/no_python/left.rs",
+        "crates/kestrike-tools/src/tools/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/deep/case.rs",
+        "src/lib.RS",
+        "src/lib.rs.txt",
+        "docs/rs",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [],
+            "{path}"
+        );
+    }
+    let own = "crates/kestrike-tools/tests/no_python/rule.rs";
+    let start = r##"    Command::new("python3");"##;
+    let held = format!("{text}\n{start}\n");
+    assert_eq!(
+        findings(own.as_bytes(), Some(held.as_bytes())),
+        [launching(own, start)]
+    );
+}
+
+/// The findings of [`SOURCE`] with the text `held`.
+fn found(held: &str) -> Vec<Finding> {
+    findings(SOURCE.as_bytes(), Some(held.as_bytes()))
+}
+
+/// One line gives one finding. A line of two literals that each hold a form, and a literal of
+/// both forms, is one starting line. A line that also names the interpreter as a program to
+/// start is a finding of that class alone, and a row of the port list passes the first kind
+/// alone: a reading that reports a line once for each form, or once for each class, gives a
+/// second finding.
+#[test]
+fn a_line_of_a_rust_source_is_one_finding_of_one_class() {
+    let twice = r##"    plant("exec python3", "#!/usr/bin/python");"##;
+    let both = r##"    plant("#!/usr/bin/env python3\nexec python3 x");"##;
+    for line in [twice, both] {
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    let script = r##"    plant("#!/bin/sh\ncd {} && exec /usr/bin/python3 \"$@\"\n");"##;
+    let mixed = r##"    Command::new("python3").arg("exec python3");"##;
+    for line in [script, mixed] {
+        assert_eq!(invoked(line), [line], "{line}");
+        assert_eq!(found(&around(line)), [launching(SOURCE, line)], "{line}");
+    }
+    // The lines of each class stand in the source's order, the class on a program's name first.
+    let (start, text) = (
+        r##"    Command::new("python3");"##,
+        r##"    plant("exec python3");"##,
+    );
+    assert_eq!(
+        found(&format!("{text}\n{start}\n{text}\n")),
+        [
+            launching(SOURCE, start),
+            starting(SOURCE, text),
+            starting(SOURCE, text)
+        ]
+    );
+    let fault = format!("{SOURCE}: the line starts a Python interpreter: {text}");
+    let held = found(&around(text));
+    assert_eq!(faults(&held, &[]), [fault]);
+    assert_eq!(faults(&held, &[(SOURCE, text)]), [] as [&str; 0]);
+}
+
+/// A form that stands on a later line of its literal is a finding at the line on which the
+/// literal opens. Two literals open on lines of the same bytes: the first holds an `exec` of an
+/// absolute path in a script's text, which the class on a program's name takes, and the second
+/// an `exec` of the bare name. A reading that tells a line of that class by its bytes, and not
+/// by its place, passes the second.
+#[test]
+fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
+    let opened = r##"    plant("#!/bin/sh\n\"##;
+    let absolute = r##"        exec /usr/bin/python3\n");"##;
+    let bare = r##"        exec python3\n");"##;
+    assert_eq!(
+        found(&format!("{opened}\n{absolute}\n{opened}\n{bare}\n")),
+        [launching(SOURCE, opened), starting(SOURCE, opened)]
+    );
+    let raw = r##"    plant(r#"set -e"##;
+    let held = format!("{raw}\nexec python3 run\n\"#);\n");
+    assert_eq!(found(&held), [starting(SOURCE, raw)]);
+    // A backslash at a line's end carries the text on: the name stands behind the blanks of an
+    // `exec`, and on the first line of a script, as the bytes are spelled.
+    for (opened, behind) in [
+        (r##"    plant("exec \"##, r##"        python3 run");"##),
+        (
+            r##"    plant("#!/usr/bin/env \"##,
+            r##"        python3\n");"##,
+        ),
+    ] {
+        let held = format!("{opened}\n{behind}\n");
+        assert_eq!(found(&held), [starting(SOURCE, opened)], "{held}");
+    }
+}
+
+/// The bytes that a literal of the pieces below spells: the escape of a tab and of a line feed
+/// as those bytes, and a backslash at a line's end as nothing, with the white space behind it.
+fn decoded(text: &str) -> String {
+    let mut held = String::new();
+    let mut rest = text.chars().peekable();
+    while let Some(character) = rest.next() {
+        match (character, rest.peek()) {
+            ('\\', Some('t')) => held.push('\t'),
+            ('\\', Some('n')) => held.push('\n'),
+            ('\\', Some('\n')) => {
+                while rest.next_if(char::is_ascii_whitespace).is_some() {}
+                continue;
+            }
+            _ => {
+                held.push(character);
+                continue;
+            }
+        }
+        rest.next();
+    }
+    held
+}
+
+/// Whether a literal that the source spells as `text` holds a form, by the words of the two
+/// forms and with no search ahead of them: `python3` is the one name the pieces below spell.
+fn holds(text: &str) -> bool {
+    let spelled = decoded(text);
+    let first = spelled.split('\n').next().unwrap_or_default();
+    let word = first
+        .strip_prefix("#!")
+        .map(|rest| rest.trim_start_matches([' ', '\t']));
+    let script = word.is_some_and(|word| !word.is_empty() && !word.starts_with('['));
+    let scripted = text.starts_with("#!") && script && first.to_lowercase().contains("python");
+    let executed = spelled.char_indices().any(|(at, _)| {
+        let rest = &spelled[at..];
+        let behind = rest
+            .strip_prefix("exec")
+            .or_else(|| rest.strip_prefix("env"));
+        behind.is_some_and(|behind| {
+            let word = behind.trim_start_matches([' ', '\t']);
+            let executable = word
+                .split([' ', '\t', '\n', ';'])
+                .next()
+                .unwrap_or_default();
+            word.len() < behind.len() && executable.rsplit('/').next() == Some("python3")
+        })
+    });
+    scripted || executed
+}
+
+/// The rule cuts a source into its pieces, and reads a literal's bytes, only where a search
+/// finds the letters in a place a form holds them. Over every text of up to four of these
+/// pieces, the literal's line is taken exactly where the bytes it spells hold a form by the
+/// forms' own words, read with no search: a search that misses the name behind the escape of a
+/// tab, behind a line that a backslash carries on or ahead of an escape passes a text that
+/// holds a form. No piece cuts the letters in two, which the search does not follow.
+#[test]
+fn the_search_ahead_of_the_cutting_changes_no_literal_s_verdict() {
+    const PIECES: [&str; 10] = [
+        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", ";", " ",
+    ];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let depth = texts.len();
+        for at in from..depth {
+            for piece in PIECES {
+                texts.push(format!("{}{piece}", texts[at]));
+            }
+        }
+        from = depth;
+    }
+    let (mut taken, mut passed) = (0, 0);
+    for text in &texts {
+        let source = format!("    plant(\"{text}\");");
+        let found = !opened(source.as_bytes()).is_empty();
+        assert_eq!(found, holds(text), "{text:?}");
+        taken += usize::from(found);
+        passed += usize::from(!found);
+    }
+    assert!(taken > 0 && passed > 0, "{taken} taken, {passed} passed");
+}
+
+/// The reading of a literal's text holds the pieces of a source and its two lists to the limit
+/// in bytes that the class holds them to. The source here has 11 pieces and one finding, so
+/// each list asks once, for 32 slots: the pieces of four words each, the places of the
+/// findings of one word and the lines of two. It gives its line where the limit holds the
+/// three requests, to the byte, and no list where it does not. A reading that cuts the source
+/// under no limit gives the line under any, one that charges the pieces alone gives it under
+/// the pieces' request, and one that takes a spent limit for a source with no form gives an
+/// empty list. A source that the search ahead of the cutting does not select needs no piece.
+#[test]
+fn a_source_whose_pieces_pass_the_limit_has_no_list_of_starting_lines() {
+    let source = b"fn run() {\n    plant(\"exec python3\");\n}\n";
+    let line: &[u8] = b"    plant(\"exec python3\");";
+    let pieces = 32 * 4 * size_of::<usize>();
+    let whole = pieces + 32 * size_of::<usize>() + 32 * 2 * size_of::<usize>();
+    assert_eq!(invokes(source, whole), Some(vec![line]));
+    assert_eq!(invokes(source, whole - 1), None);
+    assert_eq!(invokes(source, pieces), None);
+    assert_eq!(invokes(source, pieces - 1), None);
+    assert_eq!(invokes(b"fn run() {}\n", 8), Some(Vec::new()));
 }

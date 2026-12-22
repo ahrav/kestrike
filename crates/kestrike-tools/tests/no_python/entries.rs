@@ -42,7 +42,7 @@ struct Change {
     faults: &'static [&'static str],
 }
 
-const CHANGES: [Change; 6] = [
+const CHANGES: [Change; 7] = [
     Change {
         name: "a new .py file",
         stage: |repo| added(repo, "tools/new.py", "x = 1\n"),
@@ -89,6 +89,17 @@ const CHANGES: [Change; 6] = [
         faults: &[
             "tools/src/start.rs: the line of Rust source names a Python interpreter as a program \
              to start:     std::process::Command::new(\"python3\");",
+        ],
+    },
+    Change {
+        name: "a Rust source whose literal execs an interpreter",
+        stage: |repo| {
+            let text = "fn plant() -> &'static str {\n    \"exec python3 \\\"$@\\\"\\n\"\n}\n";
+            added(repo, "tools/src/plant.rs", text);
+        },
+        faults: &[
+            "tools/src/plant.rs: the line starts a Python interpreter:     \"exec python3 \
+             \\\"$@\\\"\\n\"",
         ],
     },
 ];
@@ -1347,6 +1358,36 @@ fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
         read(step(&repo, &parent)),
         (Some(1), String::new(), lines(&first, &[&fault]))
     );
+}
+
+/// A line that a literal's text makes a starting line waits in a row as every starting line
+/// does, and its row enters by the same comparison: the first parent holds the line in a Rust
+/// source and lists it not, and the commit that lists it passes the hosted step. A comparison
+/// that reads no Rust source of a first parent for a row at its path faults the row. The
+/// second range holds a commit whose list gains no row: its first parent holds, at the listed
+/// path, a source of more pieces than the limit on one source holds, and the range passes the
+/// commit all the same. A comparison that reads a first parent's file at each listed path,
+/// and not at the paths of the rows that enter alone, ends with that source's refusal.
+#[test]
+fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_no_other_commit() {
+    let repo = passing("no-python-range-literal");
+    let (path, line) = ("src/plant.rs", "    script(\"exec python3\");");
+    let source = format!("fn plant() {{\n{line}\n}}\n");
+    added(&repo, path, &source);
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let listed = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &parent)), passed(&listed));
+    added(&repo, path, &format!("{source}{}\n", ";".repeat(4_000_000)));
+    let wide = repo.commit(NOTHING);
+    added(&repo, path, &source);
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &wide)), passed(&tip));
 }
 
 #[test]
