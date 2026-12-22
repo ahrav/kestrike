@@ -1633,3 +1633,70 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         );
     }
 }
+
+/// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with
+/// `O_NOFOLLOW` alone passes the directory link and the file of one byte past the limit.
+#[test]
+fn a_row_fails_on_a_runbook_behind_a_link_over_the_input_limit_or_of_no_utf_8() {
+    let tree = Tree::new();
+    let runbooks = readiness::RUNBOOKS;
+    tree.write(&format!("{runbooks}RB-read.md"), b"text");
+    tree.write("folder/RB-far.md", b"text");
+    symlink(tree.0.join("folder"), tree.0.join(runbooks).join("linked"))
+        .expect("the directory link is made");
+    symlink(
+        tree.0.join(runbooks).join("RB-read.md"),
+        tree.0.join(runbooks).join("RB-link.md"),
+    )
+    .expect("the file link is made");
+    let limit = usize::try_from(readiness::INPUT_LIMIT).expect("the limit fits");
+    let mut long = b"text".to_vec();
+    long.resize(limit, b' ');
+    let at_limit = tree.write(&format!("{runbooks}RB-limit.md"), &long);
+    long.push(b' ');
+    let over = tree.write(&format!("{runbooks}RB-over.md"), &long);
+    tree.write(&format!("{runbooks}RB-bytes.md"), b"text\xff");
+    let at = |name: &str| {
+        tree.row(&format!(
+            r#"{{"case": "c", "document": "{runbooks}{name}", "region": [], "in": ["text"]}}"#
+        ))
+    };
+    assert_eq!(at("RB-read.md"), [] as [String; 0]);
+    assert_eq!(
+        at("RB-limit.md"),
+        [] as [String; 0],
+        "{}",
+        at_limit.display()
+    );
+    let outside = |name: &str, path: &str| {
+        format!(
+            "malformed runbook index: runbook {name} names {runbooks}{path}, which is no file under \
+             {runbooks} in its own spelling"
+        )
+    };
+    for (path, reason) in [
+        ("linked/RB-far.md", outside("RB-far", "linked/RB-far.md")),
+        ("RB-link.md", outside("RB-link", "RB-link.md")),
+        (
+            "RB-over.md",
+            format!(
+                "runbook RB-over PosixPath('{}') exceeds {limit} bytes",
+                over.display()
+            ),
+        ),
+        (
+            "RB-bytes.md",
+            format!(
+                "malformed runbook index: runbook RB-bytes names {runbooks}RB-bytes.md, which is no \
+                 UTF-8 text: the bytes are not UTF-8 from byte 4"
+            ),
+        ),
+    ] {
+        assert_eq!(
+            at(path),
+            [format!(
+                "tables/t.json row 0 case c: document {runbooks}{path}: {reason}"
+            )]
+        );
+    }
+}

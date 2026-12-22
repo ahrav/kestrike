@@ -8,6 +8,7 @@ use std::path::{Component, Path};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
+use kestrike_tools::readiness;
 use kestrike_tools::text::{self, Text};
 
 use super::cuts::{Cut, Fault, Found, Reading, Step, cut_element, cut_reading};
@@ -20,7 +21,7 @@ use super::{markdown, shown, source, top};
 /// # Errors
 ///
 /// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
-/// UTF-8, and the refusal of [`reading`].
+/// UTF-8, the refusal of [`readiness::runbook_file`] for a runbook, and the refusal of [`reading`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
@@ -73,7 +74,26 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
+    if let Some(name) = runbook_name(path) {
+        return readiness::runbook_file(
+            &Text::from(name),
+            &Text::from(path),
+            root,
+            readiness::INPUT_LIMIT,
+        )
+        .map(|(_, text)| text)
+        .map_err(|refusal| refusal.to_string());
+    }
     read_file(&root.join(relative))
+}
+
+/// `runbook_name` returns the name of the runbook at `path`, the file's name without `.md`, for a
+/// `path` under [`readiness::RUNBOOKS`] that ends in `.md`. The readiness check reads such a file
+/// through [`readiness::runbook_file`], and a row reads it the same way: through a walk that follows
+/// a link at no component below the root, as at most [`readiness::INPUT_LIMIT`] bytes, and as UTF-8.
+fn runbook_name(path: &str) -> Option<&str> {
+    let file = path.strip_prefix(readiness::RUNBOOKS)?;
+    file.rsplit('/').next()?.strip_suffix(".md")
 }
 
 /// `reading` returns the text of the document at `path` that a row's cuts and keys read. `text`
