@@ -1043,10 +1043,9 @@ mod chaos {
     /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
     const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
 
-    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
-    /// compiles the chaos points' catalog, decisions or armed state, or the
-    /// simulated worlds whose scenario lookup every control run passes, and
-    /// none holds the bytes of the catalog's mark or the worlds' control mark.
+    /// Cargo builds each scanned binary without `cfg(test)`. The test fails for a
+    /// binary whose bytes hold the chaos catalog's mark or the simulated worlds'
+    /// control mark.
     #[test]
     fn no_binary_holds_a_chaos_point() {
         let needle: String = REVERSED_MARK.chars().rev().collect();
@@ -1065,6 +1064,7 @@ mod chaos {
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
+            env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];
         let names: Vec<String> = scanned

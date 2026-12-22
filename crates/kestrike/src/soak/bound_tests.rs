@@ -24,7 +24,7 @@ use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
 use crate::storage::device::{
     ReservationLimits, SpdkAttachError, cell_cpus_of, scripted_attached, scripted_device_commanded,
-    scripted_silent, scripted_silent_over,
+    scripted_registers, scripted_silent, scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -92,9 +92,9 @@ fn a_sigterm_ends_the_run_interrupted_when_standard_error_refuses_the_notice() {
 
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
-/// Drives a 50 ms run under `config` whose device never answers the gate
-/// and returns its outcome, having checked the controller stopped and
-/// detached and the storage drained.
+/// Drives a 50 ms run under `config` whose controller samples enabled and
+/// ready and whose device never answers the gate, and returns its outcome,
+/// having checked the controller stopped and detached and the storage drained.
 fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String> {
     const ADDRESS: &str = GATE_ADDRESS;
     let env = Environment::detached();
@@ -104,6 +104,7 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     let mut disk = granting(ADDRESS, &mut registration);
     disk.set_authority(crate::bind::authority_tests::prepared());
     serve(&mut disk);
+    scripted_registers(false);
     let bound = BoundConfig {
         run: Duration::from_millis(50),
         ..SMOKE_BOUND
@@ -126,6 +127,56 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
     outcome
+}
+
+/// A controller that reads enabled and ready with a fatal status is refused at the run's sample, ahead of the
+/// map, the verify and the reservation enable. The run ends with the controller's error and no reservation
+/// command reached the device: a run that took the unsampled controller on would attach its volume, whose gate
+/// sends a Register. The teardown still proves the stop, detaches the controller and drains the storage. The
+/// run reads the process-wide close request and parks its thread when a stop stays unproven, so the case runs
+/// in a child process of its own.
+#[test]
+fn a_controller_that_reports_a_fatal_status_ends_the_run_ahead_of_its_first_reservation_command() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_controller_that_reports_a_fatal_status_ends_the_run_ahead_of_its_first_reservation_command",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-fatal-status";
+            let (env, arena) = (Environment::detached(), serving_arena());
+            let mut storage = smoke_storage();
+            let mut registration = registration_tests::registered(&env, &arena);
+            let mut disk = granting(ADDRESS, &mut registration);
+            disk.set_authority(crate::bind::authority_tests::prepared());
+            serve(&mut disk);
+            scripted_registers(true);
+            let bound = BoundConfig {
+                run: Duration::from_millis(50),
+                ..SMOKE_BOUND
+            };
+            let (outcome, _watchdog) = drive(
+                &mut storage,
+                &arena,
+                registration,
+                disk,
+                PATIENT,
+                (serving(), crate::storage::next_session()),
+                &bound,
+                Vec::new(),
+            )
+            .expect("the controller stopped, so the run hands its outcome and watchdog back");
+            let error = outcome.expect_err("the sample refused the controller");
+            assert!(error.starts_with("controller: "), "{error}");
+            assert!(
+                !scripted_device_commanded(),
+                "no reservation command reached the device"
+            );
+            assert!(
+                !scripted_attached(ADDRESS),
+                "the proven teardown detached the controller"
+            );
+            assert_eq!(storage.phase(), Phase::Drained);
+        },
+    );
 }
 
 /// A patience no stop can meet: the first quiesce only starts the disable,
@@ -1172,15 +1223,17 @@ fn watch<N: Native>(disk: &mut SpdkDisk<'_, N>, address: &'static str, log: &Log
     seen
 }
 
-/// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], and
-/// returns the run's outcome, concluded with the drain's result, when the
-/// stop succeeded, the stop's error otherwise.
+/// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], with
+/// the scripted controller's registers reading enabled and ready at the
+/// run's sample, and returns the run's outcome, concluded with the drain's
+/// result, when the stop succeeded, the stop's error otherwise.
 fn driven<N: Native>(
     storage: &mut Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
     registration: ArenaRegistration<'_>,
     disk: SpdkDisk<'_, N>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
+    scripted_registers(false);
     drive(
         storage,
         arena,
@@ -1918,6 +1971,59 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
         "the shard record's bytes"
     );
     drop(claim);
+}
+
+/// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
+/// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
+/// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
+/// ends with no environment initialized. With the recorded pair the claim is taken and holds the device lock,
+/// and a claim the store's open took is the run's as it stands.
+#[test]
+fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_environment() {
+    use super::bound::claimed;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::storage::IdentityPart;
+    use crate::storage::device::DeviceClaim;
+    let setup = Setup::new();
+    let host = setup.host().clone();
+    let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let function = host.pci(&nvme.bdf);
+    fs::create_dir_all(&function).unwrap();
+    let stamp = |pair: (u16, u16)| {
+        fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+        fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+    };
+    let other = (0x1d0f, 0x0011);
+    stamp(other);
+    let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
+    assert_eq!(
+        claimed(&host, &nvme, None).err(),
+        Some(format!("attach: {pair}"))
+    );
+    stamp(nvme.pci);
+    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the run holds the device lock from its claim"
+    );
+    let kept = claimed(&host, &nvme, Some(claim));
+    assert!(kept.is_ok(), "the open's claim is the run's");
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the same lock, still held"
+    );
+    drop(kept);
+    assert!(
+        DeviceClaim::acquire(&host, &nvme).is_ok(),
+        "the lock is free behind the claim's drop"
+    );
 }
 
 /// `receipted` must return the single-reach refusal before the callback can truncate an existing receipt.

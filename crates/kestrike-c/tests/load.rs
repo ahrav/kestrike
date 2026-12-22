@@ -6,8 +6,10 @@
 //! library's directory: once linked against the library, which the loader
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
-//! `readelf -d` and its symbol table through `nm`. The control case plants a
+//! `readelf -d`, its soname among the entries, and its symbol table through
+//! `nm`. The control case plants a
 //! defect for the constructors' check, for the dynamic section's check, for
+//! the soname's reading, for
 //! the probe's count of its map and for the helper's reading of Cargo's
 //! artifact messages, and shows that each then fails.
 //!
@@ -18,10 +20,10 @@
 
 mod shipped;
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::path::Path;
+use std::process::Command;
+
+use shipped::output;
 
 /// What a probe prints where it loaded the library, read 1 from the version
 /// call and found no shared SPDK or DPDK library in its map.
@@ -45,26 +47,6 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
-/// Runs `command` to its end and returns its standard output.
-///
-/// # Panics
-///
-/// Panics, naming the command, where it does not start, exits other than 0,
-/// with its standard error, or prints bytes that are no UTF-8.
-fn output(command: &mut Command) -> String {
-    let run = command
-        .output()
-        .unwrap_or_else(|error| panic!("{command:?} did not start: {error}"));
-    assert!(
-        run.status.success(),
-        "{command:?} ended with {}: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8(run.stdout)
-        .unwrap_or_else(|error| panic!("{command:?} printed no UTF-8: {error}"))
-}
-
 /// What `tool` prints for `library` under `flags`, in the C locale, whose
 /// words the checks of a listing read.
 fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
@@ -76,62 +58,13 @@ fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
     )
 }
 
-/// Claims a directory of the calling probe's own under the tests' temporary
-/// directory: the first name of this process's id and a count that one
-/// exclusive `create_dir` makes. Test processes that share a target
-/// directory, and the cases of one process, so neither run nor replace each
-/// other's probe, also where two of them hold one process id in two
-/// namespaces.
-fn own_dir() -> PathBuf {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
-    fs::create_dir_all(&scratch).expect("the probes' directory is made");
-    (0u32..)
-        .map(|attempt| scratch.join(format!("{}-{attempt}", process::id())))
-        .find(|claimed| match fs::create_dir(claimed) {
-            Ok(()) => true,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{} could not be made: {error}", claimed.display()),
-        })
-        .expect("one of the names is free")
-}
-
 /// Compiles the probe as `name` with `mode`'s words behind the common ones
-/// and returns what its run prints.
-///
-/// The run path names the library's directory, so the loader finds the
-/// library there for a needed entry and for a `dlopen` by file name alike.
-/// The loader reads `:` and `$` in a run path as its own syntax, so a
-/// directory whose path holds either is refused. The probe runs with an
-/// empty environment: Cargo gives a test process a library search path that
-/// holds the workspace's own builds, which the loader would search ahead of
-/// a run path. The binary stands in a directory of this call's own
-/// ([`own_dir`]), which a run that passes removes.
+/// and returns what its run prints, as [`shipped::program`] runs it.
 fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
-    let directory = library.parent().expect("the library has a directory");
-    assert!(
-        directory
-            .to_str()
-            .is_some_and(|path| !path.contains([':', '$'])),
-        "{} is no run path the loader reads as one directory",
-        directory.display()
-    );
-    let own = own_dir();
-    let binary = own.join(name);
-    output(
-        Command::new("cc")
-            .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
-            .arg(shipped::crate_dir().join("tests/load/probe.c"))
-            .arg("-o")
-            .arg(&binary)
-            .arg("-L")
-            .arg(directory)
-            .args(["-Xlinker", "-rpath", "-Xlinker"])
-            .arg(directory)
-            .args(mode),
-    );
-    let printed = output(Command::new(&binary).env_clear());
-    fs::remove_dir_all(&own).expect("the probe's directory is removed");
-    printed
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+    compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
+    shipped::program(library, "load", name, &mut compile, mode)
 }
 
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
@@ -144,6 +77,16 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
         .lines()
         .filter(|line| line.contains("TEXTREL") || (line.contains("(NEEDED)") && shared(line)))
         .collect()
+}
+
+/// The soname that `dynamic`, `readelf -d`'s listing of a shared object,
+/// states: the name between the brackets of its `(SONAME)` line, and none
+/// where the listing holds no such line. A linker that is given the
+/// object's file records this name as the library a program needs, and the
+/// file's own path where the object states none.
+fn soname(dynamic: &str) -> Option<&str> {
+    let line = dynamic.lines().find(|line| line.contains("(SONAME)"))?;
+    line.split_once('[')?.1.trim_end().strip_suffix(']')
 }
 
 /// Checks that `symbols`, `nm`'s listing of an object, defines each of
@@ -169,13 +112,14 @@ fn constructors(symbols: &str) -> Result<(), String> {
 mod library {
     use super::{
         ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped,
+        shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
     /// answers the version call with 1 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
-    /// SPDK or DPDK library and defines the five constructors. The check of
+    /// SPDK or DPDK library, states its own file name as its soname and
+    /// defines the five constructors. The check of
     /// a probe's output is one comparison with the closed form, ahead of any
     /// other reading of it.
     #[test]
@@ -191,16 +135,20 @@ mod library {
             "readelf listed no needed library, so no dynamic section: {dynamic}"
         );
         assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
+        let file = library.file_name().and_then(|name| name.to_str());
+        assert_eq!(soname(&dynamic), file, "the soname in: {dynamic}");
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// Four checks fail on their planted defects. The symbol listing of the
+    /// Five checks fail on their planted defects. The symbol listing of the
     /// shipped library passes the constructors' check, and the same listing
     /// with the ENA constructor's line taken out fails it by that name, also
     /// where a line holds the name with a word behind it. A dynamic section
     /// with a text relocation, as an entry and as a flag, and a needed
     /// shared library of each kind, DPDK and SPDK, gives those four lines as
-    /// foreign and leaves out its needed C library. A probe whose own file
+    /// foreign and leaves out its needed C library. A dynamic section with no
+    /// soname gives none, and one whose soname is another name gives that
+    /// name. A probe whose own file
     /// name opens with either library prefix finds that name in its map and
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages finds the library in a
@@ -229,6 +177,12 @@ mod library {
         let needed = " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]";
         let dynamic = [&foreign[..], &[needed]].concat().join("\n");
         assert_eq!(foreign_entries(&dynamic), foreign);
+        assert_eq!(soname(&dynamic), None);
+        let named = " 0x000000000000000e (SONAME)             Library soname: [libplanted.so]";
+        assert_eq!(
+            soname(&format!("{dynamic}\n{named}")),
+            Some("libplanted.so")
+        );
 
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
