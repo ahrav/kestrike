@@ -129,6 +129,9 @@ impl Proc {
         // process descriptor of that same process. The check does not detect
         // that case; the ownership of `fd` rests on no code of the process
         // holding such a descriptor at the call.
+        // `named` verifies the identity of `fd` when `self.root` is the
+        // kernel's process file system and the kernel answers every call
+        // `named` uses for verification.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 }
