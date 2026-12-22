@@ -453,6 +453,7 @@ pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
     let base = root.path().join(OsStr::from_bytes(b"base-\xff"));
     fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
     run(&base);
+    fs::remove_dir_all(root.path()).unwrap();
 }
 
 /// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
