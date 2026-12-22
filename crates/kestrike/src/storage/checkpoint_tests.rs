@@ -4946,6 +4946,9 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
 #[path = "saturation_tests.rs"]
 mod saturation;
 
+#[path = "outside_replay_bound_tests.rs"]
+mod outside_replay_bound;
+
 /// `WriteRefused::Superseded`: "a later success or a refusal before sending moved its slot out, and the stage can
 /// never publish." The tenure starts with slot 0 named. A Publish of slot 1 frees slot 0, a stage reserves it, and
 /// its Publish's outcome is unknown. A Confirm's success then settles the set without slot 0 and quarantines it, so
