@@ -189,6 +189,12 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nominatio
         })
         .collect();
     assert_eq!(stale, rounds, "each period is a `Stale` refusal");
+    // Each witness addressed in the run is the nomination one period consumed, in send order: the run holds no
+    // nomination outside a refused period.
+    let consumed: Vec<_> = (periods.iter())
+        .filter_map(|period| period.consumed.map(|consumed| consumed.nomination))
+        .collect();
+    assert_eq!(consumed, report.hosts.addressed_witnesses);
     let versions = history(&report, S3);
     let last = versions.last().unwrap();
     let named = report.hosts.addressed_witnesses.iter();
