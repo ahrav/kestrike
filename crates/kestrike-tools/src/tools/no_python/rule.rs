@@ -681,6 +681,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // How many repetitions are open at `read`, whether the `use` holds one, and
                 // the index of the mark that ended one last.
                 let (mut open, mut repeated, mut ended) = (0_usize, false, 0_usize);
+                // How many braces of the `use` are open at `read`.
+                let mut braces = 0_usize;
                 // The last word of the import's path where the source spells it, none where
                 // that word stands behind a `$` and is a macro's parameter, and the same as it
                 // stood where the outermost repetition opened.
@@ -708,7 +710,17 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         (Piece::Word(word), before, _) => {
                             brought = (before != Some(Piece::Mark(b'$'))).then_some(word);
                         }
-                        (Piece::Mark(b',' | b'{' | b'}'), ..) => brought = None,
+                        (Piece::Mark(b','), ..) => brought = None,
+                        (Piece::Mark(b'{'), ..) => (braces, brought) = (braces + 1, None),
+                        // A `}` that the `use` did not open closes the tree around it. A
+                        // `use` that holds a repetition ends there; one that holds none is
+                        // read on, as it was before a repetition was read.
+                        (Piece::Mark(b'}'), ..) => {
+                            if repeated && braces == 0 {
+                                break;
+                            }
+                            (braces, brought) = (braces.saturating_sub(1), None);
+                        }
                         (Piece::Mark(b':' | b'*' | b'$'), ..) => {}
                         (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => {
                             let close = group(&mut groups, &mut room, read, true)?;

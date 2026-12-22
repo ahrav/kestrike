@@ -1460,6 +1460,11 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     ] {
         assert_eq!(launched(&source(&harmless)), [] as [&str; 0], "{harmless}");
     }
+    // A `}` that the `use` did not open ends a `use` that holds a repetition, so the rename
+    // behind the brace is no part of the import. A reader that reads on past the brace
+    // refuses the source.
+    let outside = called("stringify!({ use $(tag)* } * PROGRAM as TOOL)");
+    assert_eq!(launched(&source(&outside)), [] as [&str; 0], "{outside}");
     for refused in [
         ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
         called("stringify!(use $(use PROGRAM as TOOL))"),
