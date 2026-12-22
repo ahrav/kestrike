@@ -3,7 +3,7 @@
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
 //! and `git cat-file --batch` gives each regular file's bytes: one child for a tree of few
 //! entries, and up to [`CHILDREN`] side by side for a larger one, each asked for its own share
-//! of the entries, so every read of a tree still takes each of its blobs from Git.
+//! of the entries, so every read of a tree takes each of its blobs from Git.
 //! Line checks, the check of a
 //! Rust source and the port list require the whole file. For other files, the rule reads the first line if the file
 //! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
@@ -797,8 +797,8 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 ///
-/// Where the children of one read refuse more than one entry, the error is the one of the
-/// child with the earliest share, which need not be the earliest refused entry of the listing.
+/// Where several children of one read refuse, the error is the one of the refusing child that
+/// was asked for the listing's earliest entry among them, the child with the lowest remainder.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
     let listed = entered_within(start, tree, limit)?;
     let children = children(listed.len());
@@ -895,8 +895,8 @@ fn shared(
 ///
 /// EVERY BLOB IS READ IN EVERY READ: entry `at` of the listing is asked of child
 /// `at % children`, so each regular file is asked of exactly one child, whose replies are held
-/// to the ids asked of it in their order, and the children read about the same count of bytes
-/// wherever the tree's large files stand. Every child is started on the calling thread, the
+/// to the ids asked of it in their order, and the files of one directory are spread over the
+/// children. Every child is started on the calling thread, the
 /// first share is read there, and each other share on a thread of its own that ends inside this
 /// call. A refusal of any share is the read's, behind the join of every share and the stop of
 /// every child.
