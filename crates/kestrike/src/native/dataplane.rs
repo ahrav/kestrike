@@ -126,8 +126,15 @@ impl fmt::Display for StartupReport {
 /// them: the digest the linked install's build record states, `None` where
 /// the binding crate's build handed none on, ahead of the digest of the patch
 /// set the build read in its checkout. Each digest is 64 lowercase
-/// hexadecimal digits. The build hands each on as it read it, so a build
-/// against an install of another patch set holds two digests that differ.
+/// hexadecimal digits. The first is the record's statement and no measure of
+/// the linked archives: the two differ where the record states another patch
+/// set than the checkout holds, and two equal digests say that the record and
+/// the checkout agree. The archives are held to the record only where the
+/// starter of the build states their measure to the binding crate's build,
+/// which then hands on no digest for a record that describes other archives.
+/// The lab-built owner program states the two in the line its start prints;
+/// its package names no binding crate, so it reads them here, and the item
+/// stands under no cfg, since the two are facts of every build.
 pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
 
 /// Why the dataplane did not attach or start.
