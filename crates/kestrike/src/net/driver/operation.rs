@@ -23,13 +23,13 @@ use super::policy::Signal;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
-/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
+/// How an operation ended, as the client observed it: an outcome names the reply or the local event that decided the operation at the client, and states no more of the owner's store than that. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
     /// A get whose bytes arrived whole.
     Complete = 1,
-    /// A get for which the owner holds no live object.
+    /// A get whose reply returned no live object: the owner's lookup missed, or the owner withheld the hit. It proves neither absence nor deletion.
     Missing = 2,
     /// A put the owner published.
     Published = 3,
@@ -37,7 +37,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn in which the driver sees a later session's activation, which under CONFIRM UNCHALLENGED of the driver's invariants is the turn that takes that session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published, by a conclusive refusal that reached the client and decided the put ahead of its deadline, where a refusal that comes late or is lost leaves the put `Expired` or `Unknown`; an invalidate sent and still pending in the turn in which the driver sees a later session's activation, which under CONFIRM UNCHALLENGED of the driver's invariants is the turn that takes that session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,

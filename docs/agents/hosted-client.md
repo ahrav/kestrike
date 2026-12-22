@@ -105,7 +105,7 @@ On a contained start or stop, the process and the memory it holds stay alive unt
 This start runs over the native stages with no mark of the boot, and a hosted client whose port stop stays unproven leaves none. So these limits hold:
 
 - A client that cannot prove its port stopped parks with its memory held. While the parked process lives it keeps the lock of its mappings' directory (and the program `kestrike-client` the lock of its state directory), and a start beside it cannot proceed.
-- A service unit's stop timeout ends that hold before the host is contained. Once the process ends, nothing keeps a later start on the same boot from taking the same hugepage pool. Ending the unit does not prove that the device stopped writing to memory.
+- A service unit's stop timeout can end that hold before the host is contained: the service manager can end the parked process at that timeout with no further act, and neither the timeout's settings nor the process's exit shows a contained device. Once the process ends, nothing keeps a later start on the same boot from taking the same hugepage pool. Ending the unit does not prove that the device stopped writing to memory.
 - The limit holds for a start that fails as for one that served, whoever asked for containment.
 - The rule for the client program on a lab host: "A cycle whose stop stays unproven ends the run on that boot, and the host is rebooted before a further serve." The same holds for a linked `start`: reboot the host before a further start.
 - A release freed every hugepage only where it followed a proven stop. No device run of the unproven path stands behind these sentences.
