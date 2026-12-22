@@ -287,9 +287,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, foreign, relist_ready, reservable};
+use crate::failover::reconcile::{
+    Binding, ReconcileError, end_binds, end_ready, foreign, relist_ready, reservable,
+    standby_successor,
+};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -304,7 +307,7 @@ use crate::failover::standbys::{self, Attach, Census, Closed, Need, lists_standb
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
-    Directory, DirectoryState, ReconcilerProjection, ShardEntry,
+    Directory, DirectoryState, HostEntry, ReconcilerProjection, ShardEntry,
 };
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
 use crate::failover::zone_loop::observe::{
@@ -1009,6 +1012,36 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
+    fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
+        let volume = &records.active;
+        let unbound = |(seq, _): (u32, Host)| {
+            volume
+                .event(seq)
+                .is_some_and(|entry| entry.instance.is_none())
+        };
+        let era =
+            (self.hosts.get(&host)).and_then(|view| Some(view.report.as_ref()?.host.build.era));
+        let found = (
+            self.view.directory.host(host),
+            era,
+            self.view.listing(records.record.active),
+        );
+        let (Some(entry), Some(era), Some(listing)) = found else {
+            return false;
+        };
+        if volume.live(host).is_some() || !volume.live_attaches().any(unbound) {
+            return false;
+        }
+        let peers = peers(self.view);
+        let binding = Binding {
+            instance: entry.instance,
+            unbound: &peers,
+            listing: Some(listing),
+        };
+        let successor = standby_successor(volume, host, era, &binding);
+        matches!(successor, Err(ReconcileError::RowUnlisted))
+    }
+
     fn shows(&self, records: &ShardRecords, instance: InstanceId) -> Option<bool> {
         let ids = self.view.listing(records.record.active)?;
         Some(ids.iter().any(|id| id == instance.as_str()))
@@ -1099,6 +1132,7 @@ impl<'a> Zone<'a> {
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
+                && !self.unlisted(records, slot.host)
         })?;
         let kept = (self.units).contains(&(record.shard, slot.host, slot.target));
         Some((slot, if kept { Claim::Kept } else { Claim::Asks }))
@@ -1448,6 +1482,8 @@ impl<'a> Zone<'a> {
             {
                 // The host `choose` passes over for a new attach takes no attach record.
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
+            } else if self.unlisted(records, host) {
+                (EnrollPhase::Reserved, None, None)
             } else {
                 let step = Step::RecordAttach {
                     shard,
@@ -2582,6 +2618,15 @@ pub(crate) fn hold_due(records: &ShardRecords) -> bool {
 fn fresh_need(plan: &ShardPlan) -> bool {
     let need = Need::Fresh;
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
+}
+
+/// Zone directory entries supply `Binding::unbound` for standby attaches.
+pub(super) fn peers(view: &ZoneView) -> Vec<Peer> {
+    let peer = |entry: &HostEntry| Peer {
+        host: entry.host,
+        instance: entry.instance,
+    };
+    view.directory.zone_hosts().map(peer).collect()
 }
 
 /// UNITS: gives the `free` units the kept slots left to the slots of `shards` that ask, a fresh need's slot first

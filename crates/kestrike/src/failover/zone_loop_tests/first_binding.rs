@@ -1,12 +1,14 @@
 use crate::failover::attachments::{InstanceId, Mismatch};
 use crate::failover::poll::{self, Holder, Reads, owner_listing};
-use crate::failover::records::{Host, attachment_seq};
+use crate::failover::records::{EventKind, Host, attachment_seq};
 use crate::failover::retire::Target;
+use crate::failover::standbys::Entry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{Step, Survey, Unit};
+use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
 
-use super::actuate::{Cell, shard, take_over};
+use super::actuate::{Cell, census_of, plant_volume, shard, take_over};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::volume;
@@ -73,29 +75,52 @@ fn successor_poll(cell: &Cell, successor: Host) -> (Option<Result<(), Mismatch>>
     (owner_listing(&holder, &reads), verdict)
 }
 
-/// Each observed record step returns `Verdict::Wait(Reason::RowUnlisted)` while the directory names an
-/// unattached instance for the shard's owner. The volume record remains unchanged, with the owner's entry
-/// unbound. The shard's `standby` remains `None`, and the attach-call count for its volume stays at zero.
-/// During those 60 ticks, the shard whose owner the directory names by its attached instance binds that
-/// instance and names a standby.
+fn slot(cell: &Cell, number: u32) -> Option<Entry> {
+    census_of(cell.store()).and_then(|census| census.slot(shard(number)))
+}
+
+fn recording(step: &Step, number: u32) -> bool {
+    matches!(*step, Step::RecordAttach { shard: of, .. } if of == shard(number))
+}
+
+/// Whether `survey` plans shard `number` as `Reserved` with no blocker, no in-flight unit and no `RecordAttach`.
+fn parked(survey: &Survey, number: u32) -> bool {
+    let plan = survey.plan();
+    let row = plan.shards.iter().find(|row| row.shard == shard(number));
+    let reserved = row.is_some_and(|row| {
+        let phase = EnrollPhase::Reserved;
+        matches!(row.state, ShardState::Enrolling { phase: held, .. } if held == phase)
+            && row.blocker.is_none()
+            && row.unit == Unit::Absent
+    });
+    reserved && !plan.steps.iter().any(|step| recording(step, number))
+}
+
+/// With `enroll_inflight_max` 1, the directory names an unattached instance for the owner of shard 1, whose slot
+/// the loop reserves ahead of shard 2's. Each of the 60 surveys behind that reservation plans the slot
+/// `Reserved` with no in-flight unit and no `RecordAttach`. The volume record stays unchanged with the owner's
+/// entry unbound, the shard names no standby, and its volume gets no attach request. In those ticks shard 2,
+/// whose owner the directory names by its attached instance, binds that instance and names a standby, and each
+/// survey counts at most one unit.
 #[test]
 fn a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds() {
-    let mut cell = Cell::new(6, 2);
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
     let (misnamed, control) = (cell.shard(1).owner, cell.shard(2).owner);
     let stray = run_stray(&mut cell);
     name(&mut cell, misnamed, stray);
     let before = cell.volume(1);
-    let mut refused = Vec::new();
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    assert_eq!(slot(&cell, 2), None);
+    let mut recorded = Vec::new();
     for _ in 0..60 {
-        let (_, outcomes) = cell.tick();
-        refused.extend(records_of(&outcomes, 1));
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
+        recorded.extend(records_of(&outcomes, 1));
     }
-    assert!(refused.len() > 1, "{refused:?}");
-    let waits = Verdict::Wait(Reason::RowUnlisted);
-    assert!(
-        refused.iter().all(|&verdict| verdict == waits),
-        "{refused:?}"
-    );
+    assert_eq!(recorded, []);
     assert_eq!(cell.volume(1), before);
     assert_eq!(bound(&cell, 1, misnamed), None);
     assert_eq!(cell.shard(1).standby, None);
@@ -109,29 +134,38 @@ fn a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds() {
     cell.clean();
 }
 
-/// A refused first record preserves the cleanup boundary: a restarted loop binds the owner's entry to the
-/// attached instance, and after the standby's takeover reclaim detaches only that instance. The successor's
-/// poll verdict remains `Continue` from takeover through `Reclaim::Gone`.
+/// A refused first record preserves the cleanup boundary. With `enroll_inflight_max` 1, a restarted loop under
+/// the directory that names the attached instance gives the slot its unit again and binds the owner's entry to
+/// that instance, and after the standby's takeover reclaim detaches only that instance. The successor's poll
+/// verdict remains `Continue` from takeover through `Reclaim::Gone`.
 #[test]
 fn a_refused_first_row_leaves_a_takeover_the_listed_instance_to_detach_and_no_foreign_one() {
-    let mut cell = Cell::new(6, 1);
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
     let first = cell.shard(1).owner;
     let attached = instance(first.get());
     let stray = run_stray(&mut cell);
     name(&mut cell, first, stray);
-    let mut refused = Vec::new();
-    for _ in 0..40 {
-        let (_, outcomes) = cell.tick();
-        refused.extend(records_of(&outcomes, 1));
-        if !refused.is_empty() {
-            break;
-        }
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    for _ in 0..5 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert_eq!(records_of(&outcomes, 1), []);
     }
-    assert_eq!(refused, [Verdict::Wait(Reason::RowUnlisted)]);
     assert_eq!(bound(&cell, 1, first), None);
 
     name(&mut cell, first, attached);
     cell.restart();
+    let survey = cell.planned(|step| recording(step, 1));
+    let row = survey
+        .plan()
+        .shards
+        .iter()
+        .find(|row| row.shard == shard(1));
+    assert_eq!(row.map(|row| row.unit), Some(Unit::Held));
+    cell.actuate(&survey);
+    cell.after_actuate();
     cell.run_until(80, |cell| cell.shard(1).standby.is_some());
     assert_eq!(bound(&cell, 1, first), Some(attached));
 
@@ -181,17 +215,14 @@ fn an_owner_terminated_before_its_first_standby_record_still_gets_a_fresh_host()
     cell.clean();
 }
 
-/// The owner's row names its own instance, the owner terminates, its attachment ends, and the volume lists
-/// one instance that the volume record binds for no host. With `writes_per_tick` 1, each record step of
-/// shard 1 waits `Reason::RowUnlisted` over an unchanged volume record. Shard 2 then loses its standby, and
-/// in a tick whose record step of shard 1 waited, the tick's one write advances a later write step of
-/// shard 2, which names another standby. Once the listed instance detaches, the same loop records the
-/// owner's directory instance and names a fresh host for shard 1.
+/// The owner's row names its own instance, the owner terminates, its attachment ends, and the volume lists one
+/// instance that the volume record binds for no host. Each of ten surveys behind the slot's reservation plans
+/// the slot `Reserved` with no in-flight unit and no `RecordAttach`, over an unchanged volume record. Once the
+/// listed instance detaches, the same loop gives the slot a unit, binds the owner's directory instance and
+/// names a fresh host.
 #[test]
-fn a_refused_first_record_of_a_lost_owner_leaves_the_tick_its_write_and_ends_with_the_listing() {
-    let mut config = config_of(8);
-    config.writes_per_tick = 1;
-    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches() {
+    let mut cell = Cell::new(6, 1);
     let first = cell.shard(1).owner;
     let attached = instance(first.get());
     let stranger = run_stray(&mut cell);
@@ -199,59 +230,63 @@ fn a_refused_first_record_of_a_lost_owner_leaves_the_tick_its_write_and_ends_wit
     cell.fixture.world.detach(volume(1), attached);
     cell.fixture.world.attach(volume(1), stranger);
     let before = cell.volume(1);
-    let waits = Verdict::Wait(Reason::RowUnlisted);
-    let mut refused = Vec::new();
-    for _ in 0..200 {
-        let (_, outcomes) = cell.tick();
-        refused.extend(records_of(&outcomes, 1));
-        if !refused.is_empty() && cell.shard(2).standby.is_some() {
-            break;
-        }
+    cell.run_until(200, |cell| slot(cell, 1).is_some());
+    for _ in 0..10 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert_eq!(records_of(&outcomes, 1), []);
     }
-    assert!(!refused.is_empty(), "no record step of shard 1 ran");
-    let lost = cell.shard(2).standby.unwrap();
-    cell.lose(lost.get());
-    let other = shard(2);
-    let writes = |step: &Step| {
-        matches!(
-            *step,
-            Step::Reserve { shard, .. } | Step::RecordAttach { shard, .. } | Step::Designate { shard, .. }
-                if shard == other
-        )
-    };
-    let mut shared = 0;
-    for _ in 0..200 {
-        let (_, outcomes) = cell.tick();
-        refused.extend(records_of(&outcomes, 1));
-        let refusal = (outcomes.iter()).position(|outcome| outcome.verdict == waits);
-        let later = refusal.map_or(&[][..], |at| &outcomes[at..]);
-        for outcome in later.iter().filter(|outcome| writes(&outcome.step)) {
-            assert_ne!(
-                outcome.verdict,
-                Verdict::Wait(Reason::Budget),
-                "{outcomes:?}"
-            );
-            shared += usize::from(outcome.verdict == Verdict::Advance);
-        }
-        if cell.shard(2).standby.is_some_and(|named| named != lost) {
-            break;
-        }
-    }
-    assert!(
-        refused.iter().all(|&verdict| verdict == waits),
-        "{refused:?}"
-    );
-    assert!(
-        refused.len() > 1 && shared > 0,
-        "{refused:?}, {shared} shared ticks"
-    );
-    assert!(cell.shard(2).standby.is_some_and(|named| named != lost));
     assert_eq!(cell.volume(1), before);
     assert_eq!(cell.shard(1).standby, None);
 
     cell.fixture.world.detach(volume(1), stranger);
-    cell.run_until(200, |cell| cell.shard(1).standby.is_some());
+    let recorded = cell.run_until(200, |cell| cell.shard(1).standby.is_some());
+    assert_eq!(records_of(&recorded, 1), [Verdict::Advance]);
     assert_eq!(bound(&cell, 1, first), Some(attached));
     assert!(cell.shard(1).standby.is_some_and(|fresh| fresh != first));
     cell.clean();
+}
+
+/// The record step meets BIND-LISTED over a volume record that moved behind its survey. With `writes_per_tick`
+/// 1, the survey reads an ended entry that binds the listed instance, so it plans the record step of shard 1.
+/// The entry is marked gone ahead of the actuation. The record step waits `Reason::RowUnlisted` with the
+/// owner's entry unbound and no entry of the slot's host, and the `Reserve` step of shard 2 behind it advances
+/// on the tick's one write.
+#[test]
+fn a_record_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_write() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    let misnamed = cell.shard(1).owner;
+    let attached = instance(misnamed.get());
+    let stray = run_stray(&mut cell);
+    name(&mut cell, misnamed, stray);
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    assert_eq!(slot(&cell, 2), None);
+    let candidate = slot(&cell, 1).unwrap().host;
+    let owners = [misnamed, cell.shard(2).owner, candidate];
+    let third = (1..=8).map(crate::failover::sim::host);
+    let third = third.clone().find(|host| !owners.contains(host)).unwrap();
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, third, 2).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.instance, entry.kind) = (Some(attached), EventKind::Ended);
+    });
+    let survey = cell.survey();
+    let steps = &survey.plan().steps;
+    assert!(steps.iter().any(|step| recording(step, 1)), "{steps:?}");
+    plant_volume(&cell, 1, |held| {
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    });
+    let outcomes = cell.actuate(&survey);
+    let waits = Verdict::Wait(Reason::RowUnlisted);
+    assert_eq!(records_of(&outcomes, 1), [waits], "{outcomes:?}");
+    assert_eq!(bound(&cell, 1, misnamed), None);
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(2));
+    let reserved = outcomes
+        .iter()
+        .find(reserving)
+        .map(|outcome| outcome.verdict);
+    assert_eq!(reserved, Some(Verdict::Advance), "{outcomes:?}");
 }

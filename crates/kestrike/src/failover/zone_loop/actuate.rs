@@ -216,7 +216,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
@@ -237,7 +237,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    next_generation, peers, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -1860,12 +1860,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),
         }
-        let unbound: Vec<Peer> = (view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let unbound = peers(view);
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,

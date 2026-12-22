@@ -274,16 +274,19 @@ standby attach record gives each live attach entry that names no instance,
 the owner's first attach among them, the instance the directory lists for
 the entry's host. Where the volume's attachment listing omits that instance
 and shows an instance that no attach or ended entry of the volume record
-binds once its live entries hold their instances, the record step waits
-`RowUnlisted` with no store write (BIND-LISTED in
+binds once its live entries hold their instances, the plan gives the
+shard's census slot no in-flight unit and no attach record, and a record
+step that meets the same state over a record that moved behind its survey
+waits `RowUnlisted` with no store write (BIND-LISTED in
 `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
 host's own attachment under a row that names another instance, or an
 attachment that the volume record binds for no host while the host's own
 attachment has ended. The listing reads the same under both causes: it
 omits the row's instance and shows another. Which instance the host runs
 on is verified from a source other than the directory and that listing.
-The entry then stays unbound, and each later
-record step judges its own listing. Under a row that names the host's
+The entry then stays unbound, the slot keeps its census place, and each
+later survey judges its own record and listing: the slot asks for a unit
+again on the first one that admits the binding. Under a row that names the host's
 attached instance, the wait ends once the other listed instance detaches.
 A row that names another instance takes a corrected directory: a later
 version keeps each host's instance, so a corrected row is admitted only as

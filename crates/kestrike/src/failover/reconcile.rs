@@ -3211,7 +3211,7 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
 /// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
 /// its own ([`binding_refusal`]).
-fn standby_successor(
+pub(crate) fn standby_successor(
     held: &VolumeRecord,
     host: Host,
     era: u32,
