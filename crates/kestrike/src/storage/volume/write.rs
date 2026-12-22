@@ -423,12 +423,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::Closed));
         };
         let token = record.authority;
-        if self.closed
+        let armed = self.armed.replace(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let refused = self.closed
             || self
                 .authority
                 .admit(crate::failover::serving::Operation::Fill, token)
-                .is_err()
-        {
+                .is_err();
+        withdrawal.returned();
+        self.armed.set(armed);
+        if refused {
             return Err((buffer, Refusal::Closed));
         }
         // RESET-BEFORE-OVERWRITE: `receive` refuses `Bootstrapping` before any payload write, so a payload write before the volume opened, by its bootstrap roots or the warm commit, is a caller defect.
@@ -469,7 +473,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             // A segment sent as its own command passes the checks the flush gives a run, whether or not a run waited at this call: the volume's loss, the storage's cutoff and readiness, the metadata, and the set's token on a reading taken behind any flush.
-            if let Some((_, refusal)) = self.ending_before_submit(token) {
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let ending = self.ending_before_submit(token);
+            withdrawal.returned();
+            self.armed.set(armed);
+            if let Some((_, refusal)) = ending {
                 return Err((buffer, refusal));
             }
             // The flush and the checks end runs and change counts, so the room is read and the set looked up again behind them.

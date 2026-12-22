@@ -4190,3 +4190,68 @@ fn a_foreign_or_reservation_buffer_at_zero_room_is_refused_for_its_buffer_ahead_
         "premise: the volume's own buffer meets the TableFull of zero room: {refused:?}"
     );
 }
+
+#[test]
+fn a_serving_clock_that_unwinds_at_a_write_s_own_reading_leaves_the_volume_lost_and_the_fill_s_retry_lost()
+ {
+    use super::super::publish_tests::key;
+    use super::super::readiness::State;
+    use super::super::volume_fixture::{Device, ample_io};
+    use super::super::writable_tests::{bytes, reserve};
+    use crate::storage::ReceiveError;
+    for (join, skip) in [(0, 0), (2 * UNIT, 0), (2 * UNIT, 2)] {
+        let row = format!("write_join {join}, the reading behind {skip}");
+        let storage = crate::storage::owner_fixture::storage_joining(join);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let scripted = Rc::new(Cell::new(None));
+        dev.volume.authority.clock = Box::new(UnwindingBehind(Rc::clone(&scripted)));
+        let mut waiting = reserve(&storage, &key(1), 4, 100).expect("a fill record");
+        if join > 0 {
+            let taken = waiting.receive(&mut dev.volume, &bytes(104, 1), &mut ample_io());
+            assert_eq!(taken, Ok(104), "{row}");
+            assert_eq!(
+                dev.volume.waiting_runs(),
+                1,
+                "premise: {row}: the one-unit record waits in a run"
+            );
+        }
+        let mut fill = reserve(&storage, &key(2), 4, 10_000).expect("a fill record");
+        let input = bytes(10_004, 2);
+        dev.control.clear_capture();
+        assert_eq!(
+            dev.volume.readiness(),
+            State::Live,
+            "premise: {row}: the volume serves"
+        );
+        scripted.set(Some(skip));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            fill.receive(&mut dev.volume, &input, &mut ample_io())
+        }))
+        .is_err();
+        assert_eq!(
+            (unwound, scripted.get(), dev.control.gone()),
+            (true, None, false),
+            "premise: {row}: the scripted reading unwound on a live device"
+        );
+        assert_eq!(
+            accepted_writes(&dev.control).len(),
+            usize::from(skip > 0),
+            "premise: {row}: the flush that returned submitted the waiting run, and the segment took no command"
+        );
+        assert_eq!(
+            dev.volume.readiness(),
+            State::Withheld,
+            "{row}: the unwound reading withdraws readiness"
+        );
+        assert!(
+            dev.volume.is_lost(),
+            "{row}: the unwound reading leaves the volume lost"
+        );
+        assert_eq!(
+            fill.receive(&mut dev.volume, &[], &mut ample_io()),
+            Err(ReceiveError::Lost),
+            "{row}: the fill's empty retry reports the loss"
+        );
+    }
+}
