@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -1730,6 +1730,60 @@ fn a_direct_child_that_ends_by_its_own_sigkill_behind_a_failed_one_reads_the_sto
     assert_eq!(code, Some(143), "{log}");
 }
 
+/// `Gate` pins the FIFO found when `made` opens `path`. [`Gate::opened`] uses that FIFO even if
+/// the directory entry changes.
+struct Gate(File);
+
+impl Gate {
+    /// When the final component of `path` is a symbolic link, `O_PATH | O_NOFOLLOW` pins the link
+    /// itself. The FIFO assertion then rejects the pinned link.
+    fn made(path: &std::path::Path) -> Self {
+        let made = Command::new("mkfifo").arg(path).status();
+        assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+        let pinned = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)
+            .expect("premise: the FIFO opens by path");
+        let kind = pinned.metadata().map(|entry| entry.file_type());
+        assert!(
+            kind.is_ok_and(|kind| kind.is_fifo()),
+            "premise: the entry at the gate's name is a FIFO"
+        );
+        Self(pinned)
+    }
+
+    /// With `O_NONBLOCK` the open fails with `ENXIO` while the FIFO has no reader.
+    fn opened(&self) -> bool {
+        let pinned = format!("/proc/self/fd/{}", self.0.as_raw_fd());
+        let gate = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pinned);
+        gate.is_ok_and(|mut gate| gate.write_all(b"go\n").is_ok())
+    }
+}
+
+#[test]
+fn a_gate_takes_its_line_through_the_fifo_it_pinned_behind_a_change_of_its_name() {
+    let case = Case::new();
+    let (gate, aside) = (case.path("gate"), case.path("aside"));
+    let held = Gate::made(&gate);
+    fs::rename(&gate, &aside).expect("the FIFO takes another name");
+    fs::write(&gate, b"").expect("a regular file at the gate's name");
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&aside)
+        .expect("a reader of the FIFO");
+    assert!(held.opened(), "the gate takes no line");
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the FIFO reads");
+    assert_eq!(read, b"go\n", "the line left the pinned FIFO");
+    let named = fs::read(&gate).expect("the file at the gate's name reads");
+    assert_eq!(named, b"", "the line went to the gate's name");
+}
+
 struct Traced(libc::pid_t);
 
 impl Traced {
@@ -1953,8 +2007,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     own_proc();
     let case = Case::new();
     let (pid, gate, started) = (case.path("pid"), case.path("gate"), case.path("started"));
-    let made = Command::new("mkfifo").arg(&gate).status();
-    assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+    let held = Gate::made(&gate);
     let member = "echo $$ > \"$1\"; read line < \"$2\"; sleep 300 & echo $! > \"$3\"";
     let words = [
         "--group",
@@ -1981,13 +2034,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
         tool.entered(libc::SYS_getpgid, u64::from(member), PREMISE),
         "premise: a pass reads the process group of the member {member} behind its listing"
     );
-    let opened = within(PREMISE, || {
-        let gate = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&gate);
-        gate.is_ok_and(|mut gate| gate.write_all(b"go\n").is_ok())
-    });
+    let opened = within(PREMISE, || held.opened());
     assert!(opened, "premise: the member {member} reads the FIFO");
     let child = case.written("started");
     let ended = within(PREMISE, || state(member).is_none_or(|state| state == b'Z'));
