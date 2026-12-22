@@ -1418,6 +1418,40 @@ fn a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach()
     }
 }
 
+#[test]
+fn a_same_volume_takeover_inside_the_barrier_s_recheck_takes_no_detach() {
+    let receipt = Key::Replacement(shard(1));
+    let reads = relisted_step_reads(|_| receipt);
+    assert!(reads >= 1, "the step reads the receipt");
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let successor = cell.shard(1).standby.expect("a named standby");
+    let behind = same_volume_takeover(cell.store().clone());
+    before_nth_read(&cell.faults, receipt, reads - 1, behind);
+    let step = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert_eq!(cell.shard(1).owner, successor);
+    assert_eq!(
+        step.detaches,
+        [],
+        "a detach behind a takeover committed inside the barrier's recheck"
+    );
+    let tenure = instance(successor.get());
+    for _ in 0..4 {
+        let later = turn(&mut cell);
+        assert!(
+            !later.detaches.contains(&(lost.active, tenure)),
+            "the new tenure detached"
+        );
+    }
+    assert!(
+        cell.fixture.world.breaks.is_empty(),
+        "{:?}",
+        cell.fixture.world.breaks
+    );
+}
+
 /// The cause that holds shard 1's `Replace` step ahead of its fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ahead {
@@ -1536,7 +1570,10 @@ fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
         Seen::Rebound => {
             let rebound = instance(9);
             super::super::actuate::plant_stored(cell.store(), lost.active, |held| {
-                let own = held.events.iter_mut().filter(|event| event.host == lost.owner);
+                let own = held
+                    .events
+                    .iter_mut()
+                    .filter(|event| event.host == lost.owner);
                 let attach = own.filter(|event| event.kind == EventKind::Attach).last();
                 attach.unwrap().instance = Some(rebound);
             });
@@ -1580,7 +1617,8 @@ fn a_relisting_a_refused_survey_read_writes_the_barrier() {
 }
 
 #[test]
-fn a_relisting_whose_binding_the_kept_witness_predates_writes_the_barrier_over_a_witness_read_again() {
+fn a_relisting_whose_binding_the_kept_witness_predates_writes_the_barrier_over_a_witness_read_again()
+ {
     barred_ahead_of_the_fence_by(Ahead::Unhealthy, Seen::Rebound, false);
 }
 
@@ -1655,7 +1693,8 @@ fn a_barrier_refused_ahead_of_the_detach_leaves_the_relisting_to_the_tick_s_barr
 }
 
 #[test]
-fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_over_the_kept_witness() {
+fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_over_the_kept_witness()
+ {
     let (mut cell, lost) = flip_tick();
     parked_shard_write(cell.store().clone());
     let owner = instance(lost.owner.get());
@@ -1664,7 +1703,11 @@ fn a_relisting_beside_a_failed_read_of_the_shard_s_records_writes_the_barrier_ov
     cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
     let before = shard_commits(&cell);
     let unread = turn(&mut cell);
-    assert_eq!(verdict(&unread), None, "the plan holds no step for the shard");
+    assert_eq!(
+        verdict(&unread),
+        None,
+        "the plan holds no step for the shard"
+    );
     assert_eq!(unread.detaches, []);
     assert_eq!(
         shard_commits(&cell),

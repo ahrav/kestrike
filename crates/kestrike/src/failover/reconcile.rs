@@ -1965,12 +1965,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<(), ReconcileError> {
-        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
-        if read.version() != witness.shard_version {
-            return Err(ReconcileError::Conflict);
-        }
         let receipt = self.receipt(witness.shard)?;
         if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
+            return Err(ReconcileError::Conflict);
+        }
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        if read.version() != witness.shard_version {
             return Err(ReconcileError::Conflict);
         }
         Ok(())
