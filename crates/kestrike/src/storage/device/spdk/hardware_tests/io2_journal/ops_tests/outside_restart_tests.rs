@@ -206,7 +206,7 @@ fn reopened(
         logged_at_the_shut: logged,
         warm_charge,
         cold_charge,
-        replay_bound: replay_bytes(range.end - range.start).expect("the replay's bound"),
+        replay_bound: replay_bytes(range.end.saturating_sub(range.start)).expect("the bound"),
         attach_refusal: None,
         outcome: None,
         installed: 0,
