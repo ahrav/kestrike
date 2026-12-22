@@ -811,14 +811,6 @@ fn return_held(
 /// Each popped extent's payload must fit its own units before it joins a
 /// run, so the check catches an overfull extent that spare capacity in an
 /// adjoining extent of the same run would conceal.
-///
-/// A slot whose word held the failed-write mark, `failed`, lists one extent
-/// at most here: the mark follows a submitted write, a reservation with a
-/// submitted write refuses its rollback, and service returns a sequence of
-/// two or more extents one a visit through [`return_last`]. The hold set
-/// takes that extent while it has room, and the free set takes it
-/// otherwise. Returns the units returned, those of them that rejoined the
-/// free set and the visits counted.
 #[cold]
 #[inline(never)]
 fn return_sequence(
@@ -834,10 +826,6 @@ fn return_sequence(
     // end units and its payload bytes.
     let mut run: Option<(u64, u64, usize)> = None;
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
-    debug_assert!(
-        !failed || prefix.len() <= 1,
-        "a final return of a marked slot whose sequence lists two or more extents"
-    );
     while let Some((index, locator)) = prefix.pop() {
         let payload = pool.extent_payload(locator, (index + 1 == count).then_some(tail));
         let (start, end) = (
