@@ -678,7 +678,10 @@ typedef struct kestrike_ticket {
  * or kestrike_lent_release spends the token. It is compared by its two
  * members, the all-zero token names nothing, and a spent token names
  * nothing again. One thread at a time uses a loan: a call that names a loan
- * another call is writing is refused.
+ * another call is writing is refused, and that refusal spends nothing, so
+ * the loan still owes its put or its release. A loan's token is used with
+ * the handle that issued it alone and inside the run that issued it, as a
+ * ticket is: the library tells no issuer.
  */
 typedef struct kestrike_loan_token {
 	uint32_t slot;
@@ -690,8 +693,10 @@ typedef struct kestrike_loan_token {
  * `ticket_present` reads KESTRIKE_PRESENT. Where it reads KESTRIKE_ABSENT
  * the call was refused for `cause`, a KESTRIKE_CAUSE_* value, started no
  * request, and the ticket names nothing; `cause` reads zero beside a
- * ticket. `attempted_us` is the time of the call's entry on the runtime's
- * clock, for a put its lend's.
+ * ticket. `attempted_us` is the handle's read of the runtime's clock for
+ * the call, for a put its lend's: the read stands behind the library's
+ * checks of the call's arguments and its lookup of the token, which may
+ * wait on the library's lock, and the deadline is judged at that read.
  */
 typedef struct kestrike_submit_result {
 	kestrike_ticket ticket;
@@ -703,8 +708,10 @@ typedef struct kestrike_submit_result {
 /*
  * What a lend answers. `loan` stands where `loan_present` reads
  * KESTRIKE_PRESENT. Where it reads KESTRIKE_ABSENT the lend was refused for
- * `cause`, a KESTRIKE_CAUSE_* value, at `attempted_us`, the time of the
- * call's entry; both read zero beside a loan.
+ * `cause`, a KESTRIKE_CAUSE_* value, at `attempted_us`, the handle's read
+ * of the runtime's clock for the lend, which stands behind the library's
+ * check of `result` and its lookup of the token, as a submit's does; both
+ * read zero beside a loan.
  */
 typedef struct kestrike_lend_result {
 	kestrike_loan_token loan;
@@ -757,8 +764,9 @@ typedef struct kestrike_put {
  * turn in which the client's engine admitted the request.
  *
  * The instants are microseconds on the runtime's clock, but `intended_us`,
- * the caller's own as the submit gave it: `attempted_us` the submitting
- * call's entry, for a put its lend's; `decided_us` the deciding turn, or
+ * the caller's own as the submit gave it: `attempted_us` the handle's read
+ * of its clock for the submitting call, behind that call's checks and its
+ * lookup of the token, for a put its lend's; `decided_us` the deciding turn, or
  * the take, the wait or the stop that wrote the terminal, never the
  * deadline; `end_us` the clock read behind it.
  */
@@ -837,8 +845,10 @@ int32_t kestrike_lend(kestrike_handle_token handle,
  * the count its put's two lengths sum to. This is the one copy of a put,
  * and it runs outside the library's locks. Returns KESTRIKE_REFUSED, with
  * nothing copied, for bytes that pass the room left of the metadata cap
- * plus the body cap, for a null `bytes` beside a `len` above zero, and for
- * a loan's token that names nothing. The library reads the bytes inside
+ * plus the body cap, for a null `bytes` beside a `len` above zero, for a
+ * loan's token that names nothing, and for a loan another call is writing.
+ * A refused write spends nothing: the loan stands as it stood and still
+ * owes its put or its release. The library reads the bytes inside
  * the call and keeps no pointer to them.
  */
 int32_t kestrike_lent_write(kestrike_handle_token handle,
@@ -852,7 +862,8 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
  * the bytes written into it are gone. A loan lent ahead of the runtime's
  * stop stays valid, and its put is refused KESTRIKE_CAUSE_STOPPED. Returns
  * KESTRIKE_REFUSED, with the loan as it stood, for a null or misplaced
- * `put`, a null key and a loan's token that names nothing.
+ * `put`, a null key, a loan's token that names nothing and a loan another
+ * call is writing.
  */
 int32_t kestrike_lent_put(kestrike_handle_token handle,
 			  kestrike_loan_token loan, const kestrike_put *put,
@@ -861,7 +872,8 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 /*
  * Returns a loan that was never put: spends its token and frees its entry.
  * Returns KESTRIKE_REFUSED for a token that names no loan, a spent one
- * among them: a loan is released or put once.
+ * among them: a loan is released or put once. It returns the same for a
+ * loan another call is writing, which that refusal does not spend.
  */
 int32_t kestrike_lent_release(kestrike_handle_token handle,
 			      kestrike_loan_token loan);
@@ -903,7 +915,11 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
  * entry returns to the handle, and the completion's `bytes` are dead from
  * this call on. Returns KESTRIKE_REFUSED for a ticket that keeps no
  * completion, a released one among them: a completion is released once. A
- * completion never released keeps its entry until the process exits.
+ * completion never released keeps its entry until the process exits. The
+ * calls that name one ticket are the caller's to order: a release beside a
+ * take or a wait of the same ticket can end the bytes that call's record
+ * names, and KESTRIKE_TAKEN_GONE from a take says nothing of whether a
+ * release would answer at that moment.
  */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket);
