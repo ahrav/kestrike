@@ -5178,6 +5178,41 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
 }
 
 #[test]
+fn a_get_under_a_class_whose_two_lengths_sum_past_usize_reads_mismatched_and_keeps_no_bytes() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let fill = [request(Op::Fill, 1)];
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
+    assert_eq!(acked, [Outcome::Acked]);
+    let classes = shape().classes;
+    let vast = [Class {
+        metadata: usize::MAX,
+        body: 1,
+    }];
+    assert_eq!(vast[0].staged(), usize::MAX);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.classes = &vast;
+    let get = Request {
+        class: 0,
+        ..request(Op::Get, 1)
+    };
+    assert_eq!(ops.start(0, get), None);
+    let judged = drained(&mut ops, || {});
+    assert_eq!(judged, [(0, Outcome::Mismatched)], "the judged read");
+    ops.keep_hits = true;
+    assert_eq!(ops.start(1, get), None);
+    let kept = drained(&mut ops, || {});
+    assert_eq!(kept, [(1, Outcome::Mismatched)], "the kept read");
+    let verified = ops.verified.take().expect("a complete read of the key");
+    assert_eq!((verified.version, verified.bytes.len()), (get.version, 0));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
 fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
     use super::ops::settled;
     use crate::storage::MetadataOutcome;
