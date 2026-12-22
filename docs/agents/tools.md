@@ -3923,6 +3923,7 @@ bash scripts/tool.sh native-install arm-part FILE
 bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
 bash scripts/tool.sh native-install digest-prefixes INCLUDEDIR PREFIX LINE
 bash scripts/tool.sh native-install identity PATH
+bash scripts/tool.sh native-install image
 bash scripts/tool.sh native-install named-output RECORD
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
@@ -4141,6 +4142,12 @@ exits 1 with `native-install: DIRECTORY is no directory`,
 `native-install: DIRECTORY stands on another mount than GENERATED` or
 `native-install: DIRECTORY cannot be listed: <error>`, the last for a directory that does not
 stand or cannot be looked up. `unnamed-outputs` holds the same rule by the same function.
+
+`image` prints the path of the binary that runs the word, on one line: the file the launcher
+built and started. A script asks it through the launcher and then starts that file itself, as
+`<path> <top level> native-install <word>`, where a second start through the launcher would run
+the launcher's Cargo build again. The word exits 1 where the system names no executable for
+the process, or names one whose path is no UTF-8 or holds a line feed.
 
 `named-output RECORD` prints the name that one record names by the same parse and exits 1 with
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``

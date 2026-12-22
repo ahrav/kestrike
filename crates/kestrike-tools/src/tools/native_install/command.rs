@@ -22,12 +22,29 @@ usage: native-install apply ROOT COPY TREE
        native-install cleared -- COMMAND [ARGUMENT ...]
        native-install digest-prefixes INCLUDEDIR PREFIX LINE
        native-install identity PATH
+       native-install image
        native-install named-output RECORD
        native-install patches ROOT
        native-install prefix PREFIX
        native-install scratch
        native-install tree GENERATED
        native-install unnamed-outputs GENERATED RECORD";
+
+/// # Errors
+///
+/// `image` refuses at exit 1 when `current_exe` fails, or when the path is not UTF-8 or holds a
+/// line feed.
+fn image() -> Result<String, Stop> {
+    let path = std::env::current_exe().map_err(|error| {
+        Stop::refused(format!("the tool's executable cannot be named: {error}"))
+    })?;
+    match path.to_str().filter(|text| !text.contains('\n')) {
+        Some(text) => Ok(format!("{text}\n")),
+        None => Err(Stop::refused(format!(
+            "the tool's executable {path:?} has no name of one line of UTF-8"
+        ))),
+    }
+}
 
 /// # Errors
 ///
@@ -50,6 +67,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         }
         ("digest-prefixes", [includedir, prefix, line]) => answered(includedir, prefix, line),
         ("identity", [path]) => identity(path),
+        ("image", []) => image(),
         ("named-output", [record]) => named_output(record),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),

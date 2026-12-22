@@ -158,6 +158,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["cleared", "true"],
         &["cleared", "true", "--"],
         &["scratch", "/a"],
+        &["image", "/a"],
         &["tree"],
         &["tree", "/a", "/b"],
         &["named-output"],
@@ -911,6 +912,13 @@ fn planted_output(outputs: &Path, name: &str) -> PathBuf {
         fs::write(output.join(file), file).unwrap();
     }
     output
+}
+
+#[test]
+fn image_prints_the_path_of_the_binary_that_ran_the_word() {
+    let binary = fs::canonicalize(BINARY).expect("the built binary resolves");
+    let line = format!("{}\n", binary.display());
+    assert_eq!(ran(&[OsStr::new("image")]), (Some(0), line, String::new()));
 }
 
 #[test]
