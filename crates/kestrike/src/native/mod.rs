@@ -1,5 +1,6 @@
 //! The process's native SPDK and DPDK environment, the arena's
-//! device-facing registration, and the DPDK ENA transport.
+//! device-facing registration, the DPDK ENA transport, and the hosted
+//! client a service links ([`hosted`]).
 //!
 //! Invariants owned by this module:
 //!

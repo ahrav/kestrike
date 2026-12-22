@@ -57,6 +57,12 @@
 //!
 //! On 64-bit Linux, the [`net`] module holds the network GET and PUT endpoints' substrate: exclusive owner-thread leases over the arena's packet pools, generation-checked request slots with a conserved census, shared request admission and wire routing, the checked fragment-to-buffer geometry, the one datagram seam both endpoint roles drive, which holds transmit sources until the device returns them, the frame codec, authenticated sessions, the owner and client transfer cores, the run-to-completion client endpoint, and the owner endpoint serving GETs and PUTs from a cache, a registration and a volume. Both endpoints run over the DPDK transport, and the client on its caller's thread, which polls it.
 //!
+//! On 64-bit Linux, a service links the hosted client, [`native::hosted`]:
+//! [`native::hosted::start`] takes a [`native::hosted::Config`] and gives the
+//! one [`native::hosted::Runtime`] of its process, and a
+//! [`native::hosted::Handle`] submits gets, puts and invalidates from any
+//! thread. `docs/agents/hosted-client.md` states what a service may rely on.
+//!
 //! The [`instrument`] module exposes per-thread heap counters for crate tests.
 //!
 //! Outside the `miri`, `kani`, `loom` and `protocol_contract` configurations,
