@@ -294,6 +294,9 @@ impl Actor {
 
 /// The [`Shared::publish`] control applies reports with waiter signaling disabled. It differs from the production call in the signal alone: it returns the count of the reports the table refused, so the turn's check that the table took each report holds this path too, and the control's deadlock is a missed wake and no request left without its terminal.
 fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> usize {
+    if reports.is_empty() {
+        return 0;
+    }
     let mut table = shared.lock();
     let end_us = shared.timer.now_us();
     let mut refused = 0;
@@ -361,6 +364,7 @@ fn idle_unmarked(shared: &Shared<Clock>) {
 fn stop_waking_one_entry(shared: &Shared<Clock>) {
     let mut table = shared.lock();
     table.stop(shared.timer.now_us());
+    shared.note_waiting(&table);
     drop(table);
     shared.waiters[0].notify_all();
     shared.polling.notify_one();
