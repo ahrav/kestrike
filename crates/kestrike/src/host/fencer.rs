@@ -71,7 +71,7 @@ use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError, ReservationCommand,
-    ReservationLimits, SelfPreempt, ServingClock, Terminal,
+    ReservationLimits, SelfPreempt, ServingClock, Terminal, contain,
 };
 
 #[cfg(test)]
@@ -264,23 +264,35 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
     /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
     /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
+    ///
+    /// A refused construction built no fencer, so the constructor still owns both closures and called neither.
+    /// Ahead of its check's return it drops `connect` and then `admit`, each inside an unwind boundary of its own:
+    /// a capture whose drop unwinds reaches neither the other closure nor the check. That cleanup is the
+    /// constructor's alone. A fencer that was built keeps both closures, and its release is another frame's:
+    /// the host's recovery drops them as LENT-DROPS of [`host`](crate::host) states, and [`Fencer::release`]
+    /// contains nothing.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
     ) -> Result<Self, SingleReachCheck> {
-        match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
-            Some(Mechanism::SingleReach) => {}
+        let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
+            Some(Mechanism::SingleReach) if attaches_kind(mapped.kind, mapped.pci) => None,
+            Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
             Some(Mechanism::NvmeReservations) => {
-                return Err(SingleReachCheck::Statement(Statement::Limits));
+                Some(SingleReachCheck::Statement(Statement::Limits))
             }
-            _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
+            _ => Some(SingleReachCheck::Statement(Statement::Neither)),
+        };
+        if let Some(check) = refused {
+            // The check is saved ahead of the two drops, each in a boundary of its own: a drop that unwinds
+            // reaches neither the other closure nor the check.
+            let _ = contain(move || drop(connect));
+            let _ = contain(move || drop(admit));
+            return Err(check);
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
-        if !attaches_kind(mapped.kind, mapped.pci) {
-            return Err(SingleReachCheck::Unsupplied);
-        }
         Ok(Self {
             arena,
             mode: Mode::SingleReach { reach },

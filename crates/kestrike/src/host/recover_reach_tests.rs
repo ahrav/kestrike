@@ -753,6 +753,7 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
         "the connect never runs, and with no fencer no sequence runs, so no bump"
     );
     assert_eq!(medium(&control), 0, "no device command");
+    assert_eq!(refused_construction(&mapped(DeviceKind::Ebs)), refused);
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let _assumed = crate::storage::device::assume_supplies(kind);
         let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
@@ -1385,6 +1386,10 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
         built.map(drop).unwrap_err(),
         SingleReachCheck::Statement(crate::failover::single_reach::Statement::Neither)
     );
+    assert_eq!(
+        refused_construction(&off_table),
+        SingleReachCheck::Statement(crate::failover::single_reach::Statement::Neither)
+    );
 }
 
 #[test]
@@ -1710,31 +1715,20 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
     assert_eq!(medium(&control), 0);
 }
 
+/// A kind the build attaches no device of refuses at construction, `Unsupplied`, with neither closure called.
+/// The constructor drops the two closures it was given, each once and outside the other's unwind, so the check
+/// returns where a closure's capture unwinds as it drops.
 #[test]
 fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let entry = mapped(kind);
         let arena = arena_with(16, 9);
         let gate = HostGate::qualified();
-        let called = Rc::new(std::cell::Cell::new(0));
-        let (connects, admits) = (Rc::clone(&called), Rc::clone(&called));
-        let connect = move || -> super::fencer::Connected<SimDisk> {
-            connects.set(connects.get() + 1);
-            Err(crate::storage::device::connect::ConnectError::Attach(
-                crate::storage::SpdkAttachError::Config,
-            ))
-        };
-        let admit: super::fencer::Admit<'_> = Box::new(move |_| {
-            admits.set(admits.get() + 1);
-            Ok(admission_of(mapped(kind)))
-        });
-        let built = Fencer::single_reach(&gate, &entry, (connect, admit), &arena);
         assert_eq!(
-            built.err(),
-            Some(SingleReachCheck::Unsupplied),
+            refused_construction(&entry),
+            SingleReachCheck::Unsupplied,
             "{kind:?}: a supply slot of the kind names no mechanism in this build"
         );
-        assert_eq!(called.get(), 0, "{kind:?}: no admission and no connect");
         let supplied = single_fencer(
             &gate,
             &entry,
@@ -2610,6 +2604,37 @@ fn lent<'a>(
         }
     });
     ((connect, admit), calls)
+}
+
+/// The check of a single-reach construction over `entry` that the constructor refuses, given a connector and an
+/// admission that each hold a watched capture whose drop unwinds where its thread is not panicking. The
+/// constructor owns both closures at the refusal: each drops once, outside the other's unwind, the connector
+/// first, and neither was called. An unwind that leaves the constructor fails the case, and so does a fencer.
+fn refused_construction(entry: &crate::bind::NvmeBinding) -> SingleReachCheck {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let watch = super::recover_tests::Watch::default();
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let own = crate::failover::restart::tests::own();
+    let (disk, _) = disk_over(&device, Some(instance()), own);
+    let (parts, calls) = lent(&watch, (true, true), (disk, own), true);
+    let gate = HostGate::qualified();
+    let built = catch_unwind(AssertUnwindSafe(|| {
+        Fencer::single_reach(&gate, entry, parts, &arena).err()
+    }));
+    let refused = built.unwrap_or_else(|payload| {
+        panic!(
+            "an unwind left the constructor with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    assert_eq!(calls.get(), (0, 0), "no connect and no admission");
+    assert_eq!(
+        *watch.borrow(),
+        [("connector", false), ("admission", false)],
+        "each closure dropped once, outside the other's unwind"
+    );
+    refused.expect("the constructor built a fencer")
 }
 
 /// A release of a single-reach fencer by `recover`.

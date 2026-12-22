@@ -88,7 +88,9 @@
 //!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
 //!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
 //!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
-//!     takes both closures with it in that caller's frame.
+//!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
+//!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
+//!     it was given, each inside a boundary of its own, ahead of its check's return.
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
