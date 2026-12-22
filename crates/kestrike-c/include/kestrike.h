@@ -28,7 +28,13 @@
  * from a start or a stop that does not return. The storage a call writes
  * into stays writable until the call returns, and no other call and no other
  * thread uses it meanwhile: the library's lock guards its tokens, not a
- * caller's memory. The guide
+ * caller's memory. The library writes to the process's error stream from its
+ * polling thread (the environment's log) and from the thread of a call that
+ * panics (the panic's report, ahead of the guard's return). Under the
+ * default action of SIGPIPE a write to an error stream whose reader is gone
+ * ends the process, so a host keeps that stream readable or sets the action
+ * of SIGPIPE to ignore ahead of kestrike_start; the notice of a start that
+ * holds is safe either way. The guide
  * `docs/agents/c-interface.md` states the rest of what a caller relies on.
  */
 
@@ -52,7 +58,11 @@ extern "C" {
 /* The library refused an argument; nothing was written and nothing changed. */
 #define KESTRIKE_REFUSED 1
 /*
- * A panic inside the call, which the library caught. From kestrike_start or
+ * A panic inside the call, which the library caught: the library is built
+ * with panics that unwind and compiles under no other strategy. The panic's
+ * report is written to the error stream ahead of this return, so a host
+ * that reads this number kept that stream readable or SIGPIPE ignored. From
+ * kestrike_start or
  * kestrike_stop it says that the polling thread may have ended with no
  * release run: the process then stays alive until the host or the device is
  * confirmed contained from outside.

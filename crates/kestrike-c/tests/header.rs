@@ -10,7 +10,7 @@
 //! `header/first.c`, a caller's first program, whose one line is the answer
 //! of a start from a whole record. The source case reads
 //! this crate's root: it opens with its import of the boundary and its
-//! refusal of a build whose panics abort, every exported item is one call
+//! refusal of a build whose panics do not unwind, every exported item is one call
 //! of the boundary's
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares. The
@@ -191,7 +191,7 @@ fn declared(header: &str) -> Vec<String> {
 
 /// The names `root`, the text of the crate's root, exports, sorted, where
 /// the root holds its import of the boundary, its one refusal of a build
-/// whose panics abort, and exported items alone, each
+/// whose panics do not unwind, and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
 /// function of its name to the boundary's guard, and every other item
 /// passes the guard one call of the boundary function of its name with its
@@ -204,13 +204,13 @@ fn exported(root: &str) -> Result<Vec<String>, String> {
     let text = lines.join(" ");
     let mut items = text.split("#[unsafe(no_mangle)] ");
     let import = "use kestrike::native::hosted::boundary; ";
-    let refusal = "#[cfg(panic = \"abort\")] compile_error!(\"";
+    let refusal = "#[cfg(not(panic = \"unwind\"))] compile_error!(\"";
     let opening = items.next().unwrap_or_default();
     let words = (opening.strip_prefix(import))
         .and_then(|rest| rest.strip_prefix(refusal))
         .and_then(|rest| rest.strip_suffix("\"); "));
     if !words.is_some_and(|words| !words.contains('"')) {
-        let opens = "the root opens with more or less than its import of the boundary and its refusal of a build whose panics abort";
+        let opens = "the root opens with more or less than its import of the boundary and its refusal of a build whose panics do not unwind";
         return Err(opens.to_owned());
     }
     let mut names = Vec::new();
@@ -340,10 +340,10 @@ mod interface {
     /// another list of names. A header
     /// that declares a call with white space ahead of its parameter list
     /// declares it all the same. A root with no refusal of a build whose
-    /// panics abort, or with the refusal under another condition, opens
-    /// with less than the rule asks. A header whose constant of the fetch
-    /// ladder is another number reads as that number, and one without the
-    /// constant reads as none.
+    /// panics do not unwind, or with a refusal of the aborting strategy
+    /// alone, opens with less than the rule asks. A header whose constant
+    /// of the fetch ladder is another number reads as that number, and one
+    /// without the constant reads as none.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -419,16 +419,16 @@ mod interface {
         let exports = exported(&more).expect("the planted export is of the closed form");
         assert!(exports.contains(&"kestrike_planted".to_owned()));
         assert_ne!(exports, declared(&header));
-        let refusal = "#[cfg(panic = \"abort\")]";
+        let refusal = "#[cfg(not(panic = \"unwind\"))]";
         let lacking: String = (root.lines())
             .filter(|line| !line.starts_with(refusal) && !line.starts_with("compile_error!"))
             .map(|line| format!("{line}\n"))
             .collect();
         assert_ne!(lacking, root, "the root's refusal is the planted item");
-        let elsewhere = root.replacen(refusal, "#[cfg(panic = \"unwind\")]", 1);
+        let weaker = root.replacen(refusal, "#[cfg(panic = \"abort\")]", 1);
         for (defect, planted) in [
-            ("no refusal of a build whose panics abort", lacking),
-            ("a refusal under another condition", elsewhere),
+            ("no refusal of a build whose panics do not unwind", lacking),
+            ("a refusal of the aborting strategy alone", weaker),
         ] {
             let opening = exported(&planted).expect_err(defect);
             assert!(
