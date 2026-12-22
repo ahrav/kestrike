@@ -22,7 +22,7 @@ use crate::storage::{BufferConfigError, EngineBudgetExceeded, IO_UNIT};
 /// An error of the engine, the request driver or the arena, borrowed to be printed as a sentence inside a hosted refusal's line.
 pub(super) struct Worded<'a, T>(pub(super) &'a T);
 
-/// Writes the one sentence of a start's budget that does not hold `what`, with the budget's own refusal: every line that reads a budget's refusal under a stage names the limit's field and the bytes needed the same way.
+/// Writes the one sentence of a start's budget that does not hold `what`, with the budget's own refusal: every worded line of a budget's refusal under a stage, of the client's memory, the source slots, the request driver and the engine client, names the limit's field and the bytes needed the same way.
 pub(super) fn short_of(
     f: &mut Formatter<'_>,
     what: &str,

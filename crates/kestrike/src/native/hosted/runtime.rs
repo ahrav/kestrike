@@ -125,7 +125,7 @@ pub struct StageRefusal {
 }
 
 impl StageRefusal {
-    /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused. A release held behind a start refused ahead of the attach keeps memory no device was given, and reads `false`, as a release that ran to its end does.
+    /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused. A release held behind a start refused ahead of the attach leased no device, and reads `false`, as a release that ran to its end does. The reading is of the registration's leases alone: `false` does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps.
     pub fn held_unproven(&self) -> bool {
         let attach = bringup::Stage::PortAttach;
         let attempted = self.stage == Stage::Dataplane(attach)
@@ -547,7 +547,11 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     let served = get(&runtime.handle(), key);
 ///     let report = runtime.stop();
 ///     if report.held_unproven() {
-///         stay_alive(&report);
+///         if let Err(refused) = &served {
+///             eprintln!("{refused}");
+///         }
+///         eprintln!("{report}");
+///         stay_alive();
 ///     }
 ///     served
 /// }
@@ -566,13 +570,12 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     eprintln!("{error}");
 ///     if let Some(StartError::Stage(refusal)) = error.downcast_ref::<StartError>() {
 ///         if refusal.held_unproven() {
-///             stay_alive(refusal);
+///             stay_alive();
 ///         }
 ///     }
 /// }
 ///
-/// fn stay_alive(held: &dyn std::fmt::Display) -> ! {
-///     eprintln!("{held}");
+/// fn stay_alive() -> ! {
 ///     loop {
 ///         std::thread::park();
 ///     }
@@ -604,7 +607,7 @@ where
     })
 }
 
-/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read or decode, and one written on another instance or during another boot. A new bind corrects each of those.
+/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read or decode, and one written on another instance or during another boot. Each of those is a state of the file, and a bind into a directory that holds no record writes a current one.
 const BIND_WRITES: &str =
     "`kestrike-bind` writes this file when it binds this host's network device";
 

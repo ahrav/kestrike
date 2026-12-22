@@ -3530,12 +3530,12 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
     let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
         data_cap: 24,
         boxes: 16,
-        reserve: 8,
-        ring: 16,
+        reserve: 9,
+        ring: 12,
         batch: 8,
         data_room: 16_048,
     }));
-    let short = "the stage Driver refused: the engine client refused its build: the reserve of 8 buffers, `dataplane.reserve`, is below the transport's receive ring of 16 plus one batch, `clients.batch`, of 8";
+    let short = "the stage Driver refused: the engine client refused its build: the reserve of 9 buffers, `dataplane.reserve`, is below the transport's receive ring of 12 plus one batch, `clients.batch`, of 8";
     let attach = bringup::Stage::PortAttach;
     let no_interface = bringup::StartError::PortAttach(DataplaneError::NoEni);
     let initialization = bringup::StartError::Environment(EnvError::Init(-1));
@@ -3648,9 +3648,9 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
     assert_eq!(read, held);
 }
 
-/// A stop's report reads the same three endings and answers `held_unproven` by the same reading, behind its start's attach: a release that ran to its end, one held at a pool behind the port's stop stage and short of the registration's undo, and one held behind the undo.
+/// A stop's report reads the same three endings and answers `held_unproven` by the same reading, behind its start's attach: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, and one held behind the undo.
 ///
-/// The case rejects a report that takes the port's stop stage among the stages that ran for the proof, one that reads a hold behind the port's proven stop as the device's, and one whose line of an unproven stop lets the process end.
+/// The case rejects a report that takes the port's stop stage among the stages that ran for the proof, one that reads a hold at the port's own stop as one the process may end behind, one that reads a hold behind the port's proven stop as the device's, and one whose line of an unproven stop lets the process end.
 #[test]
 fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
     let report = |outcome, release| StopReport { outcome, release };
@@ -3662,6 +3662,11 @@ fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
             report(Some(Outcome::Stopped), whole),
             false,
             "the stop's release ran to its end".to_owned(),
+        ),
+        (
+            report(None, held_at(ReleaseStage::PortStop, &RELEASE[..1])),
+            true,
+            format!("the stop's release is held at PortStop {UNPROVEN}"),
         ),
         (
             report(None, held_at(ReleaseStage::ReceivePool, &RELEASE[..2])),

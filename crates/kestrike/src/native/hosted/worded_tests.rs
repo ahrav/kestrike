@@ -3,8 +3,8 @@
 use super::worded::Worded;
 use crate::net::driver::DriverError;
 use crate::net::{
-    ClientError, EndpointConfigError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCoreError, MAX_DATAGRAM,
-    SourcesError,
+    ClientError, EndpointConfigError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCoreError, KeyError,
+    MAX_DATAGRAM, SourcesError,
 };
 use crate::storage::{BufferConfigError, EngineBudgetExceeded, IO_UNIT, PoolKind};
 
@@ -22,37 +22,37 @@ fn pool(values: [u32; 6]) -> String {
     Worded(&refused).to_string()
 }
 
-/// The engine client refuses its receive pool by three bounds under one kind, and the sentence names the ones that failed, each with the values it read: fewer data buffers than fetch boxes, a reserve below the ring plus a batch, and a data room below one datagram. Each row fails one bound and meets the other two, and the fourth fails all three. A value that meets all three, which the engine's check does not form, states its six values.
+/// The engine client refuses its receive pool by three bounds under one kind, and the sentence names the ones that failed, each with the values it read: fewer data buffers than fetch boxes, a reserve below the ring plus a batch, and a data room below one datagram. Each of the first three rows fails one bound and meets the other two at equality, and the fourth fails all three with five counts that differ from each other. A value that meets all three, which the engine's check does not form, states its six values.
 ///
-/// The case rejects a sentence that names a bound its values meet, one that leaves out the ring, which no field of the configuration states, and one that reads the reserve against the ring alone.
+/// The case rejects a sentence that names a bound its values meet, one that leaves out the ring, which no field of the configuration states, one that reads the reserve against the ring alone, and one that prints one count in another's place.
 #[test]
 fn the_pool_s_sentence_names_each_bound_that_failed_with_the_values_it_read() {
     let room = u32::try_from(MAX_DATAGRAM).expect("a datagram's bytes");
     let boxes = "the receive pool's 15 data buffers are fewer than the fetch boxes, `clients.fetch.boxes`, 16";
-    let reserve = "the reserve of 23 buffers, `dataplane.reserve`, is below the transport's receive ring of 16 plus one batch, `clients.batch`, of 8";
+    let reserve = "the reserve of 19 buffers, `dataplane.reserve`, is below the transport's receive ring of 12 plus one batch, `clients.batch`, of 8";
     let short = format!(
         "a receive buffer's data room of {} bytes is shorter than one datagram, {MAX_DATAGRAM} bytes",
         room - 1
     );
-    assert_eq!(pool([15, 16, 24, 16, 8, room]), boxes);
-    assert_eq!(pool([16, 16, 23, 16, 8, room]), reserve);
-    assert_eq!(pool([16, 16, 24, 16, 8, room - 1]), short);
+    assert_eq!(pool([15, 16, 20, 12, 8, room]), boxes);
+    assert_eq!(pool([16, 16, 19, 12, 8, room]), reserve);
+    assert_eq!(pool([16, 16, 20, 12, 8, room - 1]), short);
     assert_eq!(
-        pool([15, 16, 23, 16, 8, room - 1]),
+        pool([15, 16, 19, 12, 8, room - 1]),
         format!("{boxes}; {reserve}; {short}")
     );
     assert_eq!(
-        pool([16, 16, 24, 16, 8, room]),
+        pool([17, 16, 21, 12, 8, room]),
         format!(
-            "the receive pool is refused with 16 data buffers for 16 fetch boxes, a reserve of 24 buffers for a receive ring of 16 and a batch of 8, and a data room of {room} bytes"
+            "the receive pool is refused with 17 data buffers for 16 fetch boxes, a reserve of 21 buffers for a receive ring of 12 and a batch of 8, and a data room of {room} bytes"
         ),
         "a value none of whose bounds reads as failed states its six values"
     );
 }
 
-/// A budget's refusal reads as the bytes its refused charge needed in all, the use and the charge together, beside the limit, under each error that carries one.
+/// A budget's refusal reads as the bytes its refused charge needed in all, the use and the charge together, beside the limit, under each error that carries one, and each names what the budget does not hold.
 ///
-/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110.
+/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110. It rejects one error's sentence printed for another's, and a budget's refusal that drops its bytes.
 #[test]
 fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     let exceeded = EngineBudgetExceeded {
@@ -63,17 +63,40 @@ fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     let needed = "110 bytes are needed, 60 charged and 50 more, and the limit is 100";
     assert_eq!(Worded(&exceeded).to_string(), needed);
     let limit = "the budget, `dataplane.engine_bytes`, does not hold";
-    assert_eq!(
-        Worded(&SourcesError::Budget(exceeded)).to_string(),
-        format!("{limit} the source slots' records: {needed}")
-    );
-    let client = ClientError::Fetch(FetchCoreError::Budget(exceeded));
-    assert_eq!(
-        Worded(&DriverError::Client(client)).to_string(),
-        format!(
-            "the engine client refused its build: {limit} the client's request structures: {needed}"
-        )
-    );
+    let client = "the engine client refused its build";
+    let rows = [
+        (
+            Worded(&SourcesError::Budget(exceeded)).to_string(),
+            format!("{limit} the source slots' records: {needed}"),
+        ),
+        (
+            Worded(&DriverError::Budget(exceeded)).to_string(),
+            format!(
+                "{limit} the driver's table, its hub, what it holds of each endpoint or a client's request table: {needed}"
+            ),
+        ),
+        (
+            Worded(&DriverError::Client(ClientError::Keys(KeyError::Budget(
+                exceeded,
+            ))))
+            .to_string(),
+            format!("{client}: {limit} the key ring: {needed}"),
+        ),
+        (
+            Worded(&DriverError::Client(ClientError::Fetch(
+                FetchCoreError::Budget(exceeded),
+            )))
+            .to_string(),
+            format!("{client}: {limit} the client's request structures: {needed}"),
+        ),
+        (
+            Worded(&DriverError::Client(ClientError::Budget(exceeded))).to_string(),
+            format!("{client}: {limit} the client's sessions and its turn's scratch: {needed}"),
+        ),
+    ];
+    for (read, sentence) in rows {
+        assert_eq!(read, sentence);
+    }
 }
 
 /// A validator's refusal reads as a sentence with the value it carries and the number of the constant that states its bound, and prints no kind's name alone.
