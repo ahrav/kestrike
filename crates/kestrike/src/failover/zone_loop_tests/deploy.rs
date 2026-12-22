@@ -6159,3 +6159,61 @@ fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves
     );
     assert_eq!(zone.requests().len(), sent, "the loop sends no request");
 }
+
+/// The phase stands open under a host cap of two and no spacing when a restart's progress bound latches a halt
+/// over its unsettled wave. A reopen under a wider spacing would keep that gate with state that does not fit the
+/// new bounds: the loop refuses it `Unfit` with `Spacing` and leaves the phase as it stood. The gate stays
+/// rebuilt with its halt and its unreleased restart, the survey taken ahead of the refusal is actuated, and the
+/// queued `Abandon` is decided by that gate. One host holds a slot of the wave, so a reopen under a host cap of
+/// one and the gate's own spacing is accepted and keeps the halt.
+#[test]
+fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_leaves_the_phase() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let bounds = |hosts: u32, spacing_us: u64| {
+        Bounds::new(hosts, 1, 10 * S, 600 * S, 300 * S, 30 * S, spacing_us).unwrap()
+    };
+    let gate = StandbyGate::qualified();
+    let (mut zone, _) = reporting_old();
+    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 0), deadline(), 101);
+    assert_eq!(
+        widened,
+        Ok(()),
+        "a reopen over a gate with no halt takes any bounds"
+    );
+    zone.rebuild(Vec::new());
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+
+    zone.publish();
+    let standing = zone.survey();
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon).unwrap();
+    let wider = (zone.fixture.zone).open_served(&gate, bounds(2, 1), deadline(), 102);
+    assert_eq!(wider, Err(OpenRefusal::Unfit(Reason::Spacing)));
+    let kept = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (kept.rebuilt(), kept.unreleased().count(), kept.halt()),
+        (true, 1, halted),
+        "the refused reopen leaves the gate rebuilt, with its row and its halt"
+    );
+    zone.actuated(standing);
+    let decided = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        (decided.decisions, zone.unreleased()),
+        (vec![Decision::Accepted], 0),
+        "the survey taken ahead of the refusal is actuated, and the gate decides the queued abandon"
+    );
+    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 0), deadline(), 102);
+    let reopened = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (lower, reopened.rebuilt(), reopened.halt()),
+        (Ok(()), false, halted),
+        "a host cap of one holds the one host with a slot, and the reopen keeps the gate in its rebuild wait"
+    );
+}

@@ -1598,3 +1598,69 @@ fn a_rebuild_stops_reading_its_log_at_the_first_row_it_refuses() {
         (Err(RebuildError::Malformed(unreported.id)), 1)
     );
 }
+
+/// Under caps of two, hosts 1 and 2 each hold a verified restart of release 1 and owe another shard when the
+/// halt latches, and no action is unreleased. Both hosts hold a slot, a slot leaves the flight only by its
+/// host's next restart, and no restart is admitted above a cap, so the gate's state fits no host cap below two.
+/// A wider spacing fits no halted gate, since a row dropped under the present spacing spaces no host. The gate's
+/// own bounds, a higher host cap and a narrower spacing fit, and every bound fits a gate with no halt. Over a
+/// halted gate whose installed color is recorded done no host holds a slot, so a host cap of one fits.
+#[test]
+fn a_halted_gate_s_state_fits_no_host_cap_below_its_slots_and_no_wider_spacing() {
+    let caps = |hosts: u32, spacing_us: u64| {
+        Bounds::new(hosts, 2, 10, 10_000, 5_000, 100, spacing_us).unwrap()
+    };
+    let mut world = World::new();
+    world.put(shard_record(6, 2, Some(3)));
+    world.put(shard_record(7, 1, Some(3)));
+    let mut replaced = rebuilt(caps(2, 5));
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    world.later(20);
+    world.complete(&canary[0]);
+    let first = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    world.later(1);
+    let second = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    assert_eq!(
+        pairs_of(&[canary[0], first[0], second[0]]),
+        [(1, 1), (1, 5), (2, 2)]
+    );
+    assert_eq!(
+        replaced.fits(&caps(1, 9)),
+        Ok(()),
+        "a reopen over a gate with no halt gives a new gate"
+    );
+    world.later(20);
+    world.complete(&first[0]);
+    world.complete(&second[0]);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!((read(&halted), replaced.unreleased().count()), (ALARMED, 0));
+    world.inputs.store_alarm = false;
+    let fit = [caps(1, 5), caps(2, 6), caps(2, 5), caps(3, 0)].map(|to| replaced.fits(&to));
+    assert_eq!(
+        fit,
+        [Err(Reason::HostCap), Err(Reason::Spacing), Ok(()), Ok(())],
+        "a lower host cap, a wider spacing, the gate's own bounds, a higher host cap under a narrower spacing"
+    );
+    world.later(5);
+    let mut gate = reopened(&replaced, caps(2, 5), world.now_us);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        pairs_of(&resumed.admitted),
+        [(1, 7)],
+        "under the gate's own host cap the wave admits a restart that host 1 owes"
+    );
+
+    let mut world = solo();
+    world.records.remove(&shard(1));
+    world.records.remove(&shard(5));
+    let mut done = rebuilt(caps(2, 5));
+    let installed = tick(&mut done, &mut world, vec![rollback(A, u64::MAX)]);
+    assert_eq!(installed.state, State::Done);
+    alarmed(&mut done, &mut world);
+    assert_eq!(
+        [caps(1, 5), caps(2, 6)].map(|to| done.fits(&to)),
+        [Ok(()), Err(Reason::Spacing)],
+        "no host holds a slot of a color recorded done, and the spacing reads rows of every release"
+    );
+}
