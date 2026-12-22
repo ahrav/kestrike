@@ -27,6 +27,15 @@
 //!   requests ahead of the baseline, and on the client its incarnation returns, for a job no turn adopted.
 //!   Where the incarnation returns no client, no tally stands to read, and the caller holds no proof that
 //!   the cycle named no end.
+//!
+//! What the reading leaves to its caller:
+//!
+//! - [`CycleEnd::of`] reads the tally alone and names no end for a count of refusals or of `Log` results. A
+//!   refusal is an outcome the client knows. A `Log` result follows a request whose own outcome the client
+//!   knows: the client replaced the result because the log write that would have made the mark it raised
+//!   durable failed. Every such result leaves the client withdrawn, and the duties end the tenure by their
+//!   own exit (`Rerun::Withdrawn`). This reading does not decide whether the cycle of such an owner must
+//!   also end there: the caller that ends the tenure holds the client's alarm for that.
 
 use std::fmt;
 
@@ -44,7 +53,9 @@ pub enum CycleEnd {
 
 impl CycleEnd {
     /// The end a count of `outcome` names, `None` for an outcome whose count ends no cycle. The match names
-    /// every outcome a client tallies, so a further one does not compile until this rule decides it.
+    /// every outcome a client tallies, so a further one does not compile until this rule decides it. A
+    /// refusal and a `Log` result each follow a request whose own outcome the client knows, and the module
+    /// text says what a `Log` result leaves to the caller.
     const fn counted(outcome: Tallied) -> Option<Self> {
         match outcome {
             Tallied::Unknown => Some(Self::Unknown),
