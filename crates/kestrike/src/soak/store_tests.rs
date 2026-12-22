@@ -17,6 +17,8 @@ use crate::storage::store::Tracked;
 
 #[path = "store_failed_sync_tests.rs"]
 pub(super) mod failed_sync;
+#[path = "store_record_mount_tests.rs"]
+mod record_mount;
 
 /// A fresh private state directory: created exclusively, so the test owns everything under it.
 pub(in crate::soak) fn state(name: &str) -> PathBuf {

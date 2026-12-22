@@ -63,6 +63,13 @@
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
 //! its [`HeldDir`] refers to.
 //!
+//! RECORD-MOUNT: every record file that [`LocalStore::open`] returns stands on the mount of the store's
+//! [`HeldDir`]. The open reads the mount ID of the opened file and of the held directory by `statx` on each open
+//! descriptor and requires the two IDs to match. A file mounted at a record's name stands on another mount than
+//! the directory, so the open refuses it with `InvalidData` ahead of every slot write and sync. The open also
+//! returns `InvalidData` when a `statx` answer omits the mount ID. A store directory that is a mount point, or
+//! that the held descriptor reached through a bind mount, has its record files opened on that descriptor's mount.
+//!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
 //! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
@@ -322,7 +329,7 @@ impl std::ops::Deref for Locked<'_> {
 }
 
 /// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
-/// mode 0600 and exactly one hard link, and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
+/// mode 0600 and exactly one hard link, stands on the mount of `dir` (RECORD-MOUNT), and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
 /// of the highest version among the slots that hold one, and a file whose slots hold no item fails to load with
 /// `InvalidData`.
@@ -368,6 +375,11 @@ impl LocalStore {
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
     /// `open` returns `ELOOP` when the final component of `path` is a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// `open` returns `Ok(None)` for `NotFound` from `regular_at`. It propagates other errors from `regular_at`
+    /// and errors from [`LocalStore::placed`] and [`LocalStore::admits`].
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
         let file = match crate::bind::HeldDirectory::regular_at(path, write) {
             Ok(file) => file,
@@ -378,8 +390,34 @@ impl LocalStore {
         if let (true, Some(errno)) = (write, UNWRITABLE.get()) {
             return Err(io::Error::from_raw_os_error(errno));
         }
+        self.placed(path, &file)?;
         self.admits(path, &file)?;
         Ok(Some(file))
+    }
+
+    /// RECORD-MOUNT: `placed` requires the mount ID of `file`, the file [`LocalStore::open`] opened at `path`, to
+    /// match the held directory's. [`Place::of`] reads each mount ID through the corresponding open descriptor.
+    ///
+    /// # Errors
+    ///
+    /// `placed` returns `InvalidData` when the two mount IDs differ and when [`Place::of`] returns `Unsupported`,
+    /// as it does for a `statx` answer that omits the mount ID. The `InvalidData` message names the record file
+    /// and the cause. `placed` propagates every other error of [`Place::of`].
+    fn placed(&self, path: &Path, file: &File) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        let mounts =
+            Place::of(&self.dir.0).and_then(|held| Ok((held.mount, Place::of(file)?.mount)));
+        match mounts {
+            Ok((held, opened)) if held == opened => Ok(()),
+            Ok(_) => refused(format!(
+                "the record file {name} stands on another mount than the store directory"
+            )),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => refused(format!(
+                "the kernel reports no mount ID for the record file {name} or for the store directory"
+            )),
+            Err(error) => Err(error),
+        }
     }
 
     /// # Errors
