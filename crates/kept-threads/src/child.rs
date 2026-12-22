@@ -530,6 +530,7 @@ impl ExactChild {
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
+    /// When `kill_and_reap` returns `false`, `finish` mutes both pipes with a budget of [`KEPT_BYTES`] per pipe.
     ///
     /// # Panics
     ///
@@ -639,6 +640,8 @@ impl ExactChild {
     /// returned an error other than `ECHILD`, `paused` returned false, or
     /// a clock read failed,
     /// and the child moved to [`UNREAPED`].
+    /// If a refused kill leaves `self.settled` false and `reaped_within(GRACE)` returns `false`, `reap_unreaped` makes one nonblocking reap attempt for the child in `self.started`, if present.
+    /// For that child, `kill_and_reap` returns the result of `Launched::released`.
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
             return true;
