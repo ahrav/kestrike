@@ -62,7 +62,9 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
-pub use bound::{BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, startup_notice};
+pub use bound::{
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
