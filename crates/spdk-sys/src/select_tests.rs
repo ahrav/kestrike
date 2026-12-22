@@ -1798,9 +1798,33 @@ fn documented_recipe() -> (Vec<String>, String, String) {
     (options, flags, drivers)
 }
 
-const CONFIGURE_STUB: &str = "printf '%s\\n' \"$@\" > \"$TMPDIR/words/configure\"\n";
-const MAKE_STUB: &str =
-    "[ \"${1:-}\" = install ] || printf '%s\\n' \"$@\" > \"$TMPDIR/words/make\"\n";
+const CONFIGURE_STUB: &str = "printf '%s\\n' \"$@\" > \"$TMPDIR/words/configure\"\n\
+    printf '%s\\n' \"${CC-}\" >> \"$TMPDIR/words/cc\"\n";
+const MAKE_STUB: &str = "printf '%s\\n' \"${CC-}\" >> \"$TMPDIR/words/cc\"\n\
+    [ \"${1:-}\" = install ] || printf '%s\\n' \"$@\" > \"$TMPDIR/words/make\"\n";
+
+/// The line of `build-inputs.txt` that states the prefix map of a build.
+const MAP_LINE: &str =
+    "map -ffile-prefix-map=TREE=/spdk-sys-build -fdebug-prefix-map=TREE=/spdk-sys-build\n";
+
+/// `mapped_trees` returns each directory that `map` names as `/spdk-sys-build`. It panics unless
+/// `map` holds `-ffile-prefix-map` and `-fdebug-prefix-map`, in that order, for each directory.
+fn mapped_trees(map: &str) -> Vec<PathBuf> {
+    let flags: Vec<&str> = map.split(' ').collect();
+    assert!(flags.len().is_multiple_of(2), "{map}");
+    flags
+        .chunks(2)
+        .map(|pair| {
+            let tree = pair[0]
+                .strip_prefix("-ffile-prefix-map=")
+                .and_then(|rest| rest.strip_suffix("=/spdk-sys-build"))
+                .unwrap_or_else(|| std::panic!("{map}"));
+            let debug = std::format!("-fdebug-prefix-map={tree}=/spdk-sys-build");
+            assert_eq!(pair[1], debug, "{map}");
+            PathBuf::from(tree)
+        })
+        .collect()
+}
 
 fn read_if_present(path: &Path) -> Option<String> {
     match std::fs::read_to_string(path) {
@@ -1815,6 +1839,8 @@ struct Built {
     cloned: bool,
     configure: Option<Vec<String>>,
     make: Option<Vec<String>>,
+    /// The directories that the prefix map of `make`'s `CXX` word names.
+    trees: Vec<PathBuf>,
     inputs: Option<String>,
     prefix: PathBuf,
     stdout: String,
@@ -1887,11 +1913,30 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
         read_if_present(&dir.join(name))
             .map(|text| text.lines().map(ToString::to_string).collect::<Vec<_>>())
     };
+    let mut make = words("make");
+    let map = make.as_mut().map(|words| {
+        let word = words.pop().unwrap_or_default();
+        match word.strip_prefix("CXX=c++ ") {
+            Some(map) => map.to_string(),
+            None => {
+                std::panic!("make's last word is `{word}`, which is no C++ compiler with a map")
+            }
+        }
+    });
+    if let Some(map) = &map {
+        let named = start.variables.iter().find(|(name, _)| *name == "CC");
+        let cc = named.map_or("cc".into(), |(_, value)| value.to_string_lossy());
+        for compiler in words("cc").unwrap_or_default() {
+            let mapped = std::format!("{cc} {map}");
+            assert_eq!(compiler, mapped, "the CC of configure and make");
+        }
+    }
     let built = Built {
         success: output.status.success(),
         cloned: read_if_present(&cloned).is_some(),
         configure: words("configure"),
-        make: words("make"),
+        make,
+        trees: map.as_deref().map(mapped_trees).unwrap_or_default(),
         inputs: read_if_present(&prefix.join("share/spdk-sys/build-inputs.txt")),
         prefix: prefix.to_path_buf(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -1963,12 +2008,25 @@ fn the_build_appends_dpdk_s_v2_platform_for_arm_part_0xd84_alone() {
         );
         let make = ["-j1".to_string(), flags.clone(), drivers.clone()];
         assert_eq!(built.make.as_deref(), Some(&make[..]), "{case}");
+        let [drawn] = &built.trees[..] else {
+            std::panic!("{case}: the map names {:?}", built.trees);
+        };
+        assert_eq!(drawn.parent(), Some(root.as_path()), "{case}");
+        let name = drawn
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        let letters = name.strip_prefix("tmp.").unwrap_or_default();
+        assert!(
+            letters.len() == 10 && letters.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+            "{case}: the map names {name}, which is no name of `mktemp -d`"
+        );
         let mut inputs: String = configure
             .iter()
             .map(|option| std::format!("configure {option}\n"))
             .collect();
         inputs.push_str(&std::format!(
-            "make {flags}\nmake {drivers}\ncc stub cc 1.0\nenv CC= CFLAGS= LDFLAGS=\n"
+            "make {flags}\nmake {drivers}\ncc stub cc 1.0\nenv CC= CFLAGS= LDFLAGS=\n{MAP_LINE}"
         ));
         assert_eq!(built.inputs.as_deref(), Some(inputs.as_str()), "{case}");
     }
@@ -1995,7 +2053,7 @@ fn the_build_appends_dpdk_s_v2_platform_for_arm_part_0xd84_alone() {
         let inputs = renamed.inputs.unwrap_or_default();
         let named = std::format!(
             "configure {option}\nmake {flags}\nmake {drivers}\ncc stub cc 1.0\nenv CC= CFLAGS= LDFLAGS=\n\
-             prefix {} resolves to {}\n",
+             {MAP_LINE}prefix {} resolves to {}\n",
             spelled.display(),
             resolved.display()
         );
@@ -3144,6 +3202,76 @@ fn the_build_reads_the_tool_s_answers_under_a_bash_env_that_prints() {
     assert_eq!(built.make.as_deref(), Some(&make[..]), "{}", built.stderr);
 }
 
+/// `mktemp -d` spells the build tree under `TMPDIR` as the caller wrote it, and a compiler names
+/// the directory it runs in by its resolved path. The prefix map covers both the spelled and
+/// resolved build-tree paths.
+#[test]
+fn the_build_maps_its_tree_as_spelled_and_as_resolved_under_a_linked_scratch() {
+    let tree = Tree::new("install-linked-scratch");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root, &link).unwrap();
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let start = Start {
+        variables: &[("TMPDIR", link.as_os_str())],
+        ..Start::plain()
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let [spelled, resolved] = &built.trees[..] else {
+        std::panic!("the map names {:?}: {}", built.trees, built.stderr);
+    };
+    assert_eq!(spelled.parent(), Some(link.as_path()));
+    assert_eq!(resolved.parent(), Some(root.as_path()));
+    assert_eq!(spelled.file_name(), resolved.file_name());
+    let inputs = built.inputs.unwrap_or_default();
+    assert!(inputs.ends_with(MAP_LINE), "{inputs}");
+    assert!(!inputs.contains("tmp."), "{inputs}");
+}
+
+/// `build` enforces the prefix map's path restrictions before cloning: it rejects build-tree
+/// paths containing `=` or a space.
+#[test]
+fn the_build_refuses_a_tree_whose_name_the_prefix_map_cannot_carry() {
+    let tree = Tree::new("install-unlisted-scratch");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    for name in ["a=b", "a b"] {
+        let scratch = root.join(name);
+        std::fs::create_dir(&scratch).unwrap();
+        let dir = scratch.join("case");
+        std::fs::create_dir(&dir).unwrap();
+        let prefix = root.join(std::format!("prefix-{}", name.len()));
+        std::fs::create_dir_all(&prefix).unwrap();
+        let start = Start {
+            variables: &[("TMPDIR", scratch.as_os_str())],
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &prefix, None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(!built.success, "{name}: the build exited 0");
+        assert!(!built.cloned, "{name}: the refused build cloned");
+        let refusal = std::format!("install.sh: the build tree {}/tmp.", scratch.display());
+        assert!(built.stderr.contains(&refusal), "{name}: {}", built.stderr);
+        assert!(
+            built.stderr.contains("holds a byte outside "),
+            "{name}: {}",
+            built.stderr
+        );
+        assert_eq!(entries(&scratch), [OsString::from("case")], "{name}");
+    }
+}
+
 /// The copy of the install script stands two levels below a stand-in launcher, which answers a
 /// word with the bytes of the file of that name under `REPLIES` at exit 0.
 fn under_a_stand_in_launcher(root: &Path) -> PathBuf {
@@ -3608,7 +3736,7 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             .filter(|name| !SHELL_SET.contains(name))
             .map(ToString::to_string)
             .collect();
-        let mut expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
+        let mut expected: BTreeSet<String> = ["CC", "CFLAGS", "HOME", "PATH", "TMPDIR"]
             .map(ToString::to_string)
             .into();
         if name == "PIP_CONFIG_FILE" {

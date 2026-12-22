@@ -44,10 +44,9 @@
 # then configures with the options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
-# the DPDK driver set and installs. It keeps the effective build inputs (the
-# configure options, make variables, compiler version, compiler environment
-# and, where PREFIX as spelled differs from its resolved path, both paths) as
-# PREFIX/share/spdk-sys/build-inputs.txt, writes
+# the DPDK driver set and installs. It keeps the effective build inputs as
+# PREFIX/share/spdk-sys/build-inputs.txt, whose lines "The tool native-install"
+# of docs/agents/tools.md lists, writes
 # PREFIX/share/spdk-sys/build.txt (the `Source` line of the checked-out
 # commits and the measurement `measure` takes of the fresh install), and runs
 # `record`.
@@ -126,6 +125,8 @@ NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
 # LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
 LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
+# TREE_NAME gives the build tree's paths in an archive one name across builds.
+TREE_NAME=/spdk-sys-build
 CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examples --disable-apps
   --without-crypto --without-fuse --without-uring --without-rdma --without-vhost --without-virtio
   --without-vfio-user --without-idxd --without-iscsi-initiator --without-xnvme --without-nvme-cuse
@@ -316,7 +317,7 @@ record() (
 
 build() (
   local spelled=$1 answer resolved of judged prefix part tree stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held
+  local applied entry new compiler shared held physical map
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -357,6 +358,12 @@ build() (
   "${TOOL[@]}" scratch || exit
   tree=$(mktemp -d)
   trap 'rm -rf "$tree"' EXIT
+  physical=$(cd -P -- "$tree" && pwd -P) || die "the build tree $tree does not resolve"
+  [[ $tree != *[!$LISTED]* && $physical != *[!$LISTED]* ]] \
+    || die "the build tree $tree, which resolves to $physical, holds a byte outside $LISTED, and the compilers' prefix map names it as one word; set TMPDIR to a directory of those bytes"
+  map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
+  [ "$physical" = "$tree" ] \
+    || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
@@ -368,8 +375,9 @@ build() (
   applied=$("${TOOL[@]}" apply native "$tree/applied" "$tree/spdk") || exit
   stage=$tree/stage$prefix
   mkdir -p "$stage"
-  (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
-    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
+  (cd "$tree/spdk" && export CC="${CC:-cc} $map" \
+    && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
+    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" "CXX=c++ $map" \
     && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
@@ -421,6 +429,7 @@ build() (
       printf 'make %s\n' "${variables[@]}"
       printf 'cc %s\n' "$compiler"
       printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
+      printf 'map -ffile-prefix-map=TREE=%s -fdebug-prefix-map=TREE=%s\n' "$TREE_NAME" "$TREE_NAME"
       [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
       > "$new"
     chmod 0644 -- "$new"
