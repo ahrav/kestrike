@@ -561,6 +561,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
 ///   source spells the name it brings, and a macro's parameter ahead of `as` brings none.
+///   Where two repetitions stand one behind the other, or one stands inside another, the
+///   name ahead of them is brought under no name, as in
+///   `use a::PROGRAM$(::b)?$(::c)? as TOOL;`, and a start by the new name passes.
 ///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
 ///   `=>` among them, and a rename behind it passes. Names are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
@@ -568,9 +571,13 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
 ///   behind any word: its last word names the constant. `<Command>::new` is the same start,
 ///   and so is one with a generic list behind `new`: the list runs to the `>` that closes it,
-///   and a `>` of an arrow or inside parentheses, brackets or braces closes nothing. A `>`
-///   that a macro's repetition holds as its separator, as in `<$($t)>+>`, ends the list, and
-///   a start behind such a list passes;
+///   and a `>` of an arrow or inside parentheses, brackets or braces closes nothing. A
+///   macro's repetition whose separator is `>`, `<` or `=>`, as in `<$($t)>+>`, is not read
+///   as one, in the list behind `new` or in a generic list of the argument's path: the
+///   reader does not find where such a list ends, and the start passes. A repetition in the
+///   start itself is not read either, in its receiver, around the list behind `new` or in
+///   its argument's path, as in `Command::new($($module::PROGRAM)::+)`, and such a start
+///   passes;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
