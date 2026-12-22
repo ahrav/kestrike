@@ -325,8 +325,10 @@ MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
 The command runs the judge without its flag --gets. In that run a tools build that meets the condition under
 KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the
 command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the
-published samples file, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of
-them that ended refused and error.
+published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and
+those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file
+with a phase left open or absent, for one in which a get ended mismatched and for one past the judge's limit
+of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
 or more bytes than its class holds, whether the read then completed or failed; its read completed under another
 key than the one asked; it completed under another version than its first chunk's; it completed with another
