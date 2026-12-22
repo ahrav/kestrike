@@ -2521,6 +2521,7 @@
             "host::duties::roll_tests::control_closed_log_evidence_fed_only_at_its_slot_resumes_the_requested_restart_cut",
             "host::duties::roll_tests::rolling_duties_without_a_capture_policy_start_no_roll",
             "host::duties::roll_tests::two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation",
+            "host::duties::spent_tests::a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoint_the_cut_and_the_chain",
             "host::duties::spent_tests::a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_the_restart",
             "host::duties::spent_tests::a_spent_open_whose_certification_the_store_refuses_sets_the_latch_and_refuses_an_invalidate_meanwhile",
             "host::duties::spent_tests::a_spent_open_whose_certification_reply_is_lost_sets_the_latch_and_refuses_an_invalidate_meanwhile",

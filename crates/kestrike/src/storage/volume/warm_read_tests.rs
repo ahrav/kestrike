@@ -4411,6 +4411,7 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
                 identity: true,
                 covered: true,
                 cold_root,
+                spent: false,
             };
             if matches!(outcome, MetadataOutcome::Unloadable(_))
                 || cold_root

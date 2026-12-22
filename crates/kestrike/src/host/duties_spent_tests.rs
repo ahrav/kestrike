@@ -7,11 +7,13 @@ use super::capture_tests::{GetRun, capture_duties_under, policy_every, replaced,
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, fill_step, periods, records};
 use super::{Duties, Open};
 use crate::failover::report::Observed;
+use crate::host::fallback::{Fallback, Held};
+use crate::host::incarnation::Fell;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::staged_over;
-use crate::host::serve::tests::{restart_short_of_live, warm_volume_at};
+use crate::host::serve::tests::warm_volume_at;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
@@ -23,8 +25,7 @@ use crate::storage::store::{Client, Key, Refusal, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
 use crate::storage::{
-    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, MetadataOutcome,
-    Readiness, WorkBudget,
+    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
 };
 
 /// The record names a checkpoint of objects 1 to 4 and one suffix `[LSN_LIMIT, LSN_LIMIT + 1)` certified to its end,
@@ -415,14 +416,148 @@ fn a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_t
         Some((LSN_LIMIT + 1, LSN_LIMIT + 1)),
         "the open certified the block ahead of its stop"
     );
-    let at = block_unit(LSN_LIMIT) as usize * IO_UNIT;
+    flip_block(&media, LSN_LIMIT);
+    let stopped = shard_record(&store);
+    for restart in 1..=2 {
+        let settled = restart_settled((&store, &own_holds(), &media));
+        assert!(
+            matches!(settled.exit, Exit::Held { .. }),
+            "restart {restart}: {:?}",
+            settled.exit
+        );
+        assert_eq!(
+            settled.cause, "LoadRefusal::StaleWrite cause=Saved",
+            "restart {restart}: the warm load refuses the hole"
+        );
+        let kept = crate::failover::records::ShardRecord {
+            attempts: stopped.attempts + restart,
+            ..stopped
+        };
+        assert_eq!(
+            shard_record(&store),
+            kept,
+            "restart {restart}: the settlement keeps the checkpoint, the cut and the chain, and E rises by the bump alone"
+        );
+        assert_eq!(
+            settled.fallback,
+            Fell::Back(Fallback::Held(Held::Spent)),
+            "restart {restart}: the cold fallback holds on the spent record"
+        );
+        let entry = settled
+            .handed
+            .expect("the held final status reaches the cell");
+        assert_eq!(
+            (entry.held_load(), entry.load_refusal, entry.spent),
+            (true, Some(crate::storage::LoadRefusal::StaleWrite), false),
+            "restart {restart}: the entry reads a held load, and no serving state carries the spent flag"
+        );
+    }
+}
+
+fn flip_block(media: &Media, lsn: u64) {
+    let at = block_unit(lsn) as usize * IO_UNIT;
     (media.borrow_mut()[at..at + IO_UNIT].iter_mut()).for_each(|byte| *byte = !*byte);
-    let (exit, outcome) = restart_short_of_live((&store, &own_holds(), &media), || storage(1));
-    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
-    assert!(
-        matches!(outcome, Some(MetadataOutcome::Unloadable(_))),
-        "{outcome:?}"
+}
+
+#[test]
+fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoint_the_cut_and_the_chain()
+ {
+    let (store, media, _) = warm_volume_at(LSN_LIMIT - 1, (1, 1), |replace, _| vec![replace]);
+    let before = shard_record(&store);
+    let last = before.ancestry.as_slice().last().copied();
+    assert_eq!(
+        last.map(|suffix| (suffix.certified, suffix.end)),
+        Some((LSN_LIMIT, LSN_LIMIT)),
+        "premise: the chain ends at the last LSN, which a successor's suffix still takes"
     );
+    flip_block(&media, LSN_LIMIT - 1);
+    let settled = restart_settled((&store, &own_holds(), &media));
+    assert!(
+        matches!(settled.exit, Exit::Held { .. }),
+        "{:?}",
+        settled.exit
+    );
+    assert_eq!(settled.cause, "LoadRefusal::StaleWrite cause=Saved");
+    assert!(
+        matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
+        "{:?}",
+        settled.fallback
+    );
+    let cleared = crate::failover::records::ShardRecord {
+        attempts: before.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..before
+    };
+    assert_eq!(shard_record(&store), cleared);
+    assert_eq!(
+        settled.handed, None,
+        "a committed clear hands no status over"
+    );
+}
+
+struct SettledRestart {
+    exit: Exit,
+    /// For a refused load, `cause` contains the refusal code and recorded cause in settlement display format.
+    cause: String,
+    fallback: Fell,
+    /// `handed` is the entry of the held final status in the link's cell after settlement, or `None` if the cell is
+    /// empty.
+    handed: Option<crate::failover::report::VolumeEntry>,
+}
+
+/// The restart uses `store`'s record, `media`, and reservation table `registry`, and hands the bring-up that ended
+/// short of `Live` to [`settle`](crate::host::incarnation::settle) with the checkpoint the tenure's warm source
+/// names. It panics if the bring-up reaches `Live`.
+fn restart_settled(
+    (store, registry, media): (&Shared, &crate::storage::gate_fixture::Control, &Media),
+) -> SettledRestart {
+    use crate::host::serve::tests::{Wire, attachment, endpoint, inline, restarted, turns, unread};
+    use crate::storage::gate_fixture::{Ticking, arena_with};
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (tenure, control) = restarted((store, registry, media), &arena, &clock);
+    let given = tenure.warm().map(crate::storage::WarmSource::named);
+    let (volume, wire, link) = (storage(1), Wire::new(), crate::host::link::Link::default());
+    let receive = wire.pool();
+    let mut budget = crate::storage::EngineBudget::new(1 << 26);
+    let mut ticks = turns(&control);
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    let gate = HostGate::qualified();
+    let settled = inline(|| {
+        let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let brought = crate::host::serve::bring_up(
+            &gate,
+            tenure,
+            attached,
+            ended,
+            &mut budget,
+            None,
+            &mut ticks,
+            unread(&link),
+        );
+        let Err(unbrought) = brought else {
+            panic!("the bring-up reached Live");
+        };
+        let handing = (&link.status, std::num::NonZeroU32::MIN);
+        let bounded = (&mut ticks, u64::MAX);
+        crate::host::incarnation::settle(
+            &gate,
+            unbrought,
+            &mut client,
+            given,
+            &mut status,
+            handing,
+            bounded,
+        )
+    });
+    SettledRestart {
+        exit: settled.exit,
+        cause: settled.cause.to_string(),
+        fallback: settled.fallback,
+        handed: link.status.take().and_then(|last| last.entry),
+    }
 }
 
 /// The certified end and the reserved end of the record's last suffix.

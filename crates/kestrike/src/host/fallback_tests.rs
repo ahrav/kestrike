@@ -36,6 +36,7 @@ fn dropping() -> Account {
         identity: true,
         covered: true,
         cold_root: true,
+        spent: false,
     }
 }
 
@@ -75,7 +76,7 @@ fn table() -> Result<usize, String> {
         for cause in causes {
             for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 for authority in states {
-                    for bits in 0..8_u8 {
+                    for bits in 0..16_u8 {
                         let account = Account {
                             outcome,
                             cause,
@@ -85,6 +86,7 @@ fn table() -> Result<usize, String> {
                             identity: bits & 1 != 0,
                             covered: bits & 2 != 0,
                             cold_root: bits & 4 != 0,
+                            spent: bits & 8 != 0,
                         };
                         let expected = if !matches!(outcome, MetadataOutcome::Unloadable(_)) {
                             Verdict::Hold(Held::Outcome)
@@ -100,6 +102,8 @@ fn table() -> Result<usize, String> {
                             Verdict::Hold(Held::Coverage)
                         } else if !account.cold_root {
                             Verdict::Hold(Held::Root)
+                        } else if account.spent {
+                            Verdict::Hold(Held::Spent)
                         } else {
                             Verdict::Drop
                         };
@@ -122,8 +126,13 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
     assert_eq!(
         table(),
         Ok(REFUSALS.len() * 2 * 3),
-        "each refusal code, two causes and three standing authority states drop"
+        "each refusal code, two causes and three standing authority states drop, over a record that is not spent"
     );
+    let spent = Account {
+        spent: true,
+        ..dropping()
+    };
+    assert_eq!(decide(&spent), Verdict::Hold(Held::Spent));
 }
 
 pub(super) struct Planted;

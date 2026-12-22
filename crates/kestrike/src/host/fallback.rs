@@ -10,6 +10,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
+use crate::storage::checkpoint::suffix_spent;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, FormatId, LoadCause, MetadataOutcome, Platform};
 
@@ -23,6 +24,7 @@ pub struct Account {
     pub identity: bool,
     pub covered: bool,
     pub cold_root: bool,
+    pub spent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum Held {
     Identity,
     Coverage,
     Root,
+    Spent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,7 @@ pub fn decide(account: &Account) -> Verdict {
         (!account.identity, Held::Identity),
         (!account.covered, Held::Coverage),
         (!root, Held::Root),
+        (account.spent, Held::Spent),
     ];
     match held.iter().find(|(failed, _)| *failed) {
         Some((_, held)) => Verdict::Hold(*held),
@@ -266,6 +270,7 @@ where
         identity: identity(record, owner.volume_format_id()),
         covered: owner.covered(),
         cold_root: warm.cold_root,
+        spent: suffix_spent(record, owner.tenure().get()),
     }
 }
 

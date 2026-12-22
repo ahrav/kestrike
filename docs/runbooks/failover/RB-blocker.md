@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -812,7 +812,25 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   device's state unread, since the call that unwound returned no answer on it. A `drain` or a `resume` whose
   loss query unwound poisons the owner and reads as a loss, so its hold reads the root. A slot the gate's own
   read left
-  unread holds with no further root read.
+  unread holds with no further root read;
+- the shard record leaves an LSN for a suffix of the refusing tenure (`suffix_spent`, module
+  `storage::checkpoint`, the test the tenure's suffix open applies): its last suffix is of the tenure's own
+  session, or its next LSN, the `end` of its last suffix or its cut where it holds none, lies at or below
+  `LSN_LIMIT`. A record whose next LSN reads `LSN_LIMIT + 1` with no suffix of the tenure's session is spent, and
+  the decision holds on it (`Held::Spent`) where every condition above stands.
+
+A spent record whose warm load refuses is held on every incarnation. The record keeps its checkpoint, its cut and
+its chain, so no tenure of its generation opens cold over it and issues an LSN of the spent sequence again. The
+held final status is handed over as a held load's is: the owner entry reads `entries.metadata` `unloadable` with
+its `entries.load_refusal` and `entries.load_cause`, and `entries.spent` false, since only the serving duties of a
+tenure that reached `Live` set that flag. The shard record tells the spent hold from the other holds:
+`kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)) prints a next LSN of
+`LSN_LIMIT + 1`, the `end` of its last `suffix:` line or its `cut:` line where the record has no suffix, and
+`zones.budgets.lsn` of the shard's zone reads its limit, where `budget-lsn` fires. The hold ends at the shard's
+replacement under a new generation, whose record names no checkpoint and starts the next LSN at 0. No step of
+this tree starts that replacement for a spent record, and the procedure that replaces a volume no host asked to
+retire reads `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the owner entry and the shard
+record, and keep the volume and the record as they are.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
 from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every

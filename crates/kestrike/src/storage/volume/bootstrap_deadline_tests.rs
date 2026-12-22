@@ -357,6 +357,7 @@ fn fallback_drops(
         identity: identity(record, volume.format_id()),
         covered: true,
         cold_root: warm.cold_root,
+        spent: false,
     };
     decide(&account) == Verdict::Drop
 }

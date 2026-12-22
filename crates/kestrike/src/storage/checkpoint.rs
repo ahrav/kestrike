@@ -844,6 +844,14 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
         .map_or(record.cut, |last| last.end)
 }
 
+/// `suffix_spent` returns `true` when `record` leaves no LSN for a suffix of the tenure of `session`: its last suffix
+/// is absent or of another session, and its [`suffix_start`] exceeds `LSN_LIMIT`.
+pub fn suffix_spent(record: &ShardRecord, session: u64) -> bool {
+    let own = record.ancestry.as_slice().last();
+    let own = own.is_some_and(|last| last.session == session);
+    !own && suffix_start(record) > super::LSN_LIMIT
+}
+
 /// The delta blocks `record`'s replay still requires, from its floor to the end of its last suffix, and the `J`
 /// blocks of `layout`'s delta region.
 pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
@@ -1063,7 +1071,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
