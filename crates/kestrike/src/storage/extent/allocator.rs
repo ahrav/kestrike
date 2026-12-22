@@ -698,7 +698,7 @@ impl<'t> ExtentAllocator<'t> {
     /// # Errors
     ///
     /// Each refusal leaves the tables and the ledger unchanged:
-    /// - `NotHeld` if the extent is empty, reaches past the volume or covers a free unit.
+    /// - `NotHeld` if the extent is empty, reaches past the volume, covers a free unit or shares a unit with a hold entry.
     /// - `Ledger` if the ledger's terms cannot cover `payload` bytes in `phase` and the extent's waste.
     pub fn release(
         &mut self,
@@ -710,7 +710,7 @@ impl<'t> ExtentAllocator<'t> {
         let end = start + len;
         self.work = 0;
         self.prefetch(start);
-        if len == 0 || end > self.root.payload_units {
+        if len == 0 || end > self.root.payload_units || self.overlaps_hold(start, end) {
             return Err(ExtentStateError::NotHeld);
         }
         let own = self.index_position(run_key(start, len));
@@ -773,7 +773,11 @@ impl<'t> ExtentAllocator<'t> {
             return Ok(false);
         }
         self.prefetch(start);
-        if len == 0 || end > self.root.payload_units || !self.taken(start, len) {
+        if len == 0
+            || end > self.root.payload_units
+            || self.overlaps_hold(start, end)
+            || !self.taken(start, len)
+        {
             return Err(ExtentStateError::NotHeld);
         }
         if floor.placeable_units > 0 && self.placeable_around(start, len) < floor.placeable_units {
@@ -796,6 +800,10 @@ impl<'t> ExtentAllocator<'t> {
 
     pub(crate) fn holds(&self) -> &[HeldRun] {
         &self.root.holds[..self.root.hold_count as usize]
+    }
+
+    fn overlaps_hold(&self, start: u64, end: u64) -> bool {
+        (self.holds().iter()).any(|held| held.start < end && start < held.start + held.len)
     }
 
     /// Held runs and the proposed `start..start + len` range divide the payload into gaps. Each placement must fit entirely within one gap.

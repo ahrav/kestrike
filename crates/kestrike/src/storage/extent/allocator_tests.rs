@@ -2382,6 +2382,49 @@ fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
 }
 
 #[test]
+fn a_held_extent_refuses_a_second_hold_and_a_release_with_the_tables_unchanged() {
+    let mut tables = Tables::new(128, 8);
+    let mut allocator = tables.init();
+    let extent = reserve(&mut allocator, 3);
+    let neighbour = reserve(&mut allocator, 2);
+    assert_eq!(
+        allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
+        Ok(true)
+    );
+    let inside = ExtentLocator::new(extent.start_unit() + 1, 1).expect("a locator");
+    let across = ExtentLocator::new(extent.start_unit() + 2, 2).expect("a locator");
+    for locator in [extent, inside, across] {
+        let before = snapshot(&allocator);
+        assert_eq!(
+            allocator.hold(locator, HeldPhase::Reserved, 0, HoldFloor::default()),
+            Err(ExtentStateError::NotHeld),
+            "{locator:?}"
+        );
+        assert_eq!(
+            allocator.release(locator, HeldPhase::Reserved, 0),
+            Err(ExtentStateError::NotHeld),
+            "{locator:?}"
+        );
+        assert_eq!(snapshot(&allocator), before, "{locator:?}: nothing written");
+    }
+    release(&mut allocator, neighbour);
+    let entry = HeldRun {
+        start: extent.start_unit(),
+        len: 3,
+    };
+    assert_eq!(
+        (allocator.holds(), allocator.held_units()),
+        (&[entry][..], 3)
+    );
+    let next = reserve(&mut allocator, 3);
+    assert!(
+        next.start_unit() >= extent.start_unit() + 3,
+        "the next reservation takes no held unit: {next:?}"
+    );
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
 fn a_full_hold_set_refuses_with_the_tables_unchanged() {
     for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1), (15, 1, 1)] {
         let mut tables = Tables::new(units, 64);
