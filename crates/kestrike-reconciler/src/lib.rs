@@ -40,3 +40,17 @@ pub mod verdict;
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod fixture_tests;
+
+#[cfg(test)]
+#[path = "../../kestrike/src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the fixture makes its directories under the system temporary directory with `own_dir` alone"
+)]
+mod scratch;
+
+#[cfg(test)]
+#[path = "../../kestrike/src/bind/local_fs.rs"]
+mod local_fs;
