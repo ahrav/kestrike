@@ -654,6 +654,12 @@
   - 4 with `the kernel reports no mount ID for the file watermark or for its directory`: the service compares the
     watermark's mount with its directory's and needs a kernel that reports a mount ID, Linux 5.8 or later. Keep
     the unit stopped and escalate to `{escalation_owner}` with the kernel release (`uname -r`).
+  - 4 with `the mount of the file watermark or of its directory could not be read`: the service did not hold the
+    watermark to its directory's mount, since the open of the directory that holds the file, a read of a mount
+    ID, or the comparison of the opened file with the entry it pinned failed; the line ends with that failure.
+    A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
+    move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
+    keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

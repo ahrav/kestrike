@@ -1755,6 +1755,8 @@ fn reset_order(
 /// cannot tell to last: a failed lookup does not, and an open refused for the file's mode does. Either way it
 /// keeps no plan, and the look goes on to the checks below as over a watermark that keeps no refusal of its
 /// own, so where such an error lasts the look errs toward refusing a plan.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
+/// The look preserves all entries and refuses the plan when the watermark's pin, its load, or a staged watermark's judgment returns a placement failure.
 ///
 /// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
 /// that name through the held directory as well. Where it resolves to an entry that the listing does not

@@ -43,7 +43,9 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   and the open refuses with that line. With the service stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  line whose cause is the `watermark`'s mount gives no such step
+  ([State directory](#state-directory)).
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -346,13 +348,21 @@ sync of the mounted file. Where the cover stands at `run`'s load, `run`
 exits 4 with
 `state directory: the file watermark stands on another mount than its directory`
 ahead of the store table's open. Where a `watermark.tmp` that holds marks
-stands beside the covered file, the open of the directory exits 4 with the
-line that names that kept entry, and the line's cause holds the same text.
+in a layout the sweep proves stands beside the covered file, the open of the
+directory exits 4 with the line that names that kept entry; the line's cause
+holds the same text, and the line gives no step. A `watermark.tmp` that the
+sweep keeps for its layout alone is refused with no look at `watermark`:
+its line names the entry's bytes and the move-aside step and shows nothing
+of where `watermark` stands, so the unit stays stopped until the placement
+of `watermark` is known.
 A cover placed behind the load refuses at the store client's reload, once
 the table is open, with the same exit and line. A cover placed during a run
 fails the next raise that writes in place, since the path then names
 another file: the store client withdraws under `Log`, the run exits 3, and
-the next start exits 4 with the line above. Keep the unit stopped and follow
+the next start exits 4 with the line above. A bind of the `watermark` at its
+own name keeps the file's device and inode, so it passes a raise during the
+run and is refused at the next open of the file, with exit 4 and the line
+above. Keep the unit stopped and follow
 step 3 of
 [RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
 The line alone does not show which file holds every raise: the entry
@@ -363,6 +373,12 @@ mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with
 `state directory: the kernel reports no mount ID for the file watermark or for its directory`.
+Where the open of the directory that holds the file, a read of a mount ID
+or the comparison of the opened file with the entry it pinned fails, `run`
+exits 4 with
+`state directory: the mount of the file watermark or of its directory could not be read`
+and that failure behind it; the same step of RB-control-plane holds this
+line.
 
 ## Status output
 

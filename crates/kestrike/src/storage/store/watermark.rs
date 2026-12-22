@@ -1127,6 +1127,8 @@ impl WatermarkLog for FileLog {
     /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
     /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
+    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
+    ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
@@ -1241,6 +1243,7 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 /// file than the one read, ahead of the record's rename, or than the one written, behind it, is such a state and
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
 /// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::of(&error), error.kind()) {
@@ -1304,6 +1307,7 @@ thread_local! {
 ///
 /// The lookup's error. A load's and a reload's `NotFound` and `InvalidData` state the log's own contents, so a
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
     let unread = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
