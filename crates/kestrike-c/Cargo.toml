@@ -21,6 +21,8 @@ test = false
 bench = false
 
 # The cache crate is the whole dependency list. The tests start `cargo`,
-# `cc`, `nm` and `readelf` as child processes and link no crate.
+# `cc`, `c++`, `nm` and `readelf` as child processes and link no crate. They
+# load the library from a C and from a C++ program and read the source of
+# the crate's root.
 [dependencies]
 kestrike = { path = "../kestrike" }
