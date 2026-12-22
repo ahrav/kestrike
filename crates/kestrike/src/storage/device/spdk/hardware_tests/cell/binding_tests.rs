@@ -654,11 +654,15 @@ fn top_items(source: &str) -> std::collections::BTreeSet<String> {
     let mut held = std::collections::BTreeSet::new();
     let (mut depth, mut at) = (0_usize, 0);
     while at < tokens.len() {
-        let public = at > 0 && (tokens[at - 1] == "pub" || tokens[at - 1] == ")");
+        let ahead = tokens[..at]
+            .iter()
+            .rposition(|token| !["const", "unsafe", "async", "extern", "\"\""].contains(token));
+        let ahead = ahead.map_or(&tokens[..0], |last| &tokens[..=last]);
+        let public = ahead.ends_with(&["pub"]) || ahead.ends_with(&["pub", "(", "crate", ")"]);
         match tokens[at] {
             "{" | "(" | "[" => depth += 1,
             "}" | ")" | "]" => depth = depth.saturating_sub(1),
-            kind if depth == 0 && KINDS.contains(&kind) => {
+            kind if depth == 0 && public && KINDS.contains(&kind) => {
                 let name = tokens[at + 1..]
                     .iter()
                     .find(|token| !["fn", "unsafe", "async", "extern", "\"\""].contains(*token));
@@ -719,6 +723,12 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
         "impl Layout { pub const fn inner(&self) -> u32 { fn local() {} self.slots } }\n",
         "pub const fn slot_units(slots: u32) -> u64 { 0 }\n",
         "pub enum Reach { Shared }\n",
+        "pub(crate) const unsafe fn held() {}\n",
+        "fn private() {}\n",
+        "const fn private_const() {}\n",
+        "pub(super) fn of_the_parent() {}\n",
+        "pub(in crate::failover) struct OfTheTree;\n",
+        "struct Private;\n",
         "mod tests { struct Hidden; }\n",
     ));
     let items: Vec<&str> = items.iter().map(String::as_str).collect();
@@ -730,8 +740,8 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
             "Layout",
             "MAX_REGISTRANTS",
             "Reach",
+            "held",
             "slot_units",
-            "tests",
             "volume_state",
         ]
     );
@@ -2670,7 +2680,10 @@ fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command 
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C");
     git
 }
 

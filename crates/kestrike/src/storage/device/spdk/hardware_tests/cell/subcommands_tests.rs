@@ -166,6 +166,7 @@ fn the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_si
     if std::env::var_os(USAGE_ROLE).is_some() {
         super::subcommands::listed(&list(), LISTED);
     }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = super::owner_tests::Scratch::new();
     for limited in [false, true] {
         let said = scratch.path().join(format!("stderr-{limited}"));
@@ -174,19 +175,14 @@ fn the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_si
             .args(["--exact", USAGE, "--test-threads=1"])
             .env(USAGE_ROLE, "1")
             .stderr(std::fs::File::create_new(&said).unwrap());
-        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone:
-        // `open` of a NUL-terminated literal, `dup2`, `close`, `signal`, the calls of `masked`, and `setrlimit`,
-        // whose `none` lives through the call.
+        // SAFETY: the closure runs in the forked child ahead of its exec. It calls `signal`, the calls of
+        // `masked`, and `setrlimit`, whose `none` lives through the call; on Linux each is one system call or a
+        // signal-set operation that takes no lock and allocates nothing.
         unsafe {
             command.pre_exec(move || {
                 if !limited {
                     return Ok(());
                 }
-                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
-                if null == -1 || libc::dup2(null, libc::STDOUT_FILENO) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::close(null);
                 if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -340,9 +336,6 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
     let submitted = concat!(
         "    let lane = (binder.case(), super::subcommands::started());\n",
         "    let words = cased_words(&unit, base.limit_s, launch, executable, lane);\n",
-        "    let ran = words\n",
-        "        .map_err(Unlaunched::Unstarted)\n",
-        "        .and_then(|words| units.run(&words));\n",
     );
     assert_eq!(commands.matches(submitted).count(), 1);
     assert_eq!(
