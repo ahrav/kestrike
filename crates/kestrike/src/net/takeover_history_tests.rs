@@ -3133,7 +3133,7 @@ fn open<'w>(
         strategy: world.strategy,
         now: Rc::clone(&now),
     };
-    let restores = taken.warm().map(crate::storage::warm_sim::named_by);
+    let restores = taken.warm().map(crate::storage::WarmSource::named);
     let (mut authority, fencing) =
         ServingAuthority::restarted(world.bounds, Box::new(clock), taken);
     if source == Source::Cold {

@@ -93,6 +93,8 @@ pub enum Role {
     Unnamed,
     /// The volume is retired: its record shows retired or deleted, or shows active while the shard record names
     /// another active volume (`flip::volume_state`). This takes precedence over the shard record's host assignments.
+    /// A volume whose record names another shard than the shard record's reads `Retired` as well: it is that shard's
+    /// volume, and this host issues it no command (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     Retired,
 }
 
@@ -190,13 +192,18 @@ pub fn survey<S: Store, L: WatermarkLog>(
     Ok((role, volume.into_value(), record.into_value()))
 }
 
-/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments.
+/// A retired volume, by [`volume_state`], takes precedence over the shard record's host assignments, and so does a
+/// volume whose record names another shard.
 fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role {
     match volume_state(shard, volume) {
         Ok(VolumeState::Active) => {}
         Ok(VolumeState::Provisioning | VolumeState::Fresh) => return Role::Unnamed,
         Ok(VolumeState::Retired | VolumeState::Deleted)
-        | Err(VolumeMismatch::ActiveElsewhere | VolumeMismatch::RetiredNamedActive) => {
+        | Err(
+            VolumeMismatch::ActiveElsewhere
+            | VolumeMismatch::RetiredNamedActive
+            | VolumeMismatch::ForeignShard,
+        ) => {
             return Role::Retired;
         }
     }
@@ -336,11 +343,10 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         named.is_some_and(|read| read.value().checkpoint.is_some())
     }
 
-    /// The warm source the tenure's authority carries to the attach, as the restart or takeover built it
-    /// ([`Restarted::warm`]).
-    ///
-    /// [`Restarted::warm`]: crate::failover::restart::Restarted::warm
-    #[cfg(test)]
+    /// The warm source the tenure's authority carries to the attach, which step 9 of the restart or takeover
+    /// built from the record of its own sequence. The checkpoint it names is the one the tenure's load is given,
+    /// a value that no write of the tenure's read reaches: [`incarnate`](super::incarnation::incarnate) reads it
+    /// here, ahead of the bring-up, as the refused checkpoint it hands to its cold fallback.
     pub(crate) fn warm(&self) -> Option<&crate::storage::WarmSource> {
         self.authority.warm()
     }
@@ -855,7 +861,8 @@ pub struct Signals<'w, W, N, T> {
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
 /// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
 /// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
-/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// attach that binds this host's instance or none, on an active volume the shard record names active whose record
+/// names no other shard than the shard record's, and `Unrecorded`
 /// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
 /// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
@@ -1060,7 +1067,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)` with no tenure, and an entry with no tenure and no serving state whose role is `Standby` while the
 /// volume read lists this host's enrolled pair for a live attach that binds this host's instance or none
-/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active, and `Unrecorded`
+/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active whose record names no
+/// other shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover::flip`), and `Unrecorded`
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(

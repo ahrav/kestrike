@@ -75,7 +75,7 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// `does not parse as Python: <message>`. `<message>` contains the text after the header's line,
 /// excluding the final line feed. The function returns [`Refusal::fault`] before any start where the
 /// environment of `sources` sets `PYTHONEXECUTABLE` or `__PYVENV_LAUNCHER__` to a value that is not
-/// empty, and where the lookup gives no path: a command without a slash with no `PATH` in the
+/// empty, and where the lookup gives no path: sources that name no Python command, a command without a slash with no `PATH` in the
 /// environment or with no candidate the lookup takes, a path that cannot be made absolute, a path
 /// that ends in `/` or `/.`, and a path
 /// with a `..` part that ends in `..` or whose directory does not resolve. The launch attempt reports
@@ -89,7 +89,7 @@ const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
 /// character outside ASCII is neither white space nor a control. A fault of this function names the
 /// Python command as `sources` holds it, and a fault of the runner names the path the lookup selected.
 pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
-    let named = Text::from_os(sources.python());
+    let named = Text::from_os(sources.python().unwrap_or_default());
     let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
     let launcher = LAUNCHERS
         .into_iter()
@@ -161,7 +161,10 @@ fn located(sources: &Sources) -> Result<PathBuf, Text> {
 
 /// `searched` is [`located`] with `probe` as the access probe of a candidate.
 fn searched(sources: &Sources, probe: impl Fn(&Path) -> io::Result<()>) -> Result<PathBuf, Text> {
-    let (python, build) = (sources.python(), sources.build());
+    let python = sources
+        .python()
+        .ok_or("the sources name no Python command")?;
+    let build = sources.build();
     if python.as_bytes().contains(&b'/') {
         return placed(&build.join(python));
     }

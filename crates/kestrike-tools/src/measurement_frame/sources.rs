@@ -1,6 +1,7 @@
 //! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust or a
 //! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
-//! required for its source kind.
+//! required for its source kind. Sources that name no Python command, as the built tool makes them,
+//! start no interpreter: an anchor whose path ends in `.py` is refused there with one fixed sentence.
 
 use std::path::PathBuf;
 
@@ -83,7 +84,13 @@ impl Anchor {
 /// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
 /// limit of `sources` and under the conditions `output_within` states: the call is each child's only
 /// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. Where `sources` names no Python
+/// command, as the sources of the built tool, `resolve` starts none: an anchor whose symbol is a
+/// declaration and whose cited path
+/// ends in `.py` is invalid there, with the problem
+/// `source <path> is a Python file, and this check reads Rust sources alone`, ahead of a target
+/// and of any look at the file system, and so is one whose resolved path ends so, ahead of the
+/// root check and of any read of the file.
 ///
 /// # Errors
 ///
@@ -134,6 +141,16 @@ pub fn classed(
             " is no declaration or enum variant"
         )));
     }
+    // Sources that name no Python command start no interpreter. A cited path that ends in `.py`
+    // is refused by its own text, ahead of a target and of any look at the file system, and a
+    // target that ends so is refused below.
+    let python_file = || {
+        let words = " is a Python file, and this check reads Rust sources alone";
+        Ok(Anchor::Refused(text!("source ", path, words)))
+    };
+    if sources.python().is_none() && path.as_bytes().ends_with(b".py") {
+        return python_file();
+    }
     let (file, spelled) = match target {
         Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
         None => match spelled_path(sources.root(), path) {
@@ -151,6 +168,11 @@ pub fn classed(
     let python = if suffixed(".rs") {
         false
     } else if suffixed(".py") {
+        // The built tool's sources name no Python command, and it starts no interpreter. Only
+        // sources that a case gave a stand-in go on to the walker.
+        if sources.python().is_none() {
+            return python_file();
+        }
         true
     } else {
         return Ok(Anchor::Refused(text!(
