@@ -84,6 +84,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         captures: Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         },
         exit: None,
         pressure: unavailable_pressure(),
@@ -176,6 +177,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         captures: Captures {
             refused: Some(2),
             abandoned: Some(1),
+            side_list: false,
         },
         exit: Some(Exit {
             operation: operation(0x77),
@@ -560,7 +562,11 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "slot": ck.slot, "session": ck.session, "capture": ck.capture, "units": ck.units,
         })),
         "checkpoint_age_us": e.checkpoint_age_us,
-        "captures": { "refused": e.captures.refused, "abandoned": e.captures.abandoned },
+        "captures": {
+            "refused": e.captures.refused,
+            "abandoned": e.captures.abandoned,
+            "side_list": e.captures.side_list,
+        },
         "exit": e.exit.map(|exit| json!({
             "operation": hex(&exit.operation.bytes()),
             "status": exit_label(exit.status),
@@ -793,12 +799,12 @@ fn assert_labels_match(contract: &Value) {
                 .and_then(|at| labels.get(at).copied());
             let mut bytes = base.clone();
             if field == "load_cause" {
-                // The cause occupies bits 3 and 4 of the flags byte. Codes 4 through 7 set `spent`, while code 8 sets
-                // bit 6.
-                if code > 8 {
+                // The cause occupies bits 3 and 4 of the flags byte. Codes 4 through 7 set `spent`, codes 8 through 15
+                // set bit 6, and code 16 sets bit 7.
+                if code > 16 {
                     break;
                 }
-                if (4..8).contains(&code) {
+                if (4..16).contains(&code) {
                     continue;
                 }
                 bytes[ENTRY + 37] = bytes[ENTRY + 37] & 7 | code << 3;
@@ -1219,6 +1225,7 @@ fn distinct() -> VolumeEntry {
         captures: Captures {
             refused: Some(2),
             abandoned: Some(1),
+            side_list: false,
         },
         recovery: Recovery {
             outcome: Some(RecoveryOutcome::Refused),
@@ -1705,6 +1712,7 @@ fn fields_and_fixtures() {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -2150,7 +2158,7 @@ mod field_by_field {
         };
         let (volume_state, serving) = (optional(r, &STATES)?, optional(r, SERVING)?);
         let flags = Some(r.u8()?)
-            .filter(|flags| flags >> 6 == 0 && (serving.is_some() || *flags & 0x27 == 0))
+            .filter(|flags| flags >> 7 == 0 && (serving.is_some() || *flags & 0x27 == 0))
             .ok_or(ReportError::Flag)?;
         let load_cause = match (flags >> 3) & 3 {
             0 => None,
@@ -2178,7 +2186,11 @@ mod field_by_field {
         let captures = Captures {
             refused: take_u64(r)?,
             abandoned: take_u64(r)?,
+            side_list: flags & 0x40 != 0,
         };
+        if captures.side_list && !captures.abandoned.is_some_and(|count| count > 0) {
+            return Err(ReportError::Flag);
+        }
         let exit = take_exit(r)?;
         let pressure = Pressure {
             frontier: take_gauge(r)?,
@@ -2610,7 +2622,7 @@ fn mac_and_bounds() {
             Box::new(|b| b[ENTRY + 31..ENTRY + 35].fill(0xFF)),
             ReportError::Field,
         ),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
+        (bare, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x80), ReportError::Flag),
         (bare, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x08), ReportError::Field),
@@ -2828,6 +2840,7 @@ fn report_grants_no_authority() {
             captures: Captures {
                 refused: Some(0),
                 abandoned: Some(0),
+                side_list: false,
             },
             quarantine: Gauge::known(0, 3),
             publication_due: Some(false),
@@ -3243,10 +3256,41 @@ fn a_sealed_schema_3_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
-/// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
-/// the reader return `Flag` for bit 5. For serving entries, the reader returns `Flag` if either bit 6 or bit 7 is set.
+/// The reader rejects the contract's sealed schema-4 report with `Schema { found: 4 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
 #[test]
-fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bits_6_and_7_refuse() {
+fn a_sealed_schema_4_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-4"];
+    assert_eq!(refusal["error"], "schema 4");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x04"[..], report_len(1))
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 4 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
+/// the reader return `Flag` when bit 5 is set. For serving entries, the reader returns `Flag` when bit 7 is set.
+#[test]
+fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bit_7_refuses() {
     let (state, entries) = owner_serving();
     let spent = VolumeEntry {
         spent: true,
@@ -3279,14 +3323,67 @@ fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bits_6_and_7_refuse() {
         Err(ReportError::Flag)
     );
     let served = sealed(1, &state, &[spent]);
-    for bit in [0x40, 0x80] {
-        let refused = edited(&served, |b| b[at] |= bit);
+    let refused = edited(&served, |b| b[at] |= 0x80);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Flag)
+    );
+}
+
+/// Setting `captures.side_list` beside an abandoned count of 1 changes only bit 6 of the flags byte, and the entry
+/// round-trips both standalone and in a sealed report. When `captures.abandoned` is `Some(0)` or `None`, the
+/// encoder and the reader return `Flag` when bit 6 is set. The reader returns `Flag` when bit 7 is set.
+#[test]
+fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() {
+    let (state, entries) = owner_serving();
+    assert_eq!(entries[0].captures.abandoned, Some(1));
+    let marked = VolumeEntry {
+        captures: Captures {
+            side_list: true,
+            ..entries[0].captures
+        },
+        ..entries[0]
+    };
+    let bytes = marked
+        .encode()
+        .expect("a side-list flag beside an abandoned count encodes");
+    let base = entries[0].encode().unwrap();
+    let changed: Vec<usize> = (0..ENTRY_LEN).filter(|&at| bytes[at] != base[at]).collect();
+    assert_eq!((changed, bytes[37] ^ base[37]), (vec![37], 0x40));
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(marked));
+    let report = Reader::default().accept(&sealed(1, &state, &[marked]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![marked]));
+    let at = HEADER_LEN + HOST_LEN + 37;
+    for abandoned in [Some(0), None] {
+        let counts = Captures {
+            abandoned,
+            ..entries[0].captures
+        };
+        let clear = VolumeEntry {
+            captures: counts,
+            ..entries[0]
+        };
+        assert_eq!(clear.encode().map(|_| ()), Ok(()), "{abandoned:?}");
+        let set = VolumeEntry {
+            captures: Captures {
+                side_list: true,
+                ..counts
+            },
+            ..clear
+        };
+        assert_eq!(set.encode(), Err(ReportError::Flag), "{abandoned:?}");
+        let refused = edited(&sealed(1, &state, &[clear]), |b| b[at] |= 0x40);
         assert_eq!(
             Reader::default().accept(&refused, key_of),
             Err(ReportError::Flag),
-            "bit {bit:#x}"
+            "{abandoned:?}"
         );
     }
+    let refused = edited(&sealed(1, &state, &[marked]), |b| b[at] |= 0x80);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Flag)
+    );
 }
 
 /// An entry with every field at its largest encodable value: the last label of each table, every flag set, the
@@ -3327,6 +3424,7 @@ fn largest(at: usize) -> VolumeEntry {
         captures: Captures {
             refused: most,
             abandoned: most,
+            side_list: true,
         },
         exit: Some(Exit {
             operation: operation(0xFF),
@@ -3979,9 +4077,10 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
     let identity = b"vol-0123456789abcdef";
     for (field, labels) in contract["labels"].as_object().unwrap() {
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
-        // `load_cause` occupies bits 3 and 4. Codes 4 through 7 set `spent`; code 8 sets bit 6.
+        // `load_cause` occupies bits 3 and 4. Codes 4 through 7 set `spent` and codes 8 through 15 set bit 6; code 16
+        // sets bit 7.
         let past = match field.as_str() {
-            "load_cause" => 8,
+            "load_cause" => 16,
             _ => first + labels.as_array().unwrap().len(),
         };
         let codes = [u8::try_from(past).unwrap()].into_iter().chain(

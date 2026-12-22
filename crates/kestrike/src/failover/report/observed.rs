@@ -68,6 +68,7 @@ impl Observed {
         captures: Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         },
         quarantine: Gauge::Unavailable,
         publication_due: None,

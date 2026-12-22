@@ -318,6 +318,7 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
             let captures = Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             };
             assert_eq!(entry.captures, captures, "{name}");
             assert_eq!(entry.pressure.quarantine, Gauge::Unavailable, "{name}");

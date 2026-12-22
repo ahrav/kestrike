@@ -309,11 +309,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// one a view period while a refusal lasts, and refused encode dispatches and stages. `abandoned` counts passes
     /// that ended unpublished after their start: a walk or a unit command that failed, a refused proof, and a
     /// refused Publish, including one whose store error leaves its outcome unknown and which may have committed.
+    /// `side_list` is `true` once a walk of the tenure finds its pass abandoned at the side-list bound.
     pub fn captures(&self) -> Captures {
         let counts = self.capture.as_ref();
         Captures {
             refused: counts.map(|capture| capture.refused),
             abandoned: counts.map(|capture| capture.abandoned),
+            side_list: counts.is_some_and(|capture| capture.side_list),
         }
     }
 

@@ -599,6 +599,7 @@ fn published(
     let counted = Captures {
         refused: Some(0),
         abandoned: Some(1),
+        side_list: false,
     };
     assert_eq!(
         capturing.duties.captures(),
@@ -790,6 +791,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
             let idle = Captures {
                 refused: Some(0),
                 abandoned: Some(0),
+                side_list: false,
             };
             assert!(
                 sent.is_empty() && capturing.duties.captures() == idle,
