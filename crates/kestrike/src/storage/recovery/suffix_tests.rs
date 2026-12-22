@@ -109,6 +109,43 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
 }
 
 #[test]
+fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_reads_as_another_tenures()
+ {
+    let own = (shard(), SESSION);
+    let other = (shard(), SESSION + 2);
+    // A log that never opened holds no pair, refuses every append and stays idle.
+    let mut unopened = SuffixLog::default();
+    assert_eq!(
+        unopened.append(0, &insert(0, 0)),
+        Err(SuffixRefusal::Closed)
+    );
+    assert_eq!((unopened.tenure(), unopened.idle()), (None, true));
+    assert!(
+        !unopened.of_another(own) && !unopened.of_another(other),
+        "a log that never opened is no other tenure's"
+    );
+    // An opened log holds its pair before its first record, with a record and behind a close.
+    let mut log = open(0, 8, 8);
+    assert_eq!((log.tenure(), log.idle()), (Some(own), true));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.append(0, &insert(0, 0)).unwrap();
+    assert_eq!((log.tenure(), log.idle()), (Some(own), false));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.close();
+    assert_eq!(log.tenure(), Some(own), "a close keeps the pair");
+    assert!(!log.of_another(own) && log.of_another(other));
+    // The planted state: the hook takes the pair of a log that holds a record.
+    let mut planted = open(0, 8, 8);
+    planted.append(0, &insert(0, 0)).unwrap();
+    planted.drop_pair();
+    assert_eq!((planted.tenure(), planted.idle()), (None, false));
+    assert!(
+        planted.of_another(own) && planted.of_another(other),
+        "a log with a record and no pair is another tenure's for every pair"
+    );
+}
+
+#[test]
 fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed()
 {
     for limits in [
