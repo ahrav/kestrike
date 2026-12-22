@@ -295,7 +295,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   stopping at the listing and every run started behind the listing, leave the unit stopped, record which
   outcome is unknown and escalate to `{escalation_store}` with each record of step R1 that was read. Only
   where none of those
-  refusals applies and this step's records show that its stop ended a run started
+  refusals applies and this step's records show that of its stops, only the first ended a run started
   behind the listing, and that no such run ended by itself before the stop, return it as for a unit that read
   `activating`, but only if the planned restore did not take place, `describe-table` still shows the `TableId`
   this run recorded and the read of step R1's evidence immediately ahead of the start shows the unit free of
