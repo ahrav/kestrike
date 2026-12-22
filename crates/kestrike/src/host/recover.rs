@@ -1535,8 +1535,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
-///   ahead of the bump among them;
+/// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
+///   checks parks as `Refused`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
     if let Some(retirement) = refused.retirement(volume) {
         return Exit::Retire(retirement.target);
