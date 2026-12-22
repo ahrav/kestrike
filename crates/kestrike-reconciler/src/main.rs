@@ -11,9 +11,13 @@
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
+use kestrike::failover::report::status::SCHEMA;
+use kestrike::failover::rollout::Family;
+use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
@@ -21,12 +25,29 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::State;
+use kestrike_reconciler::{directory, status};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 10] = [
+    Format::Family(Family::ShardRecord, Access::Reads),
+    Format::Family(Family::VolumeRecord, Access::Reads),
+    Format::Family(Family::Census, Access::Reads),
+    Format::Family(Family::Receipt, Access::Reads),
+    Format::Family(Family::Watermark, Access::Both),
+    Format::Family(Family::AttachmentEra, Access::Reads),
+    Format::Own("configuration", config::FORMAT, Access::Reads),
+    Format::Own("directory", directory::FORMAT, Access::Reads),
+    Format::Own(status::JSON, status::FORMAT, Access::Writes),
+    Format::Own(status::SEALED, SCHEMA as u32, Access::Writes),
+];
 
 fn main() -> ExitCode {
-    let args: Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
-        .map(std::ffi::OsString::into_string)
-        .collect();
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
+        return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
+    }
+    let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
     let parsed = args
         .map_err(|arg| format!("argument {arg:?} is not valid UTF-8"))
         .and_then(|args| cli::parse(&args));

@@ -25,6 +25,13 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "../../kestrike/tests/support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -528,6 +535,57 @@ mod init {
              kestrike-reconciler verdict --config <file>\n"
         );
     }
+
+    #[test]
+    fn version_answers_with_the_build_s_revision_and_the_reconciler_s_formats_ahead_of_every_command()
+     {
+        use std::os::unix::ffi::OsStrExt;
+
+        use kestrike::failover::rollout::Family;
+        use kestrike_reconciler::{directory, status};
+        let formats = [
+            version::reads(Family::ShardRecord),
+            version::reads(Family::VolumeRecord),
+            version::reads(Family::Census),
+            version::reads(Family::Receipt),
+            version::both(Family::Watermark),
+            version::reads(Family::AttachmentEra),
+            format!("format configuration reads {}", config::FORMAT),
+            format!("format directory reads {}", directory::FORMAT),
+            format!("format status.json writes {}", status::FORMAT),
+            format!("format status.sealed writes {SCHEMA}"),
+        ];
+        let answered = |args: &[&std::ffi::OsStr]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.env_clear().args(args).output().unwrap()
+        };
+        let unreadable = std::ffi::OsStr::from_bytes(b"\xff");
+        for words in [
+            &["--version"][..],
+            &["-V"],
+            &["version"],
+            &["version", "--bogus"],
+            &["run", "--config", "--version"],
+            &["init", "-V", "--config", "/nonexistent"],
+            &["actuate", "--version"],
+        ] {
+            let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+            args.push(unreadable);
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+        }
+        for words in [&["run", "version"][..], &["--Version"], &["-v"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = answered(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused).contains("usage: kestrike-reconciler init --config <file>"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.
@@ -719,6 +777,17 @@ mod runs {
                 calls.iter().all(|call| !call.starts_with("PutItem")),
                 "{calls:?}"
             );
+            let listed = ["standbys", "shard", "volume", "replacement"];
+            for key in calls
+                .iter()
+                .filter_map(|call| call.strip_prefix("GetItem "))
+            {
+                let kind = key.split('#').next().unwrap();
+                assert!(
+                    listed.contains(&kind),
+                    "{name}: the run read {key}, a record kind with no line in the binary's --version answer"
+                );
+            }
             let listings = |action: &str| calls.iter().filter(|call| *call == action).count();
             assert_eq!(listings("DescribeVolumes"), PAUSED_TICK, "{calls:?}");
             assert_eq!(listings("DescribeInstanceStatus"), PAUSED_TICK, "{calls:?}");
