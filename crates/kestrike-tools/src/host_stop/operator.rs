@@ -298,7 +298,7 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
 
 /// `path` made absolute against the working directory and normalized lexically, as
 /// `os.path.abspath` makes it; an absolute `path` reads no working directory.
-fn abspath(path: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(super) fn abspath(path: &[u8]) -> Result<Vec<u8>, Refusal> {
     if path.starts_with(b"/") {
         return Ok(normalize(path));
     }

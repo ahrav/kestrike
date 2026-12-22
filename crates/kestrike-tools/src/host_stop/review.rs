@@ -2,14 +2,16 @@
 //! SHA-256 of `abort.json`'s bytes and by the steps digest that ends the abort's detail, and a
 //! `stopped.json` tied to its request by holding `stop.json`'s value whole.
 
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use super::checked::{number_at, object, object_at, text_at};
 use super::constants::{STEPS_LINE, STEPS_PREFIX, STEPS_TAIL};
 use super::forms::{matches, steps_tail};
 use super::inputs::{NUL, read_bytes};
 use super::number::Number;
+use super::operator::abspath;
 use super::words::sentence;
 use crate::gameday::{Names, REQUEST, Refusal, Scalar, Schema, conform, layout, need, parsed};
 use crate::json::{Object, Value, line};
@@ -273,8 +275,13 @@ fn same_request(one: &Object, stop: &Request) -> bool {
 
 pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refusal> {
     let root = resolved(evidence, "the evidence directory")?;
+    let named = spelled(evidence)?;
     for (path, what) in files {
-        need(!resolved(path, what)?.starts_with(&root), || {
+        let reached = resolved(path, what)?;
+        let written = spelled(path)?;
+        let inside =
+            reached.starts_with(&root) || written.starts_with(&root) || written.starts_with(&named);
+        need(!inside, || {
             sentence!(
                 *what,
                 " lies inside the evidence directory, where the judge admits no file outside its \
@@ -285,9 +292,14 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
     Ok(())
 }
 
+fn spelled(path: &Path) -> Result<PathBuf, Refusal> {
+    let absolute = abspath(path.as_os_str().as_bytes())?;
+    Ok(PathBuf::from(OsString::from_vec(absolute)))
+}
+
 /// `resolved` follows the links of `path` and returns it absolute. For a path with a NUL byte it
 /// returns `<what> has a path no file can have: <reason>` before any lookup.
-fn resolved(path: &Path, what: &str) -> Result<std::path::PathBuf, Refusal> {
+fn resolved(path: &Path, what: &str) -> Result<PathBuf, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(Refusal::new(sentence!(
             what,

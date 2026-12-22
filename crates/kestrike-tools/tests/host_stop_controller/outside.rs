@@ -104,6 +104,33 @@ fn a_snapshot_inside_the_evidence_directory_or_equal_to_it_is_refused_with_no_ca
 }
 
 #[test]
+fn an_input_named_through_a_link_inside_the_evidence_directory_is_refused_with_no_call() {
+    let mut case = Case::new("snapshot-link-inside");
+    let link = case.evidence.join("snapshot");
+    if !linked(&case.scratch.0.join("snapshot"), &link) {
+        return;
+    }
+    snapshot_at(&mut case, &link);
+    refused_with_no_call(&mut case, "the snapshot", INSIDE);
+
+    let mut case = Case::new("operator-link-inside");
+    let away = case.scratch.0.join("away");
+    fs::create_dir(&away).expect("the directory is made");
+    let link = case.evidence.join("kept");
+    if !linked(&away, &link) {
+        return;
+    }
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(link.join("operator.json"));
+    refused_with_no_call(&mut case, "the operator file", INSIDE);
+    assert!(
+        away.join("operator.json").is_file(),
+        "the file stands outside"
+    );
+}
+
+#[test]
 fn a_snapshot_path_that_cannot_be_resolved_is_refused_with_no_call() {
     let mut case = Case::new("snapshot-loop");
     let (one, other) = (case.scratch.0.join("one"), case.scratch.0.join("other"));
@@ -148,8 +175,9 @@ fn an_operator_file_and_a_snapshot_beside_the_evidence_directory_run_to_the_end(
         &["snapshot"],
         string("evidence-snapshot"),
     );
-    case.operator_at = Some(case.scratch.0.join("evidence-operator.json"));
+    case.operator_at = Some(case.evidence.join("../evidence-operator.json"));
     assert_eq!(case.run(), 0, "{}", case.output());
+    assert!(case.scratch.0.join("evidence-operator.json").is_file());
     assert!(
         case.evidence.join("injection/stopped.json").is_file(),
         "{}",
