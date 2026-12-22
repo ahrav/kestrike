@@ -123,6 +123,38 @@ fn corpus() -> &'static syntax::Corpus {
     &CORPUS
 }
 
+/// The scan's corpus holds the sources of the end-to-end benchmark's
+/// program, which the crate compiles from outside `src`: each Rust file
+/// under the crate's `benches/end_to_end/` and the measuring driver's eight
+/// files, each under its key from `src`, and no other file outside `src`.
+/// A reader that stopped at the binary root's path, that followed one level
+/// alone, or that read a directory whole gives other keys.
+#[test]
+fn the_corpus_holds_the_files_of_the_end_to_end_program_and_no_other_outside_the_root() {
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/end_to_end");
+    let mut expected: Vec<String> = std::fs::read_dir(program)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".rs"))
+        .map(|name| format!("../benches/end_to_end/{name}"))
+        .collect();
+    assert_eq!(expected.len(), 10, "{expected:?}");
+    let driver = [
+        "client", "closed", "content", "driver", "plan", "samples", "steady", "tape",
+    ];
+    expected.extend(
+        driver.map(|file| format!("../../kestrike-tools/src/tools/measure_drive/{file}.rs")),
+    );
+    expected.sort_unstable();
+    let files = syntax::read();
+    let outside: Vec<&str> = files
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .filter(|key| key.starts_with(".."))
+        .collect();
+    assert_eq!(outside, expected);
+}
+
 /// Every violation a non-test source can raise resolves to texts, and
 /// those texts are exactly the catalog's, and every forwarding entry
 /// names a site. The scan reaches every producer
