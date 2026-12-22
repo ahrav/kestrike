@@ -80,7 +80,7 @@ Two rows added behind the fixed list:
   `Resume` lets the installed id restart the shard again and the color reads `Done`; in row 21 the abandoned
   action is the canary, the release admits nothing behind it, and only another release id goes on.
 
-Six cases hold the roads out of rows 6, 12, 18 and 21b:
+Eight cases hold the roads out of rows 6, 12, 18 and 21b:
 
 - `a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_wave_once_fresh` and
   `a_listed_set_that_fails_the_comparison_passes_the_start_under_a_stale_report_and_halts_once_fresh`: seven ways
@@ -94,6 +94,16 @@ Six cases hold the roads out of rows 6, 12, 18 and 21b:
   `Refused(Digest)` where the other id lacks the digest too, and with `Refused(Busy)` while the installed id's
   canary stands unreleased. With an `Abandon` of that canary ahead of the two in the batch, all three read
   `Accepted` and the tick admits.
+- `a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wave_admits_again`: a zone with a
+  third host of color A and a host cap of 2. The third restart returns on a build the list lacks and the wave
+  reads `Halted/digest`. With that host's report stale, a `Resume` reads `Accepted`, the halt stays cleared, and
+  the same tick restarts the fourth shard, on the third host. A `Resume` beside a `Start` of another id reads
+  the same: the `Start` is refused `busy` for the unreleased restart, and the tick admits under the installed
+  release. The next fresh report halts the wave again. The latch reads fresh reports alone, and a host that
+  holds an unreleased restart is exempt from the hold on an unknown build.
+- `a_resume_beside_a_refused_start_holds_stale_where_the_offending_host_holds_no_restart`: the same batch where
+  the offending host is one the wave has not restarted. The ticks read `Held/stale` and restart nothing until
+  the report is fresh, and then `Halted/digest` again.
 - `a_rollback_from_a_digest_halt_ahead_of_any_restart_restarts_each_shard_onto_its_present_build`: from row 6's
   halt, a `Rollback` of another id toward the build every host runs restarts 3 shards of A and 2 of B.
 - `an_order_without_a_zone_color_reads_done_and_reaches_that_color_under_another_id_alone`: the five ways to

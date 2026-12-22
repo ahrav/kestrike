@@ -959,3 +959,108 @@ fn a_resume_beside_a_refused_start_of_another_id_leaves_the_build_halt_latched()
         assert_eq!(shown.last(), pair, "{row}");
     }
 }
+
+fn second_host_onto_third(world: &mut World, action: &Action) {
+    match action.host == host(2) {
+        true => onto(world, action, THIRD),
+        false => world.complete(action),
+    }
+}
+
+#[test]
+fn a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wave_admits_again() {
+    let current = FormatSet::current();
+    let whole = vec![(OLD, current), (NEW, current), (THIRD, current)];
+    let mut world = World::new();
+    let fifth = Hosted {
+        placement: placed(5, A),
+        ..world.hosts[&host(1)].clone()
+    };
+    world.hosts.insert(host(5), fifth);
+    world.put(sixth(5, 3));
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        4,
+        second_host_onto_third,
+    );
+    assert_eq!(shown.restarts(), [(1, 1), (1, 5), (2, 2)]);
+    assert_eq!(shown.last(), (State::Halted, Some(Reason::Digest)));
+
+    world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let rows = [
+        (
+            "a resume alone",
+            vec![Command::Resume],
+            vec![Decision::Accepted],
+        ),
+        (
+            "a resume beside a start of another id, refused for the unreleased restart",
+            vec![Command::Resume, start(A, listed(2, NEW, whole))],
+            vec![Decision::Accepted, Decision::Refused(Reason::Busy)],
+        ),
+    ];
+    for (row, commands, decisions) in rows {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let resumed = run(&mut gate, &mut world, commands, 1, World::complete);
+        assert_eq!(resumed.decisions, decisions, "{row}");
+        assert_eq!(resumed.last(), (State::Admitting, None), "{row}");
+        assert_eq!(
+            resumed.restarts(),
+            [(5, 6)],
+            "{row}: a host restarts beside the build the list lacks"
+        );
+        world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+        let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
+        assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)), "{row}");
+    }
+}
+
+#[test]
+fn a_resume_beside_a_refused_start_holds_stale_where_the_offending_host_holds_no_restart() {
+    let mut world = World::new();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        1,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Refused(Reason::Digest)]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    let started = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        1,
+        World::complete,
+    );
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    let halted = run(&mut gate, &mut world, vec![], 1, World::complete);
+    assert_eq!(halted.last(), (State::Halted, Some(Reason::Digest)));
+
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    let ended = under(release(2, NEW), granted(A, NEW, world.now_us));
+    let batch = run(
+        &mut gate,
+        &mut world,
+        vec![Command::Resume, ended],
+        3,
+        World::complete,
+    );
+    assert_eq!(
+        batch.decisions,
+        [Decision::Accepted, Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(batch.pairs, [(1, State::Held, Some(Reason::Stale))]);
+    assert_eq!(batch.restarts(), []);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
+    assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)));
+    assert_eq!(fresh.restarts(), []);
+}
