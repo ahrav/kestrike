@@ -3907,6 +3907,51 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
 }
 
 #[test]
+fn a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_write_returns_none()
+{
+    let key = Key::Shard(shard());
+    let store = planted(&instance_reach(record()));
+    let mut confirming = client(&store);
+    let read = confirming.read::<ShardRecord>(key).unwrap();
+    let commits = store.0.borrow().commit_count(&key);
+    let witness = confirming.confirm_shard(&read).unwrap();
+    let stored = client(&store).read::<ShardRecord>(key).unwrap();
+    assert_ne!(stored.version(), read.version(), "the store committed");
+    assert_eq!(
+        (
+            witness.read().version(),
+            *witness.read().value(),
+            store.0.borrow().commit_count(&key)
+        ),
+        (stored.version(), *read.value(), commits + 1),
+        "the witness holds the version of the store's one commit, over the value it read"
+    );
+    assert_eq!(
+        confirming.confirm_shard(&read).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a confirmation at the version the first one moved is refused and returns no witness"
+    );
+    assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+    for arm in UNKNOWN {
+        let store = planted(&instance_reach(record()));
+        let mut confirming = client(&store);
+        let read = confirming.read::<ShardRecord>(key).unwrap();
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(arm);
+        assert_eq!(
+            confirming.confirm_shard(&read).map(drop),
+            Err(StoreError::Unknown),
+            "{arm:?}: a lost reply returns no witness"
+        );
+        assert_eq!(
+            store.0.borrow().commit_count(&key),
+            commits + usize::from(committed(arm)),
+            "{arm:?}: the arm's own commit"
+        );
+    }
+}
+
+#[test]
 fn each_label_write_refuses_its_own_guard_before_any_request_and_a_moved_version_refuses_its_condition()
  {
     use crate::failover::records::{Label, LabelState};

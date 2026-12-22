@@ -613,6 +613,10 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     }
 }
 
+/// For each permanent refusal reason, the device accepts the reads in `accepted` and refuses the next read at
+/// submission. The refusing submission ends bootstrap with `MetadataOutcome::SlotUnreadable { slot }`, closes
+/// admission, withholds readiness, and leaves the store unchanged. `io_peak_bytes` counts `charged * PIECE` bytes
+/// for accepted reads.
 fn refused_for_good(store: &Media, accepted: &[u64], slot: Slot, charged: u64) {
     for reason in [
         RefusalReason::InvalidRange,
@@ -696,6 +700,8 @@ const DEEP: HostShare = HostShare {
     owners: 1,
 };
 
+/// The bulk bucket holds 3,113,928 byte-ticks and drains 554,577 byte-ticks per tick. Each piece costs 999,424
+/// byte-ticks, so behind an exact refund slot B's fourth piece lies one byte-tick over the room at tick 9.
 const BRIM: HostShare = HostShare {
     bytes: 554_577,
     interval: 244,

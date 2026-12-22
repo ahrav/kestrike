@@ -755,7 +755,8 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Draw",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "9337c6ef9974455ecd185e2bc5f1484366159c50fb99d483d9553f36d912762b"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "1185b03ad046fee46437371f7ddb638926bccb0a7a4b3cfbded5dbb6bf44cbdf"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool", "digest": "1c659f273d146ef20bec379e4c0dc16ed176f27d63e8aefc05fea09506b90cf4"},
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
       ],
       "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending for the tenure's shard and `(g, owner, E)`, which `Client::label_pending` writes at the exact version of the witness of the tenure's last acknowledged write of the shard record. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
@@ -775,7 +776,8 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Commit",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "400c13d7886e68c3ad82bfce1f9d11b8edccd554d2a9adb1ea866c7dd342af6a"}
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "dc675ff6821f024ff31e79a30ebac50b8a376230bfe159e854b6a03fe451c473"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool", "digest": "1c659f273d146ef20bec379e4c0dc16ed176f27d63e8aefc05fea09506b90cf4"}
       ],
       "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the tenure holds (`Renewal::write_label` writes through its `enrolled` witness), after both RESET roots persist. A bring-up that wrote the pending label commits at the witness that write returned. A restart over a stored pending label, the model's `Resume` with no `Draw`, commits at the restarted tenure's own acknowledged witness."
     },

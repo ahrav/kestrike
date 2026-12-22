@@ -157,9 +157,9 @@ pub(super) fn rise_to_end(
     control: &SimControl,
     gate: &HostGate,
     renewal: &mut Renewal<'_>,
-    (world, outage): (&World, u64),
+    world: &World,
 ) -> Run {
-    rise_moving(owner, control, gate, renewal, (world, outage, false))
+    rise_moving(owner, control, gate, renewal, (world, 0, false))
 }
 
 fn rise_moving(
@@ -658,8 +658,7 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
         let rising = match started {
             Err(unbrought) => Rising::Short(unbrought.exit.clone()),
             Ok(mut owner) => {
-                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)))
-                    .rising
+                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world)).rising
             }
         };
         assert!(start_held, "{state:?}: the start itself holds the tenure");
@@ -867,7 +866,7 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
             "a handle whose enrolled read names the tenure on another active volume",
             one_turn(&mut owner, &control, &gate, Some(&mut misbound), &world),
         );
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
         assert_eq!(
             (run.rising, run.label.map(|label| label.state)),
             (Rising::Live, Some(LabelState::Committed)),
@@ -1284,7 +1283,7 @@ fn live_then<T>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)));
+    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
     let then = held(&run);
     drop(owner);
     (run, then)
@@ -1568,7 +1567,7 @@ fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, 
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
     let kept = *device.borrow() == before;
     (
         run,
@@ -1928,7 +1927,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (world, 0)));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, world));
         assert_eq!(run.rising, Rising::Live, "{run:?}");
         owner
     } else {
