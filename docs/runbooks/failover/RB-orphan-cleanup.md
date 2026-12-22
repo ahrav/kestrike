@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -246,7 +246,8 @@
   - A retired volume that a pending receipt still records as created: stop. It is a replacement spare the loop
     rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the shard
     waiting for the operator), or a lost replacement that an abandon retired before it moved the receipt (`abandon`
-    there retires the volume, then moves the receipt by a second write). A running loop keeps an entry in memory
+    there completes the volume's retirement, the shard's settling write included, and then moves the receipt by a
+    separate write). A running loop keeps an entry in memory
     for an abandon it started, from the abandon's write spend (ABANDON-OWED, same file). The entry holds the
     retirement's witness once a retirement step of this loop has returned it, and the loop then sends the
     receipt's write alone on each later step of the shard, whatever the volume then reads, until the write lands.
@@ -256,10 +257,11 @@
     On a survey that reads the volume's record retired and paired with the shard (the shard record names the
     volume spare, or the volume's record names the shard), a loop that keeps an entry with no witness settles the
     shard record, takes the witness and moves the receipt, whichever writer retired the volume and whatever the
-    volume then reads. An entry ends when the receipt's write lands, with a retirement call of the loop that
+    volume then reads. An entry ends when the receipt's write returns committed, with a retirement call of the loop that
     failed over a record short of retired, ahead of its retired-state write or on an error of that write that
     shows it did not commit, and at the loop's actuation of a survey it admits (`ZoneLoop::actuate`) whose
-    records show another receipt, or the volume's record short of retired or unpaired under an entry with no
+    records hold no pending receipt that fits the entry (another receipt, or the same receipt once the shard
+    record reaches its request's generation), or the volume's record short of retired or unpaired under an entry with no
     witness, or whose directory omits the shard. A survey the loop
     discards ends no entry. One retirement leaves the running loop no entry: a retired-state write that returned
     unknown and committed behind the read of a survey that the loop then actuated. That survey read the record

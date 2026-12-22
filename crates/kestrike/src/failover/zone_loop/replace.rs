@@ -383,16 +383,9 @@ impl<P: Provider> Provider for Sent<'_, P> {
 /// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
 /// may have committed. Each of those answers starts the volume's debt on the write's host.
 fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
-    let open = |error: &StoreError| {
-        matches!(
-            error,
-            StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-        )
-    };
     match written {
         Ok(_) => true,
-        Err(ReconcileError::Store(error)) => open(error),
-        Err(_) => false,
+        Err(error) => error.may_commit(),
     }
 }
 
