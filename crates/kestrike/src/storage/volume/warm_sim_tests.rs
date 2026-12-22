@@ -2640,3 +2640,6 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
     );
     assert!(*store.borrow() == before, "the medium is unchanged");
 }
+
+#[path = "outside_changed_plan_tests.rs"]
+mod outside_changed_plan;
