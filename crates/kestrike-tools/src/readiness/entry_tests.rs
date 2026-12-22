@@ -2372,15 +2372,18 @@ fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
     assert_eq!(placed(&[&revised, &undigested], &other), None);
 }
 
-/// The page is the recorded body with two step headings behind it, and the entry is the verified
-/// one of a recorded row that passes, whose paths name neither step. Where `fresh` holds, the
-/// entry records the digest of the page as written, as a rehearsal of that page does. A rule that
-/// holds every verified status to the steps refuses the entry with limitations, one that reads
-/// the first step alone passes the entry whose paths name it, and one that runs ahead of the
-/// digest refuses the last row, whose step was added after its digest was recorded.
-#[test]
-fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
-    let planted = planted();
+/// `stepped` checks the verified entry of a recorded row that passes, with `status`, the
+/// limitations `limited` and the paths `more` beside its own two, over the recorded body with
+/// `steps` behind it. Where `fresh` holds, the entry records the digest of the page as written,
+/// as a rehearsal of that page does. It returns whether the entry reads a stale reason.
+fn stepped(
+    planted: &Planted,
+    status: &str,
+    limited: &[&str],
+    more: &[&str],
+    steps: &str,
+    fresh: bool,
+) -> Result<bool, Refusal> {
     let rows = rows();
     let row = named(
         &rows,
@@ -2393,33 +2396,45 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
         let texts = texts.iter().map(|text| Value::String(Text::from(*text)));
         Value::Array(texts.collect())
     };
-    let stepped = |status: &str, limited: &[&str], more: &[&str], steps: &str, fresh: bool| {
-        laid(&planted.root, row);
-        let mut entry = object(entries.first(), row.name).clone();
-        entry.insert("status", Value::String(Text::from(status)));
-        entry.insert("limitations", texts(limited));
-        let paths = [&["rb-hold-device", "rb-hold-store"], more].concat();
-        entry.insert("paths", texts(&paths));
-        let page = format!("{}{steps}", word(tree().get("body"), "the body"));
-        if fresh {
-            let digest = crate::python::hexdigest(page.as_bytes());
-            entry.insert("verified_sha256", Value::String(Text::from(digest)));
-        }
-        let file = word(entry.get("file"), row.name);
-        fs::write(planted.root.join(file), page).expect("the page is written");
-        let mut sources = built(&planted.root, &planted.tools);
-        check_entry(
-            &Value::Object(entry),
-            None,
-            &planted.root,
-            || Ok(None),
-            |_, _, _| panic!("the page links no section of the README"),
-            &mut Seen::default(),
-            &mut sources,
-        )
-        .map(|(why, _)| why.is_some())
-    };
-    let steps = "\n### Step 1: Read\n\n### Step 2: Act\n";
+    laid(&planted.root, row);
+    let mut entry = object(entries.first(), row.name).clone();
+    entry.insert("status", Value::String(Text::from(status)));
+    entry.insert("limitations", texts(limited));
+    let paths = [&["rb-hold-device", "rb-hold-store"], more].concat();
+    entry.insert("paths", texts(&paths));
+    let page = format!("{}{steps}", word(tree().get("body"), "the body"));
+    if fresh {
+        let digest = crate::python::hexdigest(page.as_bytes());
+        entry.insert("verified_sha256", Value::String(Text::from(digest)));
+    }
+    let file = word(entry.get("file"), row.name);
+    fs::write(planted.root.join(file), page).expect("the page is written");
+    let mut sources = built(&planted.root, &planted.tools);
+    check_entry(
+        &Value::Object(entry),
+        None,
+        &planted.root,
+        || Ok(None),
+        |_, _, _| panic!("the page links no section of the README"),
+        &mut Seen::default(),
+        &mut sources,
+    )
+    .map(|(why, _)| why.is_some())
+}
+
+const STEPS: &str = "\n### Step 1: Read\n\n### Step 2: Act\n";
+const LIMITED: (&str, [&str; 1]) = (
+    "VERIFIED WITH LIMITATIONS",
+    ["the release path is unrehearsed"],
+);
+
+/// The page holds two step headings and the entry's own paths name neither. A rule that holds
+/// every verified status to the steps refuses the entry with limitations, one that reads the
+/// first step alone passes the entry whose paths name it, and one that runs ahead of the digest
+/// refuses the last row, whose steps were added after its digest was recorded.
+#[test]
+fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
+    let planted = planted();
     let left = |steps: &str| {
         Err(Refusal::refused(Text::from(format!(
             "malformed runbook index: runbook RB-hold-device reads VERIFIED and its paths leave \
@@ -2427,15 +2442,69 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
              leaves a step unexercised records VERIFIED WITH LIMITATIONS"
         ))))
     };
+    let stepped = |status, limited: &[&str], more: &[&str], steps, fresh| {
+        stepped(&planted, status, limited, more, steps, fresh)
+    };
     let (plain, both) = ("VERIFIED", ["step-1-read", "step-2-act"]);
     assert_eq!(stepped(plain, &[], &[], "", false), Ok(false));
     let neither = left("['step-1-read', 'step-2-act']");
-    assert_eq!(stepped(plain, &[], &[], steps, true), neither);
+    assert_eq!(stepped(plain, &[], &[], STEPS, true), neither);
     let second = left("['step-2-act']");
-    assert_eq!(stepped(plain, &[], &["step-1-read"], steps, true), second);
-    assert_eq!(stepped(plain, &[], &both, steps, true), Ok(false));
-    let limited = ["the release path is unrehearsed"];
-    let partial = stepped("VERIFIED WITH LIMITATIONS", &limited, &[], steps, true);
-    assert_eq!(partial, Ok(false));
-    assert_eq!(stepped(plain, &[], &[], steps, false), Ok(true));
+    assert_eq!(stepped(plain, &[], &["step-1-read"], STEPS, true), second);
+    assert_eq!(stepped(plain, &[], &both, STEPS, true), Ok(false));
+    assert_eq!(stepped(LIMITED.0, &LIMITED.1, &[], STEPS, true), Ok(false));
+    assert_eq!(stepped(plain, &[], &[], STEPS, false), Ok(true));
+}
+
+/// The first page holds its second step behind a fence that a list item opens at two columns and
+/// closes at four, so the scan of the page's headings reads the first step alone, and the entry's
+/// paths name that step. A rule that trusts the scan takes the plain `VERIFIED` entry. The other
+/// pages hold a comment opener and a step heading behind a list marker. The control's fence
+/// opens and closes at the first column, and its page reads as a page with no fence does.
+#[test]
+fn a_plain_verified_entry_is_held_over_a_page_whose_step_headings_are_read_in_part() {
+    let planted = planted();
+    let held = |form: &str| {
+        Err(Refusal::refused(Text::from(format!(
+            "malformed runbook index: runbook RB-hold-device reads VERIFIED, and the check reads \
+             the step headings of docs/runbooks/failover/hold-device.md only in part: the page \
+             holds {form}. An entry that reads VERIFIED WITH LIMITATIONS is taken over such a page"
+        ))))
+    };
+    let first = ["step-1-read"];
+    let nested = "\n### Step 1: Read\n\n- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act\n";
+    let fence = held("a run of three backticks or tildes off the first column of a line");
+    assert_eq!(
+        stepped(&planted, "VERIFIED", &[], &first, nested, true),
+        fence
+    );
+    let limited = stepped(&planted, LIMITED.0, &LIMITED.1, &first, nested, true);
+    assert_eq!(limited, Ok(false));
+    let commented = "\n### Step 1: Read\n\n<!-- a note -->\n";
+    let comment = held("a comment opener");
+    assert_eq!(
+        stepped(&planted, "VERIFIED", &[], &first, commented, true),
+        comment
+    );
+    let lifted = "\n### Step 1: Read\n\n- ### Step 2: Act\n";
+    let marker = held("a step heading behind a quote or list marker");
+    assert_eq!(
+        stepped(&planted, "VERIFIED", &[], &first, lifted, true),
+        marker
+    );
+    let plain = "\n### Step 1: Read\n\n```\ncommand\n```\n\n### Step 2: Act\n";
+    let both = ["step-1-read", "step-2-act"];
+    assert_eq!(
+        stepped(&planted, "VERIFIED", &[], &both, plain, true),
+        Ok(false)
+    );
+    let second = stepped(&planted, "VERIFIED", &[], &first, plain, true);
+    let sentence = second
+        .expect_err("the second step is left out")
+        .sentence()
+        .to_string();
+    assert!(
+        sentence.contains("leave out the steps ['step-2-act']"),
+        "{sentence}"
+    );
 }

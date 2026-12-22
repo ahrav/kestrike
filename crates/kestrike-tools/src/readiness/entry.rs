@@ -14,8 +14,8 @@ use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_readings, cited_sections, dated, filled, marks, need_index, rested_digest, runbook_file,
-    runbook_slug, same_person, stated_status, unresolved,
+    cited_readings, cited_sections, dated, filled, inset, lifted, lines, marks, need_index,
+    rested_digest, runbook_file, runbook_slug, same_person, stated_status, unresolved, visible,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -533,6 +533,10 @@ pub fn check_entry(
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
 /// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
 /// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
+///
+/// The rule reads the step headings that [`marks`] reads. Ahead of it, `unexercised` refuses a
+/// `VERIFIED` entry over a page whose step headings that scan reads only in part ([`partly_read`]),
+/// with a sentence that names the form and says nothing of the rehearsal.
 fn unexercised(
     name: &Text,
     entry: &Object,
@@ -542,6 +546,17 @@ fn unexercised(
 ) -> Result<(), Refusal> {
     if !among(status, &["VERIFIED"]) {
         return Ok(());
+    }
+    if let Some(form) = partly_read(content) {
+        return Err(refused_index(text!(
+            "runbook ",
+            name,
+            " reads VERIFIED, and the check reads the step headings of ",
+            path,
+            " only in part: the page holds ",
+            form,
+            ". An entry that reads VERIFIED WITH LIMITATIONS is taken over such a page"
+        )));
     }
     let paths = member(entry, "paths")?;
     let left: Vec<Value> = marks(content)
@@ -561,6 +576,25 @@ fn unexercised(
             ": a rehearsal that leaves a step unexercised records VERIFIED WITH LIMITATIONS"
         )
     })
+}
+
+/// `partly_read` names the form of `content` under which [`marks`] may read other step headings
+/// than the rendered page shows, by the tests the header's effect and the README's sections are
+/// read with: a comment opener anywhere; a run of three backticks or tildes off the first column
+/// of a line ([`inset`]), where a fence nested in a list or a quote can open or close; and, among
+/// the [`visible`] lines, a `### Step` heading behind a quote marker, a list marker or more than
+/// three spaces ([`lifted`]). It returns `None` for a page with none of the three.
+fn partly_read(content: &str) -> Option<&'static str> {
+    if content.contains("<!--") {
+        return Some("a comment opener");
+    }
+    if lines(content).iter().any(|line| inset(line)) {
+        return Some("a run of three backticks or tildes off the first column of a line");
+    }
+    visible(content)
+        .iter()
+        .any(|(_, line)| lifted(line) && line.contains("### Step"))
+        .then_some("a step heading behind a quote or list marker")
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'

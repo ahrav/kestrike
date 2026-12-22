@@ -238,8 +238,13 @@ in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
 with limitations lists the paths its rehearsal exercised, so a runbook whose
 branches one rehearsal cannot all reach stays recordable. The rule runs on an
 entry whose recorded digests still cover its files: a step added after the
-rehearsal reads the entry `STALE`. The rule reads the recorder's list of paths
-and shows no execution.
+rehearsal reads the entry `STALE`. The rule reads the step headings `check`'s
+scan of the page reads. A page that scan reads only in part holds a plain
+`VERIFIED`: `check` refuses such an entry over a page that holds a comment
+opener, a run of three backticks or tildes off the first column of a line, or
+a `### Step` heading behind a quote or list marker, and names the form; an
+entry that reads `VERIFIED WITH LIMITATIONS` is taken over such a page. The
+rule reads the recorder's list of paths and shows no execution.
 
 The rungs differ in what the executor touches. At `tabletop` the executor
 walks each step against the runbook's text and the reports it names, says what

@@ -137,7 +137,11 @@
 //! anchor of the file ([`anchors`]). `check` refuses an entry that reads VERIFIED while its `paths`
 //! leave out the anchor of a step heading of its file, a heading of level three whose anchor
 //! opens with `step-`; an entry that reads VERIFIED WITH LIMITATIONS may leave steps out. The rule
-//! runs on an entry with no stale reason: a step added after the rehearsal reads the entry STALE. A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
+//! runs on an entry with no stale reason: a step added after the rehearsal reads the entry STALE.
+//! The rule reads the step headings the scan of the page reads ([`marks`]). A page that scan reads
+//! only in part holds a plain VERIFIED: `check` refuses such an entry over a page with a comment
+//! opener, a run of three backticks or tildes off the first column of a line, or a `### Step`
+//! heading behind a quote or list marker, and names the form; VERIFIED WITH LIMITATIONS is taken. A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
 //! entry. `check` validates only the commit format of `verified_revision`: that the recorded
 //! digests' bytes are the ones the rehearsal met at that commit is the recorder's comparison, which
 //! the README orders ahead of the entry's edit and neither `check` nor `judge` proves. One file may serve
@@ -787,7 +791,8 @@ pub use rerun::{ended, judged_record, rerun};
 pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
-    Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
+    Source, cited_anchors, cited_sections, lifted, rested_digest, section_spans, sectioned,
+    unresolved,
 };
 pub use sources::{
     Declaration, Sections, Seen, anchored_source, bound_sources, check_action, check_sections,
