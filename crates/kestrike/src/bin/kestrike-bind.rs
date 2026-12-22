@@ -390,7 +390,8 @@
 //!
 //! Arguments are read as OS strings. `--wc-manifest`, `--state-dir` and
 //! `--other-state-dir` take any path the OS can name, its bytes passed
-//! through unchanged; option names and the `--volume`, `--kind`, `--serial`,
+//! through unchanged, and an empty value, which names none, is a usage
+//! fault; option names and the `--volume`, `--kind`, `--serial`,
 //! `--eni` and `--peer` values must be UTF-8 and match their grammar: a
 //! `vol-` or `vol` volume ID, `ebs`, `nvme` or `hdd`, 1 to 20 characters
 //! from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
@@ -646,6 +647,17 @@ fn written(stream: impl std::os::fd::AsFd, text: &str) {
     }
 }
 
+/// The path the option `name` was given as `value`. An empty value names no file and no directory, as the
+/// expansion of an unset shell variable gives one, and is a usage fault of that option.
+fn path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
+    if value.is_empty() {
+        return Err(usage(&format!(
+            "{name} needs a path, and the value given is empty"
+        )));
+    }
+    Ok(PathBuf::from(value))
+}
+
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
@@ -706,11 +718,13 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             }),
             "--wc-manifest" => once(manifest.is_some())
                 .and_then(|()| value())
-                .map(|v| manifest = Some(v.into())),
+                .and_then(|v| path(name, v))
+                .map(|v| manifest = Some(v)),
             "--state-dir" => once(state_dir.is_some())
                 .and_then(|()| value())
-                .map(|v| state_dir = Some(v.into())),
-            "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
+                .and_then(|v| path(name, v))
+                .map(|v| state_dir = Some(v)),
+            "--other-state-dir" => value().and_then(|v| path(name, v)).map(|v| others.push(v)),
             "--release" => {
                 release = true;
                 Ok(())

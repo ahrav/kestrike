@@ -375,6 +375,56 @@ fn a_help_word_beside_another_word_exits_with_usage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An empty value of an option that takes a path names no file and no directory: the request exits 2 with a
+/// line that opens with the option, ahead of the privilege check and of any effect, whichever action it
+/// names. A tool that takes the empty value on to its checks, where it reads as no path or as the working
+/// directory, fails here: unprivileged it exits 1 at the privilege check.
+#[test]
+fn an_empty_path_value_exits_with_usage_that_names_its_option() {
+    const VOLUME: &str = "vol-0123456789abcdef0";
+    let dir = scratch("empty-paths");
+    let state = dir.join("state");
+    let state = state.to_str().expect("premise: a scratch path in UTF-8");
+    for (case, option) in [
+        (&["--release", "--state-dir", ""][..], "--state-dir"),
+        (
+            &["--wc-manifest", "m", "--volume", VOLUME, "--state-dir", ""],
+            "--state-dir",
+        ),
+        (
+            &["--release", "--state-dir", state, "--other-state-dir", ""],
+            "--other-state-dir",
+        ),
+        (
+            &[
+                "--state-dir",
+                state,
+                "--wc-manifest",
+                "",
+                "--volume",
+                VOLUME,
+            ],
+            "--wc-manifest",
+        ),
+    ] {
+        let args: Vec<&OsStr> = case.iter().map(OsStr::new).collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-bind: {option} needs a path, and the value given is empty; give --wc-manifest"
+            )),
+            "{case:?}: {stderr}"
+        );
+        assert!(
+            !dir.join("state").exists(),
+            "{case:?} created the state directory"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
