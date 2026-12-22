@@ -1,6 +1,7 @@
 //! The admission's read of the Quint declaration, at the command line: the catalog's lookup of
 //! the names a Quint record may cite and the check of the declaration's `blocked` mapping judge
-//! one parse of the file, and that read goes through no link. Each case builds the pointer
+//! one parse of the file, and that read goes through no link below the checkout's top. Each
+//! case builds the pointer
 //! cases' fixture, whose catalog holds one Quint record, and runs the built tool's `admit` on
 //! it.
 //!
@@ -91,15 +92,7 @@ fn checkout(scratch: &Path, listed: bool) -> PathBuf {
     fs::create_dir(&top).expect("the checkout's directory is made");
     pointer::fixture(&top);
     if !listed {
-        let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
-        let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
-        let saved: String = SAVED.iter().map(line).collect();
-        let unlisted = workflow.replace(&line(&"shards"), &saved);
-        assert_ne!(
-            unlisted, workflow,
-            "the fixture's upload lists the directory"
-        );
-        pointer::write(&top, WORKFLOW, &unlisted);
+        super::unlisted(&top, &SAVED);
     }
     top
 }
@@ -151,10 +144,16 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
 }
 
 /// `said` is the lines of a run's standard error that are a crash or the `saved-join-only`
-/// notice, with the checkout's top written `<top>`.
+/// notice, with the checkout's top written `<top>`: in a line's own words, and inside the
+/// `repr` of the declaration's path, which a system error's reason ends in and which is
+/// written here as that path in single quotes.
 fn said(top: &Path, stderr: Vec<u8>) -> Vec<String> {
     let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
-    let shown = stderr.replace(&top.display().to_string(), "<top>");
+    let declared = top.join(EXPECTED).display().to_string();
+    let quoted = super::python::repr_3_9(&Value::String(declared.as_str().into()));
+    let shown = stderr
+        .replace(&quoted, &format!("'<top>/{EXPECTED}'"))
+        .replace(&top.display().to_string(), "<top>");
     let said = shown
         .lines()
         .filter(|line| line.starts_with(CRASH) || line.starts_with(NOTICE));
@@ -235,7 +234,7 @@ enum Place {
     /// A link at the file to itself.
     Looping,
     /// A regular file at `verification/quint`, where the declaration's directory stands.
-    File,
+    FileAtDirectory,
     /// A FIFO at the file, which no process holds open.
     Fifo,
     /// No entry at the file.
@@ -300,7 +299,9 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
         Place::Looping => {
             fs::remove_file(&declared).and_then(|()| symlink("expected.json", &declared))
         }
-        Place::File => fs::rename(folder, &outside).and_then(|()| fs::write(folder, "a file\n")),
+        Place::FileAtDirectory => {
+            fs::rename(folder, &outside).and_then(|()| fs::write(folder, "a file\n"))
+        }
         Place::Fifo => fs::remove_file(&declared)
             .and_then(|()| Ok(mkfifoat(CWD, &declared, Mode::RUSR | Mode::WUSR)?)),
         Place::NoFile => fs::remove_file(&declared),
@@ -375,7 +376,7 @@ fn a_link_that_does_not_resolve_is_an_unreadable_declaration_where_a_quint_recor
 fn a_file_where_the_declaration_s_directory_stands_is_an_unreadable_declaration() {
     let mut other = Vec::new();
     for (listed, record) in [(true, true), (true, false), (false, true), (false, false)] {
-        let ended = placed(Place::File, listed, record);
+        let ended = placed(Place::FileAtDirectory, listed, record);
         if !unreadable(&ended) {
             other.push((listed, record, ended));
         }

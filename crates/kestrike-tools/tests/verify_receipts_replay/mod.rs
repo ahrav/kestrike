@@ -150,13 +150,14 @@ fn noticed() -> String {
     )
 }
 
-/// `unlisted` puts the join's report in the place of the directory of the shard runs in the
-/// path list of the `evidence-quint` upload, in the workflow of the pointer cases' fixture at
-/// `top`.
-fn unlisted(top: &Path) {
+/// `unlisted` puts `saved`, names of the join's saved files, in the place of the directory of
+/// the shard runs in the path list of the `evidence-quint` upload, in the workflow of the
+/// pointer cases' fixture at `top`.
+fn unlisted(top: &Path, saved: &[&str]) {
     let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
-    let shards = "            ${{ env.EVIDENCE }}/shards\n";
-    let unlisted = workflow.replace(shards, "            ${{ env.EVIDENCE }}/report.json\n");
+    let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
+    let saved: String = saved.iter().map(line).collect();
+    let unlisted = workflow.replace(&line(&"shards"), &saved);
     assert_ne!(
         unlisted, workflow,
         "the fixture's upload lists the directory"
@@ -207,7 +208,7 @@ fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_whil
     let crash = format!("{CRASH}{}", declaration::EMPTY_GATE);
     declare(r#"{"binder-no-such-case": "an external gate"}"#);
     assert_eq!(admitted(), (2, None, vec![crash.clone()]));
-    unlisted(&top);
+    unlisted(&top, &["report.json"]);
     assert_eq!(admitted(), (2, None, vec![crash]));
     declare("{}");
     let listed = format!(r#"["{}"]"#, pointer::RECORD);
