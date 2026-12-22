@@ -675,19 +675,26 @@
     (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
     names another file than the one the service holds, a link count read by that path is the covering file's, and
     the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
-    with no start. No line: read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
+    with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
+    table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
+    `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
+    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
     refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
     `the watermark file has more than one hard link` applies. A count of 1: repair the disk under `{state_dir}`;
-    start once only when the original table is unchanged and
+    start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
-    service started). A readable file does not show this. A lost or replaced file, or a cause you cannot confirm:
+    service started), and you have established, from the host's change record, that no mount covered the entry
+    since the service started. A readable file does not show this. Where the third condition stays open: keep the
+    unit stopped and escalate to `{escalation_owner}` with the journal's line and the reading. A lost or replaced
+    file, or a cause you cannot confirm:
     keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
   - 4 with `the watermark file has more than one hard link`: `{state_dir}/watermark` has a second name, as `ln`,
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
     ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` whose file reads a
-    link count above 1 arrives here too, and its start keeps the `Log` branch's two conditions: the original table
-    is unchanged, and no restore, snapshot or rename touched the file since the service started. The refused file
+    link count above 1 arrives here too, and its start keeps the `Log` branch's three conditions: the original table
+    is unchanged, no restore, snapshot or rename touched the file since the service started, and the host's
+    change record shows that no mount covered the entry since the service started. The refused file
     decodes and holds every raise the service recorded, so it is the watermark to keep: restore nothing, run no
     `init`, and leave the entry `{state_dir}/watermark` itself as it is. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point

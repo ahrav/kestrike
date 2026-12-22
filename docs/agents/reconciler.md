@@ -355,14 +355,16 @@ sweep keeps for its layout alone is refused with no look at `watermark`:
 its line names the entry's bytes and the move-aside step and shows nothing
 of where `watermark` stands, so the unit stays stopped until the placement
 of `watermark` is known.
-A cover placed behind the load refuses at the store client's reload, once
-the table is open, with the same exit and line. A cover placed during a run
-fails the next raise that writes in place, since the path then names
-another file: the store client withdraws under `Log`, the run exits 3, and
-the next start exits 4 with the line above. A bind of the `watermark` at its
-own name keeps the file's device and inode, so it passes a raise during the
-run and is refused at the next open of the file, with exit 4 and the line
-above. Keep the unit stopped and follow
+A cover placed behind the load fails the store client's reload or the next
+raise, whichever comes first. At the reload, once the table is open, the run
+exits 4 with the same line. At a raise the name holds another file than the
+one the service writes: the store client withdraws under `Log`, the run
+exits 3, and the next start exits 4 with the line above. A bind of the
+`watermark` at its own name keeps the file's device and inode, so it passes
+a raise that writes in place. A raise that writes the whole file is refused,
+since the rename of the new file over the bound name fails with `EBUSY`, and
+the next open of the file is refused with exit 4 and the line above. Keep
+the unit stopped and follow
 step 3 of
 [RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
 The line alone does not show which file holds every raise: the entry
