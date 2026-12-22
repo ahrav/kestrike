@@ -4475,7 +4475,10 @@ const VALUED: [&str; 7] = [
 /// line that runs no test explains no name and stands for no keeper's run. A command with
 /// `--config`, `--target` or `--manifest-path` builds with other settings, for another target
 /// or from another workspace than the one whose lists judge the name: the reader takes no such
-/// command. Behind the
+/// command. Nor does it take one with Cargo's `-Z` ahead of the `--`, as a word of its own with
+/// its value as the next word, glued to its value, or behind `q`, `r` and `v` in a group of
+/// short options: an unstable flag builds with other settings than the ones whose lists judge
+/// the name, and `-Z help` prints the flags and runs no test. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
@@ -4486,7 +4489,10 @@ const VALUED: [&str; 7] = [
 /// in the name closed with `::`, by which a module's filter answers for its keeper; a name is a
 /// word behind the `--`
 /// that opens with no `-` and is no option's value, and such a command runs no test of that
-/// name. The command
+/// name. The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
+/// compares no such value with a name: it takes no command in which a word behind the `--`
+/// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
+/// keeper's run. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
 /// by `--all-targets`. The reader lists no default targets of a package: on a command that names
@@ -4537,7 +4543,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 if glued.strip_prefix('-').is_some_and(|flags| {
                     flags
                         .trim_start_matches(['q', 'r', 'v'])
-                        .starts_with(['p', 'h'])
+                        .starts_with(['p', 'h', 'Z'])
                 }) =>
             {
                 return None;
@@ -4581,6 +4587,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             && (names..words.len()).any(|at| named(at) && skipped(&words[at].text))
     };
     if words[names..].windows(2).any(left_out) {
+        return None;
+    }
+    if words[names..]
+        .iter()
+        .any(|word| word.text.starts_with("--skip="))
+    {
         return None;
     }
     let reach = if package == "kestrike" {

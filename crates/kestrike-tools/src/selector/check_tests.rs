@@ -8145,7 +8145,7 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
             in_library(HOST_CASE, "failover_unit"),
         ),
         (
-            format!("-p kestrike --test failover_unit -- --skip={HOST_CASE} {HOST_CASE}"),
+            format!("-p kestrike --test failover_unit -- --logfile={HOST_CASE} {HOST_CASE}"),
             in_library(HOST_CASE, "failover_unit"),
         ),
         (
@@ -8423,7 +8423,11 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// test either. The reader takes no such command, also where `--list` stands beside a `--bench`
 /// of Cargo ahead of the `--` or beside `--bench` behind it. A command with `--config` is not
 /// taken either: the row's value turns the build into the Loom build, which compiles no test of
-/// these keepers. Each row holds a command's words
+/// these keepers. Nor is one with Cargo's `-Z` ahead of its `--`, as a word of its own, glued to
+/// its value or behind `q` in a group of short options: `-Z help` prints the unstable flags and
+/// runs no test, and any other flag builds with other settings than the ones whose lists judge
+/// the name. The test executable's own `-Z` behind the `--` is an option of the run, and the
+/// reader takes its command. Each row holds a command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -8466,6 +8470,15 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -h -- --exact"),
         unrun("-p kestrike --lib -qh -- --exact"),
         unrun("-p kestrike --lib --config 'build.rustflags=[\"--cfg\",\"loom\"]' -- --exact"),
+        unrun("-p kestrike --lib -Z help -- --exact"),
+        unrun("-p kestrike --lib -Zhelp -- --exact"),
+        unrun("-p kestrike --lib -Zunstable-options -- --exact"),
+        unrun("-p kestrike --lib -qZ help -- --exact"),
+        (
+            "-p kestrike --lib -- -Z unstable-options --exact",
+            vec![],
+            vec![],
+        ),
         ("-p kestrike --lib -j8 -- --exact", vec![], vec![]),
         ("-p kestrike --lib -Fhttp -- --exact", vec![], vec![]),
     ];
@@ -8516,7 +8529,11 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
 /// one name a lane holds of it and leaves no problem. Beside a `--skip` of the same name, ahead
 /// of it or behind it, and beside a `--skip` of a text that the name holds, the keeper keeps its
 /// problem that no lane names a test of it, and each path of the line is refused as one that no
-/// command explains.
+/// command explains. The test executable reads a skip from one word `--skip=VALUE` as well, and
+/// the reader compares no such value: it takes no command in which a word behind the `--` opens
+/// with `--skip=`. Beside such a word of a text that the name holds, and beside one of the name
+/// whole under `--exact`, the keeper keeps its problem and each path of the line is refused,
+/// where the same command without the word leaves no problem.
 #[test]
 fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
     let unread = format!(
@@ -8553,7 +8570,17 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
         ),
         (
             format!("-p kestrike --lib -- {CHURN_CASE} --skip churn_tests"),
-            vec![unnamed, unread],
+            vec![unnamed.clone(), unread.clone()],
+        ),
+        (format!("-p kestrike --lib -- {CHURN_CASE}"), vec![]),
+        (
+            format!("-p kestrike --lib -- {CHURN_CASE} --skip=churn_tests"),
+            vec![unnamed.clone(), unread.clone()],
+        ),
+        (format!("-p kestrike --lib -- --exact {CHURN_CASE}"), vec![]),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip={CHURN_CASE}"),
+            vec![unnamed, unread.clone(), unread],
         ),
     ];
     let found: Vec<_> = rows
