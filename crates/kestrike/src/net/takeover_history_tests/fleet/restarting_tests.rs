@@ -4055,6 +4055,20 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
+    // The draw's second such restart is H1001's, member 0, in round 13. It holds on shard 3 after its bump commits:
+    // the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves shard 6.
+    assert_eq!(planted.cycles.kinds[12], (Kind::RestartUnknown, 0));
+    let held = &planted.hosts.held;
+    assert!(
+        (held.iter()).any(|&(_, host, shard)| (host, shard) == (1001, 3)),
+        "{held:?}"
+    );
+    let mut shards = planted.shards.iter();
+    let shard = shards.find(|shard| shard.placement.shard.get() == 3);
+    let shard = shard.expect("shard 3");
+    assert_eq!(shard.blockers, ["Bump"]);
+    assert_eq!(tenures(shard), [(10, 1001)]);
+    assert_eq!(shard.attempts, 6);
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }
 
