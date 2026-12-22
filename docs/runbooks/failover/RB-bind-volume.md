@@ -156,26 +156,33 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 `kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
 what to do. What follows states the soak's inputs and lines as its code holds them.
 
-- Its eight required inputs: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
+- Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
+  last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside the soak store under a
+  name no record of the state directory takes.
+- Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
   of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
-  volume record's pairs (the attach of an `ebs` volume also refuses a Report above the device's largest
-  transfer, at most 262,144 bytes, which holds 4,094 registrants); `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
+  volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
   `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
   `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
-  names the input and its bound. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
+  names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach of an `ebs`
+  volume, behind the soak store's spent attempt, refuses a Report above the driver's largest usable transfer,
+  at most 262,144 bytes, which holds 4,094 registrants. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
   window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass
   under them.
 - A name within two edits of one of the soak's fourteen inputs, and `KESTRIKE_DEVICE_ACCEPTANCE` beside one of
-  the soak run's own inputs, are usage errors that exit 2 ahead of every input and every file. A run past its
-  owner lock prints `inputs in force:` with each input marked `given` or `default`. The same keys are its
-  receipt's first line, of section `inputs`, written ahead of the soak's first record, so a run refused before
-  that record keeps an earlier receipt's bytes. A receipt line that takes longer than 30 seconds fails as a
-  receipt write, exit 1.
+  the soak run's own inputs, are usage errors that exit 2 ahead of every input and every file. Once its receipt
+  has opened, a run prints `inputs in force:` on standard error, with each input marked `given` or `default`;
+  a standard error that takes no byte loses that line. The same keys are its receipt's first line, of section
+  `inputs`, written with the soak's first record. A run refused before its first receipt write leaves an
+  earlier receipt as it stood. That write empties a regular file ahead of its first line, so a write that then
+  fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
+  is evidence to keep. Each receipt line has 30 seconds from the start of its own write, which bounds neither
+  the open nor the emptying, and a line that fails or outlasts them is a failed receipt write, exit 1.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -183,16 +190,22 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   directory: an overlay over a tmpfs and a disk file system on a RAM block device read as their own types, so
   the operator verifies two premises before the first run: the mount, that the state directory is on that
   disk's XFS or journaled ext4 at every boot, and the disk, that the device under the state directory writes a
-  sector whole or not at all (SECTOR-ATOMIC in `docs/storage-assumptions.md`, whose party is the
-  deployment).
+  sector whole or not at all (SECTOR-ATOMIC in `docs/storage-assumptions.md`). The party that establishes the
+  second is the deployment, the operator who chooses the device and its file system: the device's vendor states
+  it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
+  of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
+  `{escalation_owner}` ahead of the first soak.
 - The pages: with its two 4 KiB reservation buffers the soak's arena maps four 2 MiB hugepages on NUMA node 0;
-  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB. DPDK's own
-  allocations draw from the same pool; no run on a device has measured them. An `arena:` line names the
-  pages asked for, their size, the nodes and the error, with the act: reserve that many free pages of that
-  size on those nodes beyond the environment's draw, and run again. A `registration:` line with `Capacity`
-  names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit
-  below the extent (raise it to the extent).
-- An `attach shape:` line words a queue that takes fewer than the shape's 16 commands, and a largest transfer
+  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
+  it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
+  no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
+  `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, with
+  the act: reserve that many free pages of that size on those nodes beyond the environment's draw (behind the
+  second, or raise the hugetlb limit of the process's control group), and run again. Every other `arena:` line
+  states its failure with no act: escalate with it. A `registration:` line with `Capacity` names each cause
+  that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below the extent
+  (raise it to the extent and run again); where both held, run again only once a list is free as well.
+- An `attach shape:` line words an effective queue of the driver's that takes fewer than the shape's 16 commands, and a largest transfer
   below the shape's 262,144-byte buffer; where both hold, the queue's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
@@ -209,25 +222,40 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   both with the line and escalate. No such line shows no absence: a Report that did not parse, or that had not
   come back by the run's end, prints none. The receipt holds neither value.
 - The soak store's lines name the volume IDs, a regression below the watermark's mark, a record or a
-  watermark of another owner, mode or type, a record cut short or zeroed, and a store directory that is not
-  private, each with its act. The store stays with the volume for its whole life: copy `soak-store` with
-  `cp -a` behind each run, and restore only the last copy.
+  watermark that opens and has another owner or mode, a record that is a FIFO or another file that is not
+  regular, a record cut short, zeroed or too long, and a store directory that is not private, each with its
+  act. A line that ends at an open's own error, as for a symbolic link at a record's name or a file this user
+  cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. The store
+  stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
+  the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
+  into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
+  last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
+  bind a replacement volume into a new state directory, or escalate.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
   controller has shown it. A second start's Register can end the first soak. A run that passed its gate
-  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run refused at its
-  Acquire leaves its registration alone; a cleanup at a clean end repairs no registration that earlier runs or
+  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
+  controller refused leaves its registration alone. An Acquire still pending at `T_PA` ends in the same
+  `CommandFailed(Acquire)` with its outcome unknown, and the controller can still grant it: that line is no
+  ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
-- The stop: SIGTERM stops a run in order, and a drained stop exits 1 with `Interrupted`, its receipt's soak
-  line reading `lifecycle: drained`; where the soak writes its `concluded` line behind the teardown, the
-  receipt's last line reads `concluded: failed`. SIGINT and SIGHUP end a run where it stands. A
-  parked soak, whose stop the device did not prove, holds its mappings and commands and ignores SIGTERM; a
-  kill, a closed session or a unit's stop timeout ends its custody, so no timeout fences a park. A next run's
-  pass behind a stop is shown on the simulated device alone. An abrupt end takes step 3's rule for a killed
-  owner: no release, no new bind, and an escalation to `{escalation_owner}`.
-- The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. On
-  `ebs`, `verdict=accepted` stands for a controller that reports no reservations or an atomic unit below 4,096
-  bytes, whose owner's attach then refuses at CTRATT bit 0, the reservation share, the first Register or the
-  layout's unit, and `verdict=accepted` does not judge the attach shape.
+- The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
+  line it can end the process where it stands. The receipt's lifecycle line is written ahead of the controller's
+  stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
+  receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
+  line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
+  the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
+  line. SIGINT and SIGHUP end a run where it stands. A parked soak, whose stop the device did not prove, holds
+  its mappings and commands and ignores SIGTERM; a kill, a closed session or a unit's stop timeout ends its
+  custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
+  An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
+  `{escalation_owner}`.
+- The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its
+  own attach has checked bit 0 of CTRATT, and the reservation share for two registrants. An inspection passes
+  where its last line, the `device` line, reads `verdict=accepted` and the process exits 0. On `ebs`, that
+  verdict can stand beside `reservations=false` or an atomic unit below 4,096 bytes (`unit=` counts logical
+  blocks, so the unit's bytes are `unit=` times `sector_size=`), and an owner's attach can then still refuse at
+  the reservation share for its own `N_REG`, the first Register or the layout's unit, and `verdict=accepted`
+  does not judge the attach shape.
 
 ## What has been run
 
@@ -249,7 +277,8 @@ statements, and what does not:
   `volatile_write_cache=false`,
   `sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both`,
   `extended_host_id=true reservations=true share_fits=true shared_namespace=true` and
-  `reading=nothing-at-attach`. It is the repository's one capture of that type.
+  `reading=nothing-at-attach`. Its atomic unit of 32 blocks of 512 bytes is 16,384 bytes. It is the
+  repository's one capture of that type.
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.

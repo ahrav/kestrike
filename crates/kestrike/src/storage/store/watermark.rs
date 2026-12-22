@@ -812,9 +812,7 @@ impl FileLog {
         let owner = owner()?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
         let file = held.regular(&self.name, false).map_err(refused)?;
-        let bytes =
-            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
-                .map_err(refused)?;
+        let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         Watermark::decode(&bytes)
             .map(drop)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
@@ -922,16 +920,8 @@ impl WatermarkLog for FileLog {
     /// writes nothing.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        let shared = std::cell::Cell::new(false);
-        let bytes = crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| {
-            let admitted = private(meta, owner);
-            shared.set(!admitted);
-            admitted
-        })
-        .map_err(|error| match shared.get() {
-            true => io::Error::new(io::ErrorKind::InvalidData, Shared),
-            false => error,
-        })?;
+        let file = crate::bind::HeldDirectory::regular_at(&self.path, false)?;
+        let bytes = own_bytes(&file, owner, || ())?;
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
@@ -1006,19 +996,11 @@ impl WatermarkLog for FileLog {
         let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let shared = std::cell::Cell::new(false);
-        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+        let bytes = own_bytes(&file, owner, || {
             #[cfg(test)]
             if let Some(change) = SIZED.take() {
                 change();
             }
-            let admitted = private(meta, owner);
-            shared.set(!admitted);
-            admitted
-        })
-        .map_err(|error| match shared.get() {
-            true => io::Error::new(io::ErrorKind::InvalidData, Shared),
-            false => error,
         })?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -1140,6 +1122,19 @@ fn names(path: &Path, file: &File) -> io::Result<bool> {
     Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
 }
 
+fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
+    let mut shared = false;
+    let read = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |meta| {
+        looked();
+        shared = !private(meta, owner);
+        !shared
+    });
+    match shared {
+        true => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
+        false => read,
+    }
+}
+
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
@@ -1197,10 +1192,6 @@ impl Linked {
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
-
-    pub(crate) fn shared(error: &io::Error) -> bool {
-        Shared::of(error)
-    }
 }
 
 impl std::fmt::Display for Linked {
@@ -1214,9 +1205,9 @@ impl std::error::Error for Linked {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shared;
 
-impl Shared {
-    fn of(error: &io::Error) -> bool {
-        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+impl FileLog {
+    pub(crate) fn unowned(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Shared>())
     }
 }
 

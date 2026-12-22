@@ -28,7 +28,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::output::{Descriptor, Sink as _, Threaded};
-use super::store::{Hold, Locked, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
     OwnerLock, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
@@ -722,7 +722,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
+        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -841,13 +841,27 @@ fn store_lookup(error: io::Error) -> String {
 }
 
 fn spelled_lookup(spelling: &OsStr, error: io::Error) -> String {
-    let spelling = spelling.to_string_lossy();
+    let shown = spelling.to_string_lossy();
+    let line = format!("receipt: the {shown} directory: {error}");
     match error.kind() {
+        io::ErrorKind::NotADirectory if spelling == STORE_DIR => format!("{line}; {PRIVATE_STORE}"),
         io::ErrorKind::NotADirectory => format!(
-            "receipt: the {spelling} directory: {error}; {}",
-            super::store::PRIVATE_STORE
+            "{line}; {STORE_DIR} names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move {shown} out of the state directory and run again"
         ),
-        _ => format!("receipt: the {spelling} directory: {error}"),
+        _ => line,
+    }
+}
+
+fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> String {
+    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+    let open = |own: Metadata| {
+        let user = std::fs::metadata("/proc/self").map(|user| user.uid());
+        own.mode() & 0o777 != 0o700 || user.is_ok_and(|user| user != own.uid())
+    };
+    let line = spelled_lookup(spelling, error);
+    match denied && directory.metadata().is_ok_and(open) {
+        true => format!("{line}; {PRIVATE_STORE}"),
+        false => line,
     }
 }
 

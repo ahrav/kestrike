@@ -12,8 +12,8 @@ use std::time::Duration;
 use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
-    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, RegistrationError, RegistrationStep,
-    Unregistered,
+    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
+    RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
 use crate::storage::device::Pools;
@@ -854,11 +854,18 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
             ALLOWLISTED,
             RegistrationStep::Mode,
         ),
-        (|s| s.free_lists = 0, IOMMU, RegistrationStep::Capacity),
+        (
+            |s| s.free_lists = 0,
+            IOMMU,
+            RegistrationStep::Capacity(Capacity::NoFreeList),
+        ),
         (
             |s| s.memlock = (PAGES * PAGE) as u64 - 1,
             IOMMU,
-            RegistrationStep::Capacity,
+            RegistrationStep::Capacity(Capacity::Memlock(Memlock {
+                limit: (PAGES * PAGE) as u64 - 1,
+                extent: PAGES * PAGE,
+            })),
         ),
     ];
     for (edit, policy, step) in cases {
@@ -876,66 +883,37 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
 fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
     let extent = PAGES * PAGE;
     let short = extent as u64 - 1;
-    let free = "DPDK holds no free external memseg list for the arena; no input of this run frees one, so escalate";
-    let lock = format!(
-        "in IOMMU mode the memlock limit of {short} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes and run again"
+    let memlock = Memlock {
+        limit: short,
+        extent,
+    };
+    let list = "DPDK holds no free external memseg list for the arena; no input of this run frees one, so escalate";
+    let raise = format!(
+        "in IOMMU mode the memlock limit of {short} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
     );
-    type Case = (fn(&mut State), DmaPolicy, Option<(u64, usize)>, bool);
-    let cases: [Case; 5] = [
-        (|s| s.free_lists = 0, IOMMU, None, true),
-        (
-            |s| s.memlock = (PAGES * PAGE) as u64 - 1,
-            IOMMU,
-            Some((short, extent)),
-            false,
-        ),
-        (
-            |s| (s.free_lists, s.memlock) = (0, (PAGES * PAGE) as u64 - 1),
-            IOMMU,
-            Some((short, extent)),
-            true,
-        ),
-        (|s| s.free_lists = 0, ALLOWLISTED, None, true),
-        (
-            |s| (s.free_lists, s.memlock) = (0, (PAGES * PAGE) as u64 - 1),
-            ALLOWLISTED,
-            None,
-            true,
-        ),
-    ];
-    for (edit, policy, memlock, no_free_list) in cases {
+    let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+    let alone = format!("{raise} and run again, {room}");
+    let both = format!("{list}; and {raise}, {room}, and do not run again while no list is free");
+    for (free_lists, limit, policy, cause, line) in [
+        (0, extent as u64, IOMMU, Capacity::NoFreeList, list),
+        (1, short, IOMMU, Capacity::Memlock(memlock), alone.as_str()),
+        (0, short, IOMMU, Capacity::Both(memlock), both.as_str()),
+        (0, extent as u64, ALLOWLISTED, Capacity::NoFreeList, list),
+        (0, short, ALLOWLISTED, Capacity::NoFreeList, list),
+    ] {
         let fake = if policy == IOMMU {
             Fake::iommu()
         } else {
             Fake::no_iommu()
         };
         let (env, arena) = (Environment::detached(), new_arena());
-        edit(&mut fake.0.borrow_mut());
+        (fake.0.borrow_mut().free_lists, fake.0.borrow_mut().memlock) = (free_lists, limit);
         let refused = register(&env, &arena, &fake, policy).unwrap_err();
-        assert_eq!(refused.step, RegistrationStep::Capacity);
-        assert_eq!(
-            refused.capacity,
-            Some(Capacity {
-                no_free_list,
-                memlock
-            })
-        );
-        let mut causes = Vec::new();
-        if no_free_list {
-            causes.push(free.to_owned());
-        }
-        if memlock.is_some() {
-            causes.push(lock.clone());
-        }
-        assert_eq!(
-            refused.refusal(),
-            format!("Capacity: {}", causes.join("; and "))
-        );
+        assert_eq!(refused.step, RegistrationStep::Capacity(cause));
+        assert_eq!(refused.refusal(), format!("Capacity: {line}"));
         assert!(fake.calls().is_empty());
         assert_eq!(release(arena), Ok(Released::Complete));
     }
-    let other = refused_step(RegistrationStep::Mode);
-    assert_eq!(other.refusal(), format!("{other:?}"));
     let (env, arena) = (Environment::detached(), new_arena());
     let fake = Fake::no_iommu();
     fake.0.borrow_mut().memlock = short;
@@ -943,16 +921,6 @@ fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
         .expect("outside IOMMU mode a memlock limit below the extent refuses nothing");
     registration.unregister(&watchdog()).unwrap();
     assert_eq!(release(arena), Ok(Released::Complete));
-}
-
-fn refused_step(step: RegistrationStep) -> RegistrationError {
-    RegistrationError {
-        step,
-        code: None,
-        page: None,
-        retained: false,
-        capacity: None,
-    }
 }
 
 /// The posture is observed, never inferred: an IOMMU class that cannot be
@@ -1294,7 +1262,6 @@ fn a_failed_repeat_verify_revokes_readiness() {
                 code: None,
                 page: Some(page),
                 retained: false,
-                capacity: None,
             }
         );
         assert!(
