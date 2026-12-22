@@ -330,12 +330,12 @@ fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
 }
 
 /// An entry that takes a lock's name between the acquisition's pin, which found none, and its create is pinned
-/// in its turn and judged as an entry that stood at the first pin. Ahead of each lock's create the case makes
-/// a FIFO at the lock's name and holds a reader on it. The create fails where the FIFO stands, the
-/// acquisition is refused with `PermissionDenied`, and the reader sees no writer come, as in
-/// `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, with the same control. In a second pass the case
-/// writes a regular file there ahead of the create, and the acquisition takes that file: it holds the bytes
-/// the case wrote.
+/// in its turn and judged as an entry that stood at the first pin. The case makes a FIFO beside each lock's
+/// name, holds a reader on it and, ahead of the lock's create, renames it onto the lock's name. The create
+/// fails where the FIFO stands, the acquisition is refused with `PermissionDenied`, the reader sees no writer
+/// come and a watch of the FIFO reads no open, as in `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`,
+/// with the same control. In a second pass the case writes a regular file there ahead of the create, and the
+/// acquisition takes that file: it holds the bytes the case wrote.
 #[test]
 fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
     let fixture = Fixture::new(4096);
@@ -348,19 +348,20 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
             "deviceLockMade" => DeviceLock::acquire(&locks, BDF).map(drop),
             _ => OwnerLock::acquire(&state).map(drop),
         };
-        let reader = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (held, at) = (std::rc::Rc::clone(&reader), entry.clone());
-        let ahead = ahead_of(step, move || {
-            make_fifo(&at);
-            *held.borrow_mut() = release(&at);
-        });
-        let refused = acquire().map_err(|error| error.kind());
-        drop(ahead);
-        let reader = reader.take();
+        let aside = entry.with_extension("aside");
+        make_fifo(&aside);
+        let reader = release(&aside);
         let hung_up = || {
             let reader = reader.as_ref()?;
             readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
         };
+        let (from, to) = (aside.clone(), entry.clone());
+        let ahead = ahead_of(step, move || fs::rename(&from, &to).unwrap());
+        let mut refused = None;
+        let opened = data_opened(&aside, || {
+            refused = Some(acquire().map_err(|error| error.kind()));
+        });
+        drop(ahead);
         let behind = hung_up();
         let writer = fs::OpenOptions::new()
             .write(true)
@@ -376,11 +377,12 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         let taken = acquire().map_err(|error| error.kind());
         drop(ahead);
         let kept = fs::read(&entry).is_ok_and(|bytes| bytes == b"made ahead of the create");
-        (refused, behind, writer_came, control, taken, kept)
+        (refused, opened, behind, writer_came, control, taken, kept)
     });
     drop(fixture);
     let judged = (
-        Err(io::ErrorKind::PermissionDenied),
+        Some(Err(io::ErrorKind::PermissionDenied)),
+        false,
         Some(false),
         true,
         Some(true),
@@ -389,7 +391,8 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
     );
     assert_eq!(
         observed, [judged; 2],
-        "for the device lock and for the owner lock: (the acquisition over a FIFO made ahead of the create, \
+        "for the device lock and for the owner lock: (the acquisition over a FIFO renamed onto the name \
+         ahead of the create, a watch read an open of the FIFO, \
          a writer came to and left the FIFO behind it, a writer of the case opened the FIFO, the FIFO \
          hung up behind that writer, the acquisition over a regular file made ahead of the create, the \
          file holds the bytes the case wrote)"

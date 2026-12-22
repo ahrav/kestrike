@@ -175,7 +175,8 @@
 //!   `<n>` is the device directory's file descriptor in the calling thread's
 //!   own descriptor table. [`OwnerLock::acquire`] reads
 //!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
-//!   where it makes its lock file, and opens a lock file that stands through
+//!   where no lock entry stands and for its staging sweep, and opens a lock
+//!   file that stands, and a staged record the sweep reads, through
 //!   `/proc/thread-self/fd/<n>`, where `<n>` is its pin of the entry.
 //!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
