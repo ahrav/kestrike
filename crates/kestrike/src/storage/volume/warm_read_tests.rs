@@ -5581,7 +5581,7 @@ fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to
 }
 
 /// On an atomic area, a warm attach under a committed label classifies the root pair using a 4096-byte read at each of
-/// offsets 0 and 4096: the medium's own roots open; a zeroed root area ends `BlankDevice` after reading its eight blocks; both slots with a damaged
+/// offsets 0 and 4096: the medium's own roots open after reading the root area's eight blocks; a zeroed root area ends `BlankDevice` after reading its eight blocks; both slots with a damaged
 /// version field end `Unsupported` at slot A; a whole `0x8003` root in slot A beside a zeroed slot B ends
 /// `ForeignFormat`. Each refusal confines its reads to the root area, leaves `resident(storage)` at zero, keeps the
 /// write count at zero and leaves the medium unchanged.
@@ -5946,6 +5946,7 @@ fn a_close_during_an_atomic_warm_attach_s_read_of_another_position_ends_it_slot_
     assert!(*store.borrow() == before, "the medium is unchanged");
 }
 
+/// The medium holds three checkpointed entries. Each root starts at byte offset `slot.block() * unit`.
 fn imaged(
     unit: u32,
 ) -> (
