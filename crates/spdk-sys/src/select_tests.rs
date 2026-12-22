@@ -6020,8 +6020,11 @@ esac
 "#,
     );
     let digest = "d".repeat(64);
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let answers = std::format!(
-        "case \"$1\" in\n  digest-prefixes) echo raw ;;\n  cleared) echo {digest} ;;\nesac\n"
+        "case \"$1\" in\n  digest-prefixes) [[ -z ${{EARLY-}} ]] || cp -- \"$EARLY\" \"$LIVE\"; \
+         echo raw ;;\n  cleared) echo {digest} ;;\n  named-output) exec bash {launcher:?} \
+         native-install \"$@\" ;;\nesac\n"
     );
     executable(&stub, "tool", &answers);
     let source = std::format!(
@@ -6045,7 +6048,7 @@ esac
     let first = std::format!("{head}Output: 1111111111111111\n");
     let second = std::format!("{head}Output: 2222222222222222\n");
     std::fs::write(&install, &first).unwrap();
-    let record = |swap: Option<&Path>| {
+    let record = |swap: Option<&Path>, early: Option<&Path>| {
         let mut command = bash(&stub);
         let words = r#"source "$0" normalize && TOOL=(tool) && measure() { [[ -z ${SWAP-} ]] || cp -- "$SWAP" "$install"; printf '%s' "$MEASURED"; } && record "$1""#;
         command
@@ -6053,16 +6056,20 @@ esac
             .arg(krate.join("native/install.sh"))
             .arg(&prefix)
             .env("STUB_PREFIX", &prefix)
+            .env("LIVE", &install)
             .env("MEASURED", &measured);
         if let Some(swap) = swap {
             command.env("SWAP", swap);
+        }
+        if let Some(early) = early {
+            command.env("EARLY", early);
         }
         started(command)
     };
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
-    let mut writer = record(None);
+    let mut writer = record(None, None);
     let waited = waits_at_the_lock(&mut writer, &stub);
     let renamed = tree_of.join("record.second");
     std::fs::write(&renamed, &second).unwrap();
@@ -6077,7 +6084,7 @@ esac
     assert!(!passed, "record exited 0 over a record that changed");
     assert!(stderr.contains("changed while record ran"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&install).unwrap(), second);
-    let (passed, stderr) = ended(record(None));
+    let (passed, stderr) = ended(record(None, None));
     assert!(passed, "{stderr}");
     assert_eq!(
         std::fs::read_to_string(&install).unwrap(),
@@ -6087,20 +6094,32 @@ esac
     let other = second.replace(&digest, &"e".repeat(64));
     let swap = root.join("swap");
     std::fs::write(&swap, &other).unwrap();
-    let (passed, stderr) = ended(record(Some(&swap)));
+    let (passed, stderr) = ended(record(Some(&swap), None));
     assert!(
         !passed && stderr.contains("changed while record ran"),
         "record wrote a lineage to a record replaced during its measurement: {stderr}"
     );
     assert_eq!(std::fs::read_to_string(&install).unwrap(), other);
-    let unended = std::format!("{head}Output: 1111111111111111\r");
-    std::fs::write(&install, &unended).unwrap();
-    let (passed, stderr) = ended(record(None));
+    std::fs::write(&install, &second).unwrap();
+    let (passed, stderr) = ended(record(None, Some(&swap)));
     assert!(
-        !passed && stderr.contains("ends in a carriage return with no line feed"),
-        "record wrote behind a last carriage return: {stderr}"
+        !passed && stderr.contains("changed while record ran"),
+        "record read its header digest from a record exchanged behind its read of the target \
+         line: {stderr}"
     );
-    assert_eq!(std::fs::read_to_string(&install).unwrap(), unended);
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), other);
+    let unended = std::format!("{head}Output: 1111111111111111\r");
+    let returned =
+        std::format!("{head}Output: 1111111111111111\nSource: s\rOutput: 2222222222222222\n");
+    for text in [&unended, &returned] {
+        std::fs::write(&install, text).unwrap();
+        let (passed, stderr) = ended(record(None, None));
+        assert!(
+            !passed && stderr.contains("is no install record: a record holds one"),
+            "record wrote to a record with a carriage return ahead of no line feed: {stderr}"
+        );
+        assert_eq!(&std::fs::read_to_string(&install).unwrap(), text);
+    }
 }
 
 /// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the

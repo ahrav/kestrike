@@ -257,6 +257,8 @@ record() (
   scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
   cp -- "$install" "$scratch/read" || die "reading $install"
+  "${TOOL[@]}" named-output "$scratch/read" > /dev/null \
+    || die "$install is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record $prefix"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   recorded=$(grep -a -m1 '^Target: ' "$scratch/read")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
@@ -285,14 +287,6 @@ record() (
   patchset=${BASH_REMATCH[1]}
   [[ ${BASH_REMATCH[2]} != unrecorded && ${BASH_REMATCH[2]} != stale ]] \
     || die "$prefix holds no build-inputs.txt naming every input this script names"
-  grep -qaE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" || status=$?
-  case $status in
-    0) die "$install holds a Source, Patches, Build inputs, Compilers, Configure or Archive field behind a carriage return, where its readers start a line; run regenerate.sh against this install, then install.sh record $prefix" ;;
-    1) ;;
-    *) die "reading the copy of $install" ;;
-  esac
-  [[ $(tail -c 1 -- "$scratch/read") != $'\r' ]] \
-    || die "$install ends in a carriage return with no line feed, which a line written behind it would turn into a line ending; run regenerate.sh against this install, then install.sh record $prefix"
   # `record` assembles the complete record in `scratch` before writing any checkout file.
   grep -a -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" > "$scratch/record" \
     || [ $? -eq 1 ] || die "reading the copy of $install"
@@ -325,7 +319,7 @@ record() (
   new=$(mktemp src/generated/record.XXXXXX)
   cat "$scratch/record" > "$new"
   chmod --reference="$install" -- "$new"
-  mv -T -- "$new" "$install"
+  mv -fT -- "$new" "$install"
   exec {lock}>&-
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
