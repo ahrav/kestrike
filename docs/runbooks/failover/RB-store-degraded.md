@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -227,7 +227,11 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
-  its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
+  its read time. If the unit reads `deactivating`, read its jobs before the first stop with
+  `systemctl list-jobs kestrike-reconciler.service`; record the reply with its read time, or that the jobs
+  could not be read. Then stop the unit, `sudo systemctl stop kestrike-reconciler`, whatever the reading. A
+  restart issued by a responder, as in RB-census step 3, is a stop followed by a start; this step's stop can
+  replace a conflicting pending job. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
@@ -238,10 +242,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   step's Rollback), read each recorded unit's state once more, `systemctl is-active kestrike-reconciler`, with
   its read time. A unit that this step left stopped and that reads `active`, `activating`, `reloading` or
   `deactivating` at that read was started behind this step's record: stop it again,
-  `sudo systemctl stop kestrike-reconciler`, which also waits out a stop that is under way, and record that read
-  and that stop. A unit whose state cannot be read then, or that reads none of those four states and neither
-  `inactive` nor `failed`, is not shown stopped (the Deviation). The Rollback goes by the state recorded ahead
-  of the first stop and not by this later read. This later read is the Action's last read of the unit in this
+  `sudo systemctl stop kestrike-reconciler`, which also waits out a stop that is under way, and record that read,
+  that stop and the exit status of the stop command. A unit whose state cannot be read then, or that reads none
+  of those four states and neither
+  `inactive` nor `failed`, is not shown stopped (the Deviation). A unit whose second stop command does not
+  exit 0 is not shown stopped either (the Deviation). The Rollback goes by the state recorded ahead
+  of the first stop and not by this later read, because the later read comes after this step's first stop of
+  the unit and cannot show whether another responder stopped it between the record and that stop; the rollback
+  can therefore start a unit that responder meant to leave stopped. This later read is the Action's last read
+  of the unit in this
   run of step R1, and it shows a start only where this step left the unit stopped and the unit reads `active`,
   `activating`, `reloading` or `deactivating` at it: a start that lands between the record and this read and
   leaves the unit in none of those states at the read, and a start that lands behind this read, also while this
@@ -267,17 +276,30 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   before the first of them can stay stopped behind every rollback, since each rollback goes by its own run's
   record and starts a unit only where its read shows it free of every other run's hold: no step of the restore
   returns a unit so left, and RB-control-plane step 3 applies to it only where step R1's evidence shows it free
-  of every hold. A unit that read `inactive`, `failed` or `deactivating` stays as it was: the state recorded
-  ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
-  unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
+  of every hold. Only on that showing, follow
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of the run
+  whose rollback skipped the start because another run held the unit; step 3 checks that run's `TableId` before
+  any start it would otherwise give the unit. A unit that read `inactive`, `failed` or `deactivating` stays as
+  it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a pending
+  `start` or `restart` job for that unit. On that showing return it as for a unit that read `activating`, but
+  only if the planned restore did not take place, `describe-table` still shows the `TableId` this run recorded
+  and the read of step R1's evidence immediately ahead of the start shows the unit free of every other run's
+  hold. For the unit's own return, `Restart=always`, the 30-second wait and the exception for exits 2, 3 and 4
+  do not tell the responder what jobs the list shows in the stop phase or during the wait. If the
+  `deactivating` unit's list showed no such job or could not be read, a return is not shown; on that record, as
+  on `inactive` or `failed`, the rollback gives no start even where a stop of this step ended a run that
+  started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. For each unit
+  that read `deactivating` before the first stop, record the read time and what
+  `systemctl list-jobs kestrike-reconciler.service` showed for that unit, including whether it showed a pending
+  `start` or `restart` job; where the jobs could not be read, record that instead of an empty list. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
-  of its second stop. Where this
+  of its second stop and the exit status of the stop command. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
   read of step R1's evidence for each intended start and, for a unit it did not start because of that read, the
   record that holds the unit or, where its disposition is unknown, the words that say so with each record of

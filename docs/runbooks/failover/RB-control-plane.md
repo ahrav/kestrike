@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. Step 3's check of the store table before the start of a unit left stopped behind overlapping runs of step R1 requires `{store_read_role}`. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -423,7 +423,15 @@
   of step R1 still holds it, and a unit that such a record still holds stays held. The
   unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
   `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
-  last run. Read step R1's evidence again immediately ahead of each repair, among which the rules for making,
+  last run. Before each intended start of a unit left stopped behind overlapping runs of step R1, find the
+  record of the run whose rollback skipped the start because another run held the unit. If that run or its
+  recorded `TableId` cannot be identified, leave the unit stopped. Otherwise, before the final read of
+  step R1's evidence for that start, read `Table.TableId` for that run's table with
+  `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  If the read fails or the reply does not show the `TableId` that run recorded, do not start the unit. Even on
+  a match, start only where the read of step R1's evidence immediately ahead of the start shows the unit free
+  of every hold and this step calls for a start. Read step R1's evidence again immediately ahead of each
+  repair, among which the rules for making,
   acting on and recording this read count each removal of a second name of the watermark file, and of each start
   that a responder
   issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
@@ -687,11 +695,15 @@
   file found readable by its group or others, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
-  count after. For each intended repair and each intended start, the time of the Action's read of step R1's
+  count after. For each intended repair and each intended start not already refused by the table check, the
+  time of the Action's read of step R1's
   evidence immediately ahead of it; where that read found the unit held, the record of step R1 that holds it,
   each repair that this step made ahead of the read and the words that neither a repair nor a start followed;
   where no record that was read holds the unit but a read did not show the unit free of the hold, the words that
-  step R1's disposition of the unit is unknown, each record of step R1 that was read and the escalation.
+  step R1's disposition of the unit is unknown, each record of step R1 that was read and the escalation; for
+  each intended start subject to the table check, the run whose rollback skipped the start and its recorded
+  `TableId` or what could not be identified, and for each `describe-table` attempt its time and the returned
+  `Table.TableId` or why none was read.
 
 ### Step 4: Reconcile provider operations left unknown
 
