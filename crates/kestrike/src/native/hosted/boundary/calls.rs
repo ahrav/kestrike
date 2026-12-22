@@ -1,4 +1,4 @@
-//! One function for each call of `kestrike.h`, and the one guard every exported item runs it under.
+//! One function for each lifecycle call of `kestrike.h` (the version, the start, the stop, the handle, the clock and the counters), the one guard every exported item runs its call under, and the one write of an out-record, which the request calls of `requests` share.
 //!
 //! Invariants owned by this module:
 //!
@@ -63,6 +63,8 @@ pub fn version() -> u32 {
 /// Starts the process's hosted client from the record at `config` and writes its runtime's token through `result`.
 ///
 /// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, the hosted start holds the polling thread and this call does not return. Nor does it return where a refused stage's release is held in the device's reach, by the hosted client's own reading of the refusal: the port's attach was attempted, the release is held, and it shows no proven stop of the port. The call then holds the calling thread for the life of the process, behind one notice on the error stream, and writes nothing: the device may still reach the memory that release kept, so the process is to stay alive until the host or the device is confirmed contained from outside.
+///
+/// The tables of the runtime's loans and kept completions, one place for each entry, are allocated behind the hosted start, which alone judges the count of entries. An allocation that fails there ends the process with the runtime up, as any death of the process leaves it.
 ///
 /// Returns [`OK`]; [`REFUSED`] for a `config` that is null or off a word's alignment; [`START_CONFIG_RECORD`] for head words that are not the library's own, whatever else the call was passed; behind matching head words [`REFUSED`] for a null or misplaced `result`, for a `config` off the record's alignment and for a record no configuration can be formed from; else the start error's number. Anything but [`OK`] wrote nothing. A stage's number that this returns says that the release behind it is not held behind the port's attach with the port's stop unproven; it does not say whether the release kept memory.
 ///
