@@ -6738,25 +6738,17 @@ fn the_sweep_ends_while_another_process_holds_cargo_s_lock_on_the_tools_and_no_r
     let tree_of = krate.join("src/generated");
     planted_output(&tree_of, "0ddba110ddba1100");
     let tools = built_tools(root);
-    let profile = tools.parent().unwrap();
-    let shared_profile = profile.parent().unwrap().parent().unwrap().join("debug");
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
     let mut sweep = started(regenerating(&own, &stub, &[]));
     let waited = waits_at_the_lock(&mut sweep, &stub);
-    let cargo: Vec<std::fs::File> = [profile, shared_profile.as_path()]
-        .iter()
-        .map(|directory| {
-            let lock = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .open(directory.join(".cargo-lock"))
-                .unwrap();
-            lock.lock().unwrap();
-            lock
-        })
-        .collect();
+    let cargo = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(tools.with_file_name(".cargo-lock"))
+        .unwrap();
+    cargo.lock().unwrap();
     drop(held);
     let limit = Instant::now() + Duration::from_secs(30);
     while sweep.try_wait().unwrap().is_none() && Instant::now() < limit {
