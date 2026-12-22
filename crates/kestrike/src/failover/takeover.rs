@@ -146,10 +146,11 @@ use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::{
-    Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted, parse,
+    Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
+    layout_holds, parse,
 };
 use crate::failover::retire::{Role, Target, Trigger};
-use crate::storage::page_coverage::FenceRefused;
+use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
 
@@ -219,7 +220,7 @@ pub enum Check {
     Exhausted(SessionRefusal),
     /// Step 1, or a volume reread after a Report: the volume record retires the volume ([`Trigger`]).
     Volume(Trigger),
-    /// Step 1: the volume record records no pair for the predecessor, on a live attach or an ended entry, so no
+    /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
     /// Step 1, or a volume reread after a Report: `VolumeRecord::deposed` names no `Ended` entry of the predecessor
@@ -250,11 +251,18 @@ pub enum Check {
     SecondUnparsed(NotSole),
     /// The record has moved past the acknowledged CAS.
     Superseded,
-    /// Step 9: the coverage pages could not be fenced under the new session.
+    /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`); the takeover
+    /// refuses before its compare-and-swap with no recovery tenure and the record unchanged, so the standby goes
+    /// on waiting and each nomination of the record refuses the same way. Step 9: the coverage pages could not be
+    /// fenced under the new session.
     Coverage(FenceRefused),
     /// Step 1: the shard record names suffixes and no checkpoint, which the warm read cannot replay; the takeover
     /// refuses before its compare-and-swap with the record unchanged.
     SuffixOnly,
+    /// Step 1: the shard record names a checkpoint the volume's layout cannot hold (`restart::layout_holds`), which
+    /// the warm load would refuse behind a takeover that deposed its predecessor; the takeover refuses before its
+    /// compare-and-swap with no recovery tenure and the record unchanged.
+    Named,
 }
 
 /// A refused takeover. `recovery` names this host's tenure `(g, self, E + 1)` after an unknown, `Log` or `Regression`
@@ -517,6 +525,11 @@ impl<'a> Takeover<'a> {
         if !volume.value().records_pair_of(self.target.owner) {
             return Err(Check::Predecessor);
         }
+        if !layout_holds(record, &volume.value().layout) {
+            return Err(Check::Named);
+        }
+        Fencing::page_bytes(record)
+            .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))?;
         let mark = volume.value().deposed(self.target.owner);
         #[cfg(test)]
         let mark = mark.or_else(tests::unfenced);

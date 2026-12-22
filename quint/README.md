@@ -220,10 +220,21 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,768 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,769 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
-alone. A run records each completed case in
+alone. The `--fields` form alone adds the member `stepped` to each case: for
+a case that the loss family's generator writes under its `rooted` wrapper, a
+case of the tenure family's reclaim wrapper, a search for which the command
+the detect and route families share passes a step and whose case brings no
+definition of its own and no recipe, or a case of a join projection it states
+the step the runner passes to the checker (`step`), the turns that step
+scripts (`turns`, `count`), the action behind them (`action`), whether the
+search starts at the model's own `init` (`model_init`), whether the runner
+rewrites a definition of a source that the case's mutations do not name, as a
+join row's reduction does (`reduced`), and whether the case declares its
+depth as its own bound plus one (`pinned`); for every other case it is
+`null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
@@ -373,7 +384,9 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. With a nonempty path
+shards judged with no run identity or with another run's. A single run or a
+shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
+writes its refusal into `failure.txt` there. With a nonempty path
 from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
 step each ask for 14 days if `job.status` is `success` at that upload, or
 90 days otherwise. A join whose workflow uploads its `shards` directory includes
@@ -2285,7 +2298,7 @@ changes what a later model step reads: its recipes run one first
 acquisition alone.
 
 [The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 23 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 272 steps in
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 269 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
 three from `init` (the first acquisition, its bump's reply lost after the
 commit and before it) and twenty from `reclaimInit` (a takeover to its
@@ -2295,14 +2308,21 @@ takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
 its preempt failing; a restart to its FB, with its ready wait, its Report #1,
 its preempt or its Report #2 failing, with its bump's reply lost after the
-commit and before it, refused at its Report #1 behind the fence's end, and
-racing a takeover that loses and one that wins). Each takeover of a named
+commit and before it, refused at its Report #1 behind the fence's end, with
+its bump committed ahead of that end, and racing a takeover that wins). Each takeover of a named
 standby follows the fence of the owner it deposes, `fenceEnd` and then
 `fenceMark`, and the chain fences the stopped successor before the second
 takeover. In `restart_wins_the_race` the restart's bump commits ahead of
-the takeover's CAS, which refuses, and the restart refuses at the volume
-reread after its Report #2, which shows its own entry ended; the standby's
-second takeover then reaches its FB behind the same mark. A recipe names only actions of the generator's `ACTIONS`, 26 names. The
+the fence, the fence ends and marks the owner at the bumped tenure, and the
+restart refuses at the volume reread after its Report #2, which shows its own
+entry ended; the standby's takeover then reaches its FB behind that mark.
+The model also admits an order that the code refuses: a restart's bump
+submitted ahead of `fenceEnd` that commits behind it, over the takeover's CAS
+or ahead of it. The fence's end writes the shard record back and so moves the
+version that bump expects, and the model conditions on the record's fields
+and has no versions. No trace holds that order, and
+`a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 26 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -5291,7 +5311,11 @@ the recovery stages and the buffers a stall saw held, are outside the model.
 The finite instance has one worker, a deadline of 2 ticks and clock advances
 of 0 to 3 ticks. `rearm` is the owner's arm: an expired worker refuses it,
 and otherwise it stamps the clock's reading and wakes the worker. `disarm`
-clears the stamp and reports whether the worker expired; it wakes nothing.
+reads the clock in its own step, as `Rearmable::disarm` does under the lock
+it clears the stamp with: a running deadline that passed on the clock
+expires there, the worker asks to contain before the disarm returns, and the
+disarm reports the expiry. A disarm inside the deadline clears the stamp,
+reports the worker running and wakes nothing.
 `pass` advances the clock in silence. `wake` advances the clock and wakes the
 worker, which then waits without bound while idle, waits for the rest of a
 running deadline, or, once the deadline has passed on the clock, marks the
@@ -5307,12 +5331,18 @@ Abstractions:
   deadline, which `wake` covers.
 - `rearm` is enabled only while no deadline runs or the worker expired, the
   order the recovery watch keeps and a debug build asserts.
-- The drop of the watchdog, a worker thread that cannot start, a containment
-  that unwinds and the join of an expired worker are omitted.
+- The drop of the watchdog, a worker thread that cannot start and a
+  containment that unwinds are omitted. The join of an expired worker is the
+  containment a latching `disarm` counts in its own step.
+- `Rearmable::due`, the owner's reading of the clock under the lock between
+  two stages, has no action. At or past the deadline it latches the expiry
+  as the model's `disarm` does and leaves the stamp in place, and the
+  production worker then contains on the latched flag. The replay's second
+  driver runs `due` ahead of every `disarm` and requires the model's states.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
-  `idleContained`, `early` and `rearmedExpired` are history the invariants
-  and witnesses read; production keeps none of them.
+  `idleContained`, `early`, `rearmedExpired` and `latched` are history the
+  invariants and witnesses read; production keeps none of them.
 
 | Property | Guarantee |
 |---|---|
@@ -5331,13 +5361,16 @@ reachability witnesses, each checked as the inverted invariant
 refused arm, a disarm before and after the expiry, a silent advance, a wake
 that leaves the worker idle, waiting, contained or already ended) and four
 further states: a wait shorter than the deadline, a second honored arm, a
-disarm that arrives with the clock past the deadline and still finds the
-worker running, and an idle wake with the clock past the deadline. Two
+disarm that reaches the lock ahead of the worker with the clock past the
+deadline and reports the expiry by its own reading, and an idle wake with
+the clock past the deadline. Two
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
-reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (two
-episodes that disarm in time, the second with the clock past its deadline).
+reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (an
+episode that disarms in time, then a second whose disarm arrives with the
+clock past its deadline, latches the expiry with one containment and leaves
+the worker ended at the next wake).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
@@ -5370,7 +5403,10 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action.
+of `step` and every outcome of every action. A second driver replays every
+trace with `Rearmable::due` ahead of each `disarm` and requires the same
+states, so a deadline that `due` latches ends as the model's `disarm` ends
+it.
 
 The replay reads no production stamp: it checks `armed` through the
 timeouts and the expiry the stamp leads to. A wake of an ended worker is
@@ -8334,13 +8370,21 @@ two steps. `endRead(s, h)` decides the end of a live attach whose host the
 shard record names neither owner nor standby at `E > 0`. The decision reads
 no census, as `Reconciler::end_attach` of attachment-identity reads none, so a census entry
 may still name the host for the shard. The decision keeps the
-volume record's version and the standby its reads saw. `endWrite(s, h)` lands
+volume record's version, the shard record's version and the standby its reads
+saw. `endWrite(s, h)` lands
 it later, whatever the shard record and the census name by then, as a write
 conditioned on that volume version: it refuses with no write when the volume
 record moved (`endRefusedOnMovedVolume`). A landed end removes the attach from
 the volume record's live attaches and enrolled pairs and frees its slot; the
 host's attachment is released unless the shard record names the host owner by
-then, and an attach that failed for good stays failed for the shard. An
+then, and an attach that failed for good stays failed for the shard. Behind
+the volume write the end writes the shard record back at the version its
+decision read: it returns `ended` where that version stands, and `conflict`
+where another write moved it. Behind `conflict` the zone loop writes the shard
+record back ahead of the detach (`Reconciler::confirm_ends`), so either result
+raises the shard record's version once in this step, and a shard write that
+read the earlier version is refused. The host that became owner takes no
+detach, and its shard record keeps its version. An
 attach the control plane had not answered when its end landed is never
 answered, since `attachEnds` answers only a live attach: a premise of
 `HostAttachmentsWithinLimit`, stated below with its control
@@ -8354,8 +8398,9 @@ Four rules of the end have a witness or a stated bound and no control: the
 write's version condition, whose refusal `endRefusedOnMovedVolume` reaches,
 the flip's drop of an open decision, the limit of one open decision, and the
 release of the ended host's attachment, after which `endingCross` reaches a
-reservation that takes the freed slot (`witnessMovedOnLoss`). With each
-removed, `safety` holds in the `ending`, `endingDesignation`, `endingCross`,
+reservation that takes the freed slot (`witnessMovedOnLoss`). At the revision
+before the write-back, with each
+removed, `safety` held in the `ending`, `endingDesignation`, `endingCross`,
 `moved`, `cross-bumped`, `cross-fresh`, `cross-both` and `failed` roots. The
 rule that a failed attach stays failed after its end has a control, since
 the end decision reads no census: in `end-clears-failed` the census entry
@@ -8427,8 +8472,10 @@ Abstractions:
 - `takeover` reads the named standby's live, enrolled attach and writes the
   shard record in one step. `Takeover::run` reads the shard record, then
   the volume record, and issues a CAS on the shard record it read, so an end
-  that lands between its volume read and its CAS makes owner a host whose
-  attach ended and was detached. This model has no such history, and
+  whose volume write lands between its volume read and its CAS makes owner a
+  host whose attach ended. The end's write-back or `Reconciler::confirm_ends`
+  moves the shard record ahead of the detach, so such a CAS commits ahead of
+  the detach or not at all. This model has no such history, and
   `OwnerHoldsItsAttach` says nothing about it. The tenure model's reclaim
   schedule splits the takeover and reaches it: in
   `missingOwnerPollWithdraws` that owner's poll withdraws and retires
@@ -8703,7 +8750,7 @@ these premises of the environment:
 | `NewerDesignationStands` | After the slot moved away from x and a designation write named its new host, no designation of x commits at that `(g, owner, E)` unless the slot moved back to x. A designation that finds its host already named writes nothing, so it fences no older designation of x still in flight. |
 | `EntryTargetAdvances` | No committed census entry names an earlier `(g, E)` of its shard than an entry the census listed for it before. |
 | `FeasibleSlot` | No census entry names its target's owner or `E = 0`, and no shard record names its owner standby. |
-| `DesignatedIsEnrolled` | Every standby a shard record names holds a live attach of the volume with an enrolled pair, or its attach ended in a race with its designation (`en.raced`): the end was decided while the shard record did not name the host standby and landed after a designation named the host (`designationBeforeEndLands`), or landed between the volume read, which showed the attach live and enrolled, and the shard write of the designation that named the host (`designationRacesEnd`, and `designationBehindRivalRacesEnd`, where another host's designation commits between the two). The second race is credited at the designation's own write: `designate-unenrolled-after-race`, a designation with no enrollment check that begins after the end, breaks the invariant though an earlier designation of the host was in flight when the end landed. The race ends at an enrollment of the host, a designation of another host or a flip. The end conditions on the volume record and the designation on the shard record, so the two commit in either order; the tenure model's `designationRacesEnd` shows such a standby refusing before any device command, and `designationRacesEndAfterCas` refusing at its reread after Register and Report #1 with no preempt. `moved-mutant-end-ignores-standby`, whose end decision ignores the record's standby, breaks it. |
+| `DesignatedIsEnrolled` | Every standby a shard record names holds a live attach of the volume with an enrolled pair, or its attach ended in a race with its designation (`en.raced`): the end was decided while the shard record did not name the host standby and landed after a designation named the host (`designationBeforeEndLands`), or landed between the volume read, which showed the attach live and enrolled, and the shard read of the designation that named the host (`designationRacesEnd`, and `designationBehindRivalRacesEnd`, where another host's designation commits ahead of the end). A designation that read the shard record ahead of the end loses its version condition to the end's write-back. The second race is credited at the designation's own write: `designate-unenrolled-after-race`, a designation with no enrollment check that begins after the end, breaks the invariant though an earlier designation of the host was in flight when the end landed. The race ends at an enrollment of the host, a designation of another host or a flip. The tenure model's `designationRacesEnd` shows such a standby refusing before any device command, and `designationRacesEndAfterCas` refusing at its reread after Register and Report #1 with no preempt. `moved-mutant-end-ignores-standby`, whose end decision ignores the record's standby, breaks it. |
 | `EnrolledIsLive` | Every pair a volume record enrolls belongs to a live attach of that volume, as `VolumeRecord::enrolled` gives a pair only for a live attach. `enroll-unattached`, an enrollment with no `Unattached` refusal by an owner that an end left its attachment and a takeover deposed, breaks it. |
 | `OwnerHoldsItsAttach` | Every owner at `E > 0` holds a live attach of its volume with an enrolled pair, or its attach ended after it became owner: a takeover makes owner only a standby with a live, enrolled attach, which the step reads and writes at once (see the abstractions). `takeover-ignores-end`, a takeover of a standby whose attach ended in a designation race, breaks it. |
 | `TransferLeavesBump` | Every planned transfer writes an `E` below `EMAX`, so the owner it names has an attempt for its own bump. `transfer-spends-last-attempt`, whose transfer issues at `E = EMAX - 1`, breaks it. |
@@ -8820,7 +8867,7 @@ run.
 | `freshTakesStaleEntry` | S3 | The loop's order for a fresh contender: the release drops the entry shard 1's takeover left, shard 2 reserves host 4, which is recorded, attached, enrolled and designated, and the cap refuses shard 1's re-reservation. | `failover::zone_loop::tests::fresh_first::a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry`, the same order in six shards under a cap of five, through the loop's planner |
 | `listedAfterUnknownAtLimit` | S3 | Reconciler 0's reservation of shard 2 for host 2 commits with no reply, leaving host 2 at the role limit and no reconciler holding the slot; reconciler 1's reservation of the same shard and host finds it listed and holds it, the census unchanged. | none |
 | `renewedAtLimitAfterBump` | S3 | Host 3, at the role limit with shard 1's entry, has its attach recorded; after the owner's bump reconciler 1 renews host 3's entry at the new attempt. | none |
-| `designationBehindRivalRacesEnd` | S2 | Host 2's end is decided. Host 3's designation writes next, the slot moves to host 2 on a false suspicion of host 3, and host 2's designation reads the volume record before the end lands. Host 3's designation commits and host 2's then replaces it: the record names host 2, whose attach ended in a race with its designation. | none |
+| `designationBehindRivalRacesEnd` | S2 | Host 2's end is decided. Host 3's designation writes next, the slot moves to host 2 on a false suspicion of host 3, and host 2's designation reads the volume record before the end lands. Host 3's designation commits, the end lands and host 2's designation then replaces host 3's: the record names host 2, whose attach ended in a race with its designation. | none |
 | `attachFailedMovesSlot` | S2E | Host 2's recorded attach fails for good and stays live with no pair; the slot moves to host 3 on that evidence, and host 3 is designated while host 2 holds no pair. | `failover::reconcile_tests::a_reserved_host_whose_attach_failed_releases_its_slot_on_the_callers_evidence`, whose fixture has the replacement host attached and enrolled: it records x's attach, refuses `Taken` with no evidence, passes the failure to `reserve` as the caller's evidence, designates the replacement and checks that the stranded slot's designation refuses `Conflict`, with no attach answer or enrollment step |
 | `transferThenRedesignate` | S2 | Shard 1's owner transfers it to host 2, its named standby, at `E = 2` with no standby; reconciler 0 moves the census entry off the new owner to host 3 and designates host 3: one entry, the standby named again. | none; the transfer writer is named-standby-transfer (U39) |
 
@@ -8976,7 +9023,7 @@ that committed last, and a flip clears the shard's `ended`, `closed` and
 `endWrite` in the scheduler, so `StandbyCovered` and `CensusUnderCap` hold when attaches end.
 Three roots search the end's races: `ending` (host 2's end decided, then its
 slot reserved, 6 steps), `endingDesignation` (the end decided before a
-designation of host 2 that writes next, 6 steps) and `endingCross` (S2H
+designation of host 2 that has read the volume record, 6 steps) and `endingCross` (S2H
 with host 3 attached and enrolled on shard 1's volume, where it holds no
 role, which takes its last attachment slot; after host 1's loss host 3 is
 shard 2's one candidate, and the end of its attach is decided, 12 steps).
@@ -9189,7 +9236,7 @@ Action map. Every choice of the model's `step` runs.
 | `lose`, `occupy` | no request; `occupy` reaches the candidate report |
 | `learn`, `suspect`, `attachEnds` | the `lost` closure; a completed attach reaches the candidate report |
 | `endRead` | `end_attach`'s shard and volume reads; the driver passes `end_attach` the shard's active volume and the number of the host's latest entry, read from the stored records at this step, standing for the caller's survey |
-| `endWrite` | `end_attach`'s write and shard reread, whose `named` bit must equal whether the model's shard record names the host owner or standby, the driver's write of the owner's pair drop through `Client::replace`, which the volume record's successor rule judges, `detachable`, and `release_attach`, whose requests must be two reads and one write of the volume record, after which the entry must read gone |
+| `endWrite` | `end_attach`'s write and its shard write-back, whose result must be the witness where the model records `ended` and `Conflict` where it records `conflict`, the driver's write of the owner's pair drop through `Client::replace`, which the volume record's successor rule judges, `confirm_ends` behind a `Conflict`, whose requests must be a read and a write of the shard record, `detachable`, and `release_attach`, whose requests must be two reads and one write of the volume record, after which the entry must read gone |
 
 Atomicity. One production store request falls on each model step, with four
 stated exceptions, and each request event must name the operation, shard and
@@ -9198,7 +9245,7 @@ follows the shard read in `record_standby` and `enroll_standby`, and the
 census read in `designate`, is a code step with no model step; the driver
 answers one such read there and refuses any other page read. `endRead` is
 one model step for the end's shard and volume reads. `endWrite` is one model
-step for four calls by two actors; the replay skips the record of an ended
+step for the calls of two actors; the replay skips the record of an ended
 entry that keeps its pair and the record of an ended entry with no pair
 before the gone mark, and schedules no operation between the end's calls, so
 those interleavings lie outside this link and the tenure model's reclaim
@@ -9283,8 +9330,8 @@ Controls. A driver that passes a designation the other reconciler's slot
 fails at that designation's census read with `the operation ended conflict`.
 A release that returns `unlisted` at a census read that lists its shard
 fails at that read, and one that returns it only after its shard read fails
-there; an end that reports its host unnamed while the shard record names it
-standby fails at its `endWrite`, as do a cleanup that makes no
+there; a detach behind a refused write-back with no `confirm_ends`
+fails at its `endWrite`, as do a cleanup that makes no
 `release_attach` call and a gone mark that leaves the entry ended; an end
 asked for another entry number fails at its `endRead`, where no volume write
 is pending; an attach
@@ -9299,7 +9346,8 @@ flag and each field of a process's slot (26 fields, one control each), a
 process's `pc` and `op`, the decided end, an event's result at an ending and
 at a continuing step, its key at a read and at a write, its shard, a begin
 over a running process, a `deliver` event's record for a held census write
-and for a held volume write and its landing, an `endWrite` recorded as refused, the
+and for a held volume write and its landing, an `endWrite` recorded as refused
+and one recorded as a conflict, the
 recorded action, the model reads of an early release out of order, an
 attach result, an event host outside the instance, the initial generation
 and the outside attachment count. A stale model digest or a missing state
@@ -9382,21 +9430,21 @@ and a fresh acquisition, 3).
 
 ## Binding end model
 
-No lane of this repository checks [endbind.qnt](endbind.qnt) until the
-family is enrolled in the Rust runner. The case
+No lane of this repository checks [endbind.qnt](endbind.qnt). The case
 `the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
-in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 29
 committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
 to the model's digest and to their declaration in
 `crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
 `crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
 against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
-model's `step` from its text, and runs no state of the model. The model's
-runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
-where no lane runs them, and the generator that makes a trace stands in no
-file here, so `safety` below is the model's statement and no checked result
-of this tree.
+model's `step` from its text, and runs no state of the model.
+`bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
+traces from that declaration. The model's 68 runner cases stand in the same
+declaration; the runner's dispatch does not list the family, so `safety`
+below is checked only where a person runs those cases under
+`quint verify --backend tlc`.
 
 The file models the end of a live attach, the detach judge and the gone mark
 over one volume record whose entries bind instances:
@@ -9413,17 +9461,29 @@ The record is a list of entries, each a host, a kind (`attach`, `detach`,
 is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
-`bind` is any other writer: it proposes an instance for an entry, and the
-write commits where the successor rule's instance clause admits it: the
-instance stays, or the entry binds none, is its host's live attach and takes
-an instance that no attach or ended entry binds. The constant `ROOT` chooses
-the record a search starts on, one of four.
+An end reads the shard record, reads and writes the volume record, and
+writes the shard record back at the version of that first read; over an
+entry it finds ended it goes from the volume read to the write-back. It
+returns `ended` or `found` once the write-back commits, and `conflict` where
+another write moved the shard record. `touch` is any other writer of the
+shard record: it raises the version and changes no field.
+`bind` is any other writer of the volume record: it proposes an instance for
+an entry, and the write commits where the successor rule's instance clause
+admits it: the instance stays, or the entry binds none, is its host's live
+attach and takes an instance that no attach or ended entry binds. The
+constant `ROOT` chooses the record a search starts on, one of four.
 
 The model leaves out, and so the replay of its traces does not show:
 
 - a recorded pair: no entry of the model holds one;
-- a shard record that moves: it is fixed, host 1 owns the shard at `E = 1`
-  and no host stands by;
+- a shard record whose value changes: host 1 owns the shard at `E = 1` and no
+  host stands by, and only the record's version moves;
+- the directory lookup of the detach judge: `detach_ready` also refuses an
+  instance that another host holds through the caller's directory lookup, and
+  the model's judge has no input for that lookup;
+- the zone loop's write-back ahead of a detach of an entry it found ended
+  (`Reconciler::confirm_ends`): the model's gone mark takes its witness from
+  the ended entry alone;
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
@@ -9432,7 +9492,7 @@ The model leaves out, and so the replay of its traces does not show:
   changes one entry;
 - a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of eleven invariants:
+`safety` is the conjunction of thirteen invariants:
 
 | Invariant | Statement |
 |---|---|
@@ -9447,6 +9507,8 @@ The model leaves out, and so the replay of its traces does not show:
 | `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
 | `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
+| `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
+| `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
 
 ## Parked table model
 
@@ -10125,7 +10187,7 @@ label is "exhaustive within the instance".
 
 ### The cases
 
-[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-one cases. `mint-typecheck`
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-two cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -10166,7 +10228,7 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Eighteen mutations each change one line of the model's copy, and each
+Nineteen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
@@ -10193,6 +10255,7 @@ states nothing for 28.
 | `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
 | `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-skips-a-version-at-the-write` | the same change, in a directed run of that one action from `E = 1`, which ends at the write; with `InDomain`'s version equation weakened to the range 0 to 4 the free row above still ends in a violation and this row holds, so this row holds the equation against a version above the count at the write | `InDomain`: the version at the write | none |
 | `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
 | `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |

@@ -2245,7 +2245,11 @@ fn an_in_use_row_whose_attachment_set_does_not_decode_sights_one_empty_entry() {
     let absent = row.replacen(set, "", 1);
     let repeated = row.replacen(set, &format!("{set}{set}"), 1);
     let foreign = row.replacen(set, "<attachmentSet><record/></attachmentSet>", 1);
-    for (case, broken) in [("absent", absent), ("repeated", repeated), ("foreign", foreign)] {
+    for (case, broken) in [
+        ("absent", absent),
+        ("repeated", repeated),
+        ("foreign", foreign),
+    ] {
         let mut bodies = zone_bodies();
         bodies[0] = prepended(&bodies[0], "volumeSet", &broken);
         let (listed, taken, _) = zone_sighted(answers(&bodies), 3);

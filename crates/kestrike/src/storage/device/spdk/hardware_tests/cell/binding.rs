@@ -267,6 +267,10 @@ pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::U
     crate::storage::UnitDone::Written { slot, unit, count }
 }
 
+pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u64) {
+    (report.writes_submitted, report.write_members)
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
@@ -1700,6 +1704,12 @@ pub(crate) fn volume_on(
     slots: usize,
 ) -> crate::storage::VolumeConfig {
     crate::storage::test_volume_on(cpus, payload, units, slots)
+}
+
+pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u32> {
+    Some(volume.recovery_report().warm_reads_peak)
 }
 
 #[cfg(test)]

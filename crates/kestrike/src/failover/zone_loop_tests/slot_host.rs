@@ -376,7 +376,11 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
     let designated = mine
         .iter()
         .find(|o| matches!(o.step, Step::Designate { .. }));
-    assert_eq!(designated.unwrap().verdict, Verdict::Advance);
+    assert_eq!(
+        designated.unwrap().verdict,
+        Verdict::Wait(Reason::Moved),
+        "B's End wrote the shard record back ahead of A's designation"
+    );
     let before = cell.shard(1);
     let next = slot_host(&cell);
     assert_ne!(next, first);
@@ -400,7 +404,7 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
         moved, advanced,
         "B ends S's attach and reserves its slot's host"
     );
-    assert_eq!(before.standby, Some(first));
+    assert_eq!(before.standby, None);
     assert!(cell.volume(1).live(first).is_none());
     let writes = census_commits(&cell);
     let roles = [before.owner, first, next];

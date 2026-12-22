@@ -36,11 +36,30 @@
 //!   file's directory are resolved by name at
 //!   the reset, so a move of either behind the reset's comparison, which the same user or root can make, is
 //!   not seen.
+//! - [`lab_withheld_attach`]: the attach of the volume's controller that the owner's stage runs ahead of the
+//!   ownership sequence's records. It resets and connects this host's own controller, with both host identifiers
+//!   zero, no authority and the medium withheld, and sends no reservation command and no read or write (the
+//!   WITHHELD invariant of `storage::device::spdk::withheld`). It connects only under the bound claim of the
+//!   device entry, which the stage takes ahead of the environment's initialization
+//!   (`storage::device::BoundClaim::acquire`): under the device lock the PCI pair and the mark of the function
+//!   at the recorded address read as the entry's, and the mark is the one the entry's bind recorded of the
+//!   instance it bound. The mappings file's format holds no mark, so that claim is refused for every entry
+//!   read from the file, ahead of every lock and native call, and no stage reaches the attach until a bind
+//!   records one. The claim is no item of the door: it holds a device lock and gives no access to the device. It
+//!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
+//!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
+//!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
+//!   The handle's `check` records the verified registration's range, and an install on a handle that recorded
+//!   none refuses as not verified, whatever the registration's own state.
+//!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
+//!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
+//! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
+//! withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
-//! modules or of this one, and a wider visibility of `soak::store` or of `net::serving`, would give an item a
+//! modules or of this one, and a wider visibility of `soak::store`, of `net::serving` or of the withheld
+//! attach's module, would give an item a
 //! second public path and pass the rule. The listing's type also stands in the public module `host::config`,
 //! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
 //! stands under the lab cfg there.
@@ -103,4 +122,8 @@ pub use super::config::LabListing;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
+pub use crate::storage::device::withheld::LabHanded;
+pub use crate::storage::device::withheld::LabPending;
+pub use crate::storage::device::withheld::LabStopped;
+pub use crate::storage::device::withheld::lab_withheld_attach;
 pub use crate::storage::portable::scripted::lab_clock;

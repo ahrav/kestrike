@@ -1,0 +1,168 @@
+kestrike-record <key> < value
+kestrike-record --help
+
+Decodes one record of the off-volume store and prints its fields, one a
+line. <key> is the pk of the record's item in the store table, spelled as
+the store writes it, each number in decimal with no leading zero:
+
+  shard#<shard>          a shard record
+  volume#<volume id>     a volume record, as volume#vol-0123456789abcdef0
+  page#<shard>#<page>    a coverage page
+  standbys#<zone>        the standby census of a zone
+  replacement#<shard>    a replacement receipt
+
+Standard input holds the bytes of the item's val, the record's encoding, at
+most 409600 bytes, the store's item limit. The command reads no store, no
+file and no credential. In bash, a strongly consistent read of the store,
+under the operator file's store-read profile, Region and table, gives the
+item's ver, val and wid from one reply, as in the commands below. Enter the
+commands whole, then type or paste the key, as shard#7, on one line where
+they wait. The commands read the key in their own subshell, into a name they
+unset there first, as a name reference and then as a variable, so no value,
+no attribute and no reference to another name that the shell holds under
+one of their names reaches the read: the key enters as data, and the
+command's key check reads it as written. Behind the key check the commands
+print `pk:` and the key they read, and the decoded record opens with the
+command's `key:` line: compare both with the key you entered. A key that the
+store client writes holds no newline, so a listed key that spans lines, like
+any key the command refuses, is no record the reconciler reads: record it as
+listed and escalate it.
+
+  (
+    LC_ALL=C; shopt -u nocasematch
+    unset -n pk probe refusal expected reply row ver val fields s &&
+    unset -v pk probe refusal expected reply row ver val fields s &&
+      IFS= read -r pk || { echo 'key refused'; exit 2; }
+    probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
+    expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
+    case $probe in
+      1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
+      0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    esac
+    echo "pk: $pk"
+    reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+        get-item --profile <profile> --region <region> --table-name <table> \
+        --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+        --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+      { echo 'read failed'; exit 2; }
+    [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+    row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
+    row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
+    [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
+      { echo 'item unreadable'; exit 2; }
+    ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+    [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] ||
+      { echo 'item unreadable'; exit 2; }
+    printf '%s' "$val" | base64 -d > /dev/null ||
+      { echo 'item unreadable'; exit 2; }
+    echo "ver: $ver"; set -o pipefail
+    fields=$(printf '%s' "$val" | base64 -d | kestrike-record "$pk") ||
+      { s=$?; echo "val: $val"; exit "$s"; }
+    printf '%s\n' "$fields"
+  )
+
+`key refused` leaves the record unread, and no read is made: the commands
+read no whole key, or the command takes no such key. They read no whole key
+where the key's line ends without its newline, or where the shell holds one
+of their names read-only, which the shell's message on standard error names:
+enter the key again on one whole line, in a new shell for a read-only name.
+`no decoder` leaves the record unread too: the command did not run, or its
+key check ended with another status, and no read is made. The key check runs
+the command on one byte and reads on only where it exits 1 with the refusal
+of that byte for the key, so a check that the shell could not run prints
+`no decoder` whatever status it gives. `read failed` leaves the record
+unread. `no item:` and the key the read asked for is a reading of that
+key as written: the strongly consistent read shows that no item stands
+under it. `item unreadable` leaves the record unread as well: the reply
+is not the one line of a version, a value and a 16-byte write ID that the
+store writes. Each ends with exit 2 before the value is decoded. The read
+ignores the endpoint URLs that the shell's environment and the profile's
+configuration set, so it goes to the Region's own endpoint; that selects
+the endpoint and authenticates no table. The example checks the item's
+ver, val and wid as the store client reads them, and a wid that does not
+decode to 16 bytes reads `item unreadable`. Behind the `ver:` line the
+example prints the command's fields only where the conversion and the
+command both exit 0, and its exit status is then the command's where the
+command fails, and the conversion's where the conversion alone fails; where
+either ends with another status, or a signal ends it, the example prints
+the item's val in a `val:` line for the record of the value it refused,
+and no field. The value converts twice: once into /dev/null, which shows
+that the whole of it converts, and once into the command under pipefail,
+so a conversion that fails there ends the example with a status other than
+0. The example calls `command aws`, so an alias or a function named aws
+runs no part of the read, and sets LC_ALL=C with nocasematch off, so its
+checks of the reply match ASCII characters alone and in their case.
+
+It prints `key:` and the key, then `format:` and the format version the
+value carries behind its 4-byte magic, then each field under its name:
+
+- a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
+  (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
+  `pages`, `page_cap`, `namespace` in hexadecimal, `ancestry` with one
+  `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
+  its format ID in hexadecimal, or none) and `binding` (its instance and its
+  execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
+  or binding and read as reach shared with none of either.
+- a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
+  `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
+  line for each recorded pair (its host, EXHID, key and the number of the
+  attach entry it pins) and `events` with one `event` line for each
+  attachment event (its number, kind, host, era and instance).
+- a coverage page: `fence`, `saturated` and `entries`, the count of entry
+  bytes, with one `bytes` line for each 32 of them in hexadecimal.
+- a census: `zone` and `slots` with one `slot` line for each reserved
+  slot: its shard, the generation, owner and attempt counter it was
+  reserved for, and its host.
+- a replacement receipt: `shard`, `generation`, `namespace`, `layout`,
+  `attempt`, `phase` (open, issued, or created with its volume), `held`,
+  `released`, `fence` (the loss fence's mark: the volume it displaces, the
+  run of complete views and the settle origin) and `token`, the create
+  request's token.
+
+Hosts print by their fleet number, volumes and instances by their IDs. A
+session prints as the number g * 2^32 + a of its generation g and epoch a,
+and so does a volume's nonzero fence; a volume's fence of 0 is no fence yet.
+A page's fence prints as the page stores it.
+
+A coverage page holds no shard and no page number of its own, so a page's
+value read under another page's key decodes and prints as that key's page.
+Every other record names its shard, volume or zone, and the command refuses
+a value whose name is not the key's.
+
+Exit status:
+
+  0  the value decodes as the record of the key's kind and, but for a
+     page, names the key's shard, volume or zone; the fields are printed.
+  1  the value names another shard, volume or zone than the key, and the
+     message names both keys; or the value does not decode as that kind,
+     and the message names the decoder's refusal. No field is printed.
+  2  a missing, second or malformed key, an empty standard input or one
+     longer than the limit, or a read or write error; the message gives the
+     usage.
+
+The decoder's refusal is one of five words. Length: the value is shorter or
+longer than its layout, or holds more events, pairs or suffixes than its
+cap; the length of a shard record and of a volume record selects its
+format, so a value of a length this build does not know reads Length.
+Magic: the first four bytes are not the kind's. Version: the format behind
+the magic is not the one the decoder reads for that value, or a volume
+record stands in format 3 where format 2 expresses it. Flag: a flag or
+enumeration byte is outside its values, or an absent part holds nonzero
+bytes. Field: a field breaks its rule, as a zero shard, a spare equal to the
+active volume or a standby equal to the owner.
+
+Behind that line the command prints two lines more, `kestrike-record:
+cause:` and `kestrike-record: remedy:`, where the value's own bytes show one
+of five things, tried in this order: the value decodes without a last line
+feed; it is base64 text whose bytes open with a record's magic; it is
+hexadecimal text whose bytes open with a record's magic; it opens with the
+magic of another kind than the key's; or it opens with the kind's magic,
+holds its format field and was refused as Length or Version, where the
+cause gives the format the value carries. Every other refusal prints its
+first line alone, the one byte of the example's key check among them.
+
+A message goes to standard error where it can be written, and a failed write
+of it leaves the exit status as it stands.
+
+`--help` or `-h` as the one argument prints this text and exits 0, or 2
+where the text cannot be written.

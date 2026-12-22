@@ -196,6 +196,20 @@ pub static RESERVED: Recipe = LazyLock::new(|| reserve(0, 1, 2));
 pub static DESIGNATED: Recipe = LazyLock::new(|| chain(&[&RESERVED, &designate(0, 1, 2)]));
 pub static DESIGNATING: Recipe =
     LazyLock::new(|| chain(&[&RESERVED, &op(0, "designate", 1, 2, 2)]));
+pub static ENDING_DESIGNATION: Recipe = LazyLock::new(|| {
+    chain(&[
+        &acts(&["endRead(1, 2)"]),
+        &RESERVED,
+        &op(0, "designate", 1, 2, 0),
+    ])
+});
+pub static NAMED_ENDED: Recipe = LazyLock::new(|| {
+    chain(&[
+        &ENDING_DESIGNATION,
+        &acts(&["endWrite(1, 2)"]),
+        &times(&["request(0)"], 3),
+    ])
+});
 pub static MOVE: Recipe = LazyLock::new(|| chain(&[&acts(&["suspect(1, 2)"]), &reserve(1, 1, 3)]));
 pub static RACING: Recipe =
     LazyLock::new(|| chain(&[&RESERVED, &op(0, "designate", 1, 2, 1), &MOVE]));
@@ -374,7 +388,7 @@ pub static PROJECTIONS: LazyLock<Vec<(&str, Projection)>> = LazyLock::new(|| vec
     ("ending", root(chain(&[&acts(&["endRead(1, 2)"]), &RESERVED]), &[
         "witnessReleasedAfterEnd", "witnessNamedEnded", "witnessTransferred",
     ], &[], None, None)),
-    ("endingDesignation", root(chain(&[&acts(&["endRead(1, 2)"]), &DESIGNATING]),
+    ("endingDesignation", root(ENDING_DESIGNATION.clone(),
                                &["witnessNamedEnded", "witnessTransferred"], &[], None, Some(6))),
     ("endingCross", root(chain(&[&LOST_1, &acts(&["endRead(1, 3)"])]), &[
         "witnessHeadroom", "witnessMovedOnLoss", "witnessTransferred",

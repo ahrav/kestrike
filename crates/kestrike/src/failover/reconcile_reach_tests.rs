@@ -677,7 +677,7 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert!(!answer.unwrap().named());
-            assert_eq!(all_commits(&store), before + 1);
+            assert_eq!(all_commits(&store), before + 2);
             assert_eq!(stored_volume(&store, active), ended(&held, SPARE));
             continue;
         }
@@ -720,7 +720,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
             let context = format!("{reach:?} {lookup:?}");
             if reach == Reach::Shared {
                 assert!(!answer.unwrap().named(), "{context}");
-                assert_eq!(all_commits(&store), before + 1, "{context}");
+                assert_eq!(all_commits(&store), before + 2, "{context}");
                 assert_eq!(
                     stored_volume(&store, active),
                     ended(&held, SPARE),

@@ -206,13 +206,13 @@ coded!(LoadRefusal:
 );
 coded!(restart::Check = "restart::Check":
     Records(error), Deposed, RecordedHolder, Lineage(step), Unheld, Fresh, Reach(reach), Volume(trigger),
-    Exhausted(refusal), SuffixOnly, Local(local), Driver(driver), Ready(failed), HostId(failed),
+    Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
     NotSole(refusal), Coverage(refused)
 );
 coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), Volume(trigger), Origin, Exhausted(refusal),
-    Persist(error), EnrollWrite(error), EnrollRefused(refusal), Bump(error), Local(local), HostId(failed),
+    PageCap, Persist(error), EnrollWrite(error), EnrollRefused(refusal), Bump(error), Local(local), HostId(failed),
     Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Hold(error), Write(failed), Read(failed),
     Activation(fault), Confirm(error), Superseded, Named, Fencing(refusal), Fence(withdraw),
     UnresolvedPage { page }, Release(error), Retention { original, error }
@@ -221,7 +221,7 @@ coded!(takeover::Check = "takeover::Check":
     Records(error), Stale, Restart, Exhausted(refusal), Volume(trigger), Predecessor, Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
-    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly
+    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named
 );
 
 impl OpenReason {
