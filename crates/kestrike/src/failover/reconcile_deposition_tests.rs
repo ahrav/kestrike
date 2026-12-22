@@ -8,15 +8,18 @@ use crate::failover::records::{
     ERA, EventKind, Host, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
     VolumeState,
 };
+use crate::failover::restart::Check;
 use crate::failover::restart::tests::{self as restart_tests, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
     b_host, c_host, d_host, instance_of, rewrite, shard_record, volume_now, with_c, with_c_and_b,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
-use crate::storage::store_tests::shard;
+use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
+use crate::storage::store::{
+    Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
+};
+use crate::storage::store_tests::{client, shard};
 
 type Steps = Reconciler<AsReconciler<Shared>, MemLog>;
 
@@ -734,6 +737,42 @@ fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let live = volume_now(&store).live(owner).is_some();
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), false));
+}
+
+#[test]
+fn a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it() {
+    let store = world();
+    let read = shard_now(&store);
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
+        store.schedule(arm);
+    }
+    let mut card = restart_tests::Card::new();
+    let restarted = restart_tests::restart()
+        .run(&mut client(&store), &restart_tests::sample(), &mut card)
+        .expect_err("the restart's bump is parked");
+    assert_eq!(restarted.check, Check::Bump(StoreError::Unknown));
+    let mut steps = steps(&store);
+    let fence = witness(&mut steps, &store).unwrap();
+    let owner = fence.owner();
+    let gate = StandbyGate::qualified();
+    steps
+        .end_deposed(&gate, &fence, Some(instance_of(owner)), &[], &shown())
+        .unwrap();
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the parked bump"
+    );
+    assert_eq!(shard_now(&store), read);
+    let behind = witness(&mut steps, &store).unwrap();
+    mark(
+        &mut steps,
+        &behind,
+        [(20, &shown()), (25, &shown())],
+        SETTLE,
+    )
+    .unwrap();
+    assert!(marked(&store));
 }
 
 /// A retry behind the mark of the witness's own entry returns `Ok` and writes nothing.
