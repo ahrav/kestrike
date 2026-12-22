@@ -4889,20 +4889,33 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 assert_eq!(given.status, Some(status), "{given:?}");
                 assert_eq!(given.other, Vec::<String>::new(), "{given:?}");
                 assert!(given.stderr.contains(reason), "{reason}: {given:?}");
+                given
+            };
+            let uncredited = |given: Given| {
+                let files: Vec<&str> = given.written.keys().map(String::as_str).collect();
+                assert_eq!(files, ["evidence/receipt.json", "evidence/report.json"]);
+                for (file, text) in &given.written {
+                    assert!(text.contains("\"credited\": false"), "{file}: {text}");
+                    assert!(!text.contains("\"credited\": true"), "{file}: {text}");
+                }
+                let receipt = &given.written["evidence/receipt.json"];
+                assert!(receipt.contains("\"executions\": 0"), "{receipt}");
+                assert!(receipt.contains("\"executed\": []"), "{receipt}");
             };
             let fewer = Laid::new(&declared.registry, &declared.names[1..]);
             let lacks = format!("the declaration names ['{first}'] the runner lacks and omits []");
-            ended(&fewer, 2, &lacks);
+            uncredited(ended(&fewer, 2, &lacks));
             let text = narrowed(&declared.registry, &[first.to_owned()]);
             let narrower = Laid::new(&text, &declared.names);
             let omits = format!("the declaration names [] the runner lacks and omits ['{first}']");
-            ended(&narrower, 2, &omits);
+            uncredited(ended(&narrower, 2, &omits));
             let both = Laid::new(&text, &declared.names[1..]);
             let adds = format!("the results miss [], add ['{first}'] or repeat a case");
-            ended(&both, 2, &adds);
+            uncredited(ended(&both, 2, &adds));
             let unlisted = Laid::new(&declared.registry, &declared.names);
             fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
-            ended(&unlisted, 101, "the laid roster reads");
+            let unstarted = ended(&unlisted, 101, "the laid roster reads");
+            assert_eq!(unstarted.written, BTreeMap::new(), "a start with no roster writes");
             let mut added = crate::quint_cases::added();
             if added.is_empty() {
                 return;
@@ -4915,7 +4928,7 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 "the results miss [{}], add [] or repeat a case",
                 missing.join(", ")
             );
-            ended(&unnarrowed, 2, &misses);
+            uncredited(ended(&unnarrowed, 2, &misses));
         },
     );
 }
