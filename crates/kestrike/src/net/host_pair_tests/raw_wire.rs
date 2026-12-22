@@ -106,7 +106,9 @@
 //!   pinger takes a datagram only under its own word, its slot's sequence and object bytes and the kind its
 //!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. Both ends of a
 //!   pair run one build of this module and no word of a datagram says which: a responder of a build that
-//!   knows no such kind drops the request, and the exchange ends as a row `lost`. The responder
+//!   knows no such kind drops the request, and the exchange would end as a row `lost`; a build that knows
+//!   no held kind knows no ask either, so a run against it ends at its first rate part, ahead of its first
+//!   held request, as the rule COUNTERS states. The responder
 //!   sends a held exchange's DATA datagrams only while the ones it sent, less the greatest count a receipt
 //!   named, stand under [`WINDOW`]. The pinger owes a receipt from each receive that counted a DATA datagram
 //!   of a held exchange and did not end it, and sends it in its place of the sending order, with a batch its
@@ -262,15 +264,17 @@
 //!   answer stand inside no part that the asking pinger starts: a part starts behind the answer of its
 //!   opening ask, and the responder, whose turn makes one read, has made its read for the closing ask of
 //!   the part before ahead of that answer, or makes none for it. Of the asking pinger's exchanges, what can
-//!   still fall inside a part's clocks is a datagram of one that is over: the ask or the answer of the
-//!   closing bound before, where the path delivers it late, and a copy that the path delivers of an ask or
+//!   still fall inside a part's clocks is a datagram of one that is over: the ask or the answer of an
+//!   earlier closing bound whose ask got no answer in time, where the path delivers it late, and a copy
+//!   that the path delivers of an ask or
 //!   of an answer that ended in time. The pinger drops such an answer as a datagram of no exchange in
 //!   flight, and the responder gives such an ask no read and no answer; each is a frame of the kind that
 //!   the rule WINDOW takes off a ring's count first. Two datagrams of the exchange stand outside the part's
 //!   clocks and
 //!   between the responder's two reads of the part: the answer of the opening ask, which leaves behind the
-//!   read ahead of the part, and the closing ask, which arrives ahead of the read behind it. So the
-//!   responder's counts across a part hold those two datagrams beside the part's own. A closing bound whose
+//!   read ahead of the part, and the closing ask, which arrives ahead of the read behind it. So what the
+//!   responder's two reads of a part span, where it made both, holds those two datagrams beside the part's
+//!   own. A closing bound whose
 //!   answer did not arrive holds `"owner":null` and says no more of it. Three inputs still give an ask of
 //!   another run a read, each made of datagrams of an earlier run that the path delivers late. A responder
 //!   that outlives its pinger answers a late ask of that pinger, above its kept bound, until the next
@@ -2317,8 +2321,8 @@ fn closing(
 }
 
 /// The responder of the raw wire: it brings the owner host's port up, writes [`READY`] to standard error and
-/// answers each request of the pinger from prepared buffers, and each ask of the pinger whose exchange its
-/// slot 0 holds with a read of its
+/// answers each request of the pinger from prepared buffers, and each bound that the pinger whose exchange
+/// its slot 0 holds asks at, once, with a read of its
 /// port's allowance counters, as the rule COUNTERS states, until a SIGTERM or the serving time ends it, then
 /// stops the port with its proof and tears down in order, with the pools' ops reports held to
 /// [`PoolRule::Pressure`] at its transport's `exhausted` count. It reads `KESTRIKE_PEER` and the peer's next
@@ -2390,9 +2394,8 @@ fn the_owner_answers_prepared_datagrams() {
 /// checks the samples path and the file's second name, paths with no entry below directories no other user owns
 /// or can write, reads its inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads
 /// `KESTRIKE_PEER` and the peer's next hop. It creates the samples file under its second name once the port is
-/// started. What ends the run behind that, a file that is not created or not written, an open part whose due
-/// request the transport does not take, a rate part whose opening ask got no answer and a rate part that
-/// fills the rows' storage, is written to standard
+/// started. What ends the run behind that, a samples file that is not created or not synced and each error
+/// that [`run`] states, a rate part whose opening ask got no answer among them, is written to standard
 /// error ahead of the teardown and fails the case behind it, as a recovery of the port inside the run does, and
 /// the case writes its last line, `observe: raw-wire samples written`, only where none of them did, as
 /// [`verdict`] decides. Behind that verdict, as its last act, the case gives the file its final name, as
