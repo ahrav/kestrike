@@ -763,14 +763,17 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// `entered` blocks SIGXFSZ in the calling thread, writes one sentence on standard error and returns 2,
 /// ahead of every read and of every other write. With the signal blocked, that sentence's write returns
 /// its error where standard error is a file at its soft file size limit, and the run still returns 2.
+/// Where the block fails as well, `entered` writes nothing and returns 2: a write under the action SIGXFSZ
+/// had at the tool's start could end the run by the signal, and standard error is best effort.
 /// A run that goes on writes its text through [`behind::output`] and its sentences through [`Behind`], so one
 /// regular file that a caller opened once for each stream holds the sentences ahead of the text, the text
 /// and the observations in turn.
 pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
     if let Err(error) = catch() {
-        let _ = block_file_size_signal();
-        let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        if block_file_size_signal().is_ok() {
+            let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        }
         return 2;
     }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
