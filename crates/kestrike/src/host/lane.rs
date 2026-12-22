@@ -419,6 +419,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
 

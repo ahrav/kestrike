@@ -638,6 +638,11 @@ impl<'a> ArenaRegistration<'a> {
         self.unregister_within(watchdog, || {})
     }
 
+    /// Before each native teardown call, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks the caller, the caller retains `registration` while parked.
+    ///
+    /// # Errors
+    ///
+    /// As [`unregister`](Self::unregister).
     pub(crate) fn unregister_within(
         mut self,
         watchdog: &Watchdog,

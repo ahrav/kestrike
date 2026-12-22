@@ -634,6 +634,7 @@ fn held<'s, D: super::super::super::device::Disk>(
         );
         let claimed = volume.metadata.commands.iter().flatten().count() as u32;
         if claimed > 0 {
+            // A metadata claim ends read-slot lending so new writes cannot prolong the command's wait for a slot.
             let unclaimed = volume.storage.metadata_commands.saturating_sub(claimed);
             assert_eq!(
                 volume.write_room(),

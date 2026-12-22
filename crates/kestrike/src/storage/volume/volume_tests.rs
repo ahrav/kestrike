@@ -2712,6 +2712,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
 /// submits the command, and the writes take the slot again only after the
 /// command ended. While the command waits staged the writes hold one command
 /// more than the write share, and the room is zero and a write is refused.
+/// A metadata claim ends read-slot lending so new writes cannot prolong the command's wait for a slot.
 #[test]
 fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     use super::super::checkpoint::PossiblyNamed;

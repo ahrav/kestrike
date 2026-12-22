@@ -723,6 +723,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
+    /// When `LossWord::is_lost` returns `true` on the lane thread, `Job::Publish` returns `Lost` with `possible` and `staged` unchanged. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain.
     Lost,
 }
 
@@ -1003,6 +1004,7 @@ pub struct SuffixBounds {
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
+/// `open_suffix` returns the committed read with `false` and leaves the log unchanged, its inheritance flag included, when the log was opened under a tenure pair other than `possible.tenure`.
 ///
 /// # Errors
 ///

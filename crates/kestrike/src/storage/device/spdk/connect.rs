@@ -442,6 +442,7 @@ pub(crate) fn unregistered<'a>(
     unregistered_within(registration, arm, || {})
 }
 
+/// Before each native teardown call, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks the caller, the caller retains `registration` while parked.
 fn unregistered_within<'a>(
     registration: ArenaRegistration<'a>,
     arm: impl FnOnce() -> Result<Watchdog, String>,
