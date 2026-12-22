@@ -2,7 +2,9 @@
 //! observations on standard error behind them, `measure-raw-pair` and `measure-pair`. Where a caller opens
 //! one regular file for each stream, the two descriptors hold an offset each, and a write on standard error
 //! at its own offset would stand over the lines that standard output wrote. [`Behind`] keeps every byte it
-//! writes behind what standard output holds.
+//! writes behind what standard output holds. [`output`] is its mirror for `measure-raw-pair`, which writes
+//! sentences on standard error ahead of its lines as well: it writes on standard output behind what
+//! standard error holds, so no line stands over such a sentence.
 
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -30,13 +32,19 @@ fn one() -> Option<(File, File)> {
     (on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out))
 }
 
+/// Moves the offset of `short` up to the offset of `held` where it stands below it.
+fn raised(short: &mut File, held: &mut File) {
+    if let (Ok(at), Ok(end)) = (short.stream_position(), held.stream_position())
+        && at < end
+    {
+        let _ = short.seek(SeekFrom::Start(end));
+    }
+}
+
 impl Write for Behind {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Some((err, out)) = &mut self.1
-            && let (Ok(at), Ok(end)) = (err.stream_position(), out.stream_position())
-            && at < end
-        {
-            let _ = err.seek(SeekFrom::Start(end));
+        if let Some((err, out)) = &mut self.1 {
+            raised(err, out);
         }
         self.0.write(bytes)
     }
@@ -44,4 +52,23 @@ impl Write for Behind {
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// Writes `text` whole to a duplicate of standard output's descriptor, behind what standard error holds
+/// where the two are one regular file under an offset each: an offset of standard output that is short of
+/// standard error's is moved up to it ahead of the write, so no byte of `text` overwrites a sentence that
+/// standard error wrote there.
+///
+/// # Errors
+///
+/// The error of the duplicate or of the write, as of a write that a file size limit stops.
+pub(crate) fn output(text: &str) -> io::Result<()> {
+    let mut out = match one() {
+        Some((mut err, mut out)) => {
+            raised(&mut out, &mut err);
+            out
+        }
+        None => File::from(io::stdout().as_fd().try_clone_to_owned()?),
+    };
+    out.write_all(text.as_bytes())
 }

@@ -16,7 +16,8 @@
 //! `arrival` is open to the crate for the rule of an arrival's form and the idle share's print, which
 //! stand in it once and which the tool `measure-pair` reads its steady hits by as well.
 //! `behind` is open to the crate as well: it holds standard error behind standard output where the two are
-//! one file, for this tool's entry and for `measure-pair`'s.
+//! one file, for this tool's entry and for `measure-pair`'s, and standard output behind standard error for
+//! this tool's entry.
 
 pub const NAME: &str = "measure-raw-pair";
 

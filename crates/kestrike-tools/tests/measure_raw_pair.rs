@@ -480,8 +480,10 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
 /// returns `EFBIG`: exit 3 with no line.
 ///
 /// With one open of the file for each stream, each at an offset of its own, and no limit, the file holds the
-/// seven lines whole from its start, over the notes that stood there, and the observations behind them. A
-/// command that writes an observation at standard error's own offset writes it over the lines.
+/// notes, the seven lines and the observations in turn, each whole: the lines are written behind what
+/// standard error holds there, and the observations behind the lines. A command that writes the lines at
+/// standard output's own offset writes them over the notes, and one that writes an observation at standard
+/// error's own offset writes it over the lines.
 #[test]
 fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
     let scratch = planted();
@@ -529,9 +531,8 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     let limit = u64::try_from(notes.len() + out.len()).expect("a length");
     assert_eq!(on("bounded", both, Some(limit)), format!("{notes}{out}"));
     let opened = || fs::File::create(scratch.0.join("apart")).expect("the file opens");
-    let over = notes.get(out.len()..).unwrap_or_default();
     assert_eq!(
         on("apart", [opened(), opened()], None),
-        format!("{out}{over}{reading}")
+        format!("{notes}{out}{reading}")
     );
 }

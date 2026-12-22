@@ -30,18 +30,19 @@
 //! `lines` writes in this order: on standard error the derivation's sentences and the reference; the record;
 //! the lines on standard output; and last, on standard error, its observations, the arrival's form of the
 //! volume's open part and the slot time of the wire's rate parts. An observation so takes no room ahead of a
-//! line where both streams share one bounded file, and where the two are one regular file under an offset
-//! each, [`Behind`] writes it behind what standard output holds.
+//! line where both streams share one bounded file. Where the two are one regular file under an offset each,
+//! [`behind::output`] writes the lines behind what standard error holds and [`Behind`] an observation behind
+//! what standard output holds, so that file holds the sentences ahead, the lines and the observations in
+//! turn.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Write};
-use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::allowance::Given;
-use super::behind::Behind;
+use super::behind::{self, Behind};
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
 use super::{NAME, arrival, derive, plan, record};
@@ -193,9 +194,10 @@ and an upper bound, and the figure shows how far a part held it. It is an observ
 no record, and no bound and no refusal reads it.
 The arrival's form and the slot time are the run's observations, and they stand last on standard error,
 behind the record and the lines: where both streams share one bounded file they take no room that a line
-needs, and where the two streams are one regular file under an offset each they are written behind what
-standard output holds there. The sentences ahead of the lines are those on a line with no value, on each
-file's rows and arm, and the reference.
+needs. Where the two streams are one regular file under an offset each, the lines are written behind what
+standard error holds there and the observations behind what standard output holds there, so that file holds
+the sentences ahead of the lines, the lines and the observations in turn. The sentences ahead of the lines
+are those on a line with no value, on each file's rows and arm, and the reference.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -759,6 +761,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// `entered` blocks SIGXFSZ in the calling thread, writes one sentence on standard error and returns 2,
 /// ahead of every read and of every other write. With the signal blocked, that sentence's write returns
 /// its error where standard error is a file at its soft file size limit, and the run still returns 2.
+/// A run that goes on writes its text through [`behind::output`] and its sentences through [`Behind`], so one
+/// regular file that a caller opened once for each stream holds the sentences ahead of the text, the text
+/// and the observations in turn.
 pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
     if let Err(error) = catch() {
@@ -767,11 +772,11 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let out = |text: &str| {
-        let out = io::stdout().as_fd().try_clone_to_owned()?;
-        File::from(out).write_all(text.as_bytes())
-    };
-    ran(decided(os, arch, args), out, &mut Behind::new(err))
+    ran(
+        decided(os, arch, args),
+        behind::output,
+        &mut Behind::new(err),
+    )
 }
 
 /// Writes what a run decided and returns its exit status: the sentences ahead go to `err`, then the record
