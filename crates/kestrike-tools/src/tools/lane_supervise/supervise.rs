@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use super::end::Line;
 use super::limit::limit;
 use super::members::live;
-use super::poll::{paused, polled, polled_until};
+use super::poll::{paused, polled, polled_on, polled_until};
 use crate::fixtures::close;
 use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
@@ -85,6 +85,8 @@ pub(super) struct Kernel<'a> {
     pub(super) ended: fn(&File, ExitStatus) -> io::Result<()>,
     /// The writer thread calls `close` after `ended` returns.
     pub(super) close: fn(File) -> io::Result<()>,
+    /// `now` reads the clock of [`within`].
+    pub(super) now: &'a dyn Fn() -> Instant,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -102,6 +104,7 @@ impl Kernel<'static> {
         create: |path| File::create_new(path),
         ended: stated,
         close,
+        now: &Instant::now,
         say: &say,
     };
 }
@@ -340,6 +343,7 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
 
 /// A `call` that outlasts `bound` keeps its thread until it returns or the process exits. If
 /// `within` times out before receiving the result, the worker drops the result on its own thread.
+/// `within` takes its deadline and each reading of the time left from `kernel.now`.
 ///
 /// # Errors
 ///
@@ -353,7 +357,9 @@ fn within<T: Send + 'static>(
     thread::Builder::new().spawn(move || {
         let _ = handed.send(call());
     })?;
-    let waited = polled(bound, POLL, &|| false, &unbroken(kernel), || {
+    let cutoff = (kernel.now)().checked_add(bound);
+    let pause = unbroken(kernel);
+    let waited = polled_on(kernel.now, cutoff, POLL, &|| false, &pause, || {
         Ok(returned(&taken))
     });
     match waited? {

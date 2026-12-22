@@ -1,12 +1,13 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -245,6 +246,12 @@ type Outlasted = (
 
 /// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
 /// command exits. `pass` controls the post-`SIGKILL` liveness check.
+///
+/// The first span of [`Outlasted`] runs from the first `SIGTERM` attempt to the last `SIGKILL`
+/// attempt, and the second from that `SIGKILL` attempt to a clock reading taken after
+/// `supervised` returns. A missing attempt takes the clock reading `began` in its place. Beside
+/// [`Outlasted`], `outlasted` returns the time from the first line that ends in `; stopping it`
+/// to the first `SIGTERM` attempt when both events occur, and `None` otherwise.
 fn outlasted(
     command: &[&str],
     drain: bool,
@@ -587,10 +594,10 @@ fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
         ..Kernel::REAL
     };
     let began = Instant::now();
-    let refused = probed(&kernel, Duration::from_millis(50));
+    let refused = probed(&kernel, Duration::from_secs(1));
     assert_eq!(
         refused,
-        Err("the state reading shows a child that exited as running 50ms on".to_owned())
+        Err("the state reading shows a child that exited as running 1s on".to_owned())
     );
     assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
 }
@@ -1169,6 +1176,10 @@ type Cut = (
 /// is given. A child of the command reports its ID to the case and then stalls ahead of its
 /// `execve`. The child of a run is the one that reported, or the leader of the group the tool
 /// signalled where no report arrived, and a run with neither showed no child.
+///
+/// The returned `Duration` measures the interval from the tool's first signal attempt to the
+/// clock reading `returned`, taken after `supervised` returns. A run with no signal attempt
+/// takes `returned` in the attempt's place, so its interval is zero.
 fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     use crate::process_support::Pinned;
     let Cutting { launch, stop, .. } = placed;
@@ -1293,7 +1304,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
     let ran = mark.exists();
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    let stated = end_text(&end);
     let run = (
         code,
         sends.into_inner(),
@@ -1320,6 +1331,11 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     (run, after, seen)
 }
 
+/// The first pause that finds the child's report records SIGTERM while the child stalls ahead of
+/// its `execve`. The tool attempts its first signal less than `REAP` after that record and
+/// returns 143 less than `REAP` after that attempt and less than `GRACE` after its start. The
+/// child ends by `SIGKILL` ahead of its `execve`, so the end file reads `signal 9` while the
+/// code 143 is that of the recorded SIGTERM.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     let ((code, sends, lines, took, behind, reaped, ran, stated), after, _) = cut(Cutting {
@@ -1675,7 +1691,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         state,
         member_runs,
         trapped: trapped.try_exists().expect("the trap file's entry reads"),
-        stated: std::fs::read_to_string(&end).expect("the end file reads"),
+        stated: end_text(&end),
         recorded: interrupt.recorded(),
     }
 }
@@ -2004,12 +2020,13 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
     ) {
         return;
     }
-    let ((code, sends, lines, _, _, reaped, ran, stated), _, _) = cut(Cutting {
+    let ((code, sends, lines, took, _, reaped, ran, stated), _, _) = cut(Cutting {
         stop: Some(Stop::AtThePreparationAheadOfTheFork),
         ..CUT
     });
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
+    assert!(took < REAP, "{took:?}");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -2292,7 +2309,7 @@ fn a_run_states_the_status_of_the_command_it_reaped_once() {
             code,
             "{command:?}"
         );
-        let stated = std::fs::read_to_string(&end).expect("the end file reads");
+        let stated = end_text(&end);
         assert_eq!(stated, line, "{command:?}");
     }
 }
@@ -2420,22 +2437,91 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
             .expect("the line names the ID");
         let left = process::held(pid).expect("the child's state reads");
         assert_eq!(left, Held::Gone, "{command:?} stays unreaped");
-        let stated = std::fs::read(&end).expect("the end file reads");
-        assert_eq!(stated, b"", "{command:?}");
+        assert_eq!(end_text(&end), "", "{command:?}");
     }
+}
+
+/// [`held_text`] reads at most `MOST` bytes.
+const MOST: usize = 64;
+
+/// `O_NOFOLLOW` rejects a symbolic link in the final component of `path`, and with `O_NONBLOCK`
+/// the open of a FIFO returns while the FIFO has no writer.
+///
+/// # Errors
+///
+/// `end_file` propagates open and metadata errors and returns `InvalidData` if the descriptor
+/// refers to a nonregular file.
+fn end_file(path: &Path) -> io::Result<File> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(flags).open(path)?;
+    if file.metadata()?.is_file() {
+        return Ok(file);
+    }
+    let text = "the end file is no regular file";
+    Err(io::Error::new(io::ErrorKind::InvalidData, text))
+}
+
+/// `held_text` reads up to [`MOST`] bytes from offset zero on each call.
+fn held_text(end: &File) -> String {
+    let (mut bytes, mut held) = (vec![0; MOST], 0);
+    while held < MOST {
+        let at = u64::try_from(held).expect("an offset fits 64 bits");
+        match end.read_at(&mut bytes[held..], at) {
+            Ok(0) => break,
+            Ok(read) => held += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("the end file reads: {error}"),
+        }
+    }
+    bytes.truncate(held);
+    String::from_utf8(bytes).expect("the end file holds UTF-8")
+}
+
+fn end_text(path: &Path) -> String {
+    held_text(&end_file(path).expect("the end file opens"))
+}
+
+#[test]
+fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
+    let scratch = Scratch::new("lane-supervise");
+    let (end, other) = (scratch.0.join("end"), scratch.0.join("other"));
+    std::fs::write(&end, "exit 5\n").expect("the end file is written");
+    let held = end_file(&end).expect("the end file opens");
+    let mut copy = held
+        .try_clone()
+        .expect("a second descriptor of the end file");
+    copy.seek(SeekFrom::Start(1))
+        .expect("the copy's cursor moves");
+    assert_eq!(held_text(&held), "exit 5\n");
+    let cursor = copy.stream_position().expect("the copy's cursor reads");
+    assert_eq!(cursor, 1, "the read moved the descriptors' cursor");
+    std::fs::write(&other, "exit 7\n").expect("the other file is written");
+    std::fs::rename(&other, &end).expect("the other file takes the name");
+    assert_eq!(
+        held_text(&held),
+        "exit 5\n",
+        "the read left the opened file"
+    );
+    assert_eq!(end_text(&end), "exit 7\n");
+    let long = "x".repeat(MOST + 100);
+    std::fs::write(&end, &long).expect("the long file is written");
+    assert_eq!(end_text(&end), long[..MOST]);
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&end, &link).expect("the link is made");
+    let refused = end_file(&link).expect_err("a symbolic link opens");
+    assert_eq!(refused.raw_os_error(), Some(libc::ELOOP), "{refused}");
+    let refused = end_file(&scratch.0).expect_err("a directory opens");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    let fifo = scratch.0.join("fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+    let refused = end_file(&fifo).expect_err("a FIFO with no writer opens");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }
 
 fn closed(
     command: &[&str],
-    close: fn(File) -> io::Result<()>,
-    line: &str,
-) -> (u8, Vec<String>, (Duration, Duration), String) {
-    written(command, Kernel::REAL.ended, close, line)
-}
-
-fn written(
-    command: &[&str],
-    ended: fn(&File, ExitStatus) -> io::Result<()>,
     close: fn(File) -> io::Result<()>,
     line: &str,
 ) -> (u8, Vec<String>, (Duration, Duration), String) {
@@ -2444,7 +2530,6 @@ fn written(
     let (lines, spans) = (RefCell::new(Vec::new()), Spans::new());
     let kernel = Kernel {
         held: &|pid| spans.held(pid),
-        ended,
         close,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -2458,11 +2543,8 @@ fn written(
     let code = supervised(&request, &kernel, &Interrupt::new());
     let spans = spans.split();
     let began = Instant::now();
-    let stated = read_until(
-        line,
-        || began.elapsed() >= PROMPT,
-        || std::fs::read_to_string(&end).expect("the end file reads"),
-    );
+    let held = end_file(&end).expect("the end file opens");
+    let stated = read_until(line, || began.elapsed() >= PROMPT, || held_text(&held));
     (code, lines.into_inner(), spans, stated)
 }
 
@@ -2550,24 +2632,110 @@ const ABSENT: &str = "/kestrike-absent/program";
 
 const PART: Duration = Duration::from_secs(3);
 
-/// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
-/// more than `BOUND`. The write and close share one deadline.
+const BOTH: Duration = Duration::from_secs(2 * PART.as_secs());
+
+const _: () = assert!(PART.as_nanos() < BOUND.as_nanos() && BOUND.as_nanos() < BOTH.as_nanos());
+
+/// The scripted clock of the combined case reads `PACE` microseconds past its origin.
+static PACE: AtomicU64 = AtomicU64::new(0);
+
+/// `STAGE` tracks the writer: 0 before the write signals, 1 during the write's delay, 2 from the
+/// entry of the close, and 3 after the file drops.
+static STAGE: AtomicU8 = AtomicU8::new(0);
+
+/// `paced` sets `STOOD` when it gives up at `HANG` on the real clock.
+static STOOD: AtomicBool = AtomicBool::new(false);
+
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).expect("a scripted time fits 64 bits")
+}
+
+/// `paced` succeeds when the scripted clock reads at least `time` past its origin.
+///
+/// # Errors
+///
+/// `paced` returns an error when `HANG` passes on the real clock first.
+fn paced(time: Duration) -> io::Result<()> {
+    let began = Instant::now();
+    while PACE.load(Ordering::SeqCst) < micros(time) {
+        if began.elapsed() >= HANG {
+            STOOD.store(true, Ordering::SeqCst);
+            return Err(io::Error::other("the scripted clock stood"));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+/// The write targets `PART` and the close targets `BOTH` on the scripted clock, so `BOUND` falls
+/// between the two. `pause` advances that clock when it observes a nonzero `STAGE` or `HANG` has
+/// elapsed since `origin`, and holds it at the target of stage 1 or 2 until `STAGE` changes. The
+/// wait for the two calls ends at `BOUND` on the scripted clock with `STAGE` at 2: the write and
+/// close share one deadline.
 #[test]
 fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit() {
-    let (code, lines, spans, end) = written(
-        &["sh", "-c", "exit 5"],
-        |file, status| {
+    if !alone("a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit")
+    {
+        return;
+    }
+    let scratch = Scratch::new("lane-supervise");
+    let end = scratch.0.join("end");
+    let (lines, origin) = (RefCell::new(Vec::new()), Instant::now());
+    let now = || origin + Duration::from_micros(PACE.load(Ordering::SeqCst));
+    let pause = |time: Duration| {
+        let stage = STAGE.load(Ordering::SeqCst);
+        if stage == 0 {
+            (Kernel::REAL.pause)(time)?;
+            if origin.elapsed() < HANG {
+                return Ok(());
+            }
+        }
+        let target = match stage {
+            1 => micros(PART),
+            2 => micros(BOTH),
+            _ => u64::MAX,
+        };
+        let read = PACE.load(Ordering::SeqCst).saturating_add(micros(time));
+        PACE.store(read.min(target), Ordering::SeqCst);
+        if read >= target {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let kernel = Kernel {
+        pause: &pause,
+        ended: |file, status| {
             let wrote = stated(file, status);
-            thread::sleep(PART);
+            STAGE.store(1, Ordering::SeqCst);
+            paced(PART)?;
             wrote
         },
-        |file| {
-            thread::sleep(PART);
+        close: |file| {
+            STAGE.store(2, Ordering::SeqCst);
+            paced(BOTH)?;
             drop(file);
+            STAGE.store(3, Ordering::SeqCst);
             Ok(())
         },
-        "exit 5\n",
-    );
+        now: &now,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "exit 5"]);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let ended = (PACE.load(Ordering::SeqCst), STAGE.load(Ordering::SeqCst));
+    PACE.store(micros(BOTH), Ordering::SeqCst);
+    let released = Instant::now();
+    while STAGE.load(Ordering::SeqCst) != 3 && released.elapsed() < HANG {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let closed = STAGE.load(Ordering::SeqCst) == 3;
+    let lines = lines.into_inner();
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
@@ -2575,8 +2743,12 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
                 .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
-    assert!(at_the_bound(spans), "{spans:?}");
-    assert_eq!(end, "exit 5\n");
+    let read = "the scripted clock and the writer's stage at the end of the wait";
+    assert_eq!(ended, (micros(BOUND), 2), "{read}");
+    let stood = STOOD.load(Ordering::SeqCst);
+    assert!(closed && !stood, "closed {closed}, stood {stood}");
+    let stated = end_text(&end);
+    assert_eq!(stated, "exit 5\n");
 }
 
 fn unclosed(lines: &[String], error: &str) -> bool {
@@ -2683,8 +2855,7 @@ fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
         let file = File::create_new(&path).expect("the end file is made");
         let wrote = stated(&file, ExitStatus::from_raw(raw));
         assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
-        let text = std::fs::read_to_string(&path).expect("the end file reads");
-        assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+        assert_eq!(end_text(&path), line.unwrap_or(""), "{raw:#x}");
     }
 }
 
