@@ -217,3 +217,154 @@ fn a_publishers_record_the_report_cannot_judge_is_missing() {
         "the ahead check reads the clock taken after the download"
     );
 }
+
+fn report(interval: Option<u64>, seconds: f64, written: u64) -> Value {
+    let mut stored = json!({
+        "document": {"builds": {}, "flags": [], "roots": {"written": 1, "interval": 2}},
+        "previous_seconds": null, "seconds": seconds, "written": written,
+    });
+    if let Some(interval) = interval {
+        stored["interval"] = json!(interval);
+    }
+    stored
+}
+
+fn watched(stored: &Value) -> (Value, Raised) {
+    let (row, raised) = watch(&stored_at(stored, NOW), NOW);
+    (serde_json::to_value(row).expect("a row"), raised)
+}
+
+#[test]
+fn a_watchs_report_is_stale_past_two_intervals_and_its_cycles_length() {
+    for (age, stale) in [(0, false), (300, false), (612, false), (613, true)] {
+        let (row, raised) = watched(&report(Some(300), 12.75, NOW - age));
+        assert_eq!(
+            row,
+            json!({"error": null, "interval": 300, "seconds": 12.75, "stale": stale,
+                   "written": NOW - age}),
+            "2 * 300 + 12 seconds at age {age}"
+        );
+        let flagged = Raised::Flagged(json!({
+            "interval": 300, "seconds": 12.75, "written": NOW - age,
+        }));
+        assert_eq!(
+            raised,
+            if stale { flagged } else { Raised::Nothing },
+            "{age}"
+        );
+    }
+    let (row, raised) = watched(&report(Some(300), 0.0, NOW + 300));
+    assert_eq!(
+        (&row["stale"], raised),
+        (&json!(false), Raised::Nothing),
+        "a report written up to the skew ahead of the clock is of age 0"
+    );
+}
+
+#[test]
+fn a_stored_report_without_a_usable_interval_reads_unknown_and_raises_nothing() {
+    let earlier = report(None, 12.0, 0);
+    let mut null = report(None, 12.0, 0);
+    null["interval"] = Value::Null;
+    for (stored, interval) in [
+        (earlier, json!("unknown")),
+        (null, json!("unknown")),
+        (report(Some(0), 12.0, 0), json!(0)),
+        (
+            report(Some(assignment::SECONDS_MAX + 1), 12.0, 0),
+            json!(assignment::SECONDS_MAX + 1),
+        ),
+    ] {
+        let (row, raised) = watched(&stored);
+        assert_eq!(raised, Raised::Nothing, "{stored}");
+        assert_eq!(
+            row,
+            json!({"error": null, "interval": interval, "seconds": 12.0, "stale": "unknown",
+                   "written": 0}),
+            "{stored}"
+        );
+    }
+    let absent = Reading {
+        object: Object::Absent,
+        observed: NOW,
+    };
+    let (row, raised) = watch(&absent, NOW);
+    assert_eq!(raised, Raised::Nothing, "a bucket no watch has reported to");
+    assert_eq!(
+        serde_json::to_value(row).expect("a row"),
+        json!({"error": null, "interval": "unknown", "seconds": "unknown", "stale": "unknown",
+               "written": "unknown"})
+    );
+}
+
+#[test]
+fn a_stored_report_the_report_cannot_judge_is_missing() {
+    let changed = |member: &str, value: Value| {
+        let mut changed = report(Some(300), 12.0, NOW);
+        changed[member] = value;
+        changed
+    };
+    for (stored, reason) in [
+        (
+            changed("interval", json!("300")),
+            "it holds no interval of whole seconds",
+        ),
+        (
+            changed("interval", json!(1.5)),
+            "it holds no interval of whole seconds",
+        ),
+        (
+            changed("written", Value::Null),
+            "it holds no written second",
+        ),
+        (
+            changed("written", json!(NOW + 301)),
+            "it is written ahead of the report's clock",
+        ),
+        (
+            changed("seconds", json!("12")),
+            "it holds no cycle length in seconds",
+        ),
+        (
+            changed("seconds", json!(-1.0)),
+            "it holds no cycle length in seconds",
+        ),
+        (
+            changed("seconds", Value::Null),
+            "it holds no cycle length in seconds",
+        ),
+    ] {
+        let (row, raised) = watched(&stored);
+        assert_eq!(raised, missing(reason), "{stored}");
+        assert_eq!(row["error"], reason);
+        assert_eq!(
+            row["written"], "unknown",
+            "a missing report prints no member"
+        );
+    }
+    let mut no_seconds = report(None, 12.0, NOW);
+    no_seconds["seconds"] = json!("12");
+    assert_eq!(
+        watched(&no_seconds).1,
+        missing("it holds no cycle length in seconds"),
+        "a report without an interval still holds its cycle's length"
+    );
+    for bytes in [&b"[]"[..], b"{\"written\": 1, \"written\": 2}", b""] {
+        let reading = Reading {
+            object: Object::Read(bytes.to_vec()),
+            observed: NOW,
+        };
+        assert!(
+            matches!(watch(&reading, NOW).1, Raised::Missing(_)),
+            "{bytes:?}"
+        );
+    }
+    let past = Reading {
+        object: Object::Unreadable("holds more than 1073741824 bytes".into()),
+        observed: NOW,
+    };
+    assert_eq!(
+        watch(&past, NOW).1,
+        missing("holds more than 1073741824 bytes")
+    );
+}

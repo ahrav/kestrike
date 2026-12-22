@@ -55,10 +55,11 @@ pass runs, and how the last pass ended otherwise.
 report prints the host set's totals, one row per host under hosts and one
 count per host state under host_counts, and exits 0, 1 for a flag, 2 for
 a silent or unhealthy host, a root flagged alarm, no_pass, unreached,
-no_window or blocker or a publisher flag, or 3 when the bucket cannot be
-read. A publisher flag is raised for a publisher.json whose outcome is
-refused, skipped or failed or that is older than twice its interval plus
-120 seconds. A host is missing (1) when its record cannot be
+no_window or blocker or a publisher or watch flag, or 3 when the bucket
+cannot be read. A publisher flag is raised for a publisher.json whose
+outcome is refused, skipped or failed or that is older than twice its
+interval plus 120 seconds, and a watch flag for a reports/latest.json
+older than twice its interval plus its cycle's seconds. A host is missing (1) when its record cannot be
 read or parsed or contradicts its key, or when it uploads snapshots with
 no record; silent (2) when its record has a stint length of 1 to
 4294967295 seconds and is older than two of them; stopped, with no flag,
@@ -69,13 +70,13 @@ record stays within two stint lengths of its written. Deleting a host's
 record retires the host once its newest snapshot is older than two stint
 lengths. --build ID, a build's SHA-256 in lowercase hex, limits the
 totals and the per-root flags to that build's roots; host flags, the
-publisher flag and
+publisher and watch flags and
 unreadable envelopes of every build still set the exit code. watch runs
 one cycle, waits --interval seconds and repeats, until SIGTERM or SIGINT,
 then exits 0. Each cycle that reaches its report step replaces
-reports/latest.json once with the report document, the cycle's seconds
-up to that put, the whole seconds of the cycle before it and the second
-written. The watch creates one events/failure-<id>.json per new failure
+reports/latest.json once with the report document, the watch's interval,
+the cycle's seconds up to that put, the whole seconds of the cycle before
+it and the second written. The watch creates one events/failure-<id>.json per new failure
 identity, holding its profile, key, build, count, roots and rerun line;
 one events/hosts-<unix seconds>.json per cycle in which a host turned
 unhealthy, silent or missing, listing each opened alert with its host

@@ -1871,6 +1871,66 @@ fn the_publishers_record_sets_the_exit_code_under_any_build_filter() {
 }
 
 #[test]
+fn a_stale_report_of_the_watch_sets_the_exit_code_under_any_build_filter() {
+    let one = build('1');
+    let healthy = root(status('a', "a", &one, 10, 9), "");
+    let judged = |stored_report: Option<Value>, only: Option<&str>| {
+        let reading = services::Reading {
+            object: stored_report.map_or(Object::Absent, |stored_report| {
+                Object::Read(stored_report.to_string().into_bytes())
+            }),
+            observed: NOW,
+        };
+        let mut report = Report::new(only, NOW);
+        report.add(&healthy);
+        report.watch(&reading);
+        let hosts = vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+        let (code, document) = report.finish(hosts);
+        let document = serde_json::to_value(&document).expect("the document serializes");
+        assert_eq!(document["exit"], code);
+        (code, document)
+    };
+    let latest = |interval: Option<u64>, written: u64| {
+        let mut latest = json!({"document": {"flags": ["watch"]}, "previous_seconds": 3.5,
+                                "seconds": 12.75, "written": written});
+        if let Some(interval) = interval {
+            latest["interval"] = json!(interval);
+        }
+        latest
+    };
+    for (stored_report, stale) in [
+        (None, json!("unknown")),
+        (Some(latest(None, 0)), json!("unknown")),
+        (Some(latest(Some(300), NOW - 612)), json!(false)),
+    ] {
+        let (code, document) = judged(stored_report.clone(), None);
+        assert_eq!(
+            (code, &document["flags"]),
+            (0, &json!([])),
+            "{stored_report:?}"
+        );
+        assert_eq!(document["watch"]["stale"], stale, "{stored_report:?}");
+    }
+    for only in [None, Some(one.as_str())] {
+        let (code, document) = judged(Some(latest(Some(300), NOW - 613)), only);
+        assert_eq!(code, 2, "{document:#}");
+        assert_eq!(
+            document["flags"],
+            json!([{"root": null, "flag": "watch",
+                    "detail": {"interval": 300, "seconds": 12.75, "written": NOW - 613}}]),
+            "under the build filter {only:?}"
+        );
+    }
+    let (code, document) = judged(Some(json!(["a report"])), None);
+    assert_eq!(code, 1, "{document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "missing",
+                "detail": object("reports/latest.json", "is not a JSON object")}])
+    );
+}
+
+#[test]
 fn each_host_state_sets_its_flag_and_exit_code() {
     let one = build('1');
     let a = host('a');

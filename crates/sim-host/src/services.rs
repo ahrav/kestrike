@@ -109,6 +109,16 @@ fn text(member: &Lenient<String>) -> Value {
     }
 }
 
+fn written(member: &Lenient<u64>, observed: u64) -> Result<u64, &'static str> {
+    match member.get() {
+        None => Err("it holds no written second"),
+        Some(&written) if written > observed.saturating_add(CLOCK_SKEW_S) => {
+            Err("it is written ahead of the report's clock")
+        }
+        Some(&written) => Ok(written),
+    }
+}
+
 pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
     let missing = |reason: &str| {
         let reason = kept_text(reason);
@@ -125,12 +135,10 @@ pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
     if record.format.get() != Some(&1) {
         return missing("its format is not 1");
     }
-    let Some(&written) = record.written.get() else {
-        return missing("it holds no written second");
+    let written = match written(&record.written, reading.observed) {
+        Ok(written) => written,
+        Err(reason) => return missing(reason),
     };
-    if written > reading.observed.saturating_add(CLOCK_SKEW_S) {
-        return missing("it is written ahead of the report's clock");
-    }
     let Some(outcome) = record.outcome.get().and_then(|name| Outcome::parse(name)) else {
         return missing("it holds no outcome of a publisher's record");
     };
@@ -157,6 +165,84 @@ pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
         Raised::Flagged(json!({
             "head": row.head, "outcome": row.outcome, "reason": row.reason,
             "stale": row.stale, "written": row.written,
+        }))
+    } else {
+        Raised::Nothing
+    };
+    (row, raised)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Latest {
+    interval: Lenient<u64>,
+    seconds: Lenient<f64>,
+    written: Lenient<u64>,
+}
+
+impl Shape for Latest {
+    fn of_map<'de, A: MapAccess<'de>>(map: A) -> Result<Option<Self>, A::Error> {
+        lenient::object(map)
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Watch {
+    error: Option<String>,
+    interval: Value,
+    seconds: Value,
+    stale: Value,
+    written: Value,
+}
+
+impl Watch {
+    fn unread(error: Option<String>) -> Self {
+        Self {
+            error,
+            interval: unknown(),
+            seconds: unknown(),
+            stale: unknown(),
+            written: unknown(),
+        }
+    }
+}
+
+pub(crate) fn watch(reading: &Reading, now: u64) -> (Watch, Raised) {
+    let missing = |reason: &str| {
+        let reason = kept_text(reason);
+        (Watch::unread(Some(reason.clone())), Raised::Missing(reason))
+    };
+    let record = match parse::<Latest>(&reading.object) {
+        Object::Read(record) => record,
+        Object::Absent => return (Watch::unread(None), Raised::Nothing),
+        Object::Unreadable(reason) => return missing(&reason),
+    };
+    let written = match written(&record.written, reading.observed) {
+        Ok(written) => written,
+        Err(reason) => return missing(reason),
+    };
+    let length = record.seconds.get().copied();
+    let Some(seconds) = length.filter(|seconds| seconds.is_finite() && *seconds >= 0.0) else {
+        return missing("it holds no cycle length in seconds");
+    };
+    let interval = match &record.interval {
+        Lenient::Typed(interval) => Some(*interval),
+        Lenient::Absent | Lenient::Null => None,
+        Lenient::Other => return missing("it holds no interval of whole seconds"),
+    };
+    let stale = interval
+        .filter(|interval| (1..=assignment::SECONDS_MAX).contains(interval))
+        .map(|interval| status::older(written, crate::watch::stale_after(interval, seconds), now));
+    let row = Watch {
+        error: None,
+        interval: interval.map_or_else(unknown, Value::from),
+        seconds: seconds.into(),
+        stale: stale.map_or_else(unknown, Value::from),
+        written: written.into(),
+    };
+    let raised = if stale == Some(true) {
+        Raised::Flagged(json!({
+            "interval": row.interval, "seconds": row.seconds, "written": row.written,
         }))
     } else {
         Raised::Nothing

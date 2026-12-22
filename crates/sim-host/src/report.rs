@@ -547,6 +547,7 @@ enum Flag {
     Blocker,
     Unresolved,
     Publisher,
+    Watch,
 }
 
 impl Flag {
@@ -565,6 +566,7 @@ impl Flag {
             Self::Blocker => "blocker",
             Self::Unresolved => "unresolved",
             Self::Publisher => "publisher",
+            Self::Watch => "watch",
         }
     }
 
@@ -579,6 +581,7 @@ impl Flag {
                 | Self::NoWindow
                 | Self::Blocker
                 | Self::Publisher
+                | Self::Watch
         )
     }
 }
@@ -724,6 +727,7 @@ pub(crate) struct Report<'a> {
     flags: Flags,
     newest: BTreeMap<String, Newest>,
     publisher: Option<services::Publisher>,
+    watch: Option<services::Watch>,
 }
 
 impl<'a> Report<'a> {
@@ -737,6 +741,7 @@ impl<'a> Report<'a> {
             flags: Flags::default(),
             newest: BTreeMap::new(),
             publisher: None,
+            watch: None,
         }
     }
 
@@ -744,6 +749,12 @@ impl<'a> Report<'a> {
         let (row, raised) = services::publisher(reading, self.now);
         self.raise(publish::RECORD, Flag::Publisher, raised);
         self.publisher = Some(row);
+    }
+
+    pub(crate) fn watch(&mut self, reading: &services::Reading) {
+        let (row, raised) = services::watch(reading, self.now);
+        self.raise(crate::watch::LATEST, Flag::Watch, raised);
+        self.watch = Some(row);
     }
 
     fn raise(&mut self, key: &str, flag: Flag, raised: services::Raised) {
@@ -885,6 +896,7 @@ impl<'a> Report<'a> {
             hosts: section.rows,
             publisher: self.publisher,
             roots: self.rows,
+            watch: self.watch,
         };
         (code, document)
     }
@@ -905,6 +917,8 @@ pub(crate) struct Document {
     #[serde(skip_serializing_if = "Option::is_none")]
     publisher: Option<services::Publisher>,
     roots: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<services::Watch>,
 }
 
 impl Document {
@@ -1650,6 +1664,9 @@ pub fn run(bucket: &str, only: Option<&str>) -> u8 {
             let bound = publish::RECORD_BOUND;
             let reading = services::read(&bucket, &scratch, publish::RECORD, bound, SHORT)?;
             report.publisher(&reading);
+            let latest = crate::watch::LATEST;
+            let reading = services::read(&bucket, &scratch, latest, LIST_BOUND, LONG)?;
+            report.watch(&reading);
             Ok(records)
         });
     let _ = std::fs::remove_dir_all(&scratch);

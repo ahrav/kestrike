@@ -5548,6 +5548,9 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     let publishing = json!({"format": 1, "written": now, "interval": 60, "head": "c".repeat(40),
                             "outcome": "published", "reason": null});
     case.put(sim_host::publish::RECORD, publishing.to_string().as_bytes());
+    let watching = json!({"document": {"flags": []}, "interval": 300, "previous_seconds": null,
+                          "seconds": 2.5, "written": now});
+    case.put("reports/latest.json", watching.to_string().as_bytes());
     let (code, forward, output, _) = report(&case, &[]);
     assert_eq!(
         code,
@@ -5580,20 +5583,29 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
             sim_host::health::BOUND
         } else if *key == sim_host::publish::RECORD {
             sim_host::publish::RECORD_BOUND
+        } else if *key == "reports/latest.json" {
+            1 << 30
         } else {
             256 << 20
         };
         assert_eq!(**range, json!(format!("bytes=0-{bound}")), "{key}");
     }
     assert_eq!(
-        gets.last().map(|(key, _)| *key),
-        Some(sim_host::publish::RECORD),
-        "the publisher's record is read once, after the roots and the hosts: {gets:?}"
+        gets[gets.len() - 2..]
+            .iter()
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>(),
+        [sim_host::publish::RECORD, "reports/latest.json"],
+        "each of the two records is read once, after the roots and the hosts: {gets:?}"
     );
     assert_eq!(
         output["publisher"],
         json!({"error": null, "head": "c".repeat(40), "interval": 60, "outcome": "published",
                "reason": null, "stale": false, "written": now})
+    );
+    assert_eq!(
+        output["watch"],
+        json!({"error": null, "interval": 300, "seconds": 2.5, "stale": false, "written": now})
     );
     assert!(gets.iter().any(|(key, _)| key.ends_with("suspects.jsonl")));
     assert!(
@@ -5786,8 +5798,11 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
     let clear = no_findings();
     let stopped = json!({"format": 1, "written": now - 243, "interval": 60, "head": null,
                          "outcome": "published", "reason": null});
+    let unwatched = json!({"document": {}, "interval": 300, "previous_seconds": null,
+                           "seconds": 1.5, "written": now - 603});
     for (name, status, lines, findings, code, flag) in [
         ("report-good", &good, &[][..], &clear, 0, None),
+        ("report-watch", &good, &[][..], &clear, 2, Some("watch")),
         ("report-silent", &good, &[][..], &clear, 2, Some("silent")),
         (
             "report-publisher",
@@ -5838,6 +5853,9 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
         if name == "report-publisher" {
             case.put(sim_host::publish::RECORD, stopped.to_string().as_bytes());
         }
+        if name == "report-watch" {
+            case.put("reports/latest.json", unwatched.to_string().as_bytes());
+        }
         stored_root(&case, status, lines, findings);
         let (exit, _, output, _) = report(&case, &[]);
         assert_eq!(exit, Some(code), "{name}: {output:#}");
@@ -5846,7 +5864,7 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
             None => assert!(flags.is_empty(), "{name}: {flags:#?}"),
             Some(flag) => {
                 assert_eq!(flags.len(), 1, "{name}: {flags:#?}");
-                let flagged = if ["silent", "publisher"].contains(&flag) {
+                let flagged = if ["silent", "publisher", "watch"].contains(&flag) {
                     json!(null)
                 } else {
                     json!(root)
@@ -7274,15 +7292,29 @@ fn latest(case: &Case) -> Value {
 }
 
 fn folded_report(case: &Case) -> Value {
-    let (_, _, mut full, stderr) = report(case, &[]);
-    let row = full
-        .as_object_mut()
-        .and_then(|document| document.remove("publisher"));
-    assert!(
-        row.is_some(),
-        "the report prints the publisher's row, which no watch cycle's document holds: {stderr}{full:#}"
-    );
-    full
+    let until = Instant::now() + WAIT;
+    loop {
+        let (_, _, mut full, stderr) = report(case, &[]);
+        let rows = full
+            .as_object_mut()
+            .map(|document| ["publisher", "watch"].map(|member| document.remove(member).is_some()));
+        assert_eq!(
+            rows,
+            Some([true, true]),
+            "the report prints the publisher's row and the watch's, which no watch cycle's document holds: {stderr}{full:#}"
+        );
+        let stale = full["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag["flag"] == "watch"));
+        if !stale {
+            return full;
+        }
+        assert!(
+            Instant::now() < until,
+            "the running watch's stored report stayed older than two of its one-second intervals: {full:#}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The keys of the root objects the calls from index `from` on read or
@@ -7394,6 +7426,7 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
     let full = folded_report(&case);
     let stored = latest(&case);
     assert_eq!(stored["document"], full);
+    assert_eq!(stored["interval"], 1, "the watch's own --interval");
     let seconds = stored["seconds"].as_f64().expect("the stored seconds");
     assert!(
         (0.0..60.0).contains(&seconds),
@@ -7550,8 +7583,9 @@ fn an_old_status_only_entry_refreshes_the_root_payload() {
         let second = watching.cycles(&case, 2);
         assert_eq!(second["cached"], 1, "format {format}");
         let document = latest(&case)["document"].clone();
+        let full = folded_report(&case);
         stop(watching.running);
-        assert_eq!(document, folded_report(&case));
+        assert_eq!(document, full);
         assert_eq!(
             document["builds"][&build]["findings"][0]["disposition"], "product",
             "format {format}"

@@ -9,3 +9,4 @@ mod cycle;
 mod decide;
 
 pub use cycle::run;
+pub(crate) use cycle::{LATEST, stale_after};
