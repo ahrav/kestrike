@@ -24,7 +24,6 @@ const NO_PLACE: i32 = 52;
 
 const OTHER_MOUNT: &str = "stands on another mount than its directory";
 const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the file";
-const UNMOUNT_STEP: &str = "unmount the entry at that name and run again";
 const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount namespace";
 
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
@@ -248,8 +247,7 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
                         mounted("shard-2")
                     ),
                     format!(
-                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}; \
-                         {UNMOUNT_STEP}\")"
+                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}\")"
                     ),
                 ],
                 "each file mounted at the name of a record is refused with the mount named and no slot step \
@@ -418,7 +416,7 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                 [
                     format!(
                         "a run over the store: Err({:?})",
-                        format!("soak watermark: {mounted}; {UNMOUNT_STEP}")
+                        format!("soak watermark: {mounted}")
                     ),
                     format!("a load by the store's path: {refused}"),
                     format!("a load through a held descriptor: {refused}"),

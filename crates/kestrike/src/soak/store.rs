@@ -125,9 +125,6 @@ const UNLINK: &str = "the file decodes, so keep it: remove its other names, whic
 const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
-/// `UNMOUNT` gives the operator step when a record's or the watermark's open returns [`Misplaced::OtherMount`].
-const UNMOUNT: &str = "unmount the entry at that name and run again";
-
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
 /// directory; a record of this format that refuses is damaged, and only a new state directory replaces it.
@@ -1171,16 +1168,13 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
 /// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
 /// Other reload I/O errors retain their original messages.
-/// For [`Misplaced::OtherMount`], [`UNMOUNT`] takes precedence over the step selected by error kind.
-/// [`Misplaced::NoMountId`] yields `soak watermark: {error}` as the complete diagnostic.
 fn unopened(error: io::Error) -> Unopened {
-    let step = match (Misplaced::of(&error), error.kind()) {
-        (Some(Misplaced::OtherMount(_)), _) => UNMOUNT,
-        (Some(Misplaced::NoMountId(_)), _) => {
-            return Unopened::other(format!("soak watermark: {error}"));
-        }
+    if Misplaced::of(&error).is_some() {
+        return Unopened::other(format!("soak watermark: {error}"));
+    }
+    let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
-        (None, io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => RESTORE,
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
         _ => return Unopened::other(format!("soak watermark: {error}")),
     };
     Unopened::Records(format!("soak watermark: {error}; {step}"))
@@ -1205,11 +1199,10 @@ impl Unopened {
 
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
-        match (Misplaced::of(error), error.kind()) {
-            (Some(Misplaced::OtherMount(_)), _) => Self::Records(format!("{text}; {UNMOUNT}")),
-            (Some(Misplaced::NoMountId(_)), _) => Self::Other(text),
+        match error.kind() {
+            _ if Misplaced::of(error).is_some() => Self::Other(text),
             _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
-            (None, io::ErrorKind::InvalidData) => Self::Records(text),
+            io::ErrorKind::InvalidData => Self::Records(text),
             _ => Self::Other(text),
         }
     }
@@ -1881,6 +1874,13 @@ fn unguarded(
             .and_then(|log| log.load())
             .map(|mark| mark.shard_mark(shard).is_some())
     });
+    if let Some(Err(error)) = &loaded
+        && Misplaced::of(error).is_some()
+    {
+        return Err(format!(
+            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
+        ));
+    }
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
     // plan removes, the absent shard's mark, or a file the load refuses for what it is and holds.
     let kept = loaded.as_ref().is_some_and(|loaded| {
@@ -2341,3 +2341,7 @@ fn tenure_session(lock: &mut OwnerLock) -> Session {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "store_placement_tests.rs"]
+mod placement_tests;
