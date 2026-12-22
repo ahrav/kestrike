@@ -145,7 +145,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start takes its devices and its peers' next hops from that file, so it holds the file to one rule of owner, the client program's: only root and the starting thread's user own and can write the file, its directory and every directory above it, and the path reads no entry of a proc file system. The start holds that directory's lock while the dataplane is up. The file is a client's inventory: it records this host's network device and no storage controller. An inventory that records a controller is an owner's, and the start refuses it, since the native environment may attach every device an inventory records. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the directory, a directory above it or the file is one that another user owns or can write, or that reads as the kernel's overflow user's; the path reads an entry of a proc file system; the lock could not be taken; the file could not be read; it records a storage controller, as an owner's inventory does, or no network device; or it records another host's or another boot's devices. |
 | `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its credential and the credential's epoch. The credential is a `PrincipalKey`, built by `PrincipalKey::from_bytes` ([The principal's credential](#the-principals-credential)). It stays out of every printed form of `Config`, and `Config` implements no equality. | `principal`: the client's own `principal` differs from it. No value of the credential is refused. |
 | `clients` | The engine's `ClientConfig`, one for every peer in the dataplane's order. This runtime takes one. | `clients`: any count but one. |
-| `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names. | |
+| `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names ([The values an owner states](#the-values-an-owner-states)). | |
 | `clients[0].caps` | This end's request-slot cap (`slots`) and window cap (`window`), met against the owner's at the handshake. | `clients.caps`: `slots` of zero or above 65,536, by the endpoint's validator; then a cap outside the engine's range, `slots` in `1..=MAX_SLOT_CAP` and `window` in `1..=MAX_WINDOW` (4,096), by the engine's own range check, as `ConfigError::Caps` ([A session cap outside the engine's range](#a-session-cap-outside-the-engines-range)). |
 | `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)), for which the engine states the two values a product ships (`FetchConfig::DEFAULT_RETRY_US`, `FetchConfig::DEFAULT_ATTEMPTS`); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | `clients.fetch.retry_us`: a retry time under the engine's low end (`FetchConfig::MIN_RETRY_US`). `clients.fetch.attempts`: a count of resends under the engine's low end (`FetchConfig::MIN_ATTEMPTS`). Both by the engine's own check, the retry time first. For `window` and `boxes`, none ahead of a native step; see below. |
 | `clients[0].upload` | `retry_us` and `attempts`: the wait before a put's control frame is sent again, and the resends before a silent owner ends the put. | |
@@ -192,6 +192,23 @@ Passing the caps' check promises neither bound that stays on the polling thread 
 "Build `Config.key` with `PrincipalKey::from_bytes`, its one public constructor, from exactly `[u8; 32]`. The constructor changes no byte and rules out no 32-byte value. The credential itself is not an object key: passing it to `Handle::get`, `Handle::invalidate` or `Lent::put` is a type error, not a runtime refusal. Those calls still take ordinary 32-byte object keys."
 
 "`PrincipalKey` is `#[repr(transparent)]` over `[u8; 32]`. Only this crate can borrow its bytes; there is no public conversion back. Its `Debug` is redacted, no printed form shows a byte, and the type derives no `PartialEq`, `Eq`, `Hash` or `Ord`. `Config` does not derive equality over the secret." A service that compares two configurations compares their members and not the credential. No refusal of a credential comes from the polling thread.
+
+### The values an owner states
+
+Six values of a `Config` are true of one owner, the one at `dataplane.peers[0]`, and a start, which waits for no session, compares none of them with that owner's. An owner of this tree's host composition states its side of each in its configuration file (`crates/kestrike/src/host/config.rs`) and in the principal key file that file names (`crates/kestrike/src/host/keys.rs`):
+
+| `Config` | The owner's side |
+| --- | --- |
+| `dataplane.peers[0]` | The owner's address, and `port`, its base port. |
+| `clients[0].endpoint` | `endpoint`, the owner endpoint's identifier. |
+| `principal`, and `clients[0].principal` with it | The principal of the `client.<n>` entry that holds this host's address. |
+| `dataplane.port` | The base port of that entry. |
+| `key` | That principal's line of the key file, `<principal>=` and 64 hexadecimal digits: the credential's 32 bytes. |
+| `key_epoch` | The epoch the owner's keys stand at. A key file's keys load at epoch 1 (`EPOCH` of that file). |
+
+A put also needs the principal among those the owner's `put` grants.
+
+A client whose endpoint identifier, principal, credential or key epoch is not the owner's opens no session with it. Every request then ends `OwnerUnavailable`, and each offer of a get counts under `refusals.no_session`, as with an owner that is dark: no outcome and no counter tells the two apart.
 
 ### Refusals behind the reservation
 
