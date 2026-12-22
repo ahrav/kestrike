@@ -339,11 +339,9 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
     // call, which this value alone owns. Where a seccomp filter or a
     // tracer answered in the kernel's place, `fd` passed the check because
     // the process already held, at that number, a process descriptor of
-    // that same process, opened since `child` was created. The caller
-    // holds `child` from its creation to this call, so that case needs
-    // other code of the process to open a process descriptor for a child
-    // whose start has not returned to its owner. The check does not detect
-    // that case; the ownership of `fd` rests on no code doing so.
+    // that same process. The checks pass in that case, so the ownership of
+    // `fd` rests on the module's premise: at the `pidfd_open`, no code of the
+    // process, the caller included, holds a process descriptor of that process.
     // `waits` found through `fd` a process this process may wait on, and
     // `parented` read this process as that process's parent. The three
     // readings hold where `root` is the kernel's process file system and
