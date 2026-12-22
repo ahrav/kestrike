@@ -2,8 +2,8 @@
 //! reads each `*.json` regular file once with a [`REGISTER_BYTES`] limit relative to the descriptor
 //! of the directory that listed it, and closes every descriptor it opened before it returns. Each
 //! refusal names its entry relative to the register and reaches the caller's sink in read order.
-//! A read whose buffer or whose parser finds no room refuses no entry: it ends the scan as a
-//! fault.
+//! A read whose buffer or whose parser finds no room refuses no entry, and a listing whose
+//! list of names finds no room refuses no directory: each ends the scan as a fault.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -19,7 +19,8 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::shared::{
-    Crash, NUMBER_BYTES, READ_DEPTH, Unread, bounded_read, depth, longest_number, spelled, system,
+    Crash, NUMBER_BYTES, READ_DEPTH, Unread, bounded_read, depth, longest_number, refused_room,
+    spelled, system, unreserved,
 };
 use crate::json::{self, Object, StrictError, Text, Unfit, Unnumber, Value};
 use crate::python;
@@ -361,9 +362,35 @@ pub(crate) fn reopened_within(
     Ok(file)
 }
 
+/// `kept` appends a copy of `name` to `names`, and reserves the room for the copy's bytes and
+/// for its place in the list fallibly.
+///
+/// # Errors
+///
+/// The error of [`refused_room`] for the reservation the allocator refuses: the name's bytes
+/// with their terminator, or one more place of the list.
+fn kept(names: &mut Vec<CString>, name: &CStr) -> io::Result<()> {
+    let bytes = name.to_bytes_with_nul();
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len())
+        .map_err(|_| refused_room(bytes.len()))?;
+    copy.extend_from_slice(bytes);
+    names
+        .try_reserve(1)
+        .map_err(|_| refused_room(size_of::<CString>()))?;
+    // The bytes are a C string's: they hold one NUL, their last byte.
+    names.push(CString::from_vec_with_nul(copy).expect("a C string ends in its one NUL"));
+    Ok(())
+}
+
 /// `names` lists the entries of the open `directory` other than `.` and `..`. It reads them through
 /// a duplicate descriptor, which shares the read position of `directory`, and closes the duplicate
 /// before it returns.
+///
+/// # Errors
+///
+/// The error of a system call that fails, and the error of [`refused_room`] where the
+/// allocator refuses the list a reservation of [`kept`].
 fn names(directory: &File) -> io::Result<Vec<CString>> {
     // SAFETY: `directory` keeps the descriptor open, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
@@ -397,8 +424,11 @@ fn names(directory: &File) -> io::Result<Vec<CString>> {
         // projection addresses the first byte of `d_name` even when the record holds fewer bytes
         // than the field's declared length.
         let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
-        if name != c"." && name != c".." {
-            names.push(name.to_owned());
+        if name != c"."
+            && name != c".."
+            && let Err(error) = kept(&mut names, name)
+        {
+            break Err(error);
         }
     };
     // SAFETY: `stream` is open and closed here once, which closes `copy`.
@@ -476,15 +506,19 @@ fn object_of(directory: &File, name: &CStr) -> Result<Result<Option<Object>, Str
 /// same directory. It reports to `refuse`, under `prefix` and the entry's name: a failed kind read,
 /// a link, and an entry that is neither a directory nor a regular file named `<stem>.json` with a
 /// stem of one byte or more. Under `prefix` and the stem it reports a file that [`object_of`]
-/// cannot read or that holds another value than an object. A listing that fails causes
-/// `read_register` to call `refuse` with `prefix` stripped of trailing `/` characters, using `.` if
-/// the result is empty. It then returns two empty collections.
+/// cannot read or that holds another value than an object. A listing that a system call fails
+/// causes `read_register` to call `refuse` with `prefix` stripped of trailing `/` characters,
+/// using `.` if the result is empty. It then returns two empty collections.
 ///
 /// # Errors
 ///
 /// `read_register` returns the crash `unreadable register entry <prefix><name>: <n> more bytes
 /// do not fit in memory` for a file whose read buffer or whose parse the allocator refuses a
-/// reservation, and reports no refusal for that file.
+/// reservation, and reports no refusal for that file. It returns the crash `unreadable
+/// register directory <the stripped prefix>: <n> more bytes do not fit in memory` for a
+/// listing whose list of names the allocator refuses a reservation ([`unreserved`]), and
+/// reports no refusal for that directory: such a listing says nothing of what the directory
+/// holds.
 fn read_register(
     directory: &File,
     prefix: &str,
@@ -496,6 +530,10 @@ fn read_register(
         Err(error) => {
             let whole = prefix.trim_end_matches('/');
             let record = if whole.is_empty() { "." } else { whole };
+            if unreserved(&error) {
+                let listed = text!("unreadable register directory ", record);
+                return Err(Crash::new(text!(listed, ": ", error.to_string())).into());
+            }
             refuse(record.into(), text!(UNLISTED, system(&error, None)));
             return Ok((found, nested));
         }
@@ -573,7 +611,8 @@ fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Re
 /// # Errors
 ///
 /// `register_rows` returns the fault of [`read_register`]: a file whose read or whose parse
-/// finds no room ends the scan, since such a read says nothing of what the file holds.
+/// finds no room, and a directory whose listing finds no room for its names, ends the scan,
+/// since such a read says nothing of what the file or the directory holds.
 pub fn register_rows(directory: &Path, refuse: &mut Sink<'_>) -> Result<(Files, Files), Fault> {
     let Some(root) = open_directory(spelled(directory).as_os_str(), None, ".", refuse) else {
         return Ok((Files::default(), Files::default()));

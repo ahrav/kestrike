@@ -309,6 +309,74 @@ fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refuse
     assert_eq!(scan(), (Ok(vec!["wide".to_owned()]), Vec::new()));
 }
 
+/// A directory whose listing finds no room for its names is a fault of the scan and no
+/// refused directory. The directory holds one row more than the list of their names holds
+/// within the thread's limit, and the list grows by doubling, so it is refused the one
+/// reservation that would take it past the limit. The scan ends with the crash that names the
+/// directory and the room for one more name, and the sink receives nothing, for the register
+/// and for its exclusions alike; with the limit lifted each row is read. A listing that words
+/// the refused reservation as its own failure refuses the directory, ends the scan well and
+/// gives no row.
+///
+/// The control is a register that cannot be read for another cause, a name at which no entry
+/// stands: under the same limit it is the refusal under `.` that it is without one, on no
+/// refused request.
+#[test]
+fn a_directory_whose_listing_finds_no_room_is_a_fault_of_the_scan_and_no_refused_directory() {
+    use std::ffi::CString;
+    const LIMIT: usize = 1 << 12;
+    let count = LIMIT / size_of::<CString>() + 1;
+    let fill = |directory: &Path| {
+        for at in 0..count {
+            fs::write(directory.join(format!("r{at}.json")), ROW).unwrap();
+        }
+    };
+    let scan = |directory: &Path| {
+        let mut refused = Vec::new();
+        let read = register_rows(directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let counts = read.map(|(rows, exclusions)| (rows.len(), exclusions.len()));
+        (counts.map_err(|fault| fault.to_string()), refused)
+    };
+    let fault = |listed: &str| {
+        let one = size_of::<CString>();
+        let room = format!("{one} more bytes do not fit in memory");
+        Err(format!(
+            "Crash: unreadable register directory {listed}: {room}"
+        ))
+    };
+
+    let scratch = Scratch::new("register-listing-no-room");
+    let absent = scratch.0.join("absent");
+    let unlisted = "the register directory cannot be listed: [Errno 2] No such file or directory: ";
+    for ((read, refused), requests) in [
+        refusals(|| limited(LIMIT, || scan(&absent))),
+        (scan(&absent), 0),
+    ] {
+        assert_eq!((read, requests), (Ok((0, 0)), 0));
+        let [(record, reason)] = refused.as_slice() else {
+            panic!("one refusal, not {refused:?}");
+        };
+        assert_eq!(record, ".");
+        assert!(reason.starts_with(unlisted), "{reason}");
+    }
+
+    let directory = register(&scratch);
+    fill(&directory);
+    let under = refusals(|| limited(LIMIT, || scan(&directory)));
+    assert_eq!(under, ((fault("."), Vec::new()), 1));
+    assert_eq!(scan(&directory), (Ok((count, 0)), Vec::new()));
+
+    let scratch = Scratch::new("register-listing-no-room-exclusions");
+    let directory = register(&scratch);
+    fs::create_dir(directory.join("exclusions")).unwrap();
+    fill(&directory.join("exclusions"));
+    let under = refusals(|| limited(LIMIT, || scan(&directory)));
+    assert_eq!(under, ((fault("exclusions"), Vec::new()), 1));
+    assert_eq!(scan(&directory), (Ok((0, count)), Vec::new()));
+}
+
 #[test]
 fn the_read_goes_on_behind_an_entry_it_cannot_read() {
     // SAFETY: `geteuid` takes no argument and always succeeds.

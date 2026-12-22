@@ -98,14 +98,25 @@ pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec
         if data.len() as u64 + count as u64 > limit {
             return Ok(None);
         }
-        data.try_reserve(count).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                format!("{count} more bytes do not fit in memory"),
-            )
-        })?;
+        data.try_reserve(count).map_err(|_| refused_room(count))?;
         data.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// `refused_room` is the error of a reservation of `count` more bytes that the allocator
+/// refused: an error of kind `OutOfMemory` that carries no system number, with the text
+/// `<count> more bytes do not fit in memory`.
+pub(super) fn refused_room(count: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        format!("{count} more bytes do not fit in memory"),
+    )
+}
+
+/// `unreserved` holds for the error of [`refused_room`] and for no error of a system call: a
+/// call that fails for want of memory has the kind and carries its number.
+pub(super) fn unreserved(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
 }
 
 pub(super) enum Unclosed {
@@ -237,12 +248,9 @@ pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
 /// from the regular file's current position. `Unread::NoRoom` holds `<n> more bytes do not fit in
-/// memory` where the allocator refuses a reservation of the read buffer, an error of kind
-/// `OutOfMemory` that carries no system number. A failed close replaces every other outcome.
+/// memory` where the allocator refuses a reservation of the read buffer, the error of
+/// [`refused_room`]. A failed close replaces every other outcome.
 pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
-    let unreserved = |error: &io::Error| {
-        error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
-    };
     let outcome = match file.metadata() {
         Err(error) => Err(Unread::System(system(&error, None))),
         Ok(info) if info.is_dir() => Err(Unread::System(system(
