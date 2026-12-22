@@ -152,6 +152,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 /// containment that returned.
 pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind, clean: bool) {
     let finished = env.finish(&watchdog);
+    // A refused finish may have read no clock: the disarm latches a deadline that passed unlatched, so the
+    // drop below waits for its containment.
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
     drop(watchdog);
     finished.unwrap();
     drop(guard);

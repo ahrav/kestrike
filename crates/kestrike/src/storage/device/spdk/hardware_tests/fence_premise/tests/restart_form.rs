@@ -1,9 +1,11 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
 //! disable, what its record's header states the form does not show, what the form's last stop leaves at each
-//! end of the form, and how a finish at each end ends where it outlasts its deadline. Each writing case's
-//! writer is of the restart's form, whose meeting is the disable: the writes the stop ended, which have no
-//! status, are what that meeting holds.
+//! end of the form, how a finish at each end ends where it outlasts its deadline, and how the cases' shared
+//! finish ends where it is refused with its watchdog at its deadline. Each writing case's writer is of the
+//! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what
+//! that meeting holds.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -16,10 +18,11 @@ use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::host::fencer::Release;
-use crate::native::{Environment, Watchdog, registration_tests};
+use crate::native::{Environment, Supervisor, Watchdog, registration_tests, watchdog_tests};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::device::spdk::attach_tests::{configure, script};
+use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::address_attached;
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
@@ -628,16 +631,24 @@ fn the_restarts_disable_counts_the_writes_still_held_and_names_a_returned_failur
 const HELD: &str = "custody stays held until the host is contained";
 /// What a child of the finish case reports as it enters the cases' finish.
 const FINISHING: &str = "the child enters the finish";
-/// The time a child of the finish case has to report its entry into the finish and its park.
+/// The time a child of a finish case has to report its entry into the finish and its park, or its containment.
 const EXPIRY: Duration = Duration::from_secs(120);
-/// How long behind the last child's park the finish case reads whether each child still runs.
+/// How long behind the last such report a finish case reads whether each child still runs.
 const PARKED_FOR: Duration = Duration::from_secs(1);
-/// The life of a child of the finish case that no parent reaps. A parent that a signal ended leaves its parked
+/// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
 /// children behind, and each then ends by itself.
 const STRAY: Duration = Duration::from_secs(600);
 /// The ends of the restart's form that its last stop takes: a successor's driver, the driver of a restart that
 /// failed, a fencer released unconnected, and no stop.
 const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
+
+/// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
+fn end_a_stray_child() {
+    std::thread::spawn(|| {
+        std::thread::sleep(STRAY);
+        std::process::exit(4);
+    });
+}
 
 /// Gives the end `end` of [`ENDS`] to the form's last stop, over the scripted driver at `bdf` where the end
 /// holds one and over a registration on `env`, and returns the watchdog the last stop returned.
@@ -694,10 +705,7 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
         use std::io::BufRead;
         use std::os::fd::AsFd;
         report(&entered(&id));
-        std::thread::spawn(|| {
-            std::thread::sleep(STRAY);
-            std::process::exit(4);
-        });
+        end_a_stray_child();
         let (reader, writer) = std::io::pipe().unwrap();
         let ran = crate::exact_child::on_standard_error(writer.as_fd(), move || {
             let (env, arena) = (
@@ -770,4 +778,59 @@ fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_
             "{end}: the environment finishes behind the last stop: {finished:?}"
         );
     }
+}
+
+/// What the supervisor of the refused finish case's watchdog reports as it is asked to contain.
+const CONTAINED: &str = "the supervisor was asked to contain";
+
+/// The supervisor of the refused finish case's watchdog. It reports that it was asked to contain and then
+/// holds its caller for good through the connect module's hold, as the supervisor of a teardown watchdog does.
+struct Holds;
+
+impl Supervisor for Holds {
+    fn contain(&self) {
+        crate::exact_child::report(CONTAINED);
+        connect::hold("the refused finish stood at its deadline");
+    }
+}
+
+/// A finish that the environment refuses for a registration still standing, with its watchdog at its deadline
+/// and the watchdog's worker still in its wait, ends in the watchdog's containment and not by the unwind. The
+/// environment refuses such a finish ahead of any reading of the clock, so the cases' finish disarms the
+/// watchdog ahead of its drop: the disarm reads the clock and latches the deadline that passed, and the drop
+/// then waits for the supervisor, which for a teardown watchdog parks. A child counts one registration on a
+/// stand-in environment, puts a scripted clock at the deadline of a watchdog whose worker stays in its wait,
+/// and runs the cases' finish under the abort guard. It reports that its supervisor was asked to contain and
+/// still runs a second later. A finish that dropped the watchdog with no disarm would end the unlatched
+/// deadline by that drop: no containment is asked, the refusal unwinds under the guard, and the child ends by
+/// the abort with no such report.
+#[test]
+fn a_finish_refused_for_a_live_registration_at_its_deadline_ends_in_the_watchdogs_containment() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name = "a_finish_refused_for_a_live_registration_at_its_deadline_ends_in_the_watchdogs_containment";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        report(&entered(&id));
+        end_a_stray_child();
+        let (watchdog, deadline) = watchdog_tests::scripted(Arc::new(Holds));
+        let env = Environment::detached();
+        env.registered();
+        deadline.cross();
+        assert!(!watchdog.expired(), "the worker published no expiry");
+        finish(env, watchdog, AbortOnUnwind, true);
+        return;
+    }
+    let mut child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let until = Instant::now() + EXPIRY;
+    let contained = loop {
+        match child.next_report(until) {
+            Some(line) if line == CONTAINED => break true,
+            Some(_) => {}
+            None => break false,
+        }
+    };
+    let ended = child.finish(Instant::now() + PARKED_FOR);
+    let runs = matches!(ended, Outcome::Stalled { .. });
+    assert_eq!((contained, runs), (true, true), "{ended:?}");
 }
