@@ -4188,6 +4188,45 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
 }
 
 #[test]
+fn negative_control_a_single_reach_restart_without_the_limit_check_calls_the_device_and_holds_on_its_bump()
+ {
+    use crate::failover::records::{CodecError, LabelState, UNLIMITED};
+    use crate::storage::store::StoreError;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::{FormatId, LSN_LIMIT};
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let restart = ShardRecord {
+        label: Some(committed),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(restart);
+    plant_chain(&store, &ending_at(restart, LSN_LIMIT + 9));
+    let mut script = restart_script();
+    UNLIMITED.with(|plant| plant.set(true));
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    UNLIMITED.with(|plant| plant.set(false));
+    assert_eq!(
+        (
+            refused.check,
+            refused.recovery.map(|target| target.attempts)
+        ),
+        (
+            SingleReachCheck::Bump(StoreError::Codec(CodecError::Field)),
+            Some(3)
+        ),
+        "the bump's codec names the state and the restart holds"
+    );
+    assert!(
+        !script.calls().is_empty(),
+        "device calls precede the bump: {:?}",
+        script.calls()
+    );
+}
+
+#[test]
 fn a_host_local_record_bound_to_another_instance_refuses_the_fresh_sequence_before_its_enrollment()
 {
     let record = single(fresh_fixture::shard_record(0), instance());

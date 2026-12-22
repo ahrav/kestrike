@@ -1196,6 +1196,11 @@ fn wide(cut: u64, ancestry: &Ancestry) -> bool {
     ends.chain([cut]).any(|end| end > NARROW_END)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNLIMITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
 /// issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1250,6 +1255,10 @@ impl ShardRecord {
     ///
     /// [`PastLimit`] for a record whose cut or a suffix end lies past `LSN_LIMIT + 1`.
     pub(crate) fn within_limit(&self) -> Result<(), PastLimit> {
+        #[cfg(test)]
+        if UNLIMITED.with(std::cell::Cell::get) {
+            return Ok(());
+        }
         let ends = self.ancestry.as_slice().iter().map(|suffix| suffix.end);
         if ends.chain([self.cut]).all(|end| end <= LSN_LIMIT + 1) {
             return Ok(());

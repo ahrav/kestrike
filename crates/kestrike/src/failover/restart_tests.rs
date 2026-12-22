@@ -3417,6 +3417,41 @@ fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_devi
     );
 }
 
+#[test]
+fn negative_control_a_restart_without_the_limit_check_sends_device_commands_and_holds_on_its_bump()
+{
+    use crate::failover::records::{CodecError, UNLIMITED};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store::StoreError;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(2), volume_record());
+    plant_chain(&store, &ending_at(shard_record(2), LSN_LIMIT + 9));
+    let mut card = Card::new();
+    UNLIMITED.with(|plant| plant.set(true));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    UNLIMITED.with(|plant| plant.set(false));
+    assert_eq!(
+        (
+            refused.check,
+            refused.flip,
+            refused.recovery.map(|target| target.attempts)
+        ),
+        (
+            Check::Bump(StoreError::Codec(CodecError::Field)),
+            None,
+            Some(2)
+        ),
+        "the bump's codec names the state and the restart holds"
+    );
+    assert!(
+        !card.log.is_empty(),
+        "device commands precede the bump: {:?}",
+        card.log
+    );
+}
+
 /// A restart over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` behind its read of the local record: no bump, no device command and no page write,
 /// with no flip and no recovery hint. The same checkpoint at slot 1 is the warm source of
