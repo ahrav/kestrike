@@ -40,7 +40,7 @@ type Word = loom::sync::atomic::AtomicBool;
 #[cfg(not(all(test, loom)))]
 type Word = AtomicBool;
 
-/// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK.
+/// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK, and the box of the marks of PENDING NEEDS NO LOCK.
 #[repr(align(128))]
 struct Apart<V>(V);
 
@@ -157,8 +157,8 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
-    /// For each entry, the mark of PENDING NEEDS NO LOCK. Written with the table locked, by the section that changed the entry's request; [`take`](Self::take) reads it with no lock.
-    marks: Box<[Mark]>,
+    /// For each entry, the mark of PENDING NEEDS NO LOCK. Written with the table locked, by the section that changed the entry's request; [`take`](Self::take) reads it with no lock. The box stands apart from the mutex: a take reads the box's place ahead of the mark, and beside the mutex every section of every caller would write the line it reads it from.
+    marks: Apart<Box<[Mark]>>,
     /// Whether the table has work for the polling side, as the last section that could give it some, or the last turn's, left it. Written with the table locked; the polling thread reads it with no lock.
     waiting: Apart<Word>,
     timer: Apart<T>,
@@ -187,12 +187,14 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
-            marks: (0..table.entries())
-                .map(|_| Mark {
-                    generation: AtomicU64::new(0),
-                    deadline_us: AtomicU64::new(0),
-                })
-                .collect(),
+            marks: Apart(
+                (0..table.entries())
+                    .map(|_| Mark {
+                        generation: AtomicU64::new(0),
+                        deadline_us: AtomicU64::new(0),
+                    })
+                    .collect(),
+            ),
             waiting: Apart(Word::new(table.waiting())),
             table: Mutex::new(table),
             polling: Condvar::new(),
