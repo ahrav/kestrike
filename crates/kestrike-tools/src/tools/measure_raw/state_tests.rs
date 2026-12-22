@@ -391,6 +391,34 @@ fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_n
 }
 
 #[test]
+fn an_input_path_opens_with_o_path_at_the_entry_its_last_name_holds() {
+    let scratch = Scratch::new("measure-raw-state-pinned");
+    let path = scratch.0.join("workload.json");
+    fs::write(&path, b"0123456789").expect("the file is written");
+    let flags = |file: &File, command: libc::c_int| {
+        // SAFETY: `file` keeps the descriptor valid throughout `fcntl`.
+        unsafe { libc::fcntl(file.as_raw_fd(), command) }
+    };
+    let opened = pinned(&path).expect("the path opens");
+    let status = flags(&opened, libc::F_GETFL);
+    assert_eq!(status & libc::O_PATH, libc::O_PATH, "{status:o}");
+    let descriptor = flags(&opened, libc::F_GETFD);
+    assert_eq!(descriptor & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    let mut byte = [0_u8; 1];
+    let unread = (&opened)
+        .read(&mut byte)
+        .expect_err("a descriptor opened with O_PATH reads no byte");
+    assert_eq!(unread.raw_os_error(), Some(libc::EBADF));
+    let link = scratch.0.join("link");
+    symlink(&path, &link).expect("the link is made");
+    let held = pinned(&link).expect("the link itself opens");
+    let kind = held.metadata().expect("the status reads").file_type();
+    assert!(kind.is_symlink(), "{kind:?}");
+    let named = pinned(Path::new("work\0load.json")).expect_err("a NUL ends no path");
+    assert_eq!(named.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
 fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
     let scratch = Scratch::new("measure-raw-state-withdrawn");
     let path = directory(&scratch, "state", 0o700);
