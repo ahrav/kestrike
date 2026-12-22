@@ -486,7 +486,7 @@ pub(crate) unsafe extern "C" fn on_reset(
 
 impl<'e> EnaPort<'e> {
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
-    /// function at the same address as [`Function::open`] judges it under
+    /// function at the same address as `Function::open` judges it under
     /// `host`, and leases it from `registration`. Descriptors name arena
     /// memory only once the port starts.
     ///
@@ -494,9 +494,11 @@ impl<'e> EnaPort<'e> {
     ///
     /// [`PortError`] naming the first failed check. A refused open of the
     /// function is [`PortError::Pci`] with the refusal's kind: `Other` where
-    /// a mount of the calling thread's mount table covers the function's
-    /// `config` or `reset` or the table cannot be read, and `InvalidInput`
-    /// where either is no regular file on sysfs.
+    /// the bind module's rule does not show the function's `config` or
+    /// `reset` as the kernel's own under the calling thread's mount table,
+    /// as where a mount covers either or the table lists no whole sysfs at
+    /// the host's `sys`, and where that table is unreadable or malformed;
+    /// `InvalidInput` where either is no regular file on sysfs.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.

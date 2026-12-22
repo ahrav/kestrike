@@ -1,9 +1,9 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::pci::{Function, sysfs_attribute};
+use super::pci::{Function, attribute};
 use crate::bind::Host;
 
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
@@ -205,17 +205,14 @@ impl Drop for Scratch {
 /// What opens the function at an address of a host for a case: the port's opener, or the planted opener of a control.
 type Opener = fn(&Host, &str) -> io::Result<Function>;
 
-/// The planted opener of the controls over a covered attribute: the port's opener with the door's call removed. It takes `config` and `reset` by their paths, unjudged, and reads each descriptor as the port's opener does.
+/// The planted opener of the controls over a covered attribute: the port's opener with the door's call removed. It takes `config` and `reset` by their paths, unjudged, and opens and reads each as the port's opener does.
 fn open_with_no_door(host: &Host, bdf: &str) -> io::Result<Function> {
     let function = host.pci(bdf);
-    for (attribute, read) in [("config", true), ("reset", false)] {
-        let opened = OpenOptions::new()
-            .read(read)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(function.join(attribute))?;
-        sysfs_attribute(&opened)?;
-    }
+    attribute(
+        OpenOptions::new().read(true).write(true),
+        &function.join("config"),
+    )?;
+    attribute(OpenOptions::new().write(true), &function.join("reset"))?;
     Function::file_backed(&function)
 }
 
@@ -285,40 +282,55 @@ fn a_mount_at_reset_is_refused_by_the_rule_of_covers() {
     a_mount_at_reset_refuses(Function::open);
 }
 
-/// The rule of covers answers only under a mount table it read, so the port's opener refuses a function on a host whose table cannot be read, with the table's own error and ahead of any descriptor.
+/// The rule of covers answers only under a mount table it read and checked, so the port's opener refuses a function on a host whose table cannot be read, and on one whose table is malformed, each with the table's own error. The opener asks ahead of either open: the host shows no file at the function's two places, and the refusal is the table's all the same.
 #[test]
-fn an_unreadable_mount_table_is_refused() {
-    let scratch = Scratch::new("");
-    fs::remove_file(scratch.host.proc.join("thread-self/mountinfo")).unwrap();
-    let opened = scratch.opened_then(Function::open, |_| Ok(()));
-    let unreadable = "the mount table is unreadable".to_owned();
-    assert_eq!(opened, Err((io::ErrorKind::Other, unreadable)));
+fn an_unreadable_or_a_malformed_mount_table_is_refused() {
+    for (table, said) in [
+        (None, "the mount table is unreadable"),
+        (
+            Some("a record with no separator\n"),
+            "the mount table is malformed",
+        ),
+    ] {
+        let scratch = Scratch::new("");
+        let records = scratch.host.proc.join("thread-self/mountinfo");
+        match table {
+            Some(text) => fs::write(records, text).unwrap(),
+            None => fs::remove_file(records).unwrap(),
+        }
+        fs::remove_dir_all(scratch.host.pci(BDF)).unwrap();
+        let opened = scratch.opened_then(Function::open, |_| Ok(()));
+        assert_eq!(opened, Err((io::ErrorKind::Other, said.to_owned())));
+    }
 }
 
-/// The port's opener refuses ordinary files at the function's two places where the mount table shows nothing over them. One function reads both descriptors, and it refuses a descriptor of the scratch `config` and one of the scratch `reset` alike.
+/// The port's opener refuses ordinary files at the function's two places where the mount table shows nothing over them, and it reads a descriptor ahead of the file behind it: over a `config` of no bytes, whose read would end short, the refusal is the descriptor's still. One function opens and reads both descriptors, and it refuses the scratch `config` and the scratch `reset` alike, each opened as the opener opens it.
 #[test]
 fn ordinary_files_are_refused_by_the_descriptor_s_read() {
     ordinary_files_are_refused_at_the_descriptor(Function::open);
     let scratch = Scratch::new("");
     let function = scratch.host.pci(BDF);
-    let config = File::open(function.join("config")).unwrap();
-    let reset = OpenOptions::new()
-        .write(true)
-        .open(function.join("reset"))
-        .unwrap();
-    for (attribute, opened) in [("config", config), ("reset", reset)] {
-        let refused = sysfs_attribute(&opened).map_err(|refused| refused.kind());
+    fs::write(function.join("config"), "").unwrap();
+    let empty = scratch.opened_then(Function::open, |_| Ok(()));
+    assert_eq!(empty, not_an_attribute(), "a `config` of no bytes");
+    let config = attribute(
+        OpenOptions::new().read(true).write(true),
+        &function.join("config"),
+    );
+    let reset = attribute(OpenOptions::new().write(true), &function.join("reset"));
+    for (name, opened) in [("config", config), ("reset", reset)] {
+        let refused = opened.map(drop).map_err(|refused| refused.kind());
         assert_eq!(
             refused,
             Err(io::ErrorKind::InvalidInput),
-            "an ordinary file at `{attribute}`"
+            "an ordinary file at `{name}`"
         );
     }
 }
 
-/// The read that refuses an ordinary file admits a real attribute: the `config` of a PCI function that the host's own `sys` shows, opened for reading, is a regular file on sysfs. A host whose `sys` shows no PCI function gives the case nothing to read, and the case gives no verdict there.
+/// The function that refuses an ordinary file admits a real attribute of either kind. Opened for reading, the `config` of a PCI function that the host's own `sys` shows, a binary attribute, and its `vendor`, an attribute as `reset` is, are each a regular file on sysfs. The function's directory, on sysfs and no regular file, is refused. A host whose `sys` shows no PCI function gives the case nothing to read, and the case gives no verdict there.
 #[test]
-fn a_real_function_s_config_is_a_sysfs_attribute() {
+fn a_real_function_s_attributes_are_admitted_and_its_directory_is_refused() {
     let functions = Host::system().sys.join("bus/pci/devices");
     let shown = fs::read_dir(functions)
         .ok()
@@ -326,9 +338,16 @@ fn a_real_function_s_config_is_a_sysfs_attribute() {
     let Some(function) = shown else {
         return crate::bind::fixture::not_run("the host's `sys` shows no PCI function");
     };
-    let config = File::open(function.path().join("config"))
-        .expect("a PCI function's `config` opens for reading");
-    sysfs_attribute(&config).expect("a real function's `config` is a regular file on sysfs");
+    let read = |path: PathBuf| {
+        attribute(OpenOptions::new().read(true), &path)
+            .map(drop)
+            .map_err(|refused| refused.kind())
+    };
+    let function = function.path();
+    assert_eq!(read(function.join("config")), Ok(()), "its `config`");
+    assert_eq!(read(function.join("vendor")), Ok(()), "its `vendor`");
+    let refused = Err(io::ErrorKind::InvalidInput);
+    assert_eq!(read(function), refused, "the function's directory");
 }
 
 /// The control of the case over a mount at `config`. The planted opener that asks no door meets the scratch host's ordinary `config` and refuses it at the descriptor, so the case reads another refusal than the rule's and fails.

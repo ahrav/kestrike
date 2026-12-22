@@ -10,14 +10,18 @@
 //! read-back is the device-stop proof a driver hands its registration.
 //!
 //! The proof rests on the register being the function's own, so
-//! [`Function::open`] takes `config` and `reset` only as the kernel's
-//! attributes of the function at its address. The bind module judges both
-//! paths under one read of the calling thread's mount table and refuses a
-//! mount over either, and each descriptor must be a regular file on sysfs
-//! before anything is read from it or written to it. Every later write and
-//! read-back goes through those two descriptors. The proof assumes that the
-//! configuration space the kernel shows the guest is the function's own
-//! command register, as for a passed-through function whose hardware
+//! [`Function::open`] takes `config` and `reset` through two judgments. The
+//! bind module judges both paths under one read of the calling thread's
+//! mount table and refuses a mount over either, and each descriptor must be
+//! a regular file on sysfs before anything is read from it or written to
+//! it. Every later write and read-back goes through those two descriptors.
+//! The two judgments rest on two premises. The mount table is the kernel's
+//! own text and lists every mount that stands when the paths are opened.
+//! And the regular file of sysfs at each path is the function's attribute:
+//! the descriptor's read tells a regular file of sysfs from every other
+//! file and admits each attribute of sysfs alike. The proof also assumes
+//! that the configuration space the kernel shows the guest is the function's
+//! own command register, as for a passed-through function whose hardware
 //! enforces bus-master enable, and requires host evidence that a cleared
 //! enable stops receive DMA into posted buffers.
 
@@ -64,11 +68,11 @@ impl std::fmt::Debug for Stall {
 impl Function {
     /// Opens the function at `bdf` under `host`'s sysfs and reads whether it supports function-level reset.
     ///
-    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. Each is then opened without blocking, so the open of a FIFO at `reset` fails where it would wait for a reader, and must be a [`sysfs_attribute`] before anything is read from it or written to it. The two descriptors serve every later write and read-back.
+    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. [`attribute`] then opens each and admits its descriptor as a regular file on sysfs before anything is read from it or written to it. The two descriptors serve every later write and read-back. A mount made behind the table's read is outside the first judgment, and the second admits any regular file of sysfs.
     ///
     /// # Errors
     ///
-    /// The bind module's error, of kind `Other`, where a mount covers `config` or `reset` or the mount table is unreadable or malformed; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
+    /// The bind module's error, of kind `Other`, where its rule does not show `config` or `reset` as the kernel's own or the mount table is unreadable or malformed; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
     pub fn open(host: &Host, bdf: &str) -> io::Result<Self> {
         let (config, reset) = host.function_attributes(bdf)?;
         let config = attribute(OpenOptions::new().read(true).write(true), &config)?;
@@ -180,23 +184,21 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     Ok(u16::from_le_bytes(bytes))
 }
 
-/// Opens `path` by `options` without blocking and returns the descriptor only as a [`sysfs_attribute`].
-fn attribute(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = options.custom_flags(libc::O_NONBLOCK).open(path)?;
-    sysfs_attribute(&file)?;
-    Ok(file)
-}
-
-/// Admits `file` as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a device node and a FIFO are refused, whatever path led to them.
+/// Opens `path` by `options` and returns the descriptor only as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a directory, a device node and a FIFO are refused, whatever path led to them.
+///
+/// The open neither blocks nor takes a terminal as the process's controlling terminal: the open of a FIFO at `reset` fails where it would wait for a reader, and the open of what is then refused leaves no state behind.
 ///
 /// # Errors
 ///
-/// `InvalidInput`, a kind distinct from that of the bind module's refusal of a covered path, where either read fails or answers otherwise.
-pub(super) fn sysfs_attribute(file: &File) -> io::Result<()> {
+/// The I/O error of the open, or `InvalidInput`, a kind distinct from that of the bind module's refusal of a covered path, where either read of the descriptor fails or answers otherwise.
+pub(super) fn attribute(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = options
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
     let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
     let sysfs = local_fs::type_of(file.as_fd()).is_ok_and(|kind| kind == libc::SYSFS_MAGIC);
     if regular && sysfs {
-        Ok(())
+        Ok(file)
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
