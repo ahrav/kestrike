@@ -2488,7 +2488,7 @@ fn refused_runs_behind_a_receipt() {
         let other = (beside == Beside::Run).then(|| DeviceClaim::acquire(&host, &nvme).unwrap());
         let opened = Cell::new(false);
         let refused = receipted(&host, &mut setup.lock, |locked| {
-            let open = locked.open_receipt(&receipt).map(drop);
+            let open = locked.open_receipt(&receipt);
             opened.set(open.is_ok());
             if beside == Beside::Appender {
                 let appended = std::process::Command::new("/bin/sh")
@@ -2500,7 +2500,11 @@ fn refused_runs_behind_a_receipt() {
             }
             open
         })
-        .and_then(|((), (nvme, _, _, claim))| claimed(&host, &nvme, claim))
+        .and_then(|(open, (nvme, _, _, claim))| {
+            let claim = claimed(&host, &nvme, claim);
+            drop(open);
+            claim
+        })
         .map(drop);
         drop(other);
         let kept = fs::read(&receipt).unwrap();

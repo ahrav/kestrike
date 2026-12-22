@@ -945,7 +945,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
     use std::os::unix::ffi::OsStrExt;
     const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
     const RECORD: &[u8] = b"not a mappings record";
-    let rows: [(&[&[u8]], Option<&str>); 8] = [
+    let rows: [(&[&[u8]], Option<&str>); 11] = [
         (&[b"--help"], None),
         (&[b"-h"], None),
         (&[b"--version"], Some("\"--version\"")),
@@ -953,6 +953,9 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         (&[b"check"], Some("\"check\"")),
         (&[b"--frobnicate"], Some("\"--frobnicate\"")),
         (&[b"--help", b"check"], Some("\"check\"")),
+        (&[b"-h", b"--version"], Some("\"--version\"")),
+        (&[b"check", b"--help"], Some("\"check\"")),
+        (&[b"a\nb"], Some("\"a\\nb\"")),
         (&[b"\xffcheck"], Some("\"\u{fffd}check\"")),
     ];
     let mut seen = Vec::new();
@@ -972,7 +975,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 (mode, words),
                 output.status.code(),
                 String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
+                String::from_utf8(output.stderr).unwrap(),
                 (fs::read(&receipt).unwrap(), fs::read(&record).unwrap()),
                 entries(&dir),
             ));
@@ -1097,7 +1100,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             line: absent,
             stated: &[
                 "a usage error",
-                "A refused word, a missing or invalid input",
+                "A refused word, a missing or invalid environment value",
                 "the run makes no receipt",
             ],
         },
@@ -1155,7 +1158,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
                 "{row}: the row of {status} holds {phrase:?}: {stated}"
             );
         }
-        for closed in [false, true] {
+        for stream in ["open", "closed", "refusing"] {
             let receipt = if word.is_some() { &standing } else { &fresh };
             let mut command = soak_command(&record, receipt, "1");
             match word {
@@ -1166,10 +1169,23 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
                 let refusing = fs::OpenOptions::new().write(true).open("/dev/full");
                 command.stdout(refusing.unwrap());
             }
-            closing(&mut command, closed);
+            closing(&mut command, stream == "closed");
+            if stream == "refusing" {
+                use std::io::Write;
+                let mut refusing = fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap();
+                assert_eq!(
+                    refusing.write(b"x").unwrap_err().raw_os_error(),
+                    Some(libc::ENOSPC),
+                    "the premise: the standard error handed to the run refuses writes"
+                );
+                command.stderr(refusing);
+            }
             let output = command.output().unwrap();
             seen.push((
-                (row, closed),
+                (row, stream),
                 output.status.code(),
                 String::from_utf8_lossy(&output.stdout).into_owned(),
                 String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -1177,10 +1193,10 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
                 entries(&dir),
             ));
             expected.push((
-                (row, closed),
+                (row, stream),
                 Some(status),
                 printed.to_owned(),
-                if closed {
+                if stream != "open" {
                     String::new()
                 } else {
                     line.to_owned()
@@ -1192,8 +1208,41 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     }
     assert_eq!(
         seen, expected,
-        "((the row, whether standard error is closed), the exit status, standard output, standard error, the \
+        "((the row, standard error open, closed at the exec or refusing writes), the exit status, standard output, standard error, the \
          standing receipt's bytes, the state directory's entries)"
+    );
+}
+
+#[test]
+fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_the_help_states() {
+    const STOOD: &[u8] =
+        b"the bytes that stood in the file ahead of the run, which are longer than its line\n";
+    const LINE: &[u8] = b"kestrike-soak: mappings: Version\n";
+    let dir = scratch("stderr-receipt");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let errors = dir.join("errors");
+    fs::write(&errors, STOOD).unwrap();
+    let stream = fs::OpenOptions::new().write(true).open(&errors).unwrap();
+    let output = soak_command(&record, Path::new("/dev/stderr"), "1")
+        .stderr(stream)
+        .output()
+        .unwrap();
+    let mut left = LINE.to_vec();
+    left.extend_from_slice(&STOOD[LINE.len()..]);
+    assert_eq!(
+        (output.status.code(), fs::read(&errors).unwrap()),
+        (Some(2), left),
+        "the refused run's line stands at the stream's own offset, over the file's first bytes, and the \
+         receipt's open and the refusal emptied nothing"
+    );
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        whole.contains(
+            "names a regular file, the receipt opens that file with a write offset of its own: receipt records \
+             and the lines the program writes to that stream overwrite each other"
+        ),
+        "the help states what a regular file behind a standard stream gets"
     );
 }
 
