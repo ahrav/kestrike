@@ -95,6 +95,8 @@ impl Chain<'_> {
     }
 
     /// `stands` requires `root` to match `own`. For each `below` entry, the descriptor and parent-relative name must match the admitted device and inode, and the name must resolve on `self.mount`. After all mount-state reads succeed, `stands` rechecks the root and every link. Any error sets `moved`; later successes preserve it.
+    ///
+    /// `linked` checks the mount ID on its descriptor. A change at `held` can make `unbound` open a descriptor on a different mount.
     fn stands(&mut self) -> Result<(), String> {
         let read = |named: bool| {
             if BuildScratch::identity(&self.root)? != self.own {
