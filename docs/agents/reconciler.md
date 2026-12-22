@@ -8,13 +8,14 @@ call.
 
 ## Commands
 
-Each command takes one argument, the absolute path of the configuration
-file:
+`init`, `run` and `verdict` each take one argument, the absolute path of the
+configuration file, and `build` takes none:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler build
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -94,11 +95,30 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   process of its own: it loads the configuration file as it stands and
   holds no credentials at its start, where a running service keeps what it
   loaded and holds ([Verdict output](#verdict-output)).
+- `build` prints the build of the executable it was started from: one line
+  `build=` with the SHA-256 of that executable as 64 lowercase hexadecimal
+  digits, then one line `family=<name> reads=<low>-<high> writes=<low>-<high>`
+  for each of the 21 format families, in the order of `Family::ALL` in
+  `crates/kestrike/src/failover/rollout/formats.rs`, with the versions that
+  build reads and writes, each bound a decimal number
+  (`crates/kestrike/src/failover/rollout/print.rs` states the text). It
+  reads no configuration and no file a configuration names, opens neither
+  the state directory nor the store table, takes no lock and sends no
+  request, so a user who may read and execute the executable runs it, on a
+  host that shows the kernel's process files at `/proc`, beside a running
+  service and on a host with no configuration. It exits 0, or 1
+  where it could not read its executable, which it prints as `build=unread`
+  ahead of the same family lines, or could not write its print. A word
+  behind `build` is a refused command line: exit 2 with the usage and no
+  print. The print is of the file the command was started from: it does not
+  say which build a running service runs. `kestrike-inspect formats compare`
+  and `kestrike-inspect formats compatible` read such prints from files.
 
-Each command checks the configuration file, then the directory file, then
-the zone values, then the status key file, then that the zone name extends
-the region's name, and stops at the first failed check, which the error
-message names. Every input file must be a regular file that belongs to root
+`init`, `run` and `verdict` each check the configuration file, then the
+directory file, then the zone values, then the status key file, then that
+the zone name extends the region's name, and stop at the first failed
+check, which the error message names. Every input file must be a regular
+file that belongs to root
 or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
@@ -193,8 +213,8 @@ under the unit the streams go to the journal.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read the zone's volumes complete, whatever the verdicts it printed. |
-| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, or `build` printed the build of its executable. |
+| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. `build` exits 1 where it could not read its executable, and then prints `build=unread`, or could not write its print. |
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |

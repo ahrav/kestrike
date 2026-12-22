@@ -1,5 +1,6 @@
-//! The lab build's subcommands `init` and `reset`, which the lab cfg alone compiles. Each is a thin caller: its
-//! file and store work is the lab door's (`kestrike::host::lab`), and it constructs no gate and opens no device
+//! The lab build's words `init`, `reset` and `build`, which the lab cfg alone compiles. Each is a thin caller:
+//! the file and store work of `init` and `reset` is the lab door's (`kestrike::host::lab`), the print of `build`
+//! is the kernel crate's (`kestrike::failover::rollout::print`), and none constructs a gate or opens a device
 //! or port.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
@@ -30,15 +31,20 @@
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
+//! - `build`, with no word behind it: it prints the print of this build, the SHA-256 of the program's
+//!   executable and the format set the build declares, on standard output. It loads no configuration, takes
+//!   no lock and writes no file.
 //!
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
 //!
-//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
-//! not one of the two forms above and for a configuration that the loader refuses or whose places are not
+//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
+//! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
+//! whose places are not
 //! admitted, a host whose user or mount table the admission cannot read among them, and [`FAILED`] for every
 //! other end, a held owner
-//! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
+//! lock among them, and for a `build` whose executable could not be read or whose print could not be written.
+//! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 
 use std::ffi::OsString;
@@ -53,12 +59,13 @@ use kestrike::host::lab::lab_provision;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
-/// The command ended short behind a configuration it accepted.
+/// The command ended short behind a configuration it accepted, or a `build` could not read its executable or
+/// write its print.
 pub(crate) const FAILED: u8 = 1;
 /// The configuration or the command line is refused; nothing was locked or written.
 pub(crate) const REFUSED: u8 = 2;
 
-/// The two command lines this module answers.
+/// The two command lines of `init` and `reset`.
 const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
@@ -105,6 +112,16 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         err: &mut err,
     };
     lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+}
+
+/// The word `build`: what `print` returns, the status of the kernel crate's print of this build ([`DONE`], or
+/// [`FAILED`] where the executable could not be read or the print could not be written). `None`, with `print`
+/// not called, where a word stands behind `build`, an invocation the binary refuses.
+pub(crate) fn build(
+    mut rest: impl Iterator<Item = OsString>,
+    print: impl FnOnce() -> u8,
+) -> Option<u8> {
+    rest.next().is_none().then(print)
 }
 
 impl Lab<'_> {

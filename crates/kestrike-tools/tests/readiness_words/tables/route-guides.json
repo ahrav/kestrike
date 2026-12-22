@@ -1925,7 +1925,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "42"},
+   "equals": "43"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
@@ -3064,5 +3064,10 @@
    "document": "verification/obligations.json",
    "region": [{"member": ["records", {"id": "owner-report-entry-fills-owner-fields-from-own-state-and-observed"}, "invariant"]}],
    "in": ["its header and chunk mismatches give read_defects, a first extent's key mismatch, which the owner answers missing, among them and a fingerprint's collision counted as one, from zero at a fresh attach"],
-   "out": ["other than a first extent's key mismatch"]}
+   "out": ["other than a first extent's key mismatch"]},
+  {"case": "the_committed_recovery_guide_names_the_word_that_prints_an_owner_build_s_recovery_block_version",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"cells": "load-refused", "cell": 4}],
+   "in": ["Each build's recovery-block version belongs in the escalation where it can be read: a lab build of the owner's program prints it, to a user who may read and execute that executable, in the row `family=RecoveryBlock` of its word `kestrike-owner build`, each bound a decimal number, and outside a lab build the read of a serving build's format set reads `TBD - BLOCKS EXECUTION`, so until an owner build prints it say that the versions are unread."],
+   "out": ["the tool that prints a build's format set"]}
 ]}

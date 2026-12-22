@@ -32,6 +32,9 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/build_word.rs"]
+mod build_word;
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared
@@ -339,6 +342,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         vec!["stop".as_ref(), "--".as_ref(), "true".as_ref()],
         vec!["check".as_ref()],
         vec!["check".as_ref(), "--state".as_ref(), "state".as_ref()],
+        vec!["build".as_ref(), "--state".as_ref(), state],
         vec![
             "check".as_ref(),
             "--state".as_ref(),
@@ -372,6 +376,13 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert_eq!(files(&dir), stood, "{line:?}");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `kestrike-client build` prints the program's own build and exits 0. The word addresses no client: the run
+/// is given no state directory and no mappings file, so it reads none and takes no lock.
+#[test]
+fn build_prints_the_client_s_build_and_addresses_no_client() {
+    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-client").as_ref());
 }
 
 /// `count` with one page fewer of the 2048 kB size, the pages an end

@@ -12,12 +12,14 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment.
-//! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
-//! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
-//! command line names and works on the files and the store records that the lab module's documentation lists.
-//! A lab build reads its arguments to tell the two words from every other invocation. With that read apart,
-//! what the first paragraph says of every invocation holds for each one whose first word is neither: a lab
-//! build prints its lab line and the refusal and exits with status 2.
+//! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
+//! `build`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
+//! `reset` each load the configuration their command line names and work on the files and the store records that
+//! the lab module's documentation lists, and `build` prints the build's own print, the SHA-256 of the program's
+//! executable and the format set the build declares, on standard output and reads nothing else.
+//! A lab build reads its arguments to tell the three words from every other invocation. With that read apart,
+//! what the first paragraph says of every invocation holds for each one whose first word is none of them, and for
+//! `build` with a word behind it: a lab build prints its lab line and the refusal and exits with status 2.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -29,7 +31,7 @@ mod lab_tests;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
-/// A lab build that answers `init` or `reset` prints no refusal.
+/// A lab build that answers `init`, `reset` or `build` prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, ahead of every other act of the process.
@@ -40,8 +42,17 @@ fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     let _ = writeln!(std::io::stderr().lock(), "{LAB}");
     #[cfg(kestrike_lab)]
-    if let Some(status) = lab::invoked() {
-        return status;
+    {
+        let mut words = std::env::args_os().skip(1);
+        let answered = match words.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+            Some("build") => {
+                lab::build(words, kestrike::failover::rollout::print::word).map(ExitCode::from)
+            }
+            _ => lab::invoked(),
+        };
+        if let Some(status) = answered {
+            return status;
+        }
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
     ExitCode::from(2)

@@ -1,15 +1,17 @@
-//! The command line, `kestrike-reconciler <command> --config <file>`, and the process's exit codes.
+//! The command line, `kestrike-reconciler <command> --config <file>` or `kestrike-reconciler build`, and the
+//! process's exit codes.
 
 use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
-/// the zone's volumes complete, whatever the verdicts it printed.
+/// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
+/// the zone's volumes complete, whatever the verdicts it printed, or `build` printed the build it runs.
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
-/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`]. For `build`, the
+/// executable could not be read, so the print states `build=unread`, or the print could not be written.
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check.
 pub const EXIT_CONFIG: u8 = 2;
@@ -25,7 +27,7 @@ pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler build\n";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -43,13 +45,18 @@ pub enum Command {
     /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
     /// neither the state directory nor the store table.
     Verdict { config: PathBuf },
+    /// Prints the build this program runs: the SHA-256 of its executable and the format set it declares, as
+    /// `kestrike::failover::rollout::print` states the text. It reads no configuration and no file a configuration
+    /// names, opens neither the state directory nor the store table, and sends no request.
+    Build,
 }
 
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
+/// A message naming an unknown command, stating that `build` takes no argument, or stating the expected
+/// `--config <file>` for any other refused shape.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
@@ -58,6 +65,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "init" => |config| Command::Init { config },
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
+        "build" => {
+            return match &args[1..] {
+                [] => Ok(Command::Build),
+                _ => Err("`build` takes no argument".to_owned()),
+            };
+        }
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {

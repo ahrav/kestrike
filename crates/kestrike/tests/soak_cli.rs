@@ -25,6 +25,9 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/build_word.rs"]
+mod build_word;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -75,6 +78,25 @@ fn soak_command(mappings: &Path, receipt: &Path, seconds: &str) -> Command {
 
 fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
     soak_command(mappings, receipt, seconds).output().unwrap()
+}
+
+/// `kestrike-soak build` prints the soak program's own build and exits 0 with an empty environment: it reads
+/// no variable, names no mappings file and reaches no device. A word behind `build` is refused with status 2
+/// and no print.
+#[test]
+fn build_prints_the_soak_program_s_build_and_reads_no_variable() {
+    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-soak").as_ref());
+    let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .args(["build", "build"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "kestrike-soak: build takes no argument\n"
+    );
 }
 
 #[test]

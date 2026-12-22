@@ -7,7 +7,13 @@
 //!     [--eni eni-0123456789abcdef0 --peer <ipv4>...] [--allow-no-iommu] [--state-dir /run/kestrike]
 //!     [--other-state-dir <dir>...]
 //! kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]
+//! kestrike-bind build
 //! ```
+//!
+//! `build`, as the first argument alone, prints this program's own build, the SHA-256 of its executable and
+//! the format set it declares, as `kestrike::failover::rollout::print` states the text, and exits 0, or 1
+//! where the executable could not be read or the print could not be written. It needs no privilege, reads no
+//! state directory and changes nothing; a word behind it is refused with status 2.
 //!
 //! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
 //! controller's serial, which a kind whose serial is no volume ID requires;
@@ -709,7 +715,26 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
 }
 
 fn main() -> ExitCode {
-    let arguments = match arguments(std::env::args_os().skip(1)) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    // The word `build` stands as the first argument; every other command line names a bind or a release.
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("build") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word()),
+                Some(_) => {
+                    eprintln!("kestrike-bind: build takes no argument");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        _ => bound(args),
+    }
+}
+
+/// The bind or the release that `args` name, the command line behind the program's name.
+fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let arguments = match arguments(args) {
         Ok(arguments) => arguments,
         Err(code) => return code,
     };

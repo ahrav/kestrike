@@ -205,7 +205,9 @@
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
-//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   step ends at 1 or at 2. A `build` ignores SIGXFSZ ahead of its print
+//!   and leaves it ignored, so a print at that limit fails as a write and
+//!   the step ends at 1. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -281,10 +283,10 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client build\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
 
 /// The refusal of a first word that names no step.
-const STEPS: &str = "the first word is serve, stop, start-fail or check";
+const STEPS: &str = "the first word is serve, stop, start-fail, check or build";
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
@@ -440,6 +442,8 @@ pub(crate) enum Step {
     Check {
         state: PathBuf,
     },
+    /// The print of the program's own build, which names no client and reads no state directory.
+    Build,
 }
 
 /// What a start's words give: the client's state directory, the mappings
@@ -729,6 +733,12 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         return Ok(Step::Start(kind, start));
     }
     let words = match step {
+        "build" => {
+            return match args.next() {
+                None => Ok(Step::Build),
+                Some(_) => Err("build takes no words".to_owned()),
+            };
+        }
         "stop" | "check" => Words::read(args, &["--state"])?,
         _ => return Err(STEPS.to_owned()),
     };
@@ -2094,7 +2104,9 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
 /// could not run or ended otherwise, 2 for words the program refuses. A
 /// `check` and a call with refused words leave SIGXFSZ blocked on the
-/// calling thread.
+/// calling thread. The word `build` takes no lock and reads no state
+/// directory: it prints the program's own build and returns the status of
+/// `rollout::print::word`, which leaves SIGXFSZ ignored in the process.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
@@ -2149,5 +2161,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 Err(error) => failed(format_args!("standard output: {error}")),
             }
         }
+        Step::Build => crate::failover::rollout::print::word(),
     }
 }

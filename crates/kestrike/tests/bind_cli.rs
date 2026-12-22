@@ -14,6 +14,9 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/build_word.rs"]
+mod build_word;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -30,6 +33,28 @@ fn bind(args: &[&OsStr]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+/// `kestrike-bind build` prints the binder's own build and exits 0 ahead of the privilege check, so a user
+/// other than root reads it, and a word behind `build` is refused with status 2 and no print. `build` behind
+/// `--release` is an unknown argument.
+#[test]
+fn build_prints_the_binder_s_build_with_no_privilege_and_refuses_a_word_behind_it() {
+    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-bind").as_ref());
+    let refused = bind(&["build".as_ref(), "--release".as_ref()]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "kestrike-bind: build takes no argument\n"
+    );
+    let behind = bind(&["--release".as_ref(), "build".as_ref()]);
+    assert_eq!(behind.status.code(), Some(2));
+    assert_eq!(behind.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&behind.stderr).contains("unknown argument build"),
+        "{behind:?}"
+    );
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument

@@ -10,8 +10,12 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `build` loads no configuration: it prints this program's own build through
+//! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike_reconciler::aws;
@@ -37,19 +41,19 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =
-        &command;
-    let service = match config::load(config) {
-        Ok(service) => service,
+    // Each command behind a configuration loads it first; `build` loads none.
+    let loaded = |config: &Path, serve: fn(&Service) -> u8| match config::load(config) {
+        Ok(service) => serve(&service),
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
-            return ExitCode::from(cli::EXIT_CONFIG);
+            cli::EXIT_CONFIG
         }
     };
     ExitCode::from(match command {
-        Command::Init { .. } => init(&service),
-        Command::Run { .. } => run(&service),
-        Command::Verdict { .. } => verdict(&service),
+        Command::Init { config } => loaded(&config, init),
+        Command::Run { config } => loaded(&config, run),
+        Command::Verdict { config } => loaded(&config, verdict),
+        Command::Build => kestrike::failover::rollout::print::word(),
     })
 }
 

@@ -10,7 +10,15 @@
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <size words>
 //! kestrike-client check --state <dir>
+//! kestrike-client build
 //! ```
+//!
+//! `build` addresses no client: it prints this program's own build, the
+//! SHA-256 of its executable and the format set it declares, as
+//! `kestrike::failover::rollout::print` states the text, and exits 0, or 1
+//! where the executable could not be read or the print could not be
+//! written. It takes no lock and reads no state directory, and a word
+//! behind it is refused with exit 2.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -341,7 +349,9 @@
 //! limit fails as a write, and the start ends by its exit status. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
 //! thread ahead of what it writes: a `RESULT` line or a usage line that
-//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
+//! meets that limit fails as a write, and the step exits 1 or 2. A `build`
+//! ignores SIGXFSZ ahead of its print: a print that meets that limit fails
+//! as a write, and the step exits 1. A `stop`
 //! that runs its words keeps the disposition and the mask it was started
 //! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,

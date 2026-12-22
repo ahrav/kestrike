@@ -1063,6 +1063,19 @@
             "failover::rollout::tests::landed::a_refused_step_with_no_recorded_break_is_reported",
             "failover::rollout::tests::landed::a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no_row",
             "failover::rollout::tests::landed::a_break_that_names_no_migration_is_reported",
+            "failover::rollout::tests::print::a_print_is_the_build_line_and_one_row_for_each_family_in_the_set_s_order",
+            "failover::rollout::tests::print::a_print_reads_back_as_its_digest_and_its_set",
+            "failover::rollout::tests::print::the_print_of_the_running_build_reads_back_as_the_declared_set",
+            "failover::rollout::tests::print::a_print_that_its_stream_refuses_ends_1",
+            "failover::rollout::tests::print::read_refuses_a_first_line_that_is_no_build_line",
+            "failover::rollout::tests::print::read_refuses_a_line_that_is_no_row_of_the_set_s_families",
+            "failover::rollout::tests::print::read_refuses_a_missing_family_by_that_family",
+            "failover::rollout::tests::print::read_refuses_a_repeated_family_by_that_family",
+            "failover::rollout::tests::print::read_refuses_a_misplaced_family_by_the_first_row_out_of_its_place",
+            "failover::rollout::tests::print::read_refuses_a_range_the_set_s_constructor_refuses",
+            "failover::rollout::tests::print::entries_reads_each_print_of_a_file_with_the_rows_it_holds",
+            "failover::rollout::tests::print::entries_refuses_a_line_that_is_no_build_line_and_no_row_under_one",
+            "failover::rollout::tests::print::entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low",
             "failover::rollout::tests::gate::a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions",
             "failover::rollout::tests::gate::a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build",
             "failover::rollout::tests::gate::a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_writes_exclude",
@@ -3083,9 +3096,15 @@
         },
         "inspect_cli": {
           "modules": [
-            "clock_probe"
+            "build",
+            "clock_probe",
+            "formats"
           ],
           "tests": [
+            "build::build_prints_the_sha_256_of_the_program_s_file_and_the_declared_set",
+            "build::a_word_behind_build_is_refused_with_status_2_and_no_print",
+            "build::a_print_that_cannot_be_written_ends_1",
+            "build::a_program_that_cannot_read_its_file_prints_unread_and_ends_1",
             "clock_probe::absent_files_end_1_with_read_1_unreadable_and_the_cause_missing",
             "clock_probe::a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor",
             "clock_probe::a_marker_that_differs_prints_read_2_mismatch",
@@ -3097,7 +3116,20 @@
             "clock_probe::a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal",
             "clock_probe::a_run_needs_read_access_to_its_two_files_alone",
             "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
-            "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes"
+            "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes",
+            "formats::listed_prints_each_entry_of_a_file_of_prints",
+            "formats::compare_ends_0_with_equal_for_a_listed_entry_that_holds_the_build_s_rows",
+            "formats::compare_ends_1_with_the_first_family_whose_ranges_differ",
+            "formats::compare_ends_1_with_absent_for_a_digest_the_listed_file_does_not_hold",
+            "formats::compare_ends_1_over_one_changed_byte_of_the_printed_file",
+            "formats::compare_ends_1_with_a_family_beyond_the_set_and_the_side_that_holds_it",
+            "formats::compare_ends_1_with_a_family_of_the_set_that_one_side_lacks",
+            "formats::compare_ends_2_for_a_file_its_reader_refuses",
+            "formats::compare_judges_each_printed_build_against_every_listed_entry_of_its_digest",
+            "formats::compatible_prints_the_gate_s_rule_in_both_directions_with_each_refusal_s_family",
+            "formats::compatible_ends_2_for_a_file_that_is_no_whole_set",
+            "formats::a_refused_command_line_and_an_unreadable_file_end_2",
+            "formats::a_report_that_cannot_be_written_ends_2"
           ]
         },
         "kestrike": {
@@ -6496,7 +6528,8 @@
             "refusal"
           ],
           "tests": [
-            "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
+            "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
+            "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status"
           ]
         }
       }

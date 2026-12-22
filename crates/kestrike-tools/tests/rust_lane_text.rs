@@ -1905,8 +1905,10 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
 /// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
 /// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
-/// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
-/// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
+/// Between that write and those two statements `main` holds one block, under the lab cfg: the match on the
+/// first word, whose arm on `build` calls the lab module's `build` and whose other arm calls its `invoked`,
+/// which answers `init` and `reset`. The literal below holds that block as well, so a default build compiles
+/// no read of an argument and no word.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1959,8 +1961,17 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    #[cfg(kestrike_lab)]\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    if let Some(status) = lab::invoked() {\n",
-        "        return status;\n",
+        "    {\n",
+        "        let mut words = std::env::args_os().skip(1);\n",
+        "        let answered = match words.next().as_deref().and_then(std::ffi::OsStr::to_str) {\n",
+        "            Some(\"build\") => {\n",
+        "                lab::build(words, kestrike::failover::rollout::print::word).map(ExitCode::from)\n",
+        "            }\n",
+        "            _ => lab::invoked(),\n",
+        "        };\n",
+        "        if let Some(status) = answered {\n",
+        "            return status;\n",
+        "        }\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",

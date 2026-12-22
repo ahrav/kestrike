@@ -43,6 +43,16 @@
 //! stop each run under a deadline of 30 seconds, and the teardown (the
 //! unregistration, the detach and the environment finish) under a third.
 //! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
+//!
+//! ```text
+//! kestrike-soak build
+//! ```
+//!
+//! `build`, as the first argument, prints this program's own build, the SHA-256 of its executable and the
+//! format set it declares, as `kestrike::failover::rollout::print` states the text, and exits 0, or 1 where the
+//! executable could not be read or the print could not be written. It reads no variable of the environment and
+//! no mappings file and reaches no device; a word behind it is refused with status 2. A soak run and the device
+//! acceptance mode read no argument.
 
 use std::env::VarError;
 use std::path::Path;
@@ -83,12 +93,24 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    match selected(selector.as_deref(), soak, acceptance) {
-        Ok(status) => status,
-        Err(error) => {
-            complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
-            ExitCode::from(2)
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("build") => match args.next() {
+            None => ExitCode::from(kestrike::failover::rollout::print::word()),
+            Some(_) => {
+                complain("kestrike-soak: build takes no argument");
+                ExitCode::from(2)
+            }
+        },
+        _ => {
+            let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+            match selected(selector.as_deref(), soak, acceptance) {
+                Ok(status) => status,
+                Err(error) => {
+                    complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
+                    ExitCode::from(2)
+                }
+            }
         }
     }
 }

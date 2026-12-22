@@ -41,7 +41,7 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 mod refusal {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
+    use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
     use super::{REFUSAL, entries, state_directory};
@@ -49,21 +49,39 @@ mod refusal {
     /// The longest one refusing process may run. A refusal reads no file and waits on nothing.
     const DEADLINE: Duration = Duration::from_secs(30);
 
-    /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
-    /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
-    /// empty. The two command lines a lab build answers, `init --config FILE` and `reset --config FILE`, are
-    /// among the invocations. The case observes the process's exit, its two streams and that directory; it
-    /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
+    /// Whether `output` is the refusal alone: exit status 2, the one refusal line on standard error and
+    /// nothing on standard output. The error says which of the three differs.
+    fn refused(output: &Output) -> Result<(), String> {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(2) {
+            return Err(format!("the status is {:?}", output.status.code()));
+        }
+        if stderr != REFUSAL {
+            return Err(format!("standard error holds {stderr:?}"));
+        }
+        if !output.stdout.is_empty() {
+            return Err(format!("standard output holds {:?}", output.stdout));
+        }
+        Ok(())
+    }
+
+    /// A default build asked to serve, to initialize, for its build or for nothing exits 2 with the refusal
+    /// alone on standard error and nothing on standard output, and the empty state directory it was started
+    /// in, and named, stays empty. The three command lines a lab build answers, `init --config FILE`,
+    /// `reset --config FILE` and `build`, are among the invocations. The case observes the process's exit,
+    /// its two streams and that directory; it reads no open the process makes. A process still running at
+    /// [`DEADLINE`] is killed and fails the case.
     #[test]
     fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty()
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 6] = [
+        let invocations: [&[&str]; 7] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &["build"],
             &["run"],
             &[],
         ];
@@ -87,20 +105,57 @@ mod refusal {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let output = child.wait_with_output().unwrap();
-            assert_eq!(output.status.code(), Some(2), "{arguments:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                REFUSAL,
-                "{arguments:?}"
-            );
-            assert!(
-                output.stdout.is_empty(),
-                "{arguments:?}: {:?}",
-                output.stdout
-            );
+            assert_eq!(refused(&output), Ok(()), "{arguments:?}");
             assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
         }
         fs::remove_dir(&state).unwrap();
+    }
+
+    /// The check of the refusal fails for a program that answers: one that prints a build's print on standard
+    /// output and exits 0, as a build that compiled the word `build` outside the lab cfg would, one that prints
+    /// the refusal and exits 0, one that prints a line on standard output beside the refusal and one that
+    /// prints a second line on standard error. Each stand-in is a shell that prints the stated text, so the
+    /// case shows that the check reads the status and both streams.
+    #[test]
+    fn the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status() {
+        let answer = |script: &str| {
+            Command::new("/bin/sh")
+                .env_clear()
+                .args(["-c", script, "sh", REFUSAL])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let whole = answer("printf %s \"$1\" >&2; exit 2");
+        assert_eq!(refused(&whole), Ok(()), "premise: the stand-in can refuse");
+        for (violation, script, differs) in [
+            (
+                "a program that prints a build's print on standard output and exits 0",
+                "echo build=unread; exit 0",
+                "the status is Some(0)",
+            ),
+            (
+                "a program that prints the refusal and exits 0",
+                "printf %s \"$1\" >&2; exit 0",
+                "the status is Some(0)",
+            ),
+            (
+                "a program that prints a line on standard output beside the refusal",
+                "printf %s \"$1\" >&2; echo build=unread; exit 2",
+                "standard output holds [98, 117, 105, 108, 100, 61, 117, 110, 114, 101, 97, 100, 10]",
+            ),
+            (
+                "a program that prints a second line on standard error",
+                "printf %s \"$1\" >&2; echo more >&2; exit 2",
+                "standard error holds \"kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\\nmore\\n\"",
+            ),
+        ] {
+            assert_eq!(
+                refused(&answer(script)),
+                Err(differs.to_owned()),
+                "{violation}"
+            );
+        }
     }
 }
 
