@@ -400,6 +400,12 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(other), Vec::<String>::new());
     let unclosed = concat!("use crate::", "{soak::Draw, storage::{Volume");
     assert_eq!(names(unclosed), ["Draw"]);
+    let behind = concat!("return/**/r#\"\\\"#; let dir = crate::", "soak::STORE_DIR;");
+    assert_eq!(
+        names(&uncommented(behind, true)),
+        ["STORE_DIR"],
+        "a path behind a raw string that stands directly behind a block comment"
+    );
 }
 
 /// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
@@ -419,6 +425,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "let said = \"// volume.write_join = join; x.checkpoint_run()\";\n".to_owned(),
         "// x.checkpoint_run()\n/* y.stage_unit_run( /* */ */ z();\n".to_owned(),
         "fn lent<'a>(held: &'a str) -> &'a str { held }\n".to_owned(),
+        body("return/* note */r#\"a\"}\"#;"),
     ];
     for source in correct {
         assert_eq!(head_only(&source), [""; 0], "{source}");
@@ -439,6 +446,10 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         ),
         (
             body("let brace = \"}\";") + "x.checkpoint_run();\n",
+            ".checkpoint_run()",
+        ),
+        (
+            "return/**/r#\"\\\"#; x.checkpoint_run();\n".to_owned(),
             ".checkpoint_run()",
         ),
     ];
@@ -578,6 +589,7 @@ fn cell_sources() -> Vec<(String, String)> {
 fn uncommented(source: &str, blank: bool) -> String {
     let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
     while let Some(next) = rest.chars().next() {
+        let before = source[..source.len() - rest.len()].chars().next_back();
         let taken = if rest.starts_with("/*") {
             depth += 1;
             2
@@ -587,7 +599,7 @@ fn uncommented(source: &str, blank: bool) -> String {
             if closes { 2 } else { next.len_utf8() }
         } else if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
-        } else if let Some((open, len, close)) = literal(rest, code.chars().next_back()) {
+        } else if let Some((open, len, close)) = literal(rest, before) {
             let kept = if blank { open } else { len - close };
             code.push_str(&rest[..kept]);
             code.push_str(&rest[len - close..len]);
