@@ -411,18 +411,21 @@ Post(l) ==
 \* then `Reconciler::bar`), ahead of the fence step of the same survey. A
 \* barrier that commits renews the fence over its own writes, which raise
 \* no origin and drop the first listing; one that commits no receipt
-\* write-back, or nothing, ends the survey.
+\* write-back, or nothing, ends the survey. Its committed shard write-back
+\* stands behind the survey's listing and ends that listing's window.
 Bar(l) ==
     /\ pc[l] = "read" /\ due[l] /\ ~slost[l]
     /\ held' = [held EXCEPT ![l] = TRUE]
-    /\ \/ /\ Barred(l) /\ BarReceipt(l)
+    /\ \/ /\ Barred(l) /\ BarReceipt(l) /\ Shown(l)
           /\ due' = [due EXCEPT ![l] = FALSE]
           /\ kept' = [kept EXCEPT ![l] = None]
           /\ UNCHANGED << pc, done, alarmed, lst >>
-       \/ /\ (Barred(l) /\ ~BarReceipt(l)) \/ Unbarred
+       \/ /\ \/ Barred(l) /\ ~BarReceipt(l) /\ Shown(l)
+             \/ Unbarred /\ UNCHANGED seen
           /\ Ended(l, TRUE)
           /\ UNCHANGED << due, kept >>
-    /\ UNCHANGED << store, world, bph, bdcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
     /\ UNCHANGED << went, origin, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* The fence step's listing (`ZoneLoop::fence`, behind its fresh listing of
