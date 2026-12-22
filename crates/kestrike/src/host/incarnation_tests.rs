@@ -19,10 +19,11 @@ use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    ERA, EXECUTION, EventKind, Execution, Host, Namespace, Reach, ShardRecord, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
@@ -31,7 +32,9 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::failover::takeover::tests::{c_host, c_pair, instance_of, rewrite, stored_c};
+use crate::failover::takeover::tests::{
+    b_host, c_host, c_pair, instance_of, rewrite, rewrite_volume, stored_c, volume_now,
+};
 use crate::failover::withhold::Withhold;
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
@@ -67,7 +70,7 @@ use crate::storage::gate_fixture::{
 };
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::portable::{self, Untrusted};
-use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
@@ -1185,6 +1188,60 @@ fn a_restart_role_runs_to_a_stopped_exit_through_a_warm_open() {
     assert!(ending.unpublished.is_none() && ending.client.is_some());
     let recovery = ran.status.recovery(0);
     assert_eq!(recovery.attempts, Some(1), "{recovery:?}");
+}
+
+#[test]
+fn an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_opens_warm() {
+    let world = World::warm(false);
+    rewrite_volume(&world.store, |held| {
+        held.push(EventKind::Attach, b_host(), ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance_of(b_host()));
+    });
+    let read = shard_now(&world.store);
+    let store = world.store.clone();
+    let ending_b = move || {
+        let client = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
+        let (seq, _) = volume_now(&store).latest(b_host()).unwrap();
+        let gate = StandbyGate::qualified();
+        let ended = Reconciler::new(client).end_attach(&gate, shard(), read.active, b_host(), seq);
+        assert_eq!(ended.map(|ended| ended.named()), Ok(false));
+    };
+    let link = Link::default();
+    let drive = Drive {
+        connecting: Box::new(ending_b),
+        ..Drive::plain()
+    };
+    let ending = (incarnation(&world, &link, drive).ending).expect("a restart role");
+    let refused = StoreError::Refused(crate::storage::store::Refusal::Condition);
+    assert_eq!(
+        ending.exit,
+        Exit::Held {
+            recovery: Target::of(&read)
+        }
+    );
+    assert_eq!(
+        ending.open,
+        Opening::Refused(Cause::Restart(restart::Check::Bump(refused)))
+    );
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Ok(())), None),
+        "no park"
+    );
+    assert_eq!(shard_now(&world.store), read);
+
+    let link = Link::default();
+    let ending = (incarnation(&world, &link, Drive::plain()).ending).expect("a restart role");
+    let Opening::Warm(generation, epoch) = ending.open else {
+        panic!("the next run's open ended {:?}", ending.open);
+    };
+    assert_eq!((generation, epoch.get()), (read.generation, 10));
+    assert_eq!(ending.exit, Exit::Stopped);
+    let expected = ShardRecord {
+        attempts: read.attempts + 1,
+        ..read
+    };
+    assert_eq!(shard_now(&world.store), expected);
 }
 
 /// The fresh arm: an incarnation over a record at `E = 0` runs the fresh first acquisition, formats, and tells

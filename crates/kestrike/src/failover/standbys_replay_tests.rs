@@ -11,7 +11,7 @@
 //! `begin` step named. Four exceptions: the read of the operation's coverage page 0
 //! right after a shard read in `record_standby` and `enroll_standby`, and after the census read in `designate`, is
 //! answered with no model step, and any other page read fails the replay; `endRead` answers the end's shard and
-//! volume reads; `endWrite` answers the end's write and its shard reread, writes the owner's pair drop and runs
+//! volume reads; `endWrite` answers the end's write, writes the owner's pair drop and runs
 //! `detachable` and `release_attach`, which the model makes one step; and a release whose census read finds a census
 //! that lists no entry for its shard returns at that read while the model goes on to read the shard and then the
 //! volume record, which the driver accepts in that order with no request. `detachable` and `release_attach` run on

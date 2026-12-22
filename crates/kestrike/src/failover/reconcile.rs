@@ -30,7 +30,7 @@
 //!   behind their receipt read and their shard read; a create's hold write for `others > 0` precedes that read.
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
-//!   recorded, and rereads the shard record, reporting a designation that committed after a read made before the end.
+//!   recorded.
 //!   [`Reconciler::end_deposed`] ends the attach of the owner its [`Deposition`] names while the shard record names
 //!   the witness's `(g, owner, E)`, standby and active volume, ahead of the takeover fence's detach and mark
 //!   (TAKEOVER-FENCE). The loss flip's mark (FLIP-MARK) is the other end of an owner: it ends the displaced

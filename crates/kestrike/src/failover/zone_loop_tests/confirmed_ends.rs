@@ -14,6 +14,7 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::volume;
 use super::reclaim::{plant_entry, record_entry};
+use super::takeover_fence::{FRESH_US, fenced_cell, marked, nomination};
 use super::world::Event;
 
 fn tenure() -> Key {
@@ -197,5 +198,72 @@ fn an_unconfirmed_detach_waits_where_no_write_is_left_or_the_write_back_is_refus
         let at = |event: Event| seen.iter().position(|held| *held == event);
         let (wrote, sent) = (at(Event::Write(tenure())), at(detached(ended)));
         assert!(wrote.is_some() && wrote < sent, "moved {moved}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_detach_whose_write_back_gets_no_reply_waits_unknown_and_the_next_tick_writes_it_again() {
+    for commit in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(40, Cell::designated);
+        let ended = plant_entry(&cell, EventKind::Ended);
+        cell.fixture.world.attach(volume(1), instance(ended.get()));
+        cell.restart();
+        let mut survey = cell.survey();
+        survey.edit().plan.steps = vec![detach(ended)];
+        let effects = cell.faults.borrow().effects();
+        cell.faults.borrow_mut().at = Some((effects, Arm::Timeout { commit }));
+        let from = cell.fixture.world.events().len();
+        let held = step_of(&cell.actuate(&survey), detach(ended)).verdict;
+        assert_eq!(held, Verdict::Wait(Reason::Unknown), "commit {commit}");
+        let seen = writes_and_detaches(&cell, from);
+        assert!(
+            !seen.contains(&detached(ended)),
+            "commit {commit}: {seen:?}"
+        );
+        cell.after_actuate();
+        let (seen, _) = detach_tick(&mut cell, ended);
+        assert_eq!(
+            seen,
+            [Event::Write(tenure()), detached(ended)],
+            "commit {commit}"
+        );
+    }
+}
+
+#[test]
+fn an_owners_end_whose_write_back_gets_no_reply_is_written_back_ahead_of_its_detach() {
+    for commit in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        cell.lose(owner.get());
+        let standby = cell.shard(1).standby.unwrap();
+        let from = cell.fixture.world.events().len();
+        let mut armed = false;
+        let mut unknown = false;
+        for _ in 0..200 {
+            let entry = nomination(&cell, FRESH_US);
+            let survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            if !armed && survey.plan().steps.contains(&end(owner)) {
+                armed = true;
+                let effects = cell.faults.borrow().effects();
+                cell.faults.borrow_mut().at = Some((effects + 1, Arm::Timeout { commit }));
+            }
+            let outcomes = cell.actuate(&survey);
+            unknown |= outcomes.iter().any(|held| {
+                held.step == end(owner) && held.verdict == Verdict::Wait(Reason::Unknown)
+            });
+            cell.after_actuate();
+            if marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        assert!(unknown, "commit {commit}");
+        assert!(marked(&cell.volume(1), owner), "commit {commit}");
+        let seen = writes_and_detaches(&cell, from);
+        let write = Event::Write(tenure());
+        assert_eq!(seen, [write, write, detached(owner)], "commit {commit}");
     }
 }

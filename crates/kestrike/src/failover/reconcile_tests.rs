@@ -11359,6 +11359,32 @@ fn a_flip_parked_at_the_version_an_end_read_is_refused_behind_the_returned_end()
 }
 
 #[test]
+fn a_designation_sent_behind_both_writes_of_an_end_is_refused_and_names_no_ended_host() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let store = standby_world(&[SPARE], &[SPARE]);
+    let slot = slot_for(&store, SPARE);
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
+        store.schedule(arm);
+    }
+    assert_eq!(
+        reconciler(&store).designate(&gate, &slot, active).map(drop),
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "the designation's shard write is parked"
+    );
+    let seq = latest_seq(&store, SPARE);
+    let ended = reconciler(&store).end_attach(&gate, sid(), active, host(SPARE), seq);
+    assert_eq!(ended.map(|ended| ended.named()), Ok(false));
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the parked designation"
+    );
+    assert_eq!(stored(&store).1.standby, None);
+    assert!(stored_volume(&store, active).live(host(SPARE)).is_none());
+}
+
+#[test]
 fn an_end_whose_write_back_is_refused_or_unanswered_returns_no_witness() {
     let gate = StandbyGate::qualified();
     let active = record().active;

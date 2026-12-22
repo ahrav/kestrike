@@ -31,8 +31,7 @@
 //!
 //! Before each step runs, the action the trace records for it must be the
 //! one its event names. After every step, `init` included, the stored
-//! volume record, read as [`Seen`], must equal the model's, and the shard
-//! record must stand at the version the trace began on.
+//! volume record, read as [`Seen`], must equal the model's.
 //!
 //! Model host 1 is the owner, host 2 the spare host and host 3 the host
 //! after it; model instance `i` is the test instance of model host `i`, and

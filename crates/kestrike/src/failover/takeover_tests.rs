@@ -1118,6 +1118,155 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 
+#[test]
+fn a_bump_between_the_takeovers_read_and_its_compare_and_swap_refuses_the_takeover() {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let reservation = a_holds_c_registered();
+    let st = store.clone();
+    let local = hooked(stored_c(), move || {
+        let mut owner = client(&st);
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        owner.bump(&read).unwrap();
+    });
+    let mut card = Card::new(c_pair(), &reservation);
+    let refused = takeover_of(&store, c_host())
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::TakeOver(CONDITION), None)
+    );
+    assert!(card.log.is_empty());
+    let bumped = ShardRecord {
+        attempts: shard_record().attempts + 1,
+        ..shard_record()
+    };
+    assert_eq!(shard_now(&store), bumped);
+}
+
+#[test]
+fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_back() {
+    use crate::failover::reconcile::{Listing, ReconcileError, Reconciler, Settle, StandbyGate};
+    use crate::storage::store::sim::{AsReconciler, MemLog};
+    for commit in [false, true] {
+        let store = restart_tests::store(shard_record(), with_c());
+        let gate = StandbyGate::qualified();
+        let open = || {
+            let client = Client::open(AsReconciler(store.clone()), MemLog::default());
+            Reconciler::new(client.unwrap())
+        };
+        let mut steps = open();
+        let target = Target::of(&shard_record());
+        let fence = steps
+            .deposition(&gate, shard(), target, c_host(), &[])
+            .unwrap();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
+            store.schedule(arm);
+        }
+        let owner_s = Some(instance_of(shard_record().owner));
+        assert_eq!(
+            steps.end_deposed(&gate, &fence, owner_s, &[], &[]),
+            Err(ReconcileError::Store(StoreError::Unknown)),
+            "commit {commit}"
+        );
+        let writes = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let before = writes();
+        let reservation = a_holds_c_registered();
+        let mut card = Card::new(c_pair(), &reservation);
+        let refused = takeover_of(&store, c_host())
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (Check::Unfenced, None),
+            "commit {commit}"
+        );
+        assert!(card.log.is_empty(), "commit {commit}");
+        assert_eq!(writes(), before, "commit {commit}");
+
+        let mut steps = open();
+        let fence = steps
+            .deposition(&gate, shard(), target, c_host(), &[])
+            .unwrap();
+        steps.end_deposed(&gate, &fence, owner_s, &[], &[]).unwrap();
+        assert_eq!(writes(), before + 1, "commit {commit}");
+        let fence = steps
+            .deposition(&gate, shard(), target, c_host(), &[])
+            .unwrap();
+        let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+        let timing = Settle {
+            requested: 0,
+            settle: 1,
+        };
+        steps
+            .mark_deposed(&gate, &fence, &[], &listings, timing)
+            .unwrap();
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+        takeover_of(&store, c_host())
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap();
+        assert_eq!(card.log, FULL, "commit {commit}");
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    }
+}
+
+struct BehindFirstVolumeRead {
+    inner: Shared,
+    then: Option<Box<dyn FnOnce()>>,
+}
+
+impl Store for BehindFirstVolumeRead {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        let read = self.inner.read(key);
+        if matches!(key, Key::Volume(_))
+            && let Some(then) = self.then.take()
+        {
+            then();
+        }
+        read
+    }
+
+    fn write(&mut self, key: &Key, write: &crate::storage::store::Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+#[test]
+fn a_restart_that_reads_the_shard_behind_the_fences_end_refuses_at_the_volume_reread() {
+    let store = restart_tests::store(shard_record(), with_c());
+    let st = store.clone();
+    let racing = BehindFirstVolumeRead {
+        inner: store.clone(),
+        then: Some(Box::new(move || fence_owner(&st))),
+    };
+    let mut restarting = restart_tests::Card::new();
+    let refused = restart_tests::restart()
+        .run(
+            &mut Client::open(racing, crate::storage::store::sim::MemLog::default()).unwrap(),
+            &restart_tests::sample(),
+            &mut restarting,
+        )
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            crate::failover::restart::Check::Local(Local::Ended),
+            None,
+            None
+        )
+    );
+    assert_eq!(restarting.log, FULL[..4]);
+    assert_eq!(shard_now(&store), shard_record());
+}
+
 /// A store over [`Shared`] that hands its first shard-record write to `race`, which issues the write at a point of
 /// its choosing and returns the write's outcome.
 struct RacedBump {
