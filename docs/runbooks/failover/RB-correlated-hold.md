@@ -192,7 +192,7 @@ pending receipt step 2 admits, does not wait for it.
   ahead of the volume's health, and each status keeps counting the held receipt (`zones.receipts.held`). The row
   `replacement-held` fires once, at the first status that counts a held receipt, and fires no second time while
   the statuses keep counting one; it fires again once a status has ended the firing, as one that counts
-  none on a complete read of the store does (`latch` of the reference evaluator in
+  none on a complete read of the store does (`run` of the reference evaluator in
   `failover/report/alarm_tests/mod.rs`, and the row's guard on `zones.flags.store`). So the one firing stands
   for as long as the receipt reads held. Do not release it to end the page: a released
   receipt stays unheld for every later attempt, and over a volume that is not lost the row then reads `Replacing`

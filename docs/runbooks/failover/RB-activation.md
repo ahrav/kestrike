@@ -405,7 +405,7 @@ the deployment runs on AArch64.
   as well on an owner that answers every read without completing one, and step T1 confirms a stall only where
   one named read, still unanswered, is linked to its receipt by the tenure's process and waits on the owner's
   work, with the owner process's own counts as supporting evidence. The device-hold rows read no such stall on this tree: a
-  stalled serving owner keeps its tenure and a true health bit, so nothing restarts it and it reaches no device
+  stalled serving owner keeps its tenure and a true health bit, so the stall starts no restart and reaches no device
   check, and a restart that holds at a device check hands over no status, so `hold-device` and the blocker
   `DeviceFailureHold` have no entry of such a hold to fire on
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)).
@@ -1221,7 +1221,7 @@ the deployment runs on AArch64.
     marker's length and magic, that the reading is not in the future, its floor behind its own construction and
     a suspend, the generations that bracket the snapshot and the writer's order, and a probe that passes ahead of
     the start is another reader than the cache's.
-    The soak's receipt prints, in its last line, the reader's trust at the soak's end as `clock_trust`
+    The soak's receipt prints, in its line of the section `soak`, the reader's trust at the soak's end as `clock_trust`
     (`Some(Trusted)`, `Some(Untrusted(Stale))` with the reading's cause in the place of `Stale`, or `None` where the volume took no
     reading) and, as `absent_expiry`, the count of publications that held no portable expiry pair. A
     reading names the first check that fails, in the reader's order (`Reader::read` and `Reader::verdict` in

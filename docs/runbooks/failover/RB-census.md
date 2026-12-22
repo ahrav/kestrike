@@ -390,7 +390,7 @@
 - **Action:** record the decision. The row `census-cap-below-shards` fires once, at the first status whose
   `zones.flags.cap-below` reads true, and fires no second time while each later status reads it true, so the one
   firing stands for as long as the cap stays below the shard count; the row fires again once a status has ended
-  the firing, as one that reads the flag false does (`latch` of the reference evaluator in
+  the firing, as one that reads the flag false does (`run` of the reference evaluator in
   `failover/report/alarm_tests/mod.rs`). `census-near-cap` fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
