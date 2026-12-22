@@ -44,7 +44,9 @@
 # then configures with the options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
-# the DPDK driver set and installs. It keeps the effective build inputs (the
+# the DPDK driver set and installs into a stage of its scratch tree, with
+# pip's `--ignore-installed` for SPDK's Python package, so the install
+# uninstalls no package the host's Python holds. It keeps the effective build inputs (the
 # configure options, make variables, compiler version, compiler environment
 # and, where PREFIX as spelled differs from its resolved path, both paths) as
 # PREFIX/share/spdk-sys/build-inputs.txt, writes
@@ -368,9 +370,17 @@ build() (
   applied=$("${TOOL[@]}" apply native "$tree/applied" "$tree/spdk") || exit
   stage=$tree/stage$prefix
   mkdir -p "$stage"
+  # python/Makefile at SPDK_COMMIT forms the command that installs SPDK's Python package in `setup_cmd`: pip
+  # with the configured prefix and, under a DESTDIR, the stage as its root. Without `--ignore-installed`, pip
+  # first uninstalls a package `spdk` that the host's Python holds, as an earlier install leaves one: files
+  # outside PREFIX and the stage, and an error where the build's user cannot write them. A variable of
+  # Make's command line replaces the makefile's, so `make install` gets that command with the option. The
+  # variable holds each path as the script holds it: the top makefile hands Make's flags to a shell, which
+  # reads a reference `$(DESTDIR)` as its own syntax.
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
-    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
+    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage" \
+      "setup_cmd=pip install --ignore-installed --prefix=$prefix --root $tree/stage")
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the

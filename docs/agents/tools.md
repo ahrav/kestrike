@@ -4262,7 +4262,19 @@ file over the system's and the Python environment's; where the variable is unset
 file, pip reads the user's file, as pip 21.3.1 does. A host that reaches its wheels another way
 than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
 and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
-header, so `build-inputs.txt` holds no line for it. The launcher and the
+header, so `build-inputs.txt` holds no line for it. `build` gives `make install` pip's command
+itself, as the variable `setup_cmd` of Make's command line:
+`pip install --ignore-installed` with the prefix `configure` got and the stage as pip's root.
+`python/Makefile` of the pinned SPDK forms that command without the option, and pip then first
+uninstalls a package `spdk` that the host's Python holds, as an install made by hand under
+`/usr/local` leaves one where that Python searches it. That removes files outside PREFIX and the
+stage, and where the build's user cannot write them it ends `build` at its last step with pip's
+`Permission denied`. With the option pip writes the stage alone. The variable holds the two
+paths as the script holds them: the top makefile of the pinned SPDK hands Make's flags to a
+shell, which would read a reference to a Make variable as its own syntax.
+`the_controlled_build_has_pip_install_beside_a_package_the_host_holds` of
+`crates/kestrike-tools/tests/rust_lane_native.rs` holds the three words of `make install` over a
+stand-in; no case runs pip. The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.
 `native/header-digest.sh` starts its compiler under `PATH`, `HOME` and `TMPDIR` alone, whoever

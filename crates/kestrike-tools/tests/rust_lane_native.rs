@@ -2742,6 +2742,69 @@ fn the_controlled_build_passes_under_a_tmpdir_whose_default_acl_gives_its_group_
     }
 }
 
+/// `build` gives `make install` three words: `install`, the stage as `DESTDIR` and, as
+/// `setup_cmd`, the command that installs SPDK's Python package: pip with `--ignore-installed`,
+/// the prefix `configure` got and the stage as its root. Without the option pip first uninstalls
+/// a package of that name which the host's Python holds, outside PREFIX and the stage. The case
+/// fails on a `build` that gives `make install` no such word, on one that leaves the option out,
+/// and on one whose prefix or root is another path than `configure`'s prefix or the stage.
+#[test]
+fn the_controlled_build_has_pip_install_beside_a_package_the_host_holds() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &lane.path("install"), &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, NOTING_MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    written(
+        &stub_record(&krate, &machine),
+        record_head(&machine, HEADER_DIGEST),
+    );
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) { &install } else { &resolved };
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    // The stand-in `make install` runs this file with its own words.
+    written(
+        &lane.path("staging"),
+        "printf '%s\\n' \"$@\" > \"$lane/install-words\"\n",
+    );
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&install)
+        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let noted = read(&lane.path("install-words"));
+    let words: Vec<&str> = noted.lines().collect();
+    assert_eq!(words.len(), 3, "`make install` got the words {noted:?}");
+    assert_eq!(words[0], "install", "{noted:?}");
+    let stage = words[1]
+        .strip_prefix("DESTDIR=")
+        .unwrap_or_else(|| panic!("the second word of `make install` names no stage: {noted:?}"));
+    assert!(
+        Path::new(stage).starts_with(&scratch),
+        "the stage {stage} stands outside the build's scratch directory"
+    );
+    let pip = format!(
+        "setup_cmd=pip install --ignore-installed --prefix={} --root {stage}",
+        used.display()
+    );
+    assert_eq!(words[2], pip, "{noted:?}");
+}
+
 /// `build` hands `record` the device and inode of the directory it installed into, which it
 /// notes in the file `held` of its scratch tree, and `record` runs its two identity comparisons
 /// for a nonempty note alone. The stand-in `make install` puts a link to `/dev/null` at that
