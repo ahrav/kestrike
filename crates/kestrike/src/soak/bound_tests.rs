@@ -2402,7 +2402,13 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     let refused = receipted(&host, &mut setup.lock, |locked| {
         fs::rename(&store, &aside).unwrap();
         fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-        locked.open_receipt(&receipt, String::new())
+        locked.open_receipt(
+            &receipt,
+            &crate::soak::inputs::InForce::acceptance(crate::soak::Given {
+                value: false,
+                given: false,
+            }),
+        )
     })
     .map(drop);
     let stand_in = store_files(&state);

@@ -158,7 +158,7 @@ type Ran = Result<Option<(SoakFailure, Reach)>, String>;
 fn ran(run: Run<'_>) -> Ran {
     let Run { receipt, taken, .. } = &run;
     soak_bound(run.mappings, run.config, run.bound, |state| {
-        let file = state.open_receipt(receipt, taken.receipt_line())?;
+        let file = state.open_receipt(receipt, taken)?;
         startup_notice(format_args!("kestrike-soak: {taken}"));
         Ok(file)
     })

@@ -190,7 +190,7 @@ impl InForce {
         }
     }
 
-    pub fn receipt_line(&self) -> String {
+    pub(super) fn receipt_line(&self) -> String {
         let inputs: Vec<String> = self
             .inputs
             .iter()

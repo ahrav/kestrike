@@ -20,14 +20,15 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::output::{Descriptor, Sink as _, Threaded};
+use super::inputs::InForce;
+use super::output::{Descriptor, Output, Sink as _, Threaded};
 use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
@@ -65,9 +66,13 @@ impl Locked<'_> {
     ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
-    pub fn open_receipt(&self, path: &Path, first: String) -> Result<Receipt, String> {
+    pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
         let file = opened(path, self, self.store())?;
-        Ok(Receipt::over(file, first, super::SMOKE.patience))
+        Ok(Receipt::over(
+            file,
+            inputs.receipt_line(),
+            super::SMOKE.patience,
+        ))
     }
 }
 
@@ -89,6 +94,36 @@ enum Stage {
     Ended,
 }
 
+struct Emptied {
+    file: Descriptor,
+    own: Option<File>,
+}
+
+impl Write for Emptied {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Output for Emptied {
+    fn attempt(&mut self, part: &[u8]) -> io::Result<usize> {
+        if let Some(own) = self.own.take()
+            && own.metadata()?.is_file()
+        {
+            own.set_len(0)?;
+        }
+        self.file.attempt(part)
+    }
+
+    fn ready(&self, until: Instant) -> io::Result<bool> {
+        self.file.ready(until)
+    }
+}
+
 impl Receipt {
     pub(crate) fn over(file: File, first: String, patience: Duration) -> Self {
         Self {
@@ -98,45 +133,51 @@ impl Receipt {
         }
     }
 
-    fn delivered(&mut self) -> io::Result<()> {
-        if self.record.is_empty() {
-            return Ok(());
-        }
-        let record = String::from_utf8(std::mem::take(&mut self.record))
+    fn deliver(&mut self, record: Vec<u8>) -> io::Result<()> {
+        let record = String::from_utf8(record)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let mut writer = match std::mem::replace(&mut self.stage, Stage::Ended) {
             Stage::Untouched { file, first } => {
-                if file.metadata()?.is_file() {
-                    file.set_len(0)?;
-                }
-                let mut writer = Threaded::new(Descriptor::new(file), self.patience)?;
+                let output = Emptied {
+                    own: Some(file.try_clone()?),
+                    file: Descriptor::new(file),
+                };
+                let mut writer = Threaded::new(output, self.patience)?;
                 writer.print(first)?;
                 writer
             }
             Stage::Writing(writer) => writer,
             Stage::Ended => {
                 return Err(io::Error::other(
-                    "the receipt's first line was not written whole",
+                    "an earlier line of the receipt was not written whole",
                 ));
             }
         };
-        let printed = writer.print(record);
+        writer.print(record)?;
         self.stage = Stage::Writing(writer);
-        printed
+        Ok(())
     }
 }
 
-impl io::Write for Receipt {
+impl Write for Receipt {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.record.extend_from_slice(bytes);
-        if bytes.ends_with(b"\n") {
-            self.delivered()?;
+        while let Some(end) = self.record.iter().position(|&byte| byte == b'\n') {
+            let rest = self.record.split_off(end + 1);
+            let line = std::mem::replace(&mut self.record, rest);
+            self.deliver(line)?;
         }
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.delivered()
+        match self.record.is_empty() {
+            true => Ok(()),
+            false => {
+                let record = std::mem::take(&mut self.record);
+                self.deliver(record)
+            }
+        }
     }
 }
 

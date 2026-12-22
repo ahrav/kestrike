@@ -2929,7 +2929,9 @@ fn a_receipt_keeps_an_earlier_receipt_until_its_first_record_and_opens_with_its_
     let flushed = fs::read(&path).unwrap();
     writeln!(file, "record {}", 1).unwrap();
     let first = fs::read_to_string(&path).unwrap();
-    writeln!(file, "record 2")
+    file.write_all(b"record 2\nrecord 3\nrec").unwrap();
+    let split = fs::read_to_string(&path).unwrap();
+    file.write_all(b"ord 4")
         .and_then(|()| file.flush())
         .unwrap();
     drop(file);
@@ -2938,7 +2940,80 @@ fn a_receipt_keeps_an_earlier_receipt_until_its_first_record_and_opens_with_its_
     assert_eq!(undriven, earlier, "a receipt with no record");
     assert_eq!(flushed, earlier, "a flush with no record");
     assert_eq!(first, "the first line\nrecord 1\n");
-    assert_eq!(ended, "the first line\nrecord 1\nrecord 2\n");
+    assert_eq!(split, "the first line\nrecord 1\nrecord 2\nrecord 3\n");
+    assert_eq!(ended, format!("{split}record 4"));
+}
+
+#[test]
+fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_record() {
+    use super::super::inputs::{Given, InForce};
+    let state = state("receipt-run-inputs");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let seconds = Given {
+        value: 60,
+        given: false,
+    };
+    let seed = Given {
+        value: 9,
+        given: true,
+    };
+    let switch = Given {
+        value: true,
+        given: true,
+    };
+    let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".to_owned());
+    let taken = InForce::soak(seconds, seed, switch, bound);
+    let mut file = Locked::under(&lock).open_receipt(&path, &taken).unwrap();
+    let opened = fs::read(&path).unwrap();
+    writeln!(file, "record 1").unwrap();
+    drop(file);
+    let written = fs::read_to_string(&path).unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(opened, b"an earlier receipt");
+    assert_eq!(
+        written,
+        "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
+         \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
+         \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": true, \"given\": true}, \
+         \"KESTRIKE_N_REG\": {\"value\": 3, \"given\": true}}}\nrecord 1\n"
+    );
+}
+
+#[test]
+fn a_record_that_outlasts_its_bound_ends_a_receipt_that_took_its_first_line() {
+    let state = state("receipt-record-stalled");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let mut file = receipt(&fifo, Duration::from_millis(200));
+    writeln!(file, "record 1").unwrap();
+    let long = format!("{}\n", "x".repeat(1 << 20));
+    let cut = file
+        .write_all(long.as_bytes())
+        .map_err(|error| error.kind());
+    let mut held = vec![0; 1 << 21];
+    let mut read = 0;
+    while let Ok(more @ 1..) = reader.read(&mut held[read..]) {
+        read += more;
+    }
+    let behind = writeln!(file, "record 3").map_err(|error| error.to_string());
+    let rest = reader.read(&mut held[read..]).unwrap_or(0);
+    remove(&state);
+    assert_eq!(cut, Err(std::io::ErrorKind::TimedOut));
+    assert!(held.starts_with(b"the first line\nrecord 1\nxxx"));
+    assert_eq!(
+        behind,
+        Err("an earlier line of the receipt was not written whole".to_owned())
+    );
+    assert_eq!(rest, 0, "no later record stands behind the partial one");
 }
 
 #[test]
@@ -2977,7 +3052,7 @@ fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record()
     );
     assert!(held[..read + rest].iter().all(|&byte| byte == b'.'));
     assert_eq!(refused, Err(Some(libc::ENOSPC)));
-    let ended = Err("the receipt's first line was not written whole".to_owned());
+    let ended = Err("an earlier line of the receipt was not written whole".to_owned());
     assert_eq!((second, behind), (ended.clone(), ended));
 }
 
