@@ -138,13 +138,20 @@ block device.
   of a lane-backed formal property without its target's bounds text, its
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
-  mutation, no recipe and no step (the rule reads that declaration and no
+  mutation and no recipe, and with no step or with a step of which the
+  listing's member `stepped` states no scripted turn, the model's whole
+  `step`, the model's own `init`, unreduced inputs and a depth pinned at the
+  bound plus one (the rule reads that declaration and no
   run of the lane), or over a case of its record that the lane withholds
   from credit, that the Quint runner does not list or
   whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
-  compared items differs from that commit's, a ledger the base holds and the
+  compared items differs from that commit's, a held property that a case
+  under a step alone earns where a file of the Quint runner that states
+  that case's step, by the table the rule holds for the case's family, is
+  no file at that commit or in the working tree or differs between the
+  two, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. A
   commit the head reaches is one its history holds: a commit of the change's
   own branch is one, and stays one on `main` where the change lands as one
@@ -506,7 +513,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
 
 ## Documentation
 

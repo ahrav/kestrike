@@ -6,7 +6,7 @@ use crate::storage::EngineBudget;
 
 use super::{SIZES, Sizes, config, refusal, scene_sized, slot_zero};
 
-/// BOUNDED, for the set of occupied entries: the build charges one word for each 64 entries or part of them. Between tables of 63, 64 and 65 entries nothing of the charge moves but what one entry costs and the set's words, so the 65th entry costs what the 64th does and one word more. A build that leaves the set out of its charge charges the two entries alike.
+/// BOUNDED, for the set of occupied entries: the build charges one word for each 64 entries or part of them. Between tables of 191, 192 and 193 entries nothing of the charge moves but what one entry costs and the set's words, since the index of sent pending invalidates holds 256 buckets for each of the three, so the 193rd entry costs what the 192nd does and one word more. A build that leaves the set out of its charge charges the two entries alike.
 #[test]
 fn the_build_charges_a_word_of_the_occupied_set_for_each_64_entries() {
     let charged = |entries| {
@@ -18,13 +18,15 @@ fn the_build_charges_a_word_of_the_occupied_set_for_each_64_entries() {
         assert_eq!(refusal(sized, &mut budget), None, "the build fits");
         budget.used()
     };
-    let (below, full, above) = (charged(63), charged(64), charged(65));
+    let (below, full, above) = (charged(191), charged(192), charged(193));
     assert_eq!(above - full, full - below + size_of::<u64>());
 }
 
 /// A PASS READS THE OPERATIONS THE TABLE HOLDS, over a table whose high-water mark stands far above its operations. A table of 64 entries takes 40 gets at once behind an owner that takes no turn, one in each of its first 40 entries, and a turn reads the 40 in order, twice: in its step pass and for its returned time. All but the gets of entries 5, 17 and 38 are then cancelled, taken and retired, so the mark stands at 40 over three operations. One more get takes the entry freed last, entry 3, the last of the four gets the engine held: it is the newest operation and stands in the lowest entry. The next turn reads those four in each of the two passes, from the lowest entry up, and no other entry. A pass that walks to the mark reads 40 entries, a pass that takes the operations in the order of their submits reads entry 3 last, and a removal that leaves its entry in the set reads the entry of a retired get.
 ///
 /// The owner then takes its turns again and the policy is shown a lost session. The turn whose poll takes the next session's activating READY reads the four entries three times: in its step, in the pass behind that READY, and for its returned time. The pass behind an unsent INVALIDATE takes its entries from the same walk, and no case here reaches it.
+///
+/// In a build with debug assertions each turn reads the operations once more than these counts: the turn's debug assertion on the index of sent pending invalidates counts the pending ones through the driver's walk of every operation, which the record takes like any pass.
 #[test]
 fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other_entry() {
     let sizes = Sizes {
@@ -39,7 +41,8 @@ fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other
             .map(|n| scene.submit(key(n), Request::Get, &[], 10_000_000))
             .collect();
         scene.round();
-        let every: Vec<u32> = (0..40).chain(0..40).collect();
+        let reads = if cfg!(debug_assertions) { 3 } else { 2 };
+        let every = (0..40).collect::<Vec<u32>>().repeat(reads);
         // The record starts here.
         drop(take_read());
         scene.round();
@@ -62,7 +65,7 @@ fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other
         let newest = scene.submit(key(40), Request::Get, &[], 10_000_000);
         drop(take_read());
         scene.round();
-        assert_eq!(take_read(), [3, 5, 17, 38, 3, 5, 17, 38]);
+        assert_eq!(take_read(), [3, 5, 17, 38].repeat(reads));
         let held = [gets[5], gets[17], gets[38], newest];
         for id in held {
             assert!(
@@ -83,7 +86,7 @@ fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other
                 break;
             }
         }
-        let thrice = [3, 5, 17, 38].repeat(3);
+        let thrice = [3, 5, 17, 38].repeat(reads + 1);
         assert_eq!(
             activating.as_deref(),
             Some(&thrice[..]),
