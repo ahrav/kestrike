@@ -34,6 +34,7 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
     }
     for cause in [
         Rerun::ControllerEvent,
+        Rerun::Metadata,
         Rerun::RecordedHolder,
         Rerun::Poisoned,
         Rerun::Unwound,

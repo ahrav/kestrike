@@ -8,8 +8,8 @@
 //! - FINAL-STATUS-KEPT: a turn that ends the tenure builds a status whatever the period, and a status the held cell
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
-//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties. A turn
+//!   that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under, or where its work
