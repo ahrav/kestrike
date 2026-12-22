@@ -719,12 +719,20 @@ name on the volume's record, with the shard record still naming this host owner 
 publishes a parked status, and the host reads healthy. The park ends at its first role read that returns no such
 name, and the process's next incarnation, which its supervisor starts behind its backoff, publishes its
 `Starting` status: the silence that starts the takeover this section describes counts from that incarnation's
-first status, and not from the name's correction. While the park's role reads fail on a store client that stays
+first status, and not from the name's correction. A name that leaves and lands again ends the park at each
+leaving, and each next incarnation's `Starting` status renews the time of the agent's row: a name that leaves at
+least once in each restart grace keeps the host reading healthy with no parked status standing, and the
+takeover does not start; the supervisor's backoff bounds the rate of those restarts, and nothing bounds their
+count. While the park's role reads fail on a store client that stays
 usable, it keeps a parked status it publishes, also behind the name's correction, until a read returns the
-records. Short of the store's return to this host, no act on the parked process ends that span: a stop request
-ends the park and its process (`Exit::Stopped`), and the agent's row keeps the parked status it last took, which
-`healthy` sets aside from the silence rule at any age while the agent's sync lists the host owner of the shard
-(`host/agent.rs`). The zone counts `need-fresh` and `owner-attach-ended`
+records. A stop request through the supervisor is final (STOP-IS-FINAL of the supervisor's policy): it ends that
+park and its process (`Exit::Stopped`), nothing is started behind it, and the agent's row keeps the parked
+status it last took, which `healthy` sets aside from the silence rule at any age while the agent's sync lists
+the host owner of the shard (`host/agent.rs`). A process that is killed, or that ends on a stop it took by
+itself, is started again by its supervisor (EVERY-END-RESTARTS), and the next incarnation publishes `Starting`
+ahead of its role read, which takes the parked row's place with no return of the store; while the store's reads
+fail, that incarnation ends at its role read (`Rerun::Records`), and each such restart renews `Starting`, so
+the host goes on reading healthy. The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
