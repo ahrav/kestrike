@@ -1138,7 +1138,7 @@ fn put_shape_member(
             "{member}: received"
         );
         assert!(
-            client.upload_snapshot(id).contains("sends: 1"),
+            client.upload_snapshot(id).text.contains("sends: 1"),
             "{member}: the PREPARE was resent"
         );
     }
@@ -1182,7 +1182,7 @@ fn put_shape_member(
     );
     let after = client.upload_snapshot(id);
     assert_ne!(after, before, "{member}: acted on");
-    (client.put_outcome(id), client.put_receipt(id), after)
+    (client.put_outcome(id), client.put_receipt(id), after.text)
 }
 
 /// The foreign manifest of the shape tests: the prepared 3-fragment total split as 100 metadata bytes and the rest, so only the shape differs.

@@ -41,6 +41,7 @@ fn prepare_answered(world: &Mixed<'_, '_, '_>) -> bool {
     world.history.put.is_some_and(|id| {
         world.scene.clients[0]
             .upload_snapshot(id)
+            .text
             .contains("phase: Ready")
     })
 }

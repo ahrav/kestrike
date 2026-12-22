@@ -677,7 +677,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Upload `id`'s whole state; see [`UploadCore::snapshot`].
     #[cfg(test)]
-    pub(super) fn upload_snapshot(&self, id: RequestId) -> String {
+    pub(super) fn upload_snapshot(&self, id: RequestId) -> super::upload::Snapshot {
         self.upload.snapshot(&self.requests, id)
     }
 

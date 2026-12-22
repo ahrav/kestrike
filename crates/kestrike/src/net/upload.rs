@@ -296,6 +296,16 @@ impl Upload {
     }
 }
 
+/// What [`UploadCore::snapshot`] reads of one upload. Two snapshots are equal where the text and the bytes are, so a comparison reads a held slot's bytes as bytes, and `Debug` alone writes them out.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    /// The upload's record, what each source slot it holds states beside its bytes, its timer, its due marks and the free list head.
+    pub(super) text: String,
+    /// The bytes of each source slot the upload holds, in slot order.
+    pub(super) bytes: Vec<Vec<u8>>,
+}
+
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
@@ -495,8 +505,8 @@ impl<'a> UploadCore<'a> {
 
     /// Upload `id`'s record with the source slots it holds and their bytes, its timer, its due marks and the free list head, for a test that compares an upload's whole state across one input.
     #[cfg(test)]
-    pub(super) fn snapshot(&self, requests: &ClientRequests<'_>, id: RequestId) -> String {
-        let held: Vec<_> = self
+    pub(super) fn snapshot(&self, requests: &ClientRequests<'_>, id: RequestId) -> Snapshot {
+        let (held, bytes): (Vec<_>, Vec<_>) = self
             .slots
             .iter()
             .filter(|slot| slot.holder.is_some_and(|(holder, _)| holder == id))
@@ -504,25 +514,20 @@ impl<'a> UploadCore<'a> {
                 let (holder, len, prev, next) = (slot.holder, slot.len, slot.prev, slot.next);
                 let (guard_us, due, crc) = (slot.guard_us, slot.due, slot.crc);
                 (
-                    holder,
-                    len,
-                    prev,
-                    next,
-                    guard_us,
-                    due,
-                    crc,
+                    (holder, len, prev, next, guard_us, due, crc),
                     slot.bytes().to_vec(),
                 )
             })
-            .collect();
-        format!(
+            .unzip();
+        let text = format!(
             "{:?} {held:?} timer {:?} marked {} data {} free {:?}",
             requests.upload(id),
             self.timers.get(usize::from(id.slot())),
             self.marked.contains(id.slot()),
             self.data.contains(id.slot()),
             self.free,
-        )
+        );
+        Snapshot { text, bytes }
     }
 
     /// The source slots, for a test that probes `writable` while a device reads them.
