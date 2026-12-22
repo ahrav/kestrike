@@ -340,9 +340,8 @@ fn user_namespace() -> Result<u64, String> {
         return Err(unread(io::Error::other("the entry is no directory")));
     }
     in_proc(held).map_err(unread)?;
-    // SAFETY: `held` is the new descriptor that the `openat2` above
-    // returned. The caller transfers sole ownership of `held` to the
-    // `OwnedFd`.
+    // SAFETY: `held` is the descriptor that the `openat2` above returned.
+    // With a kernel-provided result, the caller owns `held` exclusively until `from_raw_fd` takes ownership.
     let held = unsafe { OwnedFd::from_raw_fd(held) };
     let mut link = [0_u8; 64];
     // SAFETY: `readlinkat` reads the NUL-terminated name and writes at most
