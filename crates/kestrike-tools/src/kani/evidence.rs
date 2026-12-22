@@ -27,8 +27,8 @@ use crate::json::Value;
 use crate::python::hexdigest;
 use crate::text::{Text, newlines};
 
-/// The reader accepts an evidence file whose opened descriptor reports a length of at most 1 GiB,
-/// and refuses one that reports more before it reads a byte.
+/// The reader refuses an evidence file whose opened descriptor reports a length above 1 GiB
+/// before it reads a byte.
 pub const READ_BOUND: u64 = 1 << 30;
 
 #[derive(Debug)]
