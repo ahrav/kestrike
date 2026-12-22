@@ -13,6 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
     b_host, c_host, d_host, instance_of, rewrite, shard_record, volume_now, with_c, with_c_and_b,
 };
+use crate::net::ownership::Shard;
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::shard;
@@ -1007,6 +1008,46 @@ fn an_end_over_a_record_of_single_reach_refuses_single_reach_and_ends_nothing() 
         ..record
     };
     end_refuses(single, ReconcileError::SingleReach);
+}
+
+#[test]
+fn a_fence_step_over_a_volume_record_that_names_another_shard_refuses_foreign_volume() {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    let foreign = ReconcileError::ForeignVolume;
+    for (named, refused) in [
+        (None, None),
+        (Some(shard()), None),
+        (Some(another), Some(foreign)),
+    ] {
+        let name = |store: &Shared| rewrite_volume(store, |volume| volume.shard = named);
+
+        let (store, mut steps, read) = first_witness();
+        name(&store);
+        let before = volume_now(&store);
+        assert_eq!(
+            witness(&mut steps, &store).err(),
+            refused,
+            "naming {named:?}: the witness"
+        );
+        let lookup = Some(owner_instance(&store));
+        let gate = StandbyGate::qualified();
+        let end = steps.end_deposed(&gate, &read, lookup, &[], &shown());
+        assert_eq!(
+            (end.err(), volume_now(&store) == before),
+            (refused, refused.is_some()),
+            "naming {named:?}: the end"
+        );
+
+        let (store, mut steps, behind) = ended();
+        name(&store);
+        let before = volume_now(&store);
+        let wrote = clean_mark(&mut steps, &behind);
+        assert_eq!(
+            (wrote.err(), marked(&store), volume_now(&store) == before),
+            (refused, refused.is_none(), refused.is_some()),
+            "naming {named:?}: the mark"
+        );
+    }
 }
 
 /// A volume the shard record's fixture does not name.

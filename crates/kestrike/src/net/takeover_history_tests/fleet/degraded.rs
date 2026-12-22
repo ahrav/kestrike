@@ -210,7 +210,7 @@ impl Logged {
         };
         Self {
             steps: plan.steps.iter().map(logged).collect(),
-            refused: (plan.alarm_only()).map(|(step, _)| logged(&step)).collect(),
+            refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
         }
     }

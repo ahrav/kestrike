@@ -1930,7 +1930,8 @@ impl VolumeRecord {
             .is_some_and(|event| matches!(event.kind, EventKind::Ended | EventKind::Gone))
     }
 
-    /// Whether the record holds a pair of `host`, pinning a live attach or an ended entry.
+    /// Whether the record holds a pair of `host`, pinning a retained attach, live or marked by a later format-2
+    /// detach or force detach, or an ended entry.
     pub(crate) fn records_pair_of(&self, host: Host) -> bool {
         self.pairs.iter().any(|recorded| recorded.host == host)
     }

@@ -858,6 +858,60 @@ fn a_stray_attachment_at_a_paused_owner_s_loss_keeps_the_owner_live_under_the_en
     cell.clean();
 }
 
+#[test]
+fn a_volume_record_that_names_another_shard_takes_no_step_of_the_owner_s_fence() {
+    let other = Shard::new(2).unwrap();
+    let fence = |survey: &Survey, owner: Host| -> Vec<Step> {
+        let plan = survey.plan();
+        let lines = plan.unrun().map(|(step, _)| step);
+        let of = |step: &Step| match *step {
+            Step::End { host, .. }
+            | Step::Detach { host, .. }
+            | Step::ReleaseAttach { host, .. } => host == owner,
+            _ => false,
+        };
+        plan.steps.iter().copied().chain(lines).filter(of).collect()
+    };
+    let live = |cell: &Cell, owner: Host| cell.volume(1).live(owner).is_some();
+    type Reached = fn(&Cell, Host) -> bool;
+    let states: [(&str, Reached, usize); 3] = [
+        ("live", |_, _| true, 0),
+        (
+            "ended",
+            |cell, owner| cell.volume(1).live(owner).is_none(),
+            0,
+        ),
+        ("marked", |cell, owner| marked(&cell.volume(1), owner), 1),
+    ];
+    for (state, reached, sent) in states {
+        for (named, fences) in [(None, true), (Some(other), false)] {
+            let row = format!("{state}, naming {named:?}");
+            let (mut cell, owner) = fenced_cell();
+            let standby = cell.shard(1).standby.unwrap();
+            if state != "live" {
+                run(&mut cell, Some(standby), TICKS, |cell| reached(cell, owner));
+            }
+            assert!(reached(&cell, owner), "{row}");
+            assert_eq!(live(&cell, owner), state == "live", "{row}");
+            assert_eq!(detach_calls(&cell, owner), sent, "{row}");
+            if state == "marked" {
+                attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
+            }
+            plant_volume(&cell, 1, |held| held.shard = named);
+            let before = cell.volume(1);
+            let mut planned = Vec::new();
+            for _ in 0..20 {
+                let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+                planned.extend(fence(&survey, owner));
+            }
+            assert_eq!(!planned.is_empty(), fences, "{row}: {planned:?}");
+            let calls = sent + usize::from(fences);
+            assert_eq!(detach_calls(&cell, owner), calls, "{row}");
+            assert!(fences || cell.volume(1) == before, "{row}: no volume write");
+        }
+    }
+}
+
 fn nominated_part(
     cell: &mut Cell,
     standby: Host,
