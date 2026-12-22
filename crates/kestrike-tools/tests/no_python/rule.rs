@@ -868,7 +868,7 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
 /// places a constant by its path passes those two lines, and one that lets a name's spelling
 /// place a constant passes a start of the interpreter below.
 #[test]
-fn a_start_names_the_constant_of_the_scope_its_path_names() {
+fn module_paths_tell_no_two_constants_of_one_name_apart() {
     let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
                    const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::PROGRAM);\n    \
                    Command::new(fixture::PROGRAM);\n}\n";
