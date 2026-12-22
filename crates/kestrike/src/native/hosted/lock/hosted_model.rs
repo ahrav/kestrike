@@ -1,6 +1,6 @@
 //! Loom model of the handle's lock: callers and a polling actor run the production [`Shared`] over Loom's mutex and conditions and the model's own [`Timer`], and each kernel is checked over every schedule, or over every schedule within its preemption bound.
 //!
-//! The timer. Loom's timed wait returns at a signal alone, so whether a deadline comes is the model's choice, one [`Mode`] for each history. Under `Expiring` a wait with a deadline returns at once, the lock held throughout, with the clock at that deadline. Under `Signalled` no deadline comes and a wait returns at a signal alone. A wait with no deadline, the polling side's idle, blocks for a signal under both modes. The clock and the marks a history leaves for its checks are plain words, so a read or a write of one is no scheduling point: Loom 0.7.2 switches threads at a lock's acquisition, at a condition's wait and notify, at a thread's join and end, and at each read and each write of the lock's one word that the polling side reads with no lock, which is Loom's atomic here. That word is written inside a section alone, where no other section runs beside it, so a mark stored behind a call that ends with its section is stored in the same step as that section's release, and the marks read behind a refused submit, which signals no condition, are read in the step of the release of the section that refused it.
+//! The timer. Loom's timed wait returns at a signal alone, so whether a deadline comes is the model's choice, one [`Mode`] for each history. Under `Expiring` a wait with a deadline returns at once, the lock held throughout, with the clock at that deadline. Under `Signalled` no deadline comes and a wait returns at a signal alone. A wait with no deadline, the polling side's idle, blocks for a signal under both modes. The clock and the marks a history leaves for its checks are plain words, so a read or a write of one is no scheduling point: Loom 0.7.2 switches threads at a lock's acquisition, at a condition's wait and notify, at a thread's join and end, and at each read and each write of the words a thread reads with no lock, which are Loom's atomics here: the lock's one word of the polling side's work, and each entry's mark of its pending request. Those words are written inside a section alone, where no other section runs beside it, and a release, a publication of retirements alone and a refused submit write no entry's mark. So a history's mark stored behind a call that ends with its section is stored in the same step as that section's release, and the history's marks read behind a refused submit, which signals no condition, are read in the step of the release of the section that refused it.
 //!
 //! The polling actor is a thread on the production polling side. Each turn it drains the work into storage with room for twice the table's entries, answers each started request `Complete` followed by its retirement, and publishes; it idles with no deadline between turns and ends with the turn that finds admission closed.
 //!
@@ -12,10 +12,11 @@
 //! - Readers: one request and two waiters of its ticket. Its terminal is published by a polling actor beside the waiters, or by one polling turn ahead of them with the clock then moved to the deadline or past it, or written by a take of the model's thread at the deadline beside them. Exactly one reader takes the terminal and every other reads `Gone`.
 //! - Stop: a table of two entries, two callers of one request each and a polling actor that starts requests and publishes nothing, under `Signalled`. The model's thread closes admission and stops. Every caller whose submit was taken reads `Stopped`, every other submit is refused `Stopped`, and so is one behind the stop. Two entries are the least that hold two waiters apart: the waiters of one ticket wake each other, since the one that takes the terminal signals its entry.
 //! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
+//! - Polled: one request submitted ahead of the threads, a polling actor, a second reader that takes the first ticket once, and the model's thread, which polls `take` for the first request, yielding at each `Pending`, moves the clock, ahead of the first deadline still, submits a second request, whose deadline is another, and polls it, under `Signalled`. Each `Pending` names its own request's deadline, also where the second reader's take stands across the first request's end and the second's submit; exactly one reader takes the first terminal, each request is read `Complete` once, and the first ticket reads `Gone` behind its terminal's return.
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), and an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor, the stop kernel and the polled kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`.
 
@@ -306,9 +307,14 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
                 started,
                 admitted_us,
             } => table.admitted(started, admitted_us),
-            Report::Ended { started, terminal } => {
-                refused += usize::from(table.publish(started, terminal, end_us).is_err());
-            }
+            Report::Ended { started, terminal } => match table.publish(started, terminal, end_us) {
+                Ok(wrote) => {
+                    if wrote {
+                        shared.mark(&table, started.entry);
+                    }
+                }
+                Err(_) => refused += 1,
+            },
             Report::Retired { started } => refused += usize::from(!table.retired(started)),
         }
     }
@@ -325,6 +331,9 @@ fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
             }
             taken => {
                 let done = matches!(taken, Taken::Done(_));
+                if done {
+                    shared.mark(&table, ticket.entry);
+                }
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
                 return shared.taken(ticket, taken, parked);
@@ -344,6 +353,9 @@ fn wait_uncounted(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
             }
             taken => {
                 let done = matches!(taken, Taken::Done(_));
+                if done {
+                    shared.mark(&table, ticket.entry);
+                }
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
                 return shared.taken(ticket, taken, parked);
@@ -365,6 +377,9 @@ fn stop_waking_one_entry(shared: &Shared<Clock>) {
     let mut table = shared.lock();
     table.stop(shared.timer.now_us());
     shared.note_waiting(&table);
+    for at in 0..table.entries() {
+        shared.mark(&table, at);
+    }
     drop(table);
     shared.waiters[0].notify_all();
     shared.polling.notify_one();
@@ -650,6 +665,99 @@ fn reuse(witnesses: &Witnesses) {
     witnesses.note("a refusal between the retirement and the return", seen[2]);
 }
 
+fn polled(witnesses: &Witnesses) {
+    let shared = shared(1, Mode::Signalled);
+    let first = ask(&shared, 1).expect("a free entry takes a get");
+    let actor = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || Actor::new(&shared, Polling::Production).run(&shared))
+    };
+    // The second reader of the first ticket: one take, which stands beside every step below.
+    let reader = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || match shared.take(first.submitted.ticket) {
+            Taken::Pending { deadline_us } => {
+                assert_eq!(
+                    deadline_us, first.deadline_us,
+                    "a pending take read another request's deadline"
+                );
+                Some(false)
+            }
+            Taken::Gone => None,
+            taken => {
+                let outcome = settle(&shared, &first, taken);
+                assert_eq!(
+                    outcome,
+                    Outcome::Complete,
+                    "a polled request ended otherwise"
+                );
+                Some(true)
+            }
+        })
+    };
+    let mut polls = 0u32;
+    let own = loop {
+        match shared.take(first.submitted.ticket) {
+            Taken::Pending { deadline_us } => {
+                assert_eq!(
+                    deadline_us, first.deadline_us,
+                    "a pending take read another request's deadline"
+                );
+                polls += 1;
+                thread::yield_now();
+            }
+            Taken::Gone => break None,
+            taken => break Some(settle(&shared, &first, taken)),
+        }
+    };
+    // The clock moves, ahead of the first deadline still, so the entry's next request has another deadline.
+    shared.timer.now_us.store(WAIT_US / 2, Relaxed);
+    let second = loop {
+        match ask(&shared, 2) {
+            Ok(asked) => break asked,
+            Err(cause) => {
+                assert_eq!(cause, Refusal::Busy, "an open table refused a get");
+                thread::yield_now();
+            }
+        }
+    };
+    assert_ne!(second.deadline_us, first.deadline_us);
+    let outcome = loop {
+        match shared.take(second.submitted.ticket) {
+            Taken::Pending { deadline_us } => {
+                assert_eq!(
+                    deadline_us, second.deadline_us,
+                    "a pending take read another request's deadline"
+                );
+                thread::yield_now();
+            }
+            taken => break settle(&shared, &second, taken),
+        }
+    };
+    assert_eq!(
+        outcome,
+        Outcome::Complete,
+        "a polled request ended otherwise"
+    );
+    let read = reader.join().unwrap();
+    assert_eq!(
+        own,
+        (read != Some(true)).then_some(Outcome::Complete),
+        "the readers of the first ticket took other than its one terminal"
+    );
+    shared.close();
+    actor.join().unwrap();
+    let in_use = shared.counters().entries_in_use;
+    assert_eq!(in_use, 0, "the entry stayed in use");
+    witnesses.note("a take that read pending", polls > 0);
+    witnesses.note(
+        "a first take that read the completion",
+        polls == 0 && own.is_some(),
+    );
+    witnesses.note("a second reader that read pending", read == Some(false));
+    witnesses.note("a second reader behind the first request", read.is_none());
+}
+
 #[test]
 fn a_completion_leaves_the_table_at_most_once_for_its_own_caller() {
     let polling = Some(Polling::Production);
@@ -745,4 +853,14 @@ fn negative_control_an_idle_that_parks_unmarked_is_signalled_by_no_submit() {
     explore_bounded(move |witnesses| {
         callers(Mode::Signalled, polling, Wait::Production, witnesses)
     });
+}
+
+#[test]
+fn a_polled_take_reads_pending_with_its_own_deadline_until_it_reads_its_one_terminal() {
+    explore_bounded(polled).require(&[
+        "a take that read pending",
+        "a first take that read the completion",
+        "a second reader that read pending",
+        "a second reader behind the first request",
+    ]);
 }
