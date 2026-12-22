@@ -1676,6 +1676,10 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+pub(crate) fn gated_returned(_code: &str) -> bool {
+    false
+}
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}

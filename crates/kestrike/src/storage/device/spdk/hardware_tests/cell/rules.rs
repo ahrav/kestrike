@@ -7,11 +7,8 @@ use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened, label};
 use super::pattern::{Act, Pattern};
-use crate::failover::evidence::NotSole;
-use crate::failover::report::Ended;
-use crate::failover::restart;
+use crate::storage::MetadataOutcome;
 use crate::storage::recovery::Session;
-use crate::storage::{Coded, MetadataOutcome, OpenReason};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -417,41 +414,9 @@ pub(crate) enum Six {
 /// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
 pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
 
-pub(crate) const WAITS: &str = "Recovery::Waits";
-
-/// The gated owner's reason code for a refused open starts with `ended_code(ended)`, which identifies the exit kind.
-pub(crate) fn ended_code(ended: Ended) -> String {
-    format!("Exit::{ended:?}")
-}
-
-struct Written<'c, C>(&'c C);
-
-impl<C: Coded> std::fmt::Display for Written<'_, C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.write_code(f)
-    }
-}
-
-/// The gated owner uses `retire_code` as the reason code when a sequence's refused check ends an open with
-/// `Exit::Retire`. The second word identifies the check.
-pub(crate) fn retire_code(check: &impl Coded) -> String {
-    let text = Written(check).to_string();
-    let name = text.split(' ').next().unwrap_or_default();
-    format!("{} {name}", ended_code(Ended::Retire))
-}
-
 /// The fixture owner uses the label for `MetadataOutcome::StaleSession` as its return reason code.
 fn fixture_returned(code: &str) -> bool {
     code == label(&MetadataOutcome::StaleSession)
-}
-
-fn gated_returned(code: &str) -> bool {
-    let holding = restart::Check::NotHolding(NotSole::ForeignHolder);
-    let stale = OpenReason::Metadata(MetadataOutcome::StaleSession);
-    code == WAITS
-        || code == ended_code(Ended::Retired)
-        || code == retire_code(&holding)
-        || code == stale.to_string()
 }
 
 /// `Order` states what the ledger shows of a refused open that rule 5 passes.
@@ -859,7 +824,7 @@ impl Case<'_> {
         let open = self.open;
         let said = match open.composition {
             Composition::Fixture => fixture_returned(&open.reason_code),
-            Composition::Cache { .. } => gated_returned(&open.reason_code),
+            Composition::Cache { .. } => super::binding::gated_returned(&open.reason_code),
         };
         if open.open != Opened::Refused || !said {
             return None;

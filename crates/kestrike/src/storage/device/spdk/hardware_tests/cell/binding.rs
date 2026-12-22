@@ -1712,6 +1712,40 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+pub(crate) const WAITS: &str = "Recovery::Waits";
+
+pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {
+    format!("Exit::{ended:?}")
+}
+
+struct Written<'c, C>(&'c C);
+
+impl<C: crate::storage::Coded> std::fmt::Display for Written<'_, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.write_code(f)
+    }
+}
+
+pub(crate) fn retire_code(check: &impl crate::storage::Coded) -> String {
+    let text = Written(check).to_string();
+    let name = text.split(' ').next().unwrap_or_default();
+    let retire = ended_code(crate::failover::report::Ended::Retire);
+    format!("{retire} {name}")
+}
+
+pub(crate) fn gated_returned(code: &str) -> bool {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::report::Ended;
+    use crate::failover::restart::Check;
+    use crate::storage::{MetadataOutcome, OpenReason};
+    let holding = Check::NotHolding(NotSole::ForeignHolder);
+    let stale = OpenReason::Metadata(MetadataOutcome::StaleSession);
+    code == WAITS
+        || code == ended_code(Ended::Retired)
+        || code == retire_code(&holding)
+        || code == stale.to_string()
+}
+
 #[cfg(test)]
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};

@@ -580,6 +580,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("owner_tests.rs".to_owned(), 5),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
+        ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
@@ -788,6 +789,50 @@ fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() 
 }
 
 #[test]
+fn the_open_reason_and_the_coded_checks_are_named_in_the_binding_file_alone() {
+    let lacked = [concat!("Open", "Reason"), concat!("Cod", "ed")];
+    let names = |text: &str| lacked.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("use crate::storage::{{{}, MetadataOutcome}};", lacked[0]),
+        format!("fn code(check: &impl {}) -> String", lacked[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::gated_returned(&open.reason_code)",
+        "use crate::storage::MetadataOutcome;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["rules.rs", "rules_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn gated_returned(").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(
+        recipe
+            .matches("| `retire_code`, `gated_returned` | ")
+            .count(),
+        1
+    );
+    assert_eq!(names(head), head != start, "binding.rs");
+}
+
+#[test]
 fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
     let shim = concat!("spdk_sys", "_log_");
     let latch = [
@@ -956,6 +1001,7 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const RETURNED: &str = "returned";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1082,7 +1128,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
-const REPLACEMENTS: [(&str, &str, &str); 63] = [
+const REPLACEMENTS: [(&str, &str, &str); 64] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1911,6 +1957,53 @@ const REPLACEMENTS: [(&str, &str, &str); 63] = [
         PEAK,
         concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
         concat!("    let _ = volume;\n", "    None\n"),
+    ),
+    (
+        RETURNED,
+        concat!(
+            "pub(crate) const WAITS: &str = \"Recovery::Waits\";\n",
+            "\n",
+            "pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {\n",
+            "    format!(\"Exit::{ended:?}\")\n",
+            "}\n",
+            "\n",
+            "struct Written<'c, C>(&'c C);\n",
+            "\n",
+            "impl<C: crate::storage::Cod",
+            "ed> std::fmt::Display for Written<'_, C> {\n",
+            "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n",
+            "        self.0.write_code(f)\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn retire_code(check: &impl crate::storage::Cod",
+            "ed) -> String {\n",
+            "    let text = Written(check).to_string();\n",
+            "    let name = text.split(' ').next().unwrap_or_default();\n",
+            "    let retire = ended_code(crate::failover::report::Ended::Retire);\n",
+            "    format!(\"{retire} {name}\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn gated_returned(code: &str) -> bool {\n",
+            "    use crate::failover::evidence::NotSole;\n",
+            "    use crate::failover::report::Ended;\n",
+            "    use crate::failover::restart::Check;\n",
+            "    use crate::storage::{MetadataOutcome, Open",
+            "Reason};\n",
+            "    let holding = Check::NotHolding(NotSole::ForeignHolder);\n",
+            "    let stale = Open",
+            "Reason::Metadata(MetadataOutcome::StaleSession);\n",
+            "    code == WAITS\n",
+            "        || code == ended_code(Ended::Retired)\n",
+            "        || code == retire_code(&holding)\n",
+            "        || code == stale.to_string()\n",
+            "}\n",
+        ),
+        concat!(
+            "pub(crate) fn gated_returned(_code: &str) -> bool {\n",
+            "    false\n",
+            "}\n",
+        ),
     ),
     (
         SOAK,

@@ -4792,6 +4792,11 @@ fn rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_eve
         (case.verdict(), case.verdict_under(Arm::Control))
     };
     let (fixture, cache) = (Composition::Fixture, Composition::Cache { named: None });
+    let gated = std::cell::Cell::new(false);
+    super::binding::head_form! {
+        gated.set(true);
+    }
+    let gated = gated.get();
     let rows = [
         (fixture, "StaleSession", true),
         (fixture, "store", false),
@@ -4801,10 +4806,10 @@ fn rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_eve
         (fixture, "Superseded", false),
         (fixture, "Exit::Retired", false),
         (fixture, "MetadataOutcome::StaleSession", false),
-        (cache, "Recovery::Waits", true),
-        (cache, "Exit::Retired", true),
-        (cache, "Exit::Retire restart::Check::NotHolding", true),
-        (cache, "MetadataOutcome::StaleSession", true),
+        (cache, "Recovery::Waits", gated),
+        (cache, "Exit::Retired", gated),
+        (cache, "Exit::Retire restart::Check::NotHolding", gated),
+        (cache, "MetadataOutcome::StaleSession", gated),
         (cache, "Exit::Retire", false),
         (cache, "Exit::Retire restart::Check::Local", false),
         (cache, "Exit::Retire fresh::Check::Volume", false),
@@ -4852,6 +4857,10 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
     let hits: Vec<Answer> = (hits.into_iter())
         .chain(none[1..].iter().cloned())
         .collect();
+    let gated = std::cell::Cell::new(None);
+    super::binding::head_form! {
+        gated.set(Some(Order::Unshown));
+    }
     type Row<'r> = (
         &'r str,
         &'r Opening,
@@ -4899,7 +4908,7 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
             session(5, 2),
             Event::Return,
             &[],
-            Some(Order::Unshown),
+            gated.get(),
         ),
         (
             "a refusal for another cause",
