@@ -43,6 +43,11 @@
 //! stop each run under a deadline of 30 seconds, and the teardown (the
 //! unregistration, the detach and the environment finish) under a third.
 //! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
+//!
+//! Neither run reads an argument. A command line that holds one, `--help` among them, starts no run: it exits 2
+//! with one line that names the variables each run starts with, ahead of the owner lock, the receipt and the
+//! mappings record. A run that dropped the word would start behind it, and a soak run empties the receipt its
+//! environment names ahead of its refusal of a mappings record that does not read.
 
 use std::env::VarError;
 use std::path::Path;
@@ -55,6 +60,14 @@ use kestrike::soak::{
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
+
+const ARGUMENT_USAGE: &str = "kestrike-soak: the command line holds an argument, and neither run reads one: a soak run takes KESTRIKE_MAPPINGS, KESTRIKE_SOAK_RECEIPT and its numbers from the environment, and the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS; no run started";
+
+/// `argued` writes [`ARGUMENT_USAGE`] and returns the usage status, in the place of either run.
+fn argued() -> ExitCode {
+    complain(ARGUMENT_USAGE);
+    ExitCode::from(2)
+}
 
 fn number(name: &str, default: u64) -> Option<u64> {
     match std::env::var(name) {
@@ -84,7 +97,11 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 
 fn main() -> ExitCode {
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    match selected(selector.as_deref(), soak, acceptance) {
+    let run = match std::env::args_os().nth(1) {
+        Some(_) => selected(selector.as_deref(), argued, |_| argued()),
+        None => selected(selector.as_deref(), soak, acceptance),
+    };
+    match run {
         Ok(status) => status,
         Err(error) => {
             complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));

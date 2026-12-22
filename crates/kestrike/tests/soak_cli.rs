@@ -489,11 +489,17 @@ fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_e
     let absent = dir.join("absent/mappings");
     let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     usage.env_clear();
+    let mut soak_argument = soak_command(&absent, &dir.join("receipt"), "1");
+    soak_argument.arg("--help");
+    let mut acceptance_argument = acceptance_command("1", Some(&absent));
+    acceptance_argument.arg("--help");
     let rows = [
         ("acceptance-selector", acceptance_command("2", None)),
         ("acceptance-usage", acceptance_command("1", None)),
         ("acceptance-error", acceptance_command("1", Some(&absent))),
+        ("acceptance-argument", acceptance_argument),
         ("soak-usage", usage),
+        ("soak-argument", soak_argument),
         (
             "soak-mappings",
             soak_command(Path::new("notes"), Path::new("receipt"), "1"),
@@ -886,6 +892,57 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
         assert!(output.stdout.is_empty(), "{output:?}");
     }
     assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+const ARGUMENT_USAGE: &str = "kestrike-soak: the command line holds an argument, and neither run reads one: a soak run takes KESTRIKE_MAPPINGS, KESTRIKE_SOAK_RECEIPT and its numbers from the environment, and the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS; no run started\n";
+
+/// The rows hold a help word, a word that reads as an option with its value, and an empty word, so a refusal of
+/// the help words alone fails; each row runs in both modes under an environment that starts a run. The last
+/// part shows that environment starting a soak run once the argument is gone: the run takes the lock and
+/// empties the receipt before it refuses the record.
+#[test]
+fn a_command_line_that_holds_an_argument_starts_neither_run_and_keeps_the_receipt_and_the_directory()
+ {
+    let dir = scratch("argument");
+    let mappings = dir.join("mappings");
+    let receipt = dir.join("receipt");
+    fs::write(&mappings, b"not a mappings record").unwrap();
+    fs::write(&receipt, b"the previous receipt").unwrap();
+    let before = entries(&dir);
+    for words in [&["--help"][..], &["-h"], &["--seconds", "600"], &[""]] {
+        for (mode, mut command) in [
+            ("soak", soak_command(&mappings, &receipt, "1")),
+            ("acceptance", acceptance_command("1", Some(&mappings))),
+        ] {
+            let output = command.args(words).output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{mode} {words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                ARGUMENT_USAGE,
+                "{mode} {words:?}"
+            );
+            assert!(output.stdout.is_empty(), "{mode} {words:?}");
+            assert_eq!(
+                entries(&dir),
+                before,
+                "{mode} {words:?}: the refusal made no lock file"
+            );
+            assert_eq!(
+                fs::read(&receipt).unwrap(),
+                b"the previous receipt",
+                "{mode} {words:?}"
+            );
+        }
+    }
+    let started = soak(&mappings, &receipt, "1");
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    assert!(stderr.starts_with("kestrike-soak: mappings: "), "{stderr}");
+    assert!(entries(&dir).contains(&"bind.lock".into()));
+    assert_eq!(
+        fs::read(&receipt).unwrap(),
+        b"",
+        "the premise: the run this environment starts empties the receipt"
+    );
 }
 
 /// The crate's non-test binaries against the chaos catalog.
