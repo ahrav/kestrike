@@ -64,7 +64,7 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 	return csts.raw;
 }
 
-#include "layout.inc"
+#include <layout.inc>
 
 const struct spdk_sys_layout *spdk_sys_layout_table(size_t *count)
 {

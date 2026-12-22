@@ -6162,6 +6162,59 @@ fn the_build_refuses_a_copy_whose_digest_is_not_the_name_of_its_output() {
     assert_eq!(files_of(&handed), chosen);
 }
 
+fn copied_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let made = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copied_tree(&entry.path(), &made);
+        } else {
+            std::fs::copy(entry.path(), made).unwrap();
+        }
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_shim_compiles_the_layout_table_of_the_build_s_copy_beside_a_layout_inc_in_native() {
+    let tree = Tree::new("shim-include");
+    let root = &tree.0;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (krate, out) = (root.join("crate"), root.join("out"));
+    crate_copy(&krate);
+    for directory in ["native/patches", "src/generated"] {
+        copied_tree(&manifest.join(directory), &krate.join(directory));
+    }
+    std::fs::create_dir(&out).unwrap();
+    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let built = || {
+        let run = Command::new(build_script())
+            .current_dir(&krate)
+            .env("CARGO_MANIFEST_DIR", &krate)
+            .env("OUT_DIR", &out)
+            .env("TARGET", &target)
+            .env("HOST", &target)
+            .env("RUSTC", env!("SPDK_SYS_RUSTC"))
+            .env("DEBUG", "true")
+            .env_remove("SPDK_SYS_BINDINGS_ONLY")
+            .env_remove("SPDK_SYS_ARCHIVES")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.success(), stderr)
+    };
+    let (passed, stderr) = built();
+    assert!(passed, "the copy of the crate builds: {stderr}");
+    let planted = "#error the shim read native/layout.inc\n";
+    std::fs::write(krate.join("native/layout.inc"), planted).unwrap();
+    let (passed, stderr) = built();
+    assert!(
+        passed,
+        "the shim compiles beside a layout.inc in native: {stderr}"
+    );
+}
+
 #[test]
 fn a_reader_locks_a_read_only_file_beside_a_reader_and_stops_at_a_writer_s_lock() {
     use std::io::ErrorKind;
