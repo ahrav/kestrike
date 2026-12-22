@@ -1404,7 +1404,16 @@ when the step's test selection or the nightly pin changes.
   and a qemu receipt names its harness scripts/guest-binder.py in
   `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. The provisioned initrd holds the guest's init as
+  lane's header lists them. The artifact reference among those inputs
+  (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
+  program, which stands outside this repository. Its member
+  `archives_sha256` is the SHA-256 of the bytes of
+  `native-archive-rows.txt`, which
+  `crates/spdk-sys/native/install.sh measure` writes into its DIR: one
+  `Archive: ` row for each static archive of the install's libdir, in the
+  byte order of the archives' names, each row ended by one line feed. The
+  reference's `archives` is the SHA-256 of `native-archives.txt`, which
+  holds the rows of the `libspdk_` and `librte_` archives. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID

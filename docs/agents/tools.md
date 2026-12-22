@@ -4298,8 +4298,8 @@ sandbox.
 another byte than `.`, in the byte order of the names: the SHA-256 of the entry's bytes, two spaces
 and the name, as `sha256sum` prints a file. A name that holds a backslash or a line feed gives a line
 that starts with a backslash and holds `\\` and `\n` in their places. `measure` writes the lines of
-the `libspdk_` and `librte_` archives to its file `native-archives.txt` and prints every line behind
-`Archive: `.
+the `libspdk_` and `librte_` archives to its file `native-archives.txt`, prints every line behind
+`Archive: ` and writes those `Archive: ` lines to its file `native-archive-rows.txt`.
 
 `patches ROOT` prints the SHA-256 of the lines of the `.patch` entries of the directory `patches`
 under ROOT, selected and ordered the same way and each named by `patches/` and its name, and a line

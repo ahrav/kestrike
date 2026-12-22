@@ -2878,6 +2878,8 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
         .map(|name| format!("{}  {name}\n", digest[name]))
         .collect();
     assert_eq!(lane.read("native-archives.txt"), listing);
+    let rows: String = expected.iter().map(|row| format!("{row}\n")).collect();
+    assert_eq!(lane.read("native-archive-rows.txt"), rows);
     let configured = "#define SPDK_CONFIG_ARCH stub\n#define RTE_MACHINE stub\n";
     assert_eq!(lane.read("native-configure.txt"), configured);
     let configure = hexdigest(configured.as_bytes());
@@ -2887,6 +2889,37 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
     let lines = step.stdout.lines();
     let configures = lines.filter(|line| line.starts_with("Configure: ")).count();
     assert_eq!(configures, 1, "{}", step.stdout);
+}
+
+/// `measure` writes each `Archive` row it prints to `native-archive-rows.txt`, in the printed order.
+/// Each row ends with a line feed. A rebuilt `libisal.a` changes the file's SHA-256, and
+/// `native-archives.txt`, which lists the `libspdk_` and `librte_` archives, keeps its bytes.
+#[test]
+fn a_rebuilt_isa_l_archive_changes_the_digest_of_the_archive_rows_measure_records() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let script = top().join(INSTALL);
+    let lib = install.join("lib");
+    let recorded = |row: &str| {
+        let printed = lineage_of(&lane, &install, &script);
+        let rows: String = ["libisal.a", ARCHIVES[1], ARCHIVES[0]]
+            .iter()
+            .map(|name| {
+                let sum = hexdigest(&bytes(&lib.join(name)));
+                format!("Archive: {sum}  {name}\n")
+            })
+            .collect();
+        assert_eq!(lane.read("native-archive-rows.txt"), rows, "{row}");
+        assert!(printed.ends_with(&rows), "{row}: {printed}");
+        let listing = hexdigest(&bytes(&lane.path("native-archives.txt")));
+        (hexdigest(rows.as_bytes()), listing)
+    };
+    let (rows, listing) = recorded("as built");
+    rebuilt(&lane, &lib.join("libisal.a"));
+    let (changed, kept) = recorded("a rebuilt libisal.a");
+    assert_ne!(changed, rows, "the rebuilt libisal.a hashes as the first");
+    assert_eq!(kept, listing, "native-archives.txt lists libisal.a");
 }
 
 /// `measure` prints `Build inputs:` with the SHA-256 of the file's bytes where each configure

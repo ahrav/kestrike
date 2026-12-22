@@ -92,7 +92,10 @@
 # accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
-# LIBDIR.
+# LIBDIR. It also writes DIR/native-archive-rows.txt, the `Archive` lines in
+# output order with one line feed after each line. The SHA-256 of that file
+# is the `archives_sha256` of an artifact reference (docs/agents/ci.md, the
+# QEMU lane).
 #
 # `normalize` prints each target LINE with its first `-I` token other than
 # `-Inative` replaced by `-I<includedir>`, one per line.
@@ -192,8 +195,11 @@ measure() (
   compilers=$( (cd -P -- "$libdir" && readelf -p .comment ./*.a 2>/dev/null) | sed -n 's/^ *\[ *[0-9]*\] *//p' \
     | LC_ALL=C sort -u | paste -sd';') || die "measuring the static archives in $libdir"
   [ -n "$compilers" ] || die "the native archives name no compiler"
+  sed 's/^/Archive: /' <<<"$archives" > "$dir/native-archive-rows.txt" \
+    || die "writing $dir/native-archive-rows.txt failed"
   printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure"
-  sed 's/^/Archive: /' <<<"$archives"
+  # Printing the file keeps the rows on standard output byte-identical to the recorded ones.
+  cat -- "$dir/native-archive-rows.txt" || die "reading $dir/native-archive-rows.txt failed"
 )
 
 normalize_include_root() {
