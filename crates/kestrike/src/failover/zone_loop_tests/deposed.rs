@@ -91,6 +91,52 @@ fn verdict(survey: &Survey, host: Host) -> HostEvidence {
     view.unwrap().verdict
 }
 
+/// A census entry that names the deposed owner at the record's target, as a planner without the rule or a loop
+/// that held another report of the host writes it. A planner that applies the rule to a new reservation alone
+/// designates the entry's host on the next tick, on a report that shows its lost tenure serving.
+#[test]
+fn a_reserved_deposed_owner_is_designated_only_once_its_report_shows_no_standing_machine() {
+    let (mut cell, deposed, lost) = taken_over(2);
+    let withdrawn = VolumeEntry {
+        serving: Some(State::Withdrawn),
+        phase: Some(Phase::Withdrawn),
+        ..lost
+    };
+    let first = round(&mut cell, &[(deposed, withdrawn)]);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    assert!(
+        first.plan().steps.iter().any(reserves),
+        "{:?}",
+        first.plan()
+    );
+    for state in [State::PreBoundary, State::Recovering, State::Serving] {
+        let stands = VolumeEntry {
+            serving: Some(state),
+            ..lost
+        };
+        let survey = round(&mut cell, &[(deposed, stands)]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        let plan = survey.plan();
+        assert!(
+            !plan.steps.iter().any(|step| names(step, deposed)),
+            "{state:?}: {:?}",
+            plan.steps
+        );
+        let held = plan.shards[0];
+        assert!(
+            matches!(held.state, ShardState::Enrolling { host, .. } if host == deposed),
+            "{state:?}: {:?}",
+            held.state
+        );
+        assert_eq!(held.blocker, Some(Blocker::NoEligibleHost), "{state:?}");
+        assert_eq!(cell.shard(1).standby, None, "{state:?}");
+    }
+    let waits = waiting(&cell, deposed);
+    round(&mut cell, &[(deposed, waits)]);
+    assert_eq!(cell.shard(1).standby, Some(deposed));
+    cell.clean();
+}
+
 #[test]
 fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_withdrawn() {
     let (mut cell, deposed, _) = taken_over(6);

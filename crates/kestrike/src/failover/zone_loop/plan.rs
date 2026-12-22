@@ -1482,7 +1482,11 @@ impl<'a> Zone<'a> {
                         .err()
                 })
                 .map(|(_, blocker, _)| blocker)
-                .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost));
+                .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost))
+                // DEPOSED-WAITS: the entry host takes no step while `choose` would pass it over for its report.
+                .or((self.hosts.get(&host))
+                    .is_some_and(|view| Self::unwithdrawn(view, records))
+                    .then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
                 .filter(|_| !unopened)
@@ -1757,6 +1761,7 @@ impl<'a> Zone<'a> {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
                     && !self.holds_device(slot.host, records)
+                    && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
