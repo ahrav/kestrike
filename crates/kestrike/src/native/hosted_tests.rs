@@ -3500,6 +3500,36 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
     }
 }
 
+/// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
+/// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
+/// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
+/// its sweep keeps no entry and it is refused for none, and each file keeps its bytes and its inode.
+#[test]
+fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
+    let [(_, ready), (_, end)] = published_records();
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    let entries = [("ready.displaced", ready), ("end.displaced", end)];
+    let stood = entries.each_ref().map(|(name, bytes)| {
+        staged_record(&client.state.join(name), bytes);
+        std::fs::metadata(client.state.join(name)).unwrap().ino()
+    });
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let left = entries.each_ref().map(|(name, bytes)| {
+        let path = client.state.join(name);
+        let held = std::fs::read(&path).ok().map(|held| &held == bytes);
+        (held, std::fs::metadata(&path).ok().map(|meta| meta.ino()))
+    });
+    assert_eq!(admitted, Ok(()), "the start is admitted");
+    assert_eq!(
+        left,
+        stood.map(|inode| (Some(true), Some(inode))),
+        "each displaced name's file: its bytes and its inode"
+    );
+}
+
 #[test]
 fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader_s_differs() {
     let client = Client::new("serve", false);

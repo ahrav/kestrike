@@ -5621,6 +5621,50 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
+/// The store's open leaves the watermark's displaced name alone. A whole watermark file of the store's user with
+/// mode 0600 and one link stands under `watermark.displaced`, the name under which a converting record's
+/// exchange leaves the file it displaced, beside a watermark that loads. The file is of format 3, the format
+/// such a record converts. The next run's open takes its session, and the watermark's own open returns a log
+/// that loads: neither is refused for the entry. The sweep of the store's records keeps no entry, and the file
+/// keeps its bytes and its inode.
+#[test]
+fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_opens_beside_it() {
+    const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let state = state("displaced-watermark");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let displaced = state.join("soak-store/watermark.displaced");
+    staged(&displaced, THIRD);
+    let stood = fs::metadata(&displaced).unwrap().ino();
+    let opened = volume_session(&mut lock, "vol-0a").map(drop);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let loaded = HeldLog::in_dir(&dir)
+        .map(|log| log.load().is_ok())
+        .map_err(|error| error.to_string());
+    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    let left = (
+        fs::read(&displaced).ok().map(|held| held == THIRD),
+        fs::metadata(&displaced)
+            .ok()
+            .map(|meta| meta.ino() == stood),
+    );
+    drop(lock);
+    remove(&state);
+    assert_eq!(opened, Ok(()), "the next run's open");
+    assert_eq!(loaded, Ok(true), "the watermark's own open and its load");
+    assert_eq!(
+        kept,
+        Vec::<String>::new(),
+        "the sweep of the store's records"
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some(true)),
+        "the displaced name's file: its bytes and its inode"
+    );
+}
+
 #[test]
 fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exact_write() {
     let state = state("record-fifo");
