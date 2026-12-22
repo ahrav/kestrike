@@ -2390,6 +2390,35 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
+    /// The `config` and `reset` attributes of the PCI function at `bdf`, in
+    /// that order, each the kernel's own as [`shown`](Self::shown) judges
+    /// it under one read of the calling thread's mount table. The native
+    /// port opens the function through the two paths: it proves its stop
+    /// by a clear of bus mastering that it writes to `config` and reads
+    /// back from it, and it counts one write to `reset` as the function's
+    /// reset, so a mount over either takes the write in the function's
+    /// place.
+    ///
+    /// The judgment covers the two paths under the table as read here. A
+    /// caller that opens them reads the file type and the file system of
+    /// each descriptor itself.
+    ///
+    /// # Errors
+    ///
+    /// An error of a kind other than `NotFound`: that of
+    /// [`mount_table`](Self::mount_table) for a table that cannot be read,
+    /// that of [`Mounts::of`] for a table it rejects, and that of
+    /// [`shown`](Self::shown) where a mount covers either attribute.
+    pub(crate) fn function_attributes(&self, bdf: &str) -> io::Result<(PathBuf, PathBuf)> {
+        let table = self.mount_table()?;
+        let mounts = Mounts::of(&table, self)?;
+        let function = self.pci(bdf);
+        let (config, reset) = (function.join("config"), function.join("reset"));
+        self.shown(&mounts, &config)?;
+        self.shown(&mounts, &reset)?;
+        Ok((config, reset))
+    }
+
     /// Candidates are mounts that path lookup reaches and whose mount points
     /// are at or below `base` and at or above `entry`. The candidate
     /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry

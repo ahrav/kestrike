@@ -486,12 +486,17 @@ pub(crate) unsafe extern "C" fn on_reset(
 
 impl<'e> EnaPort<'e> {
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
-    /// function under `host`'s sysfs at the same address, and leases it from
-    /// `registration`. Descriptors name arena memory only once the port starts.
+    /// function at the same address as [`Function::open`] judges it under
+    /// `host`, and leases it from `registration`. Descriptors name arena
+    /// memory only once the port starts.
     ///
     /// # Errors
     ///
-    /// [`PortError`] naming the first failed check.
+    /// [`PortError`] naming the first failed check. A refused open of the
+    /// function is [`PortError::Pci`] with the refusal's kind: `Other` where
+    /// a mount of the calling thread's mount table covers the function's
+    /// `config` or `reset` or the table cannot be read, and `InvalidInput`
+    /// where either is no regular file on sysfs.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
@@ -518,7 +523,7 @@ impl<'e> EnaPort<'e> {
         native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
         qualify(&info, driver, mac.addr_bytes, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
-        let pci = Function::open(&host.pci(bdf)).map_err(|e| PortError::Pci(e.kind()))?;
+        let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
         let mut port = Self {
             id,

@@ -47,7 +47,7 @@ fn only_a_started_port_stops_on_drop() {
     let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
     let never_started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&never_started.0).unwrap(),
+        Function::file_backed(&never_started.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -57,7 +57,7 @@ fn only_a_started_port_stops_on_drop() {
 
     let started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&started.0).unwrap(),
+        Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         false,
@@ -80,7 +80,7 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     verified(&mut other);
     let dir = Dir::new(0x0402, None);
     let port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         own.id(),
         true,
@@ -100,7 +100,7 @@ fn leased_port(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         true,
@@ -209,7 +209,7 @@ fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&seen);
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -291,7 +291,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             false,
@@ -552,7 +552,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     for (state, stopped) in [("configured", false), ("stopped", true)] {
         let dir = Dir::new(0x0402, None);
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             stopped,
@@ -667,7 +667,7 @@ fn restartable(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         stopped,
@@ -915,7 +915,7 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let dir = Dir::new(0x0406, None);
             let supervisor = Arc::new(Recorder::new());
             let mut port = EnaPort::detached(
-                Function::open(&dir.0).unwrap(),
+                Function::file_backed(&dir.0).unwrap(),
                 None,
                 registration.id(),
                 false,

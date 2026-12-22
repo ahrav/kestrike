@@ -1,9 +1,9 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::pci::Function;
+use super::pci::{Function, sysfs_attribute};
 use crate::bind::Host;
 
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
@@ -66,7 +66,7 @@ fn the_scripted_function_s_directory_is_the_test_user_s_own() {
 #[test]
 fn bus_master_changes_only_its_bit() {
     let dir = Dir::new(0x0406, None);
-    let function = Function::open(&dir.0).unwrap();
+    let function = Function::file_backed(&dir.0).unwrap();
     assert_eq!(function.command().unwrap(), 0x0406);
     function.set_bus_master(false).unwrap();
     assert_eq!(dir.command(), 0x0402);
@@ -80,13 +80,13 @@ fn bus_master_changes_only_its_bit() {
 #[test]
 fn reset_requires_advertised_function_level_reset() {
     let capable = Dir::new(0, Some(true));
-    let function = Function::open(&capable.0).unwrap();
+    let function = Function::file_backed(&capable.0).unwrap();
     assert!(function.flr());
     function.reset().unwrap();
     assert_eq!(capable.reset_written(), "1");
     for capabilities in [Some(false), None] {
         let dir = Dir::new(0, capabilities);
-        let function = Function::open(&dir.0).unwrap();
+        let function = Function::file_backed(&dir.0).unwrap();
         assert!(!function.flr());
         assert_eq!(
             function.reset().unwrap_err().kind(),
@@ -105,7 +105,7 @@ fn a_looping_capability_list_ends() {
     config[0x34] = 0x40;
     config[0x40..0x42].copy_from_slice(&[0x01, 0x40]);
     fs::write(dir.0.join("config"), config).unwrap();
-    assert!(!Function::open(&dir.0).unwrap().flr());
+    assert!(!Function::file_backed(&dir.0).unwrap().flr());
 }
 
 /// A function without its control files is refused at open.
@@ -114,7 +114,7 @@ fn a_missing_function_is_refused() {
     let dir = Dir::new(0, None);
     fs::remove_file(dir.0.join("reset")).unwrap();
     assert_eq!(
-        Function::open(&dir.0).unwrap_err().kind(),
+        Function::file_backed(&dir.0).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
 }
@@ -125,7 +125,7 @@ fn an_all_zero_command_register_is_refused() {
     let dir = Dir::new(0, None);
     fs::remove_file(dir.0.join("config")).unwrap();
     std::os::unix::fs::symlink("/dev/zero", dir.0.join("config")).unwrap();
-    let function = Function::open(&dir.0).unwrap();
+    let function = Function::file_backed(&dir.0).unwrap();
     assert_eq!(
         function.set_bus_master(true).unwrap_err().kind(),
         io::ErrorKind::InvalidData
@@ -144,7 +144,7 @@ fn an_all_zero_command_register_is_refused() {
 #[test]
 fn an_all_zero_read_back_proves_no_stop() {
     let dir = Dir::new(0x0004, None);
-    let function = Function::open(&dir.0).unwrap();
+    let function = Function::file_backed(&dir.0).unwrap();
     assert_eq!(
         function.set_bus_master(false).unwrap_err().kind(),
         io::ErrorKind::InvalidData
@@ -202,12 +202,27 @@ impl Drop for Scratch {
     }
 }
 
-/// What opens the function at an address of a host for a case.
+/// What opens the function at an address of a host for a case: the port's opener, or the planted opener of a control.
 type Opener = fn(&Host, &str) -> io::Result<Function>;
 
-/// The port's opener, over the function's directory under the host's `sys`.
-fn port(host: &Host, bdf: &str) -> io::Result<Function> {
-    Function::open(&host.pci(bdf))
+/// The planted opener of the controls over a covered attribute: the port's opener with the door's call removed. It takes `config` and `reset` by their paths, unjudged, and reads each descriptor as the port's opener does.
+fn open_with_no_door(host: &Host, bdf: &str) -> io::Result<Function> {
+    let function = host.pci(bdf);
+    for (attribute, read) in [("config", true), ("reset", false)] {
+        let opened = OpenOptions::new()
+            .read(read)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(function.join(attribute))?;
+        sysfs_attribute(&opened)?;
+    }
+    Function::file_backed(&function)
+}
+
+/// The planted opener of the control over ordinary files: the port's opener with the descriptors' reads removed. It asks the door and then takes whatever stands at the two paths.
+fn open_with_no_descriptor_read(host: &Host, bdf: &str) -> io::Result<Function> {
+    host.function_attributes(bdf)?;
+    Function::file_backed(&host.pci(bdf))
 }
 
 /// What [`Scratch::opened_then`] reads: `Err` is the open's refusal, and `Ok` holds the result of the act on the opened function.
@@ -216,6 +231,12 @@ type Opened = Result<Result<(), io::ErrorKind>, (io::ErrorKind, String)>;
 /// The refusal of the binder's rule for an attribute that a mount of the judged table covers.
 fn covered() -> Opened {
     Err((io::ErrorKind::Other, "a mount covers the entry".to_owned()))
+}
+
+/// The refusal of the opener's own read of a descriptor that is no regular file on sysfs.
+fn not_an_attribute() -> Opened {
+    let text = "the descriptor is no regular file on sysfs";
+    Err((io::ErrorKind::InvalidInput, text.to_owned()))
 }
 
 /// Under a mount that the host's mount table lists at the function's `config`, `open` is refused by the binder's rule of covers. The file such a mount shows takes the clear of bus mastering and gives it back on the read-back while the function keeps its enable, so an open that takes it lets a clear over the covering file read as a stop.
@@ -242,14 +263,97 @@ fn a_mount_at_reset_refuses(open: Opener) {
     );
 }
 
+/// Under a mount table that shows no cover, `open` refuses the scratch host's function by its read of the descriptor: the rule of covers passes both paths, and what stands at them is two ordinary files.
+fn ordinary_files_are_refused_at_the_descriptor(open: Opener) {
+    let scratch = Scratch::new("");
+    let opened = scratch.opened_then(open, |_| Ok(()));
+    assert!(
+        opened == not_an_attribute(),
+        "the open of ordinary files under a table that shows no cover came to {opened:?}"
+    );
+}
+
 /// The port's opener refuses a `config` that a mount covers.
 #[test]
 fn a_mount_at_config_is_refused_by_the_rule_of_covers() {
-    a_mount_at_config_refuses(port);
+    a_mount_at_config_refuses(Function::open);
 }
 
 /// The port's opener refuses a `reset` that a mount covers.
 #[test]
 fn a_mount_at_reset_is_refused_by_the_rule_of_covers() {
-    a_mount_at_reset_refuses(port);
+    a_mount_at_reset_refuses(Function::open);
+}
+
+/// The rule of covers answers only under a mount table it read, so the port's opener refuses a function on a host whose table cannot be read, with the table's own error and ahead of any descriptor.
+#[test]
+fn an_unreadable_mount_table_is_refused() {
+    let scratch = Scratch::new("");
+    fs::remove_file(scratch.host.proc.join("thread-self/mountinfo")).unwrap();
+    let opened = scratch.opened_then(Function::open, |_| Ok(()));
+    let unreadable = "the mount table is unreadable".to_owned();
+    assert_eq!(opened, Err((io::ErrorKind::Other, unreadable)));
+}
+
+/// The port's opener refuses ordinary files at the function's two places where the mount table shows nothing over them. One function reads both descriptors, and it refuses a descriptor of the scratch `config` and one of the scratch `reset` alike.
+#[test]
+fn ordinary_files_are_refused_by_the_descriptor_s_read() {
+    ordinary_files_are_refused_at_the_descriptor(Function::open);
+    let scratch = Scratch::new("");
+    let function = scratch.host.pci(BDF);
+    let config = File::open(function.join("config")).unwrap();
+    let reset = OpenOptions::new()
+        .write(true)
+        .open(function.join("reset"))
+        .unwrap();
+    for (attribute, opened) in [("config", config), ("reset", reset)] {
+        let refused = sysfs_attribute(&opened).map_err(|refused| refused.kind());
+        assert_eq!(
+            refused,
+            Err(io::ErrorKind::InvalidInput),
+            "an ordinary file at `{attribute}`"
+        );
+    }
+}
+
+/// The read that refuses an ordinary file admits a real attribute: the `config` of a PCI function that the host's own `sys` shows, opened for reading, is a regular file on sysfs. A host whose `sys` shows no PCI function gives the case nothing to read, and the case gives no verdict there.
+#[test]
+fn a_real_function_s_config_is_a_sysfs_attribute() {
+    let functions = Host::system().sys.join("bus/pci/devices");
+    let shown = fs::read_dir(functions)
+        .ok()
+        .and_then(|mut listed| listed.next()?.ok());
+    let Some(function) = shown else {
+        return crate::bind::fixture::not_run("the host's `sys` shows no PCI function");
+    };
+    let config = File::open(function.path().join("config"))
+        .expect("a PCI function's `config` opens for reading");
+    sysfs_attribute(&config).expect("a real function's `config` is a regular file on sysfs");
+}
+
+/// The control of the case over a mount at `config`. The planted opener that asks no door meets the scratch host's ordinary `config` and refuses it at the descriptor, so the case reads another refusal than the rule's and fails.
+#[test]
+#[should_panic(
+    expected = "the open under a mount at `config`, then the clear of bus mastering, came to Err((InvalidInput"
+)]
+fn negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_config() {
+    a_mount_at_config_refuses(open_with_no_door);
+}
+
+/// The control of the case over a mount at `reset`, by the same planted opener: it refuses at the descriptor of the ordinary `config`, and the case fails.
+#[test]
+#[should_panic(
+    expected = "the open under a mount at `reset`, then the reset, came to Err((InvalidInput"
+)]
+fn negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_reset() {
+    a_mount_at_reset_refuses(open_with_no_door);
+}
+
+/// The control of the case over ordinary files. The planted opener that reads no descriptor takes the two files once the rule of covers has passed their paths, so the case reads an open function and fails.
+#[test]
+#[should_panic(
+    expected = "the open of ordinary files under a table that shows no cover came to Ok(Ok(()))"
+)]
+fn negative_control_an_opener_that_reads_no_descriptor_takes_ordinary_files() {
+    ordinary_files_are_refused_at_the_descriptor(open_with_no_descriptor_read);
 }

@@ -8,15 +8,26 @@
 //! read-back's completion: a configuration completion carries neither
 //! relaxed nor ID-based ordering, so PCIe orders it behind them. That
 //! read-back is the device-stop proof a driver hands its registration.
-//! The proof assumes the configuration space the guest reads is the
-//! function's own command register, as for a passed-through function whose
-//! hardware enforces bus-master enable, and requires host evidence that a
-//! cleared enable stops receive DMA into posted buffers.
+//!
+//! The proof rests on the register being the function's own, so
+//! [`Function::open`] takes `config` and `reset` only as the kernel's
+//! attributes of the function at its address. The bind module judges both
+//! paths under one read of the calling thread's mount table and refuses a
+//! mount over either, and each descriptor must be a regular file on sysfs
+//! before anything is read from it or written to it. Every later write and
+//! read-back goes through those two descriptors. The proof assumes that the
+//! configuration space the kernel shows the guest is the function's own
+//! command register, as for a passed-through function whose hardware
+//! enforces bus-master enable, and requires host evidence that a cleared
+//! enable stops receive DMA into posted buffers.
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt;
+use std::os::fd::AsFd;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
+
+use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
@@ -51,18 +62,38 @@ impl std::fmt::Debug for Stall {
 }
 
 impl Function {
-    /// Opens the function at `dir`, `/sys/bus/pci/devices/<address>`, and reads whether it supports function-level reset.
+    /// Opens the function at `bdf` under `host`'s sysfs and reads whether it supports function-level reset.
+    ///
+    /// [`Host::function_attributes`] first judges the function's `config` and `reset` under one read of the calling thread's mount table. Each is then opened without blocking, so the open of a FIFO at `reset` fails where it would wait for a reader, and must be a [`sysfs_attribute`] before anything is read from it or written to it. The two descriptors serve every later write and read-back.
+    ///
+    /// # Errors
+    ///
+    /// The bind module's error, of kind `Other`, where a mount covers `config` or `reset` or the mount table is unreadable or malformed; `InvalidInput` where either descriptor is no regular file on sysfs; otherwise the I/O error of opening or reading `config` or opening `reset`.
+    pub fn open(host: &Host, bdf: &str) -> io::Result<Self> {
+        let (config, reset) = host.function_attributes(bdf)?;
+        let config = attribute(OpenOptions::new().read(true).write(true), &config)?;
+        // sysfs exposes `reset` as write-only; requesting read access causes the open to fail.
+        let reset = attribute(OpenOptions::new().write(true), &reset)?;
+        Self::over(config, reset)
+    }
+
+    /// Opens the function over the files `config` and `reset` of `dir` by their paths alone: the file-backed function of the unit cases.
     ///
     /// # Errors
     ///
     /// The I/O error of opening or reading `config` or opening `reset`.
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
         let config = OpenOptions::new()
             .read(true)
             .write(true)
             .open(dir.join("config"))?;
-        // sysfs exposes `reset` as write-only; requesting read access causes the open to fail.
         let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
+        Self::over(config, reset)
+    }
+
+    /// The function over its two descriptors, reading from `config` whether it supports function-level reset.
+    fn over(config: File, reset: File) -> io::Result<Self> {
         let flr = flr_capable(&config)?;
         Ok(Self {
             config,
@@ -147,6 +178,31 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     let mut bytes = [0; 2];
     config.read_exact_at(&mut bytes, at)?;
     Ok(u16::from_le_bytes(bytes))
+}
+
+/// Opens `path` by `options` without blocking and returns the descriptor only as a [`sysfs_attribute`].
+fn attribute(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = options.custom_flags(libc::O_NONBLOCK).open(path)?;
+    sysfs_attribute(&file)?;
+    Ok(file)
+}
+
+/// Admits `file` as an attribute the kernel shows in sysfs: a regular file, by the descriptor's own metadata, on sysfs, by the descriptor's file system type. Sysfs makes a regular file for an attribute and for a binary attribute alike, so a function's `reset` and its `config` both pass, and an ordinary file, a device node and a FIFO are refused, whatever path led to them.
+///
+/// # Errors
+///
+/// `InvalidInput`, a kind distinct from that of the bind module's refusal of a covered path, where either read fails or answers otherwise.
+pub(super) fn sysfs_attribute(file: &File) -> io::Result<()> {
+    let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
+    let sysfs = local_fs::type_of(file.as_fd()).is_ok_and(|kind| kind == libc::SYSFS_MAGIC);
+    if regular && sysfs {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the descriptor is no regular file on sysfs",
+        ))
+    }
 }
 
 /// Walks the capability list to the PCI Express capability and reads its function-level-reset bit.
