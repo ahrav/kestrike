@@ -77,12 +77,12 @@ reads, in the text's order:
 - RB-wave step 5, 667 words to the end of its clause on `progress-unverified`. The clause gives reads for a
   delivery the gate withheld: the reports and the attachment listings, and the standing moves. None of them
   shows a refused copy;
-- step 6, 282 words to the end of its precondition, which asks that the action reads verified or was
+- step 6, 206 words to the end of its precondition, which asks that the action reads verified or was
   abandoned. The gate accepts a `Resume` all the same and latches the halt again on that tick;
 - step 7, 863 words to "Where no proof holds, do not abandon: escalate". None of its four proofs fits a live
   owner at the action's tenure whose entry shows no exit.
 
-So 1,812 words of RB-wave lead to the escalation, and no reading on the way tells a refused copy from a copy
+So 1,736 words of RB-wave lead to the escalation, and no reading on the way tells a refused copy from a copy
 in transit or one that never left. Meanwhile a `Rollback` of another release id is refused `busy`. The action is
 one copy away from running: a copy under a later sequence would be accepted
 (`a_busy_refusal_raises_the_mark_and_the_mark_never_lowers`, `a_sequence_at_or_below_the_high_water_mark_refuses`).
