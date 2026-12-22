@@ -290,7 +290,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    ReconcileError, bind_listed, end_binds, end_ready, foreign, relist_ready, reservable,
+    ReconcileError, bind_listed, end_binds, end_ready, end_refused, foreign, relist_ready,
+    reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1014,29 +1015,27 @@ impl<'a> Zone<'a> {
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
-        reported
-            && volume.live(host).is_none()
-            && self.listed(records, host) == Some(false)
-            && self.row_unlisted(volume, self.view.directory.zone_hosts())
+        let listing = self.view.listing(volume.volume);
+        let row = self.view.directory.host(host);
+        let omitted = listing.zip(row).is_some_and(|(ids, row)| {
+            let instance = row.instance.as_str();
+            ids.iter().all(|id| id != instance)
+        });
+        let refused = || {
+            let rows = peers(self.view.directory.zone_hosts());
+            match bind_listed(volume, &rows, listing, None) {
+                Ok(_) => false,
+                Err(ReconcileError::RowUnlisted) => true,
+                Err(_) => Closed::of(volume, host, self.bounds.bounds()).is_none(),
+            }
+        };
+        reported && volume.live(host).is_none() && omitted && refused()
     }
 
-    fn row_unlisted<'h>(
-        &self,
-        volume: &VolumeRecord,
-        hosts: impl Iterator<Item = &'h HostEntry>,
-    ) -> bool {
-        let unbound = |(seq, _): (u32, Host)| {
-            volume
-                .event(seq)
-                .is_some_and(|entry| entry.instance.is_none())
-        };
+    fn end_unlisted(&self, volume: &VolumeRecord, host: Host) -> bool {
+        let rows = || peers(self.view.directory.hosts().iter());
         let listing = self.view.listing(volume.volume);
-        listing.is_some()
-            && volume.live_attaches().any(unbound)
-            && matches!(
-                bind_listed(volume, &peers(hosts), listing),
-                Err(ReconcileError::RowUnlisted)
-            )
+        listing.is_some_and(|listing| end_refused(volume, &rows(), listing, host))
     }
 
     fn shows(&self, records: &ShardRecords, instance: InstanceId) -> Option<bool> {
@@ -1681,7 +1680,7 @@ impl<'a> Zone<'a> {
         let listed = || self.view.directory.host(host);
         end_ready(volume, host).is_some()
             || (listed().is_some_and(|row| end_binds(volume, host, row.instance).is_some())
-                && !self.row_unlisted(volume, self.view.directory.hosts().iter()))
+                && !self.end_unlisted(volume, host))
     }
 
     /// Whether `host`'s live unenrolled entry of the active volume is in the context's stuck set. The named standby's

@@ -2384,6 +2384,8 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
 
 #[test]
 fn an_end_step_over_a_record_that_moved_behind_its_survey_alarms_binding_where_the_plan_refuses() {
+    use crate::failover::report::alarm_tests::controls::slot as at;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
     let (mut cell, candidate, entry, sighted_us) =
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
@@ -2402,17 +2404,155 @@ fn an_end_step_over_a_record_that_moved_behind_its_survey_alarms_binding_where_t
         held.events.last_mut().unwrap().kind = EventKind::Gone;
     });
     let before = cell.volume(1);
+    let conflicts =
+        |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
+    let counted = conflicts(&cell);
     let outcomes = cell.actuate(&survey);
     let found = outcomes.iter().find(|outcome| outcome.step == end);
     assert_eq!(
         found.map(|outcome| (outcome.verdict, outcome.reclaim)),
         REFUSED
     );
+    assert_eq!(conflicts(&cell), counted + 1);
     assert_eq!(cell.volume(1), before);
     let event = before.event(entry.1).unwrap();
     assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
     let (survey, _) = cell.tick();
     assert_eq!(survey.plan().refused, [end]);
+}
+
+#[test]
+fn an_end_of_an_entry_that_binds_its_instance_advances_on_a_survey_without_a_volume_listing() {
+    let stray = instance(99);
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, Some(stray)));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    while cell.now_us - sighted_us < stuck_us {
+        cell.tick();
+    }
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    cell.fixture.world.faults.volumes = true;
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    let view = survey.observation().zone.as_ref().unwrap();
+    assert!(view.listing(volume(1)).is_none());
+    let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
+    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
+    assert_eq!(named(&seen, at, end), ended);
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!(
+        (event.kind, event.instance),
+        (EventKind::Ended, Some(stray))
+    );
+}
+
+#[test]
+fn a_stuck_peer_whose_row_names_the_owner_s_one_listed_instance_is_refused_its_end_and_its_record()
+{
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    let first = cell.shard(1).owner;
+    let peer = (1..=6).rev().map(host).find(|host| *host != first).unwrap();
+    let attached = instance(first.get());
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, peer, ERA).unwrap();
+    });
+    cell.drain(peer);
+    let stray = run_stray(&mut cell);
+    name(&mut cell, first, stray);
+    name(&mut cell, peer, attached);
+    let started = cell.now_us;
+    let before = cell.volume(1);
+    let end = Step::End {
+        shard: shard(1),
+        host: peer,
+    };
+    let mut seen = Vec::new();
+    while cell.now_us - started < stuck_us + 100 * S {
+        let at = cell.now_us;
+        let reserved = slot(&cell, 1).is_some();
+        let (survey, outcomes) = cell.tick();
+        let planned = survey.plan().steps.contains(&end);
+        let refused = outcomes.iter().find(|outcome| outcome.step == end);
+        let refused = refused.map(|outcome| (outcome.verdict, outcome.reclaim));
+        assert!(!reserved || parked(&survey, 1), "{at}");
+        seen.push((at, planned, refused, recorded(&outcomes, 1)));
+    }
+    assert_eq!(detaches(&cell), [], "{seen:?}");
+    assert_eq!(cell.listed(1), [attached.as_str().to_owned()]);
+    assert_eq!(cell.volume(1), before, "{seen:?}");
+    assert!(slot(&cell, 1).is_some(), "{seen:?}");
+    let due = seen.iter().position(|(_, _, refused, _)| refused.is_some());
+    let due = due.unwrap();
+    for (tick, (at, planned, refused, records)) in seen.iter().enumerate() {
+        let expected = REFUSED.filter(|_| tick >= due);
+        assert_eq!((*planned, *refused), (false, expected), "{at}");
+        assert_eq!(*records, [], "{at}");
+    }
+}
+
+#[test]
+fn two_stuck_entries_that_bind_no_instance_end_in_order_the_one_whose_instance_is_unlisted_first() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let own = instance(candidate.get());
+    cell.fixture.world.attach(volume(1), own);
+    for _ in 0..3 {
+        cell.tick();
+    }
+    let attached = hosts_of(&cell.volume(1));
+    let mut hosts = (1..=6).rev().map(host);
+    let third = hosts.find(|host| !attached.contains(host)).unwrap();
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, third, ERA).unwrap();
+    });
+    let end = |host| Step::End {
+        shard: shard(1),
+        host,
+    };
+    let (first, second) = (end(third), end(candidate));
+    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let steps = &survey.plan().steps;
+        let planned = (steps.contains(&first), steps.contains(&second));
+        let ran: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
+        seen.push((at, planned, named(&ran, at, first), named(&ran, at, second)));
+        if cell.volume(1).ended(candidate) {
+            break;
+        }
+    }
+    let at_first = seen.iter().position(|(_, _, first, _)| *first == ended);
+    let at_first = at_first.unwrap_or_else(|| panic!("{seen:?}"));
+    let at_second = seen.iter().position(|(.., second)| *second == ended);
+    assert_eq!(at_second, Some(at_first + 1), "{seen:?}");
+    let mut refusals = 0;
+    for (tick, (at, planned, _, second)) in seen.iter().enumerate().take(at_first + 1) {
+        let due = at - sighted_us >= stuck_us;
+        let expected = REFUSED.filter(|_| due);
+        assert_eq!((planned.1, *second), (false, expected), "{at}");
+        assert_eq!(planned.0, tick == at_first, "{at}");
+        refusals += usize::from(due);
+    }
+    assert!(refusals > 1, "{seen:?}");
+    assert_eq!(seen[at_first + 1].1, (false, true), "{seen:?}");
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
+    let (_, other) = held.latest(third).unwrap();
+    assert_eq!(other.instance, Some(instance(third.get())));
+    assert_eq!(detaches(&cell), []);
+    run(&mut cell, 200, |cell| gone(cell, 1, candidate));
+    assert_eq!(detaches(&cell), [own]);
 }
 
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
@@ -2563,6 +2703,16 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
 }
 
+#[test]
+fn an_ended_entry_turns_gone_beside_an_end_that_the_listing_refuses() {
+    release_beside(Refused::Contradicted);
+}
+
+#[test]
+fn a_slot_is_reserved_beside_an_end_that_the_listing_refuses() {
+    reserve_beside(Refused::Contradicted, 8);
+}
+
 /// A stuck entry whose end is refused leaves the capacity end of its shard planned. In the scene of
 /// [`refused_end`] the volume record takes a third host's live attach, bound to its instance, so the volume
 /// holds `MAX_ATTACHED` live attaches and every candidate's attach is closed. The third host's entry is new
@@ -2602,6 +2752,11 @@ fn a_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_n
 #[test]
 fn a_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
     capacity_end_beside(Refused::Taken);
+}
+
+#[test]
+fn a_capacity_end_is_planned_beside_an_end_that_the_listing_refuses() {
+    capacity_end_beside(Refused::Contradicted);
 }
 
 /// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number and, within
@@ -2673,7 +2828,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
 /// shard's reservation behind it waits `Moved`.
 #[test]
 fn an_end_step_handed_an_entry_with_no_instance_to_bind_alarms_and_writes_nothing() {
-    for refused in [Refused::Unlisted, Refused::Taken] {
+    for refused in [Refused::Unlisted, Refused::Taken, Refused::Contradicted] {
         let (mut cell, _, end) = refused_end(refused, 8);
         let before = cell.volume(1);
         let mut survey = cell.survey();

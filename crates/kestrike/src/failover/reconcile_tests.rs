@@ -10640,10 +10640,7 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
     }
 }
 
-/// Two live entries bind no instance: the owner's, whose row names an instance the listing omits, and a third
-/// host's, whose row names the listing's one instance. `record_standby` binds both from their rows. With the
-/// owner's own instance listed as well, `record_standby` returns `RowUnlisted` and leaves the stored volume record
-/// unchanged.
+/// The owner's and third host's live entries both start unbound.
 #[test]
 fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_entry_as_bound() {
     use crate::failover::attachments::{InstanceId, Peer};
@@ -10659,15 +10656,13 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
     let rows = [peer(OWNER, wrong), peer(third, third_instance)];
     let bound =
         |held: &VolumeRecord, h: u64| held.event(held.live(host(h)).unwrap()).unwrap().instance;
+    let ids =
+        |listed: &[&str]| -> Vec<String> { listed.iter().map(|id| (*id).to_owned()).collect() };
     for (listing, admitted) in [
-        (vec![third_instance.as_str().to_owned()], true),
-        (
-            vec![
-                third_instance.as_str().to_owned(),
-                OWNER_INSTANCE.to_owned(),
-            ],
-            false,
-        ),
+        (ids(&[third_instance.as_str(), wrong.as_str()]), true),
+        (ids(&[]), true),
+        (ids(&[third_instance.as_str()]), false),
+        (ids(&[third_instance.as_str(), OWNER_INSTANCE]), false),
     ] {
         let store = activated();
         bump(&store);
@@ -10691,12 +10686,83 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             .map(drop);
         let held = stored_volume(&store, active);
         if admitted {
-            assert_eq!(recorded, Ok(()));
+            assert_eq!(recorded, Ok(()), "{listing:?}");
             let binds = (bound(&held, OWNER), bound(&held, third));
-            assert_eq!(binds, (Some(wrong), Some(third_instance)));
+            assert_eq!(binds, (Some(wrong), Some(third_instance)), "{listing:?}");
         } else {
-            assert_eq!(recorded, Err(ReconcileError::RowUnlisted));
-            assert_eq!(held, before);
+            assert_eq!(recorded, Err(ReconcileError::RowUnlisted), "{listing:?}");
+            assert_eq!(held, before, "{listing:?}");
+        }
+    }
+    let unnamed = [peer(third, third_instance)];
+    for (listing, refusal) in [
+        (ids(&[OWNER_INSTANCE]), ReconcileError::RowUnlisted),
+        (ids(&[]), ReconcileError::Conflict),
+    ] {
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Attach, host(third), ERA);
+            next
+        });
+        let before = stored_volume(&store, active);
+        let recorded = reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                ERA,
+                &wide(),
+                &binding_of(SPARE, &unnamed, Some(&listing)),
+            )
+            .map(drop);
+        assert_eq!(recorded, Err(refusal), "{listing:?}");
+        assert_eq!(stored_volume(&store, active), before, "{listing:?}");
+    }
+}
+
+#[test]
+fn a_standby_attach_reads_no_listed_instance_from_two_rows_of_a_host_that_disagree() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let older = SPARE + 5;
+    let older_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let other = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let (owner, named) = (peer(OWNER, wrong), peer(older, older_instance));
+    let listing = [older_instance.as_str().to_owned()];
+    let cases: [(&[Peer], Result<(), ReconcileError>); 3] = [
+        (&[owner, named], Ok(())),
+        (&[owner, named, named], Ok(())),
+        (
+            &[owner, named, peer(older, other)],
+            Err(ReconcileError::RowUnlisted),
+        ),
+    ];
+    for (rows, expected) in cases {
+        let mut seed = stored_volume(&activated(), active);
+        seed.push(EventKind::Attach, host(older), ERA);
+        seed.events.last_mut().unwrap().kind = EventKind::Ended;
+        let store = seeded_with(seed);
+        let before = stored_volume(&store, active);
+        assert!(before.bound_by_lookup(host(older)));
+        let binding = binding_of(SPARE, rows, Some(&listing));
+        let recorded = reconciler(&store)
+            .record_standby(&gate, sid(), active, host(SPARE), ERA, &wide(), &binding)
+            .map(drop);
+        assert_eq!(recorded, expected, "{rows:?}");
+        let held = stored_volume(&store, active);
+        let owner = held.event(held.live(host(OWNER)).unwrap()).unwrap();
+        match expected {
+            Ok(()) => assert_eq!(owner.instance, Some(wrong), "{rows:?}"),
+            Err(_) => assert_eq!(held, before, "{rows:?}"),
         }
     }
 }
@@ -11605,7 +11671,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
 /// row when the listing includes every row's instance or the record already binds every listed instance. It
 /// returns `RowUnlisted` and leaves the stored volume record unchanged when the listing omits a row's instance
 /// and holds an instance outside the record's bindings. When both entries are unbound and the sole row pairs the
-/// third host with the owner's listed instance, `end_attach_bound` ends the third host's entry with that
+/// third host with the owner's instance, `end_attach_bound` returns `RowUnlisted` if the listing includes that
 /// instance. A bound entry ends with its own instance.
 #[test]
 fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_rows() {
@@ -11653,6 +11719,10 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
         let event = *stored.event(entry).unwrap();
         let wrote = commits(&store, Key::Volume(active)) - before;
         assert_eq!(wrote == 0, stored == held);
+        for &other in unbound.iter().filter(|&&other| other != third) {
+            let live = stored.live(host(other)).unwrap();
+            assert_eq!(stored.event(live).unwrap().instance, None);
+        }
         (ended, event.kind, event.instance, wrote)
     };
     let ends = |bound: InstanceId| (Ok(()), EventKind::Ended, Some(bound), 1);
@@ -11682,11 +11752,157 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
 
     let rows = [peer(OWNER, wrong), peer(third, owner)];
     assert_eq!(attempt(both, &rows, &[owner, standby, own]), refused);
+    assert_eq!(attempt(both, &rows, &[owner, standby]), refused);
     let unnamed = [peer(third, owner)];
-    assert_eq!(attempt(both, &unnamed, &[owner, standby, own]), ends(owner));
+    assert_eq!(attempt(both, &unnamed, &[owner, standby, own]), refused);
+    assert_eq!(attempt(both, &unnamed, &[owner, standby]), refused);
+    assert_eq!(attempt(both, &unnamed, &[standby]), ends(owner));
+    assert_eq!(attempt(both, &unnamed, &[]), ends(owner));
+
+    let unshown = [peer(third, wrong)];
+    assert_eq!(attempt(both, &unshown, &[owner, standby]), refused);
+    assert_eq!(attempt(both, &unshown, &[standby]), ends(wrong));
+
+    let named = [peer(OWNER, owner), peer(third, own)];
+    assert_eq!(attempt(both, &named, &[owner, standby, own]), ends(own));
+    let twice = [peer(third, own), peer(third, wrong)];
+    let unnamed = (Err(ReconcileError::Conflict), EventKind::Attach, None, 0);
+    assert_eq!(attempt(third_alone, &twice, &listed), unnamed);
 
     let bound = (Ok(()), EventKind::Ended, Some(own), 1);
-    assert_eq!(attempt(&[], &[peer(third, wrong)], &[stranger]), bound);
+    let owner_alone: &[u64] = &[OWNER];
+    assert_eq!(
+        attempt(owner_alone, &[peer(third, wrong)], &[stranger]),
+        bound
+    );
+}
+
+#[test]
+fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_entry() {
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third) = (SPARE, SPARE + 1);
+    let own = instance_of_host(host(third));
+    let rows = row(host(third), Some(own));
+    let listing = [own.as_str().to_owned(), String::new()];
+    for unbound in [true, false] {
+        let mut held = stored_volume(&standby_world(&[named, third], &[named]), active);
+        let entry = held.live(host(third)).unwrap();
+        if unbound {
+            let event = held.events.iter_mut().find(|event| event.seq == entry);
+            event.unwrap().instance = None;
+        }
+        let store = seeded_with(held.clone());
+        let ended = reconciler(&store)
+            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        match unbound {
+            true => assert_eq!((ended, stored), (Err(ReconcileError::Conflict), held)),
+            false => assert_eq!(
+                (ended, stored.event(entry).unwrap().kind),
+                (Ok(()), EventKind::Ended)
+            ),
+        }
+    }
+}
+
+#[test]
+fn end_attach_bound_ends_a_listed_unbound_entry_after_the_one_whose_row_the_listing_omits() {
+    use crate::failover::attachments::Peer;
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (detached, attached) = (SPARE, SPARE + 1);
+    let mut held = stored_volume(&standby_world(&[detached, attached], &[]), active);
+    for h in [detached, attached] {
+        let seq = held.live(host(h)).unwrap();
+        let event = held.events.iter_mut().find(|event| event.seq == seq);
+        event.unwrap().instance = None;
+    }
+    let store = seeded_with(held);
+    let rows = [detached, attached].map(|h| Peer {
+        host: host(h),
+        instance: instance_of_host(host(h)),
+    });
+    let listing = [OWNER, attached].map(|h| instance_of_host(host(h)).as_str().to_owned());
+    let end = |h: u64| {
+        let seq = latest_seq(&store, h);
+        reconciler(&store)
+            .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing)
+            .map(drop)
+    };
+    let entry = |h: u64| {
+        let held = stored_volume(&store, active);
+        let (_, event) = held.latest(host(h)).unwrap();
+        (event.kind, event.instance)
+    };
+    let bound = |h: u64| (EventKind::Ended, Some(instance_of_host(host(h))));
+    let before = commits(&store, Key::Volume(active));
+
+    assert_eq!(end(attached), Err(ReconcileError::RowUnlisted));
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    assert_eq!(end(detached), Ok(()));
+    assert_eq!(entry(detached), bound(detached));
+    assert_eq!(entry(attached), (EventKind::Attach, None));
+    assert_eq!(end(attached), Ok(()));
+    assert_eq!(entry(attached), bound(attached));
+    assert_eq!(commits(&store, Key::Volume(active)), before + 2);
+}
+
+#[test]
+fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagree() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third, older) = (SPARE, SPARE + 1, SPARE + 5);
+    let older_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let other = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let (stuck, listed) = (peer(third, wrong), peer(older, older_instance));
+    let listing = [
+        instance_of_host(host(OWNER)).as_str().to_owned(),
+        instance_of_host(host(named)).as_str().to_owned(),
+        older_instance.as_str().to_owned(),
+    ];
+    let cases: [(&[Peer], Result<(), ReconcileError>); 3] = [
+        (&[stuck, listed], Ok(())),
+        (&[stuck, listed, listed], Ok(())),
+        (
+            &[stuck, listed, peer(older, other)],
+            Err(ReconcileError::RowUnlisted),
+        ),
+    ];
+    for (rows, expected) in cases {
+        let mut held = stored_volume(&standby_world(&[named, third], &[named]), active);
+        let entry = held.live(host(third)).unwrap();
+        let event = held.events.iter_mut().find(|event| event.seq == entry);
+        event.unwrap().instance = None;
+        held.push(EventKind::Attach, host(older), ERA);
+        held.events.last_mut().unwrap().kind = EventKind::Ended;
+        assert!(held.bound_by_lookup(host(older)));
+        let store = seeded_with(held.clone());
+        let ended = reconciler(&store)
+            .end_attach_bound(&gate, sid(), active, host(third), entry, rows, &listing)
+            .map(drop);
+        assert_eq!(ended, expected, "{rows:?}");
+        let stored = stored_volume(&store, active);
+        let event = stored.event(entry).unwrap();
+        match expected {
+            Ok(()) => assert_eq!(
+                (event.kind, event.instance),
+                (EventKind::Ended, Some(wrong)),
+                "{rows:?}"
+            ),
+            Err(_) => assert_eq!(stored, held, "{rows:?}"),
+        }
+    }
 }
 
 /// A stored record can hold an ended entry that names no instance, though no end leaves one. Its readers refuse it
