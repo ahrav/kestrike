@@ -443,36 +443,43 @@ fn lookahead_read_hints(storage: &Storage<TestPlatform>, keys: &[Key]) -> (usize
     (primed, steps)
 }
 
+/// Read hints one peek issues: the record, generation and version lines
+/// of the slot the bucket's pair names.
+const PEEK_READS: usize = 3;
+
 /// The read hints the module documentation gives a [`WIDTH`]-key window in
 /// which position `admitted` alone, or none, has a summary that admits its
 /// tag, in the shape [`lookahead_read_hints`] returns. The priming hints
 /// the first `DEPTH` summaries and stages the first `STAGE` positions.
 /// Position `i`'s advance hints the summary of position `i + DEPTH`;
 /// position 1's stages positions `STAGE` and `STAGE + 1` and each later
-/// one's position `i + STAGE`; and from position 1 on, when `record` says
+/// one's position `i + STAGE`; and when `record` says
 /// the admitted position's base bucket names a record of the pool, the
-/// advance `PEEK` positions before it hints that record's line.
+/// step `PEEK` positions before it issues [`PEEK_READS`] hints: the priming
+/// for position 0, position `i`'s advance for position `i + PEEK`.
 fn expected_read_hints(admitted: Option<usize>, record: bool) -> (usize, Vec<usize>) {
     let search = |staged: bool| if staged { SEARCH_READS } else { 0 };
-    let primed = DEPTH + search(admitted.is_some_and(|at| at < STAGE));
+    let peek = |peeked: bool| if peeked { PEEK_READS } else { 0 };
+    let primed =
+        DEPTH + search(admitted.is_some_and(|at| at < STAGE)) + peek(record && admitted == Some(0));
     let steps = (0..WIDTH)
         .map(|i| {
             let derived = i + DEPTH < WIDTH;
             let staged = admitted.is_some_and(|at| at >= STAGE && i == (at - STAGE).max(1));
-            let peeked = record && i >= 1 && admitted == Some(i + PEEK);
-            usize::from(derived) + search(staged) + usize::from(peeked)
+            let peeked = record && admitted == Some(i + PEEK);
+            usize::from(derived) + search(staged) + peek(peeked)
         })
         .collect();
     (primed, steps)
 }
 
-/// A published key's record line is hinted once, by the advance `PEEK`
-/// positions before the key's own. One key is published and placed at each
+/// A published key's record, generation and version lines are hinted once,
+/// `PEEK` positions before the key's own. One key is published and placed at each
 /// position of a window of absent keys in turn, and the read hints of the
 /// priming and of every advance are compared with the documented schedule,
-/// so the counts fix the one advance that issues the record hint. The first
-/// record hint is position `PEEK + 1`'s, issued by position 1's advance:
-/// position 0's advance derives one route and reads nothing else.
+/// so the counts fix the one step that issues the hints. Position 0's are
+/// issued by the priming, behind its staging, and position `i + PEEK`'s by
+/// position `i`'s advance.
 #[test]
 fn a_published_keys_record_is_hinted_once_peek_positions_ahead() {
     let storage = ready();
