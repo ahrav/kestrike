@@ -2232,3 +2232,31 @@ fn a_refused_zone_listing_keeps_the_sightings_of_the_rows_it_read() {
     assert_eq!(listed, Err(Unlisted));
     assert_eq!(taken.first(), Some(&(volume, vec![String::new()])));
 }
+
+#[test]
+fn an_in_use_row_whose_attachment_set_does_not_decode_sights_one_empty_entry() {
+    let id = "vol-0feedface0000001";
+    let held = "i-0123456789abcdef0";
+    let row = volume_row(id, "in-use", &[held]);
+    let volume = VolumeId::new(id).unwrap();
+    let start = row.find("<attachmentSet>").unwrap();
+    let end = row.find("</attachmentSet>").unwrap() + "</attachmentSet>".len();
+    let set = &row[start..end];
+    let absent = row.replacen(set, "", 1);
+    let repeated = row.replacen(set, &format!("{set}{set}"), 1);
+    let foreign = row.replacen(set, "<attachmentSet><record/></attachmentSet>", 1);
+    for (case, broken) in [("absent", absent), ("repeated", repeated), ("foreign", foreign)] {
+        let mut bodies = zone_bodies();
+        bodies[0] = prepended(&bodies[0], "volumeSet", &broken);
+        let (listed, taken, _) = zone_sighted(answers(&bodies), 3);
+        assert_eq!(listed, Err(Unlisted), "{case}");
+        assert_eq!(taken, [(volume, vec![String::new()])], "{case}");
+    }
+    let stopped = volume_row(id, "available", &[held]);
+    let unlisted = stopped.replacen(set, "", 1);
+    let mut bodies = zone_bodies();
+    bodies[0] = prepended(&bodies[0], "volumeSet", &unlisted);
+    let (listed, taken, _) = zone_sighted(answers(&bodies), 3);
+    assert_eq!(listed, Err(Unlisted));
+    assert_eq!(taken, [], "a row of another state sights nothing");
+}

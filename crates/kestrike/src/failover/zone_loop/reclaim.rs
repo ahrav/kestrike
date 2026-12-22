@@ -65,7 +65,7 @@ use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{marked, nominated, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, WatermarkLog};
+use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
 
 /// The first qualifying listing that omits an ended entry's bound instance: the entry's shard, the listing's survey
 /// time, the bound instance, and every identifier the listing returned.
@@ -495,24 +495,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         for (volume, mut instances) in due {
-            if !budget.shared_calls_left() {
-                return;
-            }
             instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             instances.dedup();
             let witnesses = match self.reconciler.leftover(gate, volume, &instances) {
                 Ok(Leftovers::Witnessed(witnesses)) => witnesses,
                 Ok(Leftovers::Unretired(shard)) => {
-                    self.displaced.entry((shard, volume)).or_insert(None);
+                    let zoned = (tick.view.shards).binary_search_by_key(&shard, |held| held.shard);
+                    if zoned.is_ok() {
+                        self.displaced.entry((shard, volume)).or_insert(None);
+                    }
                     continue;
                 }
                 Err(ReconcileError::Conflict) => continue,
+                Err(
+                    error @ (ReconcileError::SingleReach
+                    | ReconcileError::Store(StoreError::Codec(_))),
+                ) => {
+                    self.failed(error);
+                    continue;
+                }
                 Err(error) => {
                     self.failed(error);
                     return;
                 }
             };
-            if witnesses.is_empty() {
+            if witnesses.is_empty() || !budget.shared_calls_left() {
                 continue;
             }
             let Ok(ids) = effects.attachments(&volume) else {
@@ -1131,6 +1138,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let fencing = self.fences.get(&shard)?;
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
         (fencing.bar_due && returned).then(|| self.fence_past(tick, shard))
+    }
+
+    pub(super) fn fence_witness(
+        &self,
+        shard: Shard,
+        held: Option<&ShardRecords>,
+    ) -> Option<Displacement> {
+        let fencing = self.fences.get(&shard)?;
+        let stands = held.is_none_or(|held| fencing.stands(held));
+        stands.then(|| fencing.witness.clone())
     }
 
     pub(super) fn fence_sighted(

@@ -824,37 +824,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// SHARD-BARRIER gives an eligible standing fence's witness priority over a witness from `sighting`.
     fn sighting_bar(
         &mut self,
         gate: &StandbyGate,
         tick: &Tick<'_>,
         (shard, records): (Shard, &ShardRecords),
     ) -> Option<Result<Displacement, Verdict>> {
-        self.barriers.insert(shard);
         let overdue = self.fence_past(tick, shard);
-        let standing = (self.fences.get(&shard)).is_some_and(|fencing| fencing.stands(records));
-        match self.fence_sighted(tick, shard, records) {
-            Some(witness) => match self.reconciler.bar(gate, &witness) {
-                Ok(barred) => {
-                    self.fence_barred(&barred);
-                    return Some(Ok(barred));
-                }
-                Err(ReconcileError::Conflict) => {}
-                Err(error) => {
-                    let verdict = self.failed(error);
-                    return Some(Err(stopped(overdue, verdict)));
-                }
-            },
-            None if standing => return None,
-            None => {}
+        let kept = self.fence_witness(shard, Some(records));
+        let owed = kept.is_some() && self.fence_bar_due(tick, shard).is_some();
+        if let Some(witness) = kept.filter(|witness| owed || sights(tick, witness)) {
+            match self.kept_bar(gate, tick, &witness, overdue) {
+                Ok(Some(barred)) => return Some(Ok(barred)),
+                Ok(None) => {}
+                Err(stopped) => return Some(Err(stopped)),
+            }
         }
-        match self.sighting(gate, tick, (shard, records)) {
+        match self.sighting(gate, tick, (shard, records), owed) {
             Ok(Some(witness)) => {
                 self.fence_read(tick, &witness);
-                Some(self.bar(gate, &witness, overdue, None))
+                Some(self.bar(gate, tick, &witness, overdue, None))
             }
             Ok(None) => None,
-            Err(error) => Some(Err(self.failed(error))),
+            Err(error) => {
+                let verdict = self.failed(error);
+                Some(Err(stopped(overdue, verdict)))
+            }
         }
     }
 
@@ -863,6 +859,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &Tick<'_>,
         (shard, records): (Shard, &ShardRecords),
+        owed: bool,
     ) -> Result<Option<Displacement>, ReconcileError> {
         let record = &records.record;
         let Some(spare) = record.spare else {
@@ -871,7 +868,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let created =
             pending(records).is_some_and(|receipt| receipt.phase == Phase::Created(spare.0));
         let volume = record.active;
-        if !created || sighted(tick, volume).next().is_none() {
+        if !created || (!owed && sighted(tick, volume).next().is_none()) {
             return Ok(None);
         }
         let peers = tick.view.directory.peers();
@@ -882,7 +879,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(Unwitnessed::Refused(error @ ReconcileError::Store(_))) => return Err(error),
                 Err(Unwitnessed::Refused(_)) => return Ok(None),
             };
-        Ok(sights(tick, &witness).then_some(witness))
+        Ok((owed || sights(tick, &witness)).then_some(witness))
     }
 
     fn decide(
@@ -1321,7 +1318,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         if let Some(overdue) = self.fence_bar_due(tick, shard) {
             self.fence_read(tick, &witness);
-            witness = match self.bar(gate, &witness, overdue, None) {
+            witness = match self.bar(gate, tick, &witness, overdue, None) {
                 Ok(barred) => barred,
                 Err(verdict) => return (verdict, None),
             };
@@ -1331,7 +1328,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Fenced::Mixed => {
                 // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
                 // must lose its condition. The foreign instance stops every detach of this listing.
-                if let Err(verdict) = self.bar(gate, &witness, false, None) {
+                let overdue = self.fence_past(tick, shard);
+                if let Err(verdict) = self.bar(gate, tick, &witness, overdue, None) {
                     return (verdict, None);
                 }
                 return (Verdict::Alarm(Reason::Foreign), None);
@@ -1348,7 +1346,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let mark = (sends && budget.calls_left() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
-                witness = match self.bar(gate, &witness, overdue, mark) {
+                witness = match self.bar(gate, tick, &witness, overdue, mark) {
                     Ok(barred) => barred,
                     Err(verdict) => {
                         self.fence_waited(tick, shard);
@@ -1473,31 +1471,70 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// SHARD-BARRIER for each shard of the tick that `self.barriers` omits.
+    /// SHARD-BARRIER treats a shard's sightings as covered when `self.barriers` records the tick's sighting count for
+    /// that shard.
     pub(super) fn unplanned_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>) {
-        let shards: Vec<Shard> = (tick.ordered.iter())
-            .map(|view| view.shard)
-            .filter(|shard| !self.barriers.contains(shard))
-            .collect();
+        let shards: Vec<Shard> = (tick.ordered.iter()).map(|view| view.shard).collect();
         for shard in shards {
-            let Some(held) = records(tick.view, shard) else {
-                continue;
-            };
-            drop(self.sighting_bar(gate, tick, (shard, held)));
+            match records(tick.view, shard) {
+                Some(held) => {
+                    let seen = sighted(tick, held.record.active).count();
+                    if self.barriers.get(&shard) != Some(&seen) {
+                        drop(self.sighting_bar(gate, tick, (shard, held)));
+                    }
+                }
+                None => self.unread_bar(gate, tick, shard),
+            }
+        }
+    }
+
+    /// When `records` returns `None`, `unread_bar` uses the shard's stored fence witness to check barrier coverage and
+    /// eligibility.
+    fn unread_bar(&mut self, gate: &StandbyGate, tick: &Tick<'_>, shard: Shard) {
+        let Some(witness) = self.fence_witness(shard, None) else {
+            return;
+        };
+        let seen = sighted(tick, witness.volume()).count();
+        let owed = self.fence_bar_due(tick, shard).is_some();
+        if self.barriers.get(&shard) == Some(&seen) || !(owed || sights(tick, &witness)) {
+            return;
+        }
+        let overdue = self.fence_past(tick, shard);
+        drop(self.kept_bar(gate, tick, &witness, overdue));
+    }
+
+    /// `kept_bar` signals fallback to `sighting` with `Ok(None)`.
+    fn kept_bar(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        witness: &Displacement,
+        overdue: bool,
+    ) -> Result<Option<Displacement>, Verdict> {
+        match self.reconciler.bar(gate, witness) {
+            Ok(barred) => {
+                self.covered(tick, &barred);
+                Ok(Some(barred))
+            }
+            Err(ReconcileError::Conflict) => Ok(None),
+            Err(error) => {
+                let verdict = self.failed(error);
+                Err(stopped(overdue, verdict))
+            }
         }
     }
 
     fn bar(
         &mut self,
         gate: &StandbyGate,
+        tick: &Tick<'_>,
         witness: &Displacement,
         overdue: bool,
         mark: Option<FenceMark>,
     ) -> Result<Displacement, Verdict> {
-        self.barriers.insert(witness.shard());
         match self.reconciler.bar_marked(gate, witness, mark) {
             Ok(barred) => {
-                self.fence_barred(&barred);
+                self.covered(tick, &barred);
                 Ok(barred)
             }
             Err(error) => {
@@ -1505,6 +1542,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(stopped(overdue, verdict))
             }
         }
+    }
+
+    fn covered(&mut self, tick: &Tick<'_>, barred: &Displacement) {
+        self.fence_barred(barred);
+        let seen = sighted(tick, barred.volume()).count();
+        self.barriers.insert(barred.shard(), seen);
     }
 
     /// `retire_displaced` spends one write from `budget` per retirement attempt and requires a known active volume
