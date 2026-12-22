@@ -1,4 +1,4 @@
-//! `replay_recorded.json` holds the cases `recorder.rs` ran through the base commit's
+//! `replay_recorded.json` holds the cases that ran through the base commit's
 //! `scripts/scan-barriers.py`: each case's words, the files of its working directory, its environment
 //! beside the shared one, whether its top is a Git repository, and the script's standard output,
 //! standard error, exit code and working directory afterwards. The replay lays each case out again in
@@ -26,9 +26,8 @@ use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-/// `WITHIN` bounds one run of the binary or of the script.
+/// `WITHIN` bounds one run of the binary.
 pub(super) const WITHIN: Duration = Duration::from_secs(120);
-pub(super) const RECORDED: &str = "tests/scan_barriers/replay_recorded.json";
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
     match json::parse(include_str!("replay_recorded.json")).expect("the record is JSON") {

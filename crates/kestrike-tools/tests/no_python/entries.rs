@@ -42,7 +42,7 @@ struct Change {
     faults: &'static [&'static str],
 }
 
-const CHANGES: [Change; 5] = [
+const CHANGES: [Change; 6] = [
     Change {
         name: "a new .py file",
         stage: |repo| added(repo, "tools/new.py", "x = 1\n"),
@@ -78,6 +78,17 @@ const CHANGES: [Change; 5] = [
         faults: &[
             "scripts/rust-lane.sh: the line starts a Python interpreter:   count=$(python3 -c \
              'print(1)')",
+        ],
+    },
+    Change {
+        name: "a Rust source that starts an interpreter",
+        stage: |repo| {
+            let text = "fn run() {\n    std::process::Command::new(\"python3\");\n}\n";
+            added(repo, "tools/src/start.rs", text);
+        },
+        faults: &[
+            "tools/src/start.rs: the line of Rust source names a Python interpreter as a program \
+             to start:     std::process::Command::new(\"python3\");",
         ],
     },
 ];
