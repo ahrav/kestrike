@@ -4129,7 +4129,7 @@ fn led_by(headers: &Path, lead: Option<(&str, &str)>) -> Result<(), String> {
             if kind.is_symlink() {
                 return Err(std::format!("{} is a link", path.display()));
             }
-            let mut opened = regular(&path, true)?;
+            let mut opened = regular(&path, lead.is_some())?;
             let Some((from, to)) = &lead else {
                 continue;
             };
@@ -4671,7 +4671,8 @@ fn the_copy_of_an_install_refuses_a_loop_an_output_in_its_source_and_an_entry_th
     use std::os::unix::fs::symlink;
     let tree = Tree::new("warm-refused");
     let root = tree.0.clone();
-    let rows: [(&str, &dyn Fn(&Path)); 4] = [
+    type Plant<'p> = &'p dyn Fn(&Path);
+    let rows: [(&str, Plant<'_>); 4] = [
         ("a link to an ancestor", &|inner| {
             symlink("..", inner.join("up")).unwrap()
         }),
