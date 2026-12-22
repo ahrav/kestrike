@@ -1285,13 +1285,22 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
 /// collects the page's keys, an allocation the counter sees; the re-read's reply carries the index rebuilt for the
 /// value read, and the reply rebases the tenure. With the bound one byte short (the second row) the check answers
 /// `Malformed` and allocates nothing; the reply carries the index as the request held it, and the reply withdraws
-/// the tenure as malformed.
+/// the tenure as malformed. The third row is the second with the store's bound for one item below the tenure's
+/// write: the store rejects that write on its size, the re-read that asks the page's version for the saturated
+/// write carries the tenure's page bound as the other re-read does, and its reply keeps the index as the request
+/// held it and withdraws the tenure as malformed.
 #[test]
 fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rereads_index() {
     let malformed = Withdraw::Malformed { page: 0 };
-    for (row, cap, within) in [
-        ("at the bound", page_len(2), true),
-        ("above the bound", page_len(2) - 1, false),
+    for (row, cap, within, rejected) in [
+        ("at the bound", page_len(2), true, false),
+        ("above the bound", page_len(2) - 1, false, false),
+        (
+            "above the bound, behind a size rejection",
+            page_len(2) - 1,
+            false,
+            true,
+        ),
     ] {
         let capped = ShardRecord {
             page_cap: NonZeroU32::new(cap as u32).unwrap(),
@@ -1340,10 +1349,18 @@ fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rerea
             "{row}: the check of the planted page made {allocated} allocations"
         );
 
+        if rejected {
+            store.0.borrow_mut().limit = page_len(1) - 1;
+        }
         let request = fencing.cover_begin(&[first]).unwrap().unwrap();
         let Ok(Cover::Next(reread)) = fencing.cover_end(request.run(&mut client)) else {
-            panic!("{row}: a failed condition asks a re-read");
+            panic!("{row}: the refused write asks a re-read");
         };
+        assert_eq!(
+            matches!(reread.op, super::Op::Reread { saturate: true }),
+            rejected,
+            "{row}: a size rejection asks the re-read that the saturated write follows"
+        );
         let held = reread.index.of;
         assert!(
             held.is_some(),
