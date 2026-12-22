@@ -868,7 +868,7 @@ fn the_values_are_recorded_by_the_release_at_the_documents_commit() {
 
 /// For each row where the outcomes differ, `STATED` lists the row name, the script's outcome kind,
 /// and the library's outcome kind, in that order.
-const STATED: [(&str, &str, &str); 9] = [
+const STATED: [(&str, &str, &str); 11] = [
     ("bytes that are no JSON are refused", "refused", "refused"),
     (
         "a catalog in UTF-16 is read by the script",
@@ -910,6 +910,12 @@ const STATED: [(&str, &str, &str); 9] = [
         "refused",
         "refused",
     ),
+    (
+        "a path outside the runbooks is refused",
+        "refused",
+        "refused",
+    ),
+    ("a path that names no file is refused", "refused", "refused"),
 ];
 
 const RUNBOOK: &str = "docs/runbooks/failover/hold-device.md";

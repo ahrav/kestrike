@@ -226,51 +226,87 @@ pub fn pinned_files(
         .collect()
 }
 
-/// `runbook_file` returns the bytes of runbook `name`'s file at the repository path `path` under `root`,
-/// with their text.
+/// Who names a runbook's path to [`runbook_file`]. The reader's refusal of a path that reads as no
+/// runbook is worded for the one who named it.
+#[derive(Clone, Copy, Debug)]
+pub enum Asker<'a> {
+    /// The index entry of this name, whose `file` member holds the path.
+    Entry(&'a Text),
+    /// The command `digest`, whose argument is the path.
+    Digest,
+}
+
+/// `runbook_file` returns the bytes of the runbook's file at the repository path `path` under `root`,
+/// with their text. `asker` is the index entry or the command that names `path`.
 ///
 /// # Errors
 ///
-/// A [`Refusal::refused`] `malformed runbook index: runbook <name> names <path>, which is no file under
-/// docs/runbooks/failover/` for a `path` that does not start with [`RUNBOOKS`], the same sentence
-/// followed by ` in its own spelling` where [`open_beneath`] reaches [`Reached::Absent`] or
-/// [`Reached::Other`], the [`Refusal::fault`] of [`open_beneath`] where the opened file's status cannot be
-/// read, each refusal of [`read_open`] with the subject `runbook <name>` and `limit`, and
-/// `malformed runbook index: runbook <name> names <path>, which is no UTF-8 text: the bytes are not
-/// UTF-8 from byte <offset>` for bytes that do not decode.
+/// For [`Asker::Entry`] of `name`, a [`Refusal::refused`] `malformed runbook index: runbook <name> names
+/// <path>, which is no file under docs/runbooks/failover/` for a `path` that does not start with
+/// [`RUNBOOKS`], the same sentence followed by ` in its own spelling` where [`open_beneath`] reaches
+/// [`Reached::Absent`] or [`Reached::Other`], and `malformed runbook index: runbook <name> names <path>,
+/// which is no UTF-8 text: the bytes are not UTF-8 from byte <offset>` for bytes that do not decode.
+///
+/// For [`Asker::Digest`] the three sentences name no index. Each opens with the one spelling the command
+/// takes, which the working directory does not change, and the path's repr: `digest takes a runbook as
+/// its path from the checkout's top, docs/runbooks/failover/<file>, in any working directory, and
+/// '<path>' is no `. A `path` that does not start with [`RUNBOOKS`] then reads `path that starts with
+/// docs/runbooks/failover/`, which holds of an absolute path to a runbook as well, and the two other
+/// sentences end as the entry's do.
+///
+/// For either, the [`Refusal::fault`] of [`open_beneath`] where the opened file's status cannot be read,
+/// and each refusal of [`read_open`] with `limit` and the subject `runbook <name>`, or `runbook <path>`
+/// for the command.
 pub fn runbook_file(
-    name: &Text,
+    asker: Asker<'_>,
     path: &Text,
     root: &Path,
     limit: u64,
 ) -> Result<(Vec<u8>, String), Refusal> {
-    runbook_walked(name, path, root, limit, &open_beneath)
+    runbook_walked(asker, path, root, limit, &open_beneath)
 }
 
 /// `runbook_walked` reads as [`runbook_file`] reads, with `walk` in place of [`open_beneath`].
 fn runbook_walked(
-    name: &Text,
+    asker: Asker<'_>,
     path: &Text,
     root: &Path,
     limit: u64,
     walk: Walk<'_>,
 ) -> Result<(Vec<u8>, String), Refusal> {
     let refused = |rest: Text| {
-        Refusal::refused(text!(
-            "malformed runbook index: runbook ",
-            name,
-            " names ",
-            path,
-            ", which is no ",
-            rest
-        ))
+        Refusal::refused(match asker {
+            Asker::Entry(name) => text!(
+                "malformed runbook index: runbook ",
+                name,
+                " names ",
+                path,
+                ", which is no ",
+                rest
+            ),
+            Asker::Digest => text!(
+                "digest takes a runbook as its path from the checkout's top, ",
+                RUNBOOKS,
+                "<file>, in any working directory, and ",
+                path.repr(),
+                " is no ",
+                rest
+            ),
+        })
     };
     let outside = |spelling: &str| refused(text!("file under ", RUNBOOKS, spelling));
     if !path.starts_with(&Text::from(RUNBOOKS)) {
-        return Err(outside(""));
+        return Err(match asker {
+            Asker::Entry(_) => outside(""),
+            Asker::Digest => refused(text!("path that starts with ", RUNBOOKS)),
+        });
     }
     let Reached::Opened(file, at) = walk(root, path)? else {
         return Err(outside(" in its own spelling"));
+    };
+    let name = match asker {
+        Asker::Entry(name) => name,
+        Asker::Digest => path,
     };
     let data = read_open(file, &at, Form::Path, &text!("runbook ", name), Some(limit))?;
     let decoded = std::str::from_utf8(&data)

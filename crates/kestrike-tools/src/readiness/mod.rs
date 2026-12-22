@@ -668,7 +668,12 @@
 //! # `digest`
 //!
 //! `digest RUNBOOK` prints [`entry_digest`] of the runbook under the checkout's root, the value an
-//! entry's `verified_sha256` records, and a line feed, and exits 0.
+//! entry's `verified_sha256` records, and a line feed, and exits 0. RUNBOOK is the runbook's path from
+//! the checkout's top, `docs/runbooks/failover/<file>`, in any working directory: `digest` reads it
+//! against the checkout and never against the working directory. It exits 2 for an index id, a file
+//! name alone, an absolute path and a path led by `./`, none of which starts with that directory, and
+//! for a path that names no file there in its own spelling, with a refusal that states that form and
+//! the argument and names no index.
 
 mod adapters;
 mod check;
@@ -745,7 +750,9 @@ pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
 pub use pin::pinned;
-pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
+pub use reads::{
+    Asker, Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file,
+};
 pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,

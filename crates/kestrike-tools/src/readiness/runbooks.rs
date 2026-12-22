@@ -9,10 +9,10 @@ use std::path::Path;
 
 use super::record;
 use super::{
-    Context, INPUT_LIMIT, LIVE, PINS, README, SEVERITIES, SHARED, Sections, Seen, bound_sources,
-    casefold, check_entry, check_sections, cited_anchors, cited_sections, filled, live_rungs, need,
-    need_index, optional_file, read_index, readme_text, rested_digest, runbook_file, runbook_slug,
-    unlived, unresolved,
+    Asker, Context, INPUT_LIMIT, LIVE, PINS, README, SEVERITIES, SHARED, Sections, Seen,
+    bound_sources, casefold, check_entry, check_sections, cited_anchors, cited_sections, filled,
+    live_rungs, need, need_index, optional_file, read_index, readme_text, rested_digest,
+    runbook_file, runbook_slug, unlived, unresolved,
 };
 use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
@@ -532,7 +532,8 @@ fn crossed(
 ///
 /// # Errors
 ///
-/// `entry_digest` propagates the refusals and faults of [`runbook_file`], [`cited_anchors`],
+/// `entry_digest` propagates the refusals and faults of [`runbook_file`] for [`Asker::Digest`], which
+/// say how the command `digest` takes its runbook and name no index, and those of [`cited_anchors`],
 /// [`readme_text`], [`optional_file`], [`read_index`], [`check_sections`] and [`rested_digest`]. It
 /// returns [`Refusal::refused`] naming the missing anchors where a cited README anchor is missing.
 ///
@@ -542,7 +543,7 @@ fn crossed(
 /// as a path.
 pub fn entry_digest(path: &Text, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
     debug_assert_eq!(sources.root(), root, "sources is built over root");
-    let (data, content) = runbook_file(path, path, root, INPUT_LIMIT)?;
+    let (data, content) = runbook_file(Asker::Digest, path, root, INPUT_LIMIT)?;
     let cited = cited_anchors(&content)?;
     if cited.is_empty() {
         return rested_digest(&data, &[], &[]);

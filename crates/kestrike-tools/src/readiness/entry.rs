@@ -11,10 +11,10 @@ use regex::Regex;
 
 use super::record::{keyed, listed, refused_index};
 use super::{
-    ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
-    RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_readings, cited_sections, dated, filled, need_index, rested_digest, runbook_file,
-    runbook_slug, same_person, unresolved,
+    ACTION_KEYS, Asker, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS,
+    RUNBOOK_INDEX, RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action,
+    cited_anchors, cited_readings, cited_sections, dated, filled, need_index, rested_digest,
+    runbook_file, runbook_slug, same_person, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -377,7 +377,7 @@ pub fn check_entry(
         Value::String(path) if filled(file) => path,
         _ => return Err(refused_index(text!("runbook ", name, " names no file"))),
     };
-    let (data, content) = runbook_file(name, path, root, INPUT_LIMIT)?;
+    let (data, content) = runbook_file(Asker::Entry(name), path, root, INPUT_LIMIT)?;
     let defined = anchors(&content);
     kinds(name, entry, path)?;
     let status = member(entry, "status")?;

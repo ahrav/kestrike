@@ -239,8 +239,8 @@ fn called(row: &'static Object, root: &Path, walk: Option<Walk<'_>>) -> Value {
         "runbook_file" => {
             let name = string_of(member(row, "runbook"));
             walk.map_or_else(
-                || runbook_file(name, path(), root, limit),
-                |walk| runbook_walked(name, path(), root, limit, walk),
+                || runbook_file(Asker::Entry(name), path(), root, limit),
+                |walk| runbook_walked(Asker::Entry(name), path(), root, limit, walk),
             )
             .map_or_else(refusal_value, |(data, read)| {
                 value(Value::Array(vec![

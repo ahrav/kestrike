@@ -130,9 +130,22 @@ fn pinned_path(key: &str) -> &'static str {
     path
 }
 
+/// `argued!` writes the refusal line of `digest` for an argument that reads as no runbook: the one
+/// spelling the command takes, then `rest`, what the quoted argument is not.
+macro_rules! argued {
+    ($rest:literal) => {
+        concat!(
+            "readiness: refused: digest takes a runbook as its path from the checkout's top, \
+             docs/runbooks/failover/<file>, in any working directory, and ",
+            $rest,
+            "\n"
+        )
+    };
+}
+
 /// `DIFFERS` holds the entry's own stderr for each recorded row on which it differs from the script;
 /// `<cwd>` stands for the process's working directory.
-const DIFFERS: [(&str, &str); 17] = [
+const DIFFERS: [(&str, &str); 27] = [
     (
         "check of an absent record",
         "readiness: refused: readiness record '<scratch>/absent.json' is unreadable: No such file or \
@@ -145,6 +158,52 @@ const DIFFERS: [(&str, &str); 17] = [
     (
         "check of --record=--",
         "readiness: refused: readiness record '--' is unreadable: No such file or directory\n",
+    ),
+    (
+        "digest behind --",
+        argued!("'docs/x.md' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of -x behind --",
+        argued!("'-x' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of -1",
+        argued!("'-1' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of a runbook then --",
+        argued!("'a' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of --",
+        argued!("'--' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of the empty text",
+        argued!("'' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of a hyphen and a non-ASCII digit",
+        argued!("'-\u{661}' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest outside the runbook directory",
+        argued!("'docs/x.md' is no path that starts with docs/runbooks/failover/"),
+    ),
+    (
+        "digest of an absent runbook",
+        argued!(
+            "'docs/runbooks/failover/absent.md' is no file under docs/runbooks/failover/ in its \
+             own spelling"
+        ),
+    ),
+    (
+        "digest through a parent step",
+        argued!(
+            "'docs/runbooks/failover/../failover/other.md' is no file under \
+             docs/runbooks/failover/ in its own spelling"
+        ),
     ),
     (
         "pin of an absent always-pinned file",
