@@ -111,3 +111,31 @@ lengthened the way to two halts, and its readers stopped at the row for three ha
 support is narrower: a `Held` pair has no entry but the top of a 36,665-word file, and an index of the 18 `Held`
 reasons at the head of step 4, or a link to step 4 from the place an operator reads `gate`, would cut 27,000
 words in the text's own order without standing in front of the paged route.
+
+## The readers' scores, split by the pairs that hide two situations
+
+Added at 18:20Z on the lead's ruling on the third finding: score the pairs that hide two situations apart. The
+15 are the rows of `pair-situations.md` (pairs 9, 11, 21, 25, 26 and 27 to 36 of the protocol's order); the other
+22 hide none.
+
+| Reader | Model | Form | FIRST right on the 22 | COMMAND right on the 22 | FIRST right on the 15 | COMMAND right on the 15 |
+| --- | --- | --- | --- | --- | --- | --- |
+| docs-1 | claude-fable-5-2 | present | 22 | 22 | 11 | 15 |
+| docs-3 | claude-fable-5-2 | present | 22 | 22 | 11 | 15 |
+| docs-5 | claude-fable-5-2 | present | 22 | 22 | 11 | 14 |
+| docs-2 | claude-fable-5-2 | with the table | 22 | 22 | 15 | 12 |
+| docs-4 | claude-fable-5-2 | with the table | 22 | 22 | 15 | 12 |
+| docs-6 | claude-fable-5-2 | with the table | 22 | 22 | 15 | 12 |
+
+- On the 22 pairs that hide no second situation the two forms are equal for every reader: 22 of 22 first acts
+  and 22 of 22 commands.
+- Every difference between the forms lies in the 15. The table gains four first acts there, the four halts where
+  it names a person, and loses three commands, at `Halted/Takeover`, `Halted/Withdrawal` and `Halted/LoadDamage`.
+- The table was written ahead of that ruling. Of its rows for the 15, two name the reading that decides
+  (`Held/Rebuilding` by `holds.warm_up`, `Held/Store` by `complete.store` and the host moves), and two more name
+  the person alone (`Held/Busy`, `Held/Inventory`). None of the ten `Halted` rows says that the count of
+  unreleased actions decides whether a rollback can be sent; the opening paragraph says it once for all rows.
+- I built no second table. A row that ended in "escalate" was read as the whole answer by all three of its
+  readers, so a second form would have to end each of the 15 rows with the reading the operator lacks, the person
+  to call and the step to open, and it would need readers of another model than its writer. That is a trial of
+  its own.
