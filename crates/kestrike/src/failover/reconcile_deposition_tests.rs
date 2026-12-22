@@ -868,11 +868,18 @@ fn an_end_with_no_instance_to_bind_ends_nothing() {
 #[test]
 fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
     use crate::failover::reconcile::UNREAD;
-    let other = [instance_of(d_host()).as_str().to_owned()];
-    let rows: [(&str, &[String]); 3] = [("empty", &[]), ("another", &other), ("unread", UNREAD)];
+    let owner = shard_record().owner;
+    let own = instance_of(owner).as_str().to_owned();
+    let other = instance_of(d_host()).as_str().to_owned();
+    let alone = [own.clone()];
+    let beside = [own, other.clone()];
+    let rows: [(&str, &[String]); 3] = [
+        ("the owner alone", &alone),
+        ("the owner and another", &beside),
+        ("unread", UNREAD),
+    ];
     for (row, listing) in rows {
         let (store, mut steps, read) = first_witness();
-        let owner = read.owner();
         let before = volume_now(&store);
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
@@ -884,6 +891,14 @@ fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
         );
         let shown = shown();
         let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+    let rows: [(&str, &[String]); 2] = [("empty", &[]), ("another alone", &[other])];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
         assert_eq!(ended, Ok(()), "{row}");
         assert!(volume_now(&store).live(owner).is_none(), "{row}");
     }
