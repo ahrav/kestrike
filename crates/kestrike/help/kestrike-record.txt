@@ -105,7 +105,9 @@ value carries behind its 4-byte magic, then each field under its name:
   `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
   its format ID in hexadecimal, or none) and `binding` (its instance and its
   execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
-  or binding and read as reach shared with none of either.
+  or binding and read as reach shared with none of either. Format 5 is the
+  layout of format 2, 3 or 4 for a record whose cut or a suffix end lies
+  past 4294967295.
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the

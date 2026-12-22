@@ -343,6 +343,35 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
 }
 
 #[test]
+fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_5_and_the_whole_end() {
+    let session = (3 << 32) | 6;
+    let record = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            session,
+            start: 100,
+            certified: 150,
+            end: 1 << 32,
+        }])
+        .unwrap(),
+        ..standby_record()
+    };
+    let mut value = record.encode();
+    let lines = |format: u16| {
+        shard_lines(
+            format,
+            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
+            "ancestry: 1\nsuffix: session 12884901894 start 100 certified 150 end 4294967296\nstandby: 13\n\
+             reach: shared\nlabel: none\nbinding: none\n",
+        )
+    };
+    let narrow = decode(&["shard#7"], &value);
+    assert_eq!(narrow.status.code(), Some(1), "{narrow:?}");
+    assert_eq!(text(&narrow.stdout), "", "{narrow:?}");
+    value[4..6].copy_from_slice(&5u16.to_be_bytes());
+    assert_prints("shard#7", &value, &lines(5));
+}
+
+#[test]
 fn a_value_of_another_key_exits_1_naming_both_keys() {
     let cases = [
         (
