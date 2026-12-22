@@ -10167,7 +10167,17 @@ impl Bound {
         std::fs::read(mappings_path(&held)).unwrap()
     }
 
+    /// # Panics
+    ///
+    /// `renew` panics before any removal if `dir` names the directory held by `state_dir`.
     pub(crate) fn renew(&self, dir: &std::path::Path, made: bool) {
+        let named = self.scratch.held_at(dir);
+        let held = super::state::installed(&named, &self.state_dir).is_ok();
+        assert!(
+            !held,
+            "the reset of {}: the path names the state directory this fixture holds",
+            dir.display()
+        );
         renew(&self.scratch, dir, made);
     }
 
@@ -10187,6 +10197,47 @@ pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => panic!("the mappings record: {error}"),
     }
+}
+
+#[test]
+fn a_bound_fixture_s_reset_refuses_the_state_directory_it_holds_and_removes_a_stand_in_at_its_name()
+{
+    let bound = Bound::on("nvme");
+    let state = bound.state.clone();
+    let before = listing(&bound.held());
+    assert!(
+        !before.is_empty(),
+        "premise: the held state directory's records"
+    );
+    let reset = std::panic::AssertUnwindSafe(|| bound.renew(&state, false));
+    let told = std::panic::catch_unwind(reset);
+    let told = told.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let refused = format!(
+        "the reset of {}: the path names the state directory this fixture holds",
+        state.display()
+    );
+    assert_eq!(
+        told,
+        Err(Some(refused)),
+        "a reset of the held state directory"
+    );
+    assert_eq!(listing(&bound.held()), before, "the held state directory");
+    super::state::installed(&state, &bound.state_dir).expect("the held directory at its name");
+    let aside = state.with_extension("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    super::owner_tests::private(&state);
+    std::fs::write(state.join("stand-in"), b"made").unwrap();
+    bound.renew(&state, false);
+    let gone = std::fs::symlink_metadata(&state).map(drop);
+    let gone = gone.map_err(|error| error.kind());
+    assert_eq!(
+        gone,
+        Err(io::ErrorKind::NotFound),
+        "the stand-in at the name"
+    );
+    std::fs::rename(&aside, &state).unwrap();
+    let behind = listing(&bound.held());
+    assert_eq!(behind, before, "the held state directory behind the reset");
 }
 
 pub(crate) const UNRESTORED: &str = "(null)\n";

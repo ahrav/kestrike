@@ -8345,7 +8345,15 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
             assert_eq!(standing(dir), before, "{row}: {taker}");
         }
     }
+    let kept_stands = |stores: &[String]| stores.iter().any(|name| name == owner::KEPT);
+    let stores = named(&scratch.anchored());
+    assert!(kept_stands(&stores), "premise: the kept store: {stores:?}");
     renew(&scratch, &kept, false);
+    let stores = named(&scratch.anchored());
+    assert!(
+        !kept_stands(&stores),
+        "the kept store in the held directory behind its reset: {stores:?}"
+    );
     state::publish(
         &scratch.anchored(),
         owner::KEEPING,

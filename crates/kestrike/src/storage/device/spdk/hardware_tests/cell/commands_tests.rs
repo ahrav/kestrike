@@ -7792,11 +7792,14 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
+const UNVERSIONED: &str = "the mappings file: Version";
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
     let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
     let (step, exit, out) = stopped_behind(place, "ok");
-    assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
     assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
 }
@@ -7830,7 +7833,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     let mut asked = None;
     let release = |serial: &str, _| {
         let step = settle_of(&base.state, serial, pair);
-        asked = Some((serial.to_owned(), matches!(step, Settle::Refuse(_))));
+        asked = Some((serial.to_owned(), step));
         (false, None)
     };
     let exit = stop_run(
@@ -7843,8 +7846,10 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
-    let refused = Some(("vol-held".to_owned(), true));
-    assert_eq!(asked, refused, "(the serial, a refused mappings read)");
+    let (serial, step) = asked.expect("stop asks its release");
+    assert_eq!(serial, "vol-held", "the serial of the release");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
 }
 
 #[test]
