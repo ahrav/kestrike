@@ -22,8 +22,12 @@ disk file system whose `O_DIRECT` read reaches storage: `seal` asks for each fil
 a DIR whose file system refuses such a read. Some file systems take the flag and answer the read from their cache, tmpfs
 from Linux 6.6 on and ext4 mounted `data=journal` among them: a read-back there shows no more than the first read, and
 tmpfs holds no file across a restart of the host. `run` refuses a DIR on tmpfs or ramfs, and one whose file system's
-type it cannot read, ahead of any call; `restore` and `seal` read no such type, so evidence a run made there earlier
-still restores and seals. After a refused sync, on any file system, restore the collections from
+type it cannot read, ahead of any call, and reads the type again from the descriptor that locks `injection/`, ahead of
+`roles.json`. The type is the one `fstatfs` reports at each of those two reads: an overlay whose upper layer is on
+tmpfs and a disk file system on a device kept in memory pass, and so does a mount placed over DIR behind the second
+read, so a pass does not show that the marks hold across a restart. `restore` and `seal` read no such type, and `seal`
+keeps its own requirement of a read past the page cache. After a refused sync, on any file system, restore the
+collections from
 their source before sealing again.
 
 The operator file, kept outside the repository:
@@ -60,10 +64,11 @@ The snapshot directory, written by the store's reader:
      link, holds an entry `injection`, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
      files in memory and lose the run's marks at a restart of the host, has a file system whose type `fstatfs` cannot
      read, or whose `package.json` is no regular file
-     of the `--package` bytes; an operator file or a snapshot that lies inside the evidence directory once each path is
-     resolved with its links, compared component by component, a snapshot that is the directory itself included, or
-     one of those paths that cannot be resolved; a snapshot path or alarm name with a control character or no UTF-8
-     form.
+     of the `--package` bytes; an operator file or a snapshot that lies inside the evidence directory, compared
+     component by component, a snapshot that is the directory itself included, in either of two forms, as its path is
+     written and made absolute by its text, which a link inside the directory that leads out of it has, or once the
+     path is resolved with its links; one of those paths that cannot be resolved; a snapshot path or alarm name with a
+     control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
   3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (the judge
@@ -71,7 +76,8 @@ The snapshot directory, written by the store's reader:
      does not own, a status read of the declared set that fails, names another set or shows an instance not running (a
      run left open), a `roles.json` past the judge's file size, and a deadline that the last check ahead of the `mkdir`
      of `injection/` finds passed; that check follows the encoding of `roles.json`. Make `injection/`, hold its lock
-     (`flock`) to the run's end and write `roles.json`; a failure before it counts as written is a
+     (`flock`) to the run's end, read the file system's type again from the lock's descriptor, refusing tmpfs, ramfs
+     and a failed read as step 1 does, and write `roles.json`; a failure before it counts as written is a
      refusal. A run that holds the lock attempts to remove `injection/` again and to sync DIR before it frees the
      lock, and names `injection/` as possibly standing where either fails. A run that never held it, since another
      command took it first or the directory cannot be opened, leaves `injection/` and names it; the operator removes
@@ -122,9 +128,13 @@ sentence on standard error, since the detail is cut to its length; a failure of 
 sentence, as a mark that may stand unless the second write confirmed its link. A lone surrogate in the
 detail's text, from a reply's field or a byte of DIR with no UTF-8 form, is
 written as the six characters `\udXXX` before the detail is cut to its length. It reads the target's status once when a
-request may have left, prints that read and GD-2's restoration steps from the catalog, then a last line that names the
-`restore` to run once the steps are done (`restore --reviewed` with the operator's record of them where `abort.json`
-counts as written, plain `restore` where it is unwritten or may stand), and exits 1. It sends no call
+request may have left, prints that read and GD-2's restoration steps from the catalog, then a last line on the
+`restore` that follows the steps, and exits 1. Where the run counts no `stop.json` as written, the line says that
+`restore` refuses evidence without one, so none follows unless `stop.json` stands. Where it counts `stop.json` and
+`abort.json` as written, the line names `restore --reviewed` with the operator's record of the steps and says that
+`restore` without `--reviewed` prints that record's form or the reason it admits no record. Where `abort.json` is
+unwritten or may stand, the line names plain `restore`, which asks for `--reviewed` where the abort mark stands and
+records nothing where neither that mark nor the stopped mark stands. It sends no call
 that changes an instance, and the controller holds no call that starts one. `roles.json` counts as written once its
 write returns with the mark standing; a mark that may stand behind a link of unknown outcome counts as unwritten. A
 failure the controller did not foresee between the mark's link and the return of
@@ -162,7 +172,8 @@ record,
    "reviewer": "<the reviewer's name>", "time": <a POSIX second from the abort's time T to this restore's start S>}
 with the digest, the steps, T and S written out and the reviewer and the time left for the operator to fill in: the
 form is no JSON until its time is a number. Where the catalog's steps are no longer those whose digest ends the mark's
-detail, the form leaves `steps` open too and says to copy them from the line the aborted run printed behind `GD-2's
+detail, the form leaves `steps` open too and says to copy them whole, line breaks included, from the text the aborted
+run printed behind `GD-2's
 restoration steps: `. Where `abort.json` cannot be read, or is a mark that `restore` refuses whatever record is given
 (malformed, off the layout, a guardrail off its cause, a detail with no steps digest, an abort dated before the stop),
 the refusal ends with that reason and no form. Where `collected.json` stands, `restore` first reads DIR as the judge
@@ -195,9 +206,9 @@ marks by the pathname `DIR/injection`: its lock excludes a run, a seal and anoth
 opened, it refuses once it holds the lock where a lookup of that name finds another entry than the directory it
 locked, keeping that directory under that name until `restore` ends is the operator's, and exit 0 says the mark
 stands in the directory so named when the mark was linked. The exit-0 line ends with `; a new run takes a new export of
-the snapshot, cut after this start`: the stop and this start changed the target's roles, and none of `run`'s reads
-ahead of its stop yields the target's launch time, so the line names the slip of a second run over the earlier export
-and `run` leaves it unrefused.
+the snapshot, cut after this start`: the target's roles may have changed since the export a run read, and none of
+`run`'s reads ahead of its stop yields the target's launch time, so the line names the slip of a second run over the
+earlier export and `run` leaves it unrefused.
 
 `seal`, run by the operator once the run window has ended and every collection named in `DIR/coverage.json` is in DIR,
 makes no AWS call and refuses: an empty evidence path; an evidence root or `injection/` that is a link, no directory or

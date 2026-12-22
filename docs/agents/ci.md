@@ -3020,9 +3020,11 @@ while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
 package's run window or every declared instance running. Ahead of any call
-it refuses an operator file or a snapshot that lies inside `DIR` once each
-path is resolved with its links, a snapshot that is `DIR` itself included,
-since the judge admits no file outside its layout there. It
+it refuses an operator file or a snapshot that lies inside `DIR`, a snapshot
+that is `DIR` itself included, in either of two forms: as its path is written
+and made absolute by its text, which a link inside `DIR` that leads out of it
+has, or once the path is resolved with its links. The judge admits no file
+outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
 `OK`, changed state since the read before the stop, or is configured so that
@@ -3033,10 +3035,16 @@ qualifies each alarm to signal the loss of its source within
 `describe-instances` record apart from the request's reply, and its one abort
 path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
-exits 1. The abort path's last line names the `restore` to run once GD-2's
-restoration steps are done: `restore --reviewed` with the operator's record
-of them where `abort.json` counts as written, and plain `restore` where it is
-unwritten or may stand. The abort
+exits 1. The abort path's last line is on the `restore` that follows GD-2's
+restoration steps. Where the run counts no `stop.json` as written, it says
+that `restore` refuses evidence without one, so none follows unless
+`stop.json` stands. Where it counts `stop.json` and `abort.json` as written,
+it names `restore --reviewed` with the operator's record of the steps and
+says that `restore` without `--reviewed` prints that record's form or the
+reason it admits no record. Where `abort.json` is unwritten or may stand, it
+names plain `restore`, which asks for `--reviewed` where the abort mark
+stands and records nothing where neither that mark nor the stopped mark
+stands. The abort
 path starts once `roles.json` counts as written, which is once its write
 returns with the mark standing; a mark that may stand behind a link of unknown
 outcome counts as unwritten. A failure of a run that has made
@@ -3069,8 +3077,9 @@ with the digest of the `abort.json` it read, the catalog's steps as a JSON
 string, T and S written out, and the reviewer and the time left for the
 operator to fill in; the form is no JSON until its time is a number. Where
 the catalog's steps are no longer those whose digest ends the mark's
-`detail`, the form leaves `steps` open as well and says to copy them from
-the line the aborted run printed behind `GD-2's restoration steps: `. Where
+`detail`, the form leaves `steps` open as well and says to copy them whole,
+line breaks included, from the text the aborted run printed behind
+`GD-2's restoration steps: `. Where
 `abort.json` cannot be read, or is a mark `restore` refuses whatever record
 is given, the refusal ends with that reason and no form. A `restore` of a
 run that left neither `stopped.json` nor `abort.json`, as a killed run does,
@@ -3081,7 +3090,8 @@ includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
 both checks `ok`, and its exit-0 line ends with
 `; a new run takes a new export of the snapshot, cut after this start`: the
-stop and this start changed the target's roles, and none of `run`'s reads
+target's roles may have changed since the export a run read, and none of
+`run`'s reads
 ahead of its stop yields the target's launch time, so the line names the slip
 of a second run over the earlier export and `run` leaves it unrefused.
 `restore` dates the mark from the target's `describe-instances` record:
@@ -3133,8 +3143,14 @@ cache, so a seal there passes with its read-back showing no more than the
 first read, and tmpfs holds no file across a restart of the host. `run`
 refuses a `DIR` on tmpfs or ramfs, and one whose file system's type it cannot
 read, ahead of any call, naming the loss of the marks at a restart of the
-host; `restore` and `seal` read no such type, so evidence a run made there
-earlier still restores and seals. The seal
+host, and reads the type again from the descriptor that locks `injection/`,
+ahead of `roles.json`, where the same refusal removes `injection/` again. The
+type is the one `fstatfs` reports at each of those two reads: an overlay
+whose upper layer is on tmpfs and a disk file system on a device kept in
+memory pass, and so does a mount placed over `DIR` behind the second read, so
+a pass does not show that the marks hold across a restart. `restore` and
+`seal` read no such type, and `seal` keeps its own requirement of a read past
+the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
@@ -3176,7 +3192,11 @@ The controller's Rust cases, under `crates/kestrike-tools/tests/host_stop/`,
 judge what it wrote on a copy of the held fixture through the tools library's
 game-day loader, the loader the tool `gameday-judge` runs; the started cases
 run the built binary against a stand-in `aws` that the test executable plays,
-and no test calls a real control plane. The
+and no test calls a real control plane. Three cases read a tmpfs mount
+at `/dev/shm`: the system's read of that mount's type, the scratch chooser's
+skip of a file on it, and a child whose temporary directory it is. Where the
+mount table names no tmpfs there, each prints that and leaves that part
+unrun, or fails where `KESTRIKE_REQUIRE_BODY` is set. The
 `workspace` job runs the cases with every case of the crate, and the pre-push
 hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
