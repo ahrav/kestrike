@@ -111,6 +111,7 @@ struct Case {
     strategy: Strategy,
     placement: Placement,
     pause: u64,
+    detached: bool,
 }
 
 /// The whole case product: five placements by three strategies, `so4` alone with a pause.
@@ -134,6 +135,7 @@ fn cases() -> Vec<Case> {
                 strategy,
                 placement,
                 pause,
+                detached: false,
             });
         }
     }
@@ -652,6 +654,27 @@ fn run(case: Case) -> Ran {
                 missed_last(world, n, d.tenure),
                 "{name}: D answered the covered object's GET with a miss"
             );
+            if case.detached {
+                let held = restart_tests::shard_now(&world.records);
+                let kept = (1..=OBJECTS).find(|&object| object != n).expect("a kept object");
+                let standing = d.send_within(object_key(kept), GET_WAIT);
+                let (_, bytes, _) = d.finish(standing);
+                assert!(
+                    !bytes.is_empty(),
+                    "{name}: D's GET surfaces the object while its device stands"
+                );
+                d.control.set_gone();
+                let id = d.send_within(object_key(kept), GET_WAIT);
+                let (_, bytes, _) = d.finish(id);
+                surfaced_none(&bytes)
+                    .unwrap_or_else(|violated| panic!("{name}: D behind its device's loss: {violated}"));
+                assert!(d.owner.lost(), "{name}: D's volume lost its device");
+                assert_eq!(
+                    restart_tests::shard_now(&world.records),
+                    held,
+                    "{name}: the shard record stands behind D's device's loss"
+                );
+            }
             served
         });
         let kept: Vec<u8> = (1..=OBJECTS).filter(|&object| object != n).collect();
@@ -800,8 +823,21 @@ fn one_case_replays_from_its_name_to_equal_events() {
         strategy: STRATEGIES[0],
         placement: Placement::So2,
         pause: 0,
+        detached: false,
     };
     assert_eq!(run(case), run(case));
+}
+
+#[test]
+fn a_successor_whose_device_a_loss_fence_detaches_behind_its_takeover_surfaces_no_byte() {
+    for strategy in STRATEGIES {
+        run(Case {
+            strategy,
+            placement: Placement::So1,
+            pause: 0,
+            detached: true,
+        });
+    }
 }
 
 /// Plant: the hook installs D before C's retry is forwarded and then schedules `Arm::DoubleWin`, a reply outside
