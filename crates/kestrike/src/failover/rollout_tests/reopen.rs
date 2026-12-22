@@ -312,3 +312,50 @@ fn a_handed_canary_keeps_the_row_the_reopen_took_and_one_that_differs_refuses_th
         "a canary logged under another time than the held row is another action under its identity"
     );
 }
+
+#[test]
+fn the_gate_of_a_reopen_holds_an_earlier_release_s_id_to_the_digest_of_the_row_it_kept() {
+    let of = |id: u64, target: [u8; 32]| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target,
+            until_us: u64::MAX,
+        },
+        release: release(id, target),
+    };
+    let mut world = solo();
+    let mut replaced = rebuilt(spaced());
+    let first = tick(&mut replaced, &mut world, vec![of(1, NEW)]).admitted;
+    assert_eq!(pairs_of(&first), [(1, 1)]);
+    world.later(20);
+    world.complete(&first[0]);
+    let second = tick(&mut replaced, &mut world, vec![of(2, NEW)]);
+    assert_eq!(
+        (read(&second), second.decisions, second.admitted.len()),
+        (
+            (State::Verifying, Some(Reason::Spacing)),
+            vec![Decision::Accepted],
+            0
+        ),
+        "release 2 installs inside the spacing of release 1's restart, whose row the gate keeps"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let mut gate = reopened(&replaced, spaced(), world.now_us);
+    let refused = answered_alike(&replaced, &mut gate, &world, of(1, OLD));
+    assert_eq!(
+        (refused.decisions, gate.halt()),
+        (
+            vec![Decision::Refused(Reason::Authorization)],
+            Some(Reason::StoreRegression)
+        ),
+        "release 1's id stays bound to the digest its kept row restarted toward"
+    );
+}
