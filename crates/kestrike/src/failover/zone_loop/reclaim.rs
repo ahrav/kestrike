@@ -2,10 +2,10 @@
 //! requests the detach of an ended attach whose recorded pair is gone, marks the ended entry gone after two settled
 //! listings omit its instance, and requests the detach of a gone entry's instance that a listing shows again.
 //!
-//! - END-NAMED: when the reread of `Reconciler::end_attach_bound` names the host owner or standby, `end` returns
+//! - END-NAMED: when `Reconciler::end_attach_bound` returns a witness that is `named`, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
 //!   steps wait for the next survey. The end of the record's owner under the takeover fence is its one exception:
-//!   `end` takes `Reconciler::end_deposed`, whose reread must name the witness's `(g, owner, E)` and standby. The
+//!   `end` takes `Reconciler::end_deposed`, whose shard record must name the witness's `(g, owner, E)` and standby. The
 //!   owner's `Detach` and `ReleaseAttach` steps then send its detach and write the mark (`ZoneLoop::mark`), and
 //!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
@@ -42,6 +42,8 @@
 //!   entry that binds none taking the instance the directory lists for its host. A survey listing or a listing
 //!   of the step's own call that shows any other instance drops the entry's kept listing and alarms `Foreign`,
 //!   as the loss flip's fence does, and the pair starts again once the instance is gone.
+//! - FOREIGN-END: at the owner's fenced `End`, an unrecorded attachment raises `Reason::Foreign` before the
+//!   deposition check, and the owner's entry stays live.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
@@ -52,7 +54,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Leftovers, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
-    admits, bound as bound_instance, end_binds, mark_sheds,
+    bound as bound_instance, end_binds, mark_sheds, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -79,6 +81,8 @@ pub(crate) struct Kept {
 
 /// Kept listings by volume and entry sequence number.
 pub(crate) type Clean = BTreeMap<(VolumeId, u32), Kept>;
+
+pub(crate) type Confirmed = BTreeMap<(VolumeId, u32), Shard>;
 
 /// Each `(volume, seq)` entry pairs the owner-fence shard with the `Sent` value that `fence_due` consults.
 pub(crate) type Deposing = BTreeMap<(VolumeId, u32), (Shard, Sent)>;
@@ -212,15 +216,6 @@ pub(super) enum Fenced {
         second: (u64, Vec<String>),
         timing: Settle,
     },
-}
-
-/// `foreign` implements ATTACH-OUTSIDE-DESIRED-STATE for the record owner's fence steps.
-fn foreign<'a>(
-    held: &VolumeRecord,
-    peers: &[Peer],
-    mut rows: impl Iterator<Item = &'a String>,
-) -> bool {
-    rows.any(|row| InstanceId::new(row).is_some_and(|listed| !admits(held, peers, listed)))
 }
 
 pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator<Item = &'a str> {
@@ -409,12 +404,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let peers = tick.view.directory.peers();
             let surveyed = listing(tick.view, volume).unwrap_or(UNREAD);
+            let sighted = tick.fresh.get(&volume).into_iter().flatten();
+            if foreign(held, &peers, sighted.chain(surveyed)) {
+                return (Verdict::Alarm(Reason::Foreign), None);
+            }
             let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);
                 ended.map_err(|error| self.failed(error))
             });
             return match ended {
-                Ok(()) => (Verdict::Advance, Some(Reclaim::Ended)),
+                Ok(()) => {
+                    self.confirmed.insert((volume, seq), shard);
+                    (Verdict::Advance, Some(Reclaim::Ended))
+                }
                 Err(verdict) => (verdict, None),
             };
         }
@@ -423,6 +425,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(verdict) => return (verdict, None),
         };
         let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
+        if ended.is_ok() {
+            self.confirmed.insert((volume, seq), shard);
+        }
         match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
@@ -646,12 +651,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if owner && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        if !budget.spend_shared_call() {
+        if !budget.shared_calls_left() {
             return (
                 contradicted(self.fencing(tick, owner, entry, Reason::Budget)),
                 None,
             );
         }
+        match self.confirm_ends(gate, shard, &records.active, seq, budget) {
+            Ok(()) => {}
+            Err(Verdict::Wait(reason)) => {
+                return (contradicted(self.fencing(tick, owner, entry, reason)), None);
+            }
+            Err(verdict) => return (verdict, None),
+        }
+        budget.spend_shared_call();
         let reply = effects.detach(witness);
         let sent = Sent {
             at_us: tick.now_us,
@@ -675,6 +688,30 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             true => (Verdict::Alarm(Reason::Fence), Some(reclaim)),
             false => (verdict, Some(reclaim)),
         }
+    }
+
+    fn confirm_ends(
+        &mut self,
+        gate: &StandbyGate,
+        shard: Shard,
+        held: &VolumeRecord,
+        seq: u32,
+        budget: &mut Budget,
+    ) -> Result<(), Verdict> {
+        let volume = held.volume;
+        if self.confirmed.contains_key(&(volume, seq)) {
+            return Ok(());
+        }
+        if !budget.spend_write() {
+            return Err(Verdict::Wait(Reason::Budget));
+        }
+        let written = self.reconciler.confirm_ends(gate, shard, volume);
+        written.map_err(|error| self.failed(error))?;
+        let ended = (held.events.iter())
+            .filter(|event| matches!(event.kind, EventKind::Ended | EventKind::Gone));
+        self.confirmed
+            .extend(ended.map(|event| ((volume, event.seq), shard)));
+        Ok(())
     }
 
     pub(super) fn release_attach(

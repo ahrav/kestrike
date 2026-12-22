@@ -27,11 +27,12 @@ mod stand_in;
 mod steady;
 mod tape;
 
-pub use client::{Admission, Client, Decided, Decision};
+pub use client::{Admission, Bound, Client, Counters, Decided, Decision, POLL_TURNS, Poll, Port};
+pub(crate) use command::printed;
 pub use command::run;
 pub use driver::{Stop, drive};
 pub use plan::Plan;
-pub use samples::{Cause, Phase};
+pub use samples::{Cause, Pair, Patches, Phase};
 pub use stand_in::{StandIn, TURN_US};
 pub use tape::Tape;
 

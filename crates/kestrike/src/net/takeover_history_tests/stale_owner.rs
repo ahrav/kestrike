@@ -620,7 +620,7 @@ fn run(case: Case) -> Ran {
             let got = c.finish(id);
             surfaced_none(&got.1).unwrap_or_else(|violated| panic!("{name}: {violated}"));
             println!("{name}: C's GET of object {object} ended {:?}", got.0);
-            c.record(world, object, &[super::first(object)], got);
+            c.record(world, object, &[super::first(object)], got, None);
         };
         if let Some(id) = waiting {
             ended(world, c, id, 3);
@@ -656,7 +656,9 @@ fn run(case: Case) -> Ran {
             );
             if case.detached {
                 let held = restart_tests::shard_now(&world.records);
-                let kept = (1..=OBJECTS).find(|&object| object != n).expect("a kept object");
+                let kept = (1..=OBJECTS)
+                    .find(|&object| object != n)
+                    .expect("a kept object");
                 let standing = d.send_within(object_key(kept), GET_WAIT);
                 let (_, bytes, _) = d.finish(standing);
                 assert!(
@@ -666,8 +668,9 @@ fn run(case: Case) -> Ran {
                 d.control.set_gone();
                 let id = d.send_within(object_key(kept), GET_WAIT);
                 let (_, bytes, _) = d.finish(id);
-                surfaced_none(&bytes)
-                    .unwrap_or_else(|violated| panic!("{name}: D behind its device's loss: {violated}"));
+                surfaced_none(&bytes).unwrap_or_else(|violated| {
+                    panic!("{name}: D behind its device's loss: {violated}")
+                });
                 assert!(d.owner.lost(), "{name}: D's volume lost its device");
                 assert_eq!(
                     restart_tests::shard_now(&world.records),

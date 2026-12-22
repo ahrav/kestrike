@@ -128,7 +128,7 @@ pub(crate) fn layout() -> Layout {
 }
 
 /// A storage of the shard's shape: 64 slots over two index shards, `commands` metadata commands, four read
-/// operations and read commands, which an owner's four request slots need, and recovery limits that hold a job for
+/// operations and read commands, one for each of an owner's four request slots, and recovery limits that hold a job for
 /// every read window and destination.
 pub(crate) fn storage(commands: u32) -> Storage<TestPlatform> {
     storage_with(commands, None)
@@ -182,6 +182,14 @@ pub(crate) fn storage_changed(
     storage_shaped(1, None, None, (65, [32, 32]), change)
 }
 
+/// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
+pub(crate) fn storage_with_fills(
+    fills: usize,
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_built(1, None, None, (65, [32, 32], [fills; 2]), change)
+}
+
 /// The payload units of [`sequence_storage`].
 const SEQUENCE_UNITS: u64 = 256;
 
@@ -226,9 +234,20 @@ fn storage_shaped(
     (payload_units, shards): (usize, [usize; 2]),
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
+    let sizes = (payload_units, shards, [4, 4]);
+    storage_built(commands, maintenance, io, sizes, shape)
+}
+
+/// [`storage_shaped`] whose index shards keep `fills` fill records.
+fn storage_built(
+    commands: u32,
+    maintenance: Option<super::super::config::VolumeWatermarks>,
+    io: Option<super::super::super::recovery::HostShare>,
+    (payload_units, shards, fills): (usize, [usize; 2], [usize; 2]),
+    shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
     use super::super::super::config::StorageConfig;
     use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-    let fills = [4, 4];
     let index = crate::index::IndexConfig {
         fills: &fills,
         ..index_config(&shards, (1, 1), 1)
@@ -1111,11 +1130,6 @@ pub(crate) type Manifest = (
     u64,
     crate::failover::records::Ancestry,
 );
-
-/// The checkpoint `source` names, the one a warm load from it restores.
-pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
-    source.named
-}
 
 pub(crate) fn carrying(
     mut authority: crate::storage::ServingAuthority,
@@ -2511,7 +2525,13 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
     let (authority, _fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     let storage = storage(1);
-    let buffers = gate_fixture::arena_with(4, 9);
+    let buffers = super::super::super::volume_fixture::pools_maintained(
+        super::super::super::test_platform::TestPlatform::heap(4096),
+        (4, super::super::super::volume_fixture::BUFFER),
+        (9, super::super::super::volume_fixture::BUFFER),
+        (8, 4096),
+        2,
+    );
     let activation = ACTIVATION_UNIT as usize * IO_UNIT..FIRST_SLOT_UNIT as usize * IO_UNIT;
     store.borrow_mut()[activation.clone()].fill(0xA7);
     let before = store.borrow().clone();
@@ -2552,6 +2572,13 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
         }
         let pending = volume.authority.report.is_some();
         super::tests::tick(&mut volume, &control);
+        let share = gate_fixture::limits().commands();
+        let reporting = u32::from(volume.authority.report.is_some());
+        assert!(
+            volume.table_report().free_slots + reporting >= share,
+            "the warm reads leave the reservation share's {share} slots free: {:?}",
+            volume.table_report()
+        );
         let log = registry.borrow().log.clone();
         let reads = medium(&control);
         assert!(
@@ -2570,6 +2597,11 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
     }
     PARK.with(|park| park.set(false));
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    assert_eq!(
+        volume.recovery_report().warm_reads_peak,
+        3,
+        "the eight maintenance buffers carry the slot's three reads at once"
+    );
     let unit = IO_UNIT as u32;
     let reads = [0, IO_UNIT as u64, 36_864, 40_960, 45_056]
         .map(|start| Issued::Medium(Operation::Read, start, unit));

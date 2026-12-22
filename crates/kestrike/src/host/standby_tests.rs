@@ -28,8 +28,8 @@ use crate::failover::restart::tests::{
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
     b_host, bound_record, c_host, c_pair, d_host, designate, fence_owner, fence_page_zero,
-    holder_of, holder_on, instance_of, rewrite, shard_record, stored_b, stored_c, successor_record,
-    taken, volume_now, with_c, with_c_and_b,
+    holder_of, holder_on, instance_of, marked, rewrite, shard_record, stored_b, stored_c,
+    successor_record, taken, volume_now, with_c, with_c_and_b,
 };
 use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
@@ -67,7 +67,7 @@ fn planted<R>(plant: Plant, body: impl FnOnce() -> R) -> R {
 
 /// D's local record, the record of a fresh host the reconciler attached: its key is the key of the attach entry
 /// [`record_d`] appends to [`with_c`] (KEY-PER-ATTACH).
-fn d_record() -> LocalRecord {
+pub(super) fn d_record() -> LocalRecord {
     let key = crate::failover::records::attachment_key(with_c().next).unwrap();
     successor_record(d_host(), key.encode(), 0x5d)
 }
@@ -157,6 +157,8 @@ struct Standby<'t> {
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    /// Each read of the wait's clock advances `now` by `step_us` microseconds.
+    step_us: u64,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -193,6 +195,7 @@ fn standby<'t>(
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
+        step_us: 0,
     }
 }
 
@@ -296,7 +299,11 @@ fn stood(
                 }
                 taken
             },
-            now: || run.now.get(),
+            now: || {
+                let at = run.now.get();
+                run.now.set(at + run.step_us);
+                at
+            },
             status: &link.status,
             run: crate::host::link::tests::run(7),
             window_us: run.window_us,
@@ -1096,7 +1103,7 @@ fn an_owner_role_read_ends_the_arm_in_its_first_period() {
 }
 
 /// Records D's attach as the reconciler does, with no enrolled pair.
-fn record_d(store: &Shared) {
+pub(super) fn record_d(store: &Shared) {
     // The fixture instance of every attached host, so the write binds each unbound live entry to it.
     let peers = [owner_host(), c_host(), b_host()].map(|host| crate::failover::attachments::Peer {
         host,
@@ -2132,6 +2139,84 @@ fn a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volu
     assert!(listed, "a standby entry: {:?}", report.entries);
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the standby's wait, over one shard record that names C standby and one volume that
+/// enrolls C's pair. Where the volume record names another shard, each period's role read returns `Retired`: a
+/// valid witness for C's shard and target starts no takeover, and the wait persists nothing, issues no write and no
+/// device command and stays until its stop request, with both records as they were; the report sealed from the
+/// statuses the wait publishes holds the volume's entry in the role `Unrecorded`, still named, with the record's
+/// state. Where the record names no shard, as a shard's first volume has it, or its own shard, the same witness
+/// starts the one takeover, the record names C owner at `E + 1`, and the waiting report's entry reads `Standby`.
+#[test]
+fn a_standby_whose_volume_record_names_another_shard_starts_no_takeover_on_a_valid_witness() {
+    use crate::failover::records::{VolumeRecord, VolumeState};
+    use crate::failover::report::RecordedRole;
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let held = marked(VolumeRecord {
+            shard: named,
+            ..with_c()
+        });
+        let waiting = store(shard_record(), held.clone());
+        let report = reported_while_waiting(&waiting, &super::Link::default());
+        let entries: Vec<_> = (report.entries.iter())
+            .filter(|entry| entry.shard == shard() && entry.volume == volume_id())
+            .map(|entry| (entry.role, entry.named, entry.volume_state))
+            .collect();
+        let role = match takes_over {
+            true => RecordedRole::Standby,
+            false => RecordedRole::Unrecorded,
+        };
+        assert_eq!(
+            entries,
+            [(Some(role), Some(true), Some(VolumeState::Active))],
+            "naming {named:?}"
+        );
+
+        let store = store(shard_record(), held.clone());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(999);
+        let stood = stood(
+            &store,
+            &standby(c_host(), c_record(), &registry, &now),
+            &mut |period, stop| match period {
+                2 => Some(witness),
+                4 => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(volume_now(&store), held, "naming {named:?}");
+        assert!(stood.persists.is_empty(), "naming {named:?}");
+        if takes_over {
+            assert_eq!(stood.exit, None, "naming {named:?}");
+            assert_eq!(
+                shard_now(&store),
+                taken(&shard_record(), c_host()),
+                "naming {named:?}"
+            );
+            assert_eq!(
+                stood.tenure,
+                Some(Target::of(&shard_now(&store))),
+                "naming {named:?}"
+            );
+            continue;
+        }
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!(stood.device, "unconnected", "no device call");
+        assert!(commands(&registry).is_empty());
+        assert_eq!(
+            stood.calls,
+            two_reads().repeat(3),
+            "three role reads, no step 1 of a takeover and no write"
+        );
+        assert_eq!(shard_now(&store), shard_record());
+    }
+}
+
 /// NAMED-STANDBY over a production wait: C's agent turns over the statuses C's own wait published, nominates the
 /// silent owner A, and the takeover that nomination starts commits.
 #[test]
@@ -2487,6 +2572,59 @@ fn a_witness_of_a_window_shorter_than_the_status_period_starts_its_takeover_whil
     assert_eq!(stood.exit, None, "the takeover returned a tenure");
     assert_eq!(stood.tenure.map(|t| t.owner), Some(c_host()));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// Each clock read advances `now` by `STEP_US`. For each intermediate slice, `on_wait` records `now.get() + bound` as
+/// the expected republication time.
+#[test]
+fn a_role_read_samples_its_clock_once_for_the_attempt_s_age_and_its_publication() {
+    use super::duties::STATUS_US;
+    use crate::failover::report::RecoveryStatus;
+    const STEP_US: u64 = 1;
+    const SLICES: u32 = 2;
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let link = super::Link::default();
+    let now = Cell::new(1_000);
+    let mut found = RecoveryStatus::NO_ATTEMPT;
+    found.start_takeover(Target::of(&shard_record()), 0);
+    let calls = Cell::new(0u32);
+    let before = Cell::new(None);
+    let seen = RefCell::new(Vec::new());
+    let on_wait = |bound: u64| {
+        let call = calls.get();
+        calls.set(call + 1);
+        let status = link.status.take();
+        if let (Some(status), Some(at)) = (status, before.get()) {
+            let age = status.entry.and_then(|entry| entry.recovery.age_us);
+            seen.borrow_mut().push((at, age));
+        }
+        let passes = call % (SLICES + 1) == SLICES;
+        before.set((!passes).then(|| now.get() + bound));
+    };
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            slices: SLICES,
+            on_wait: Some(&on_wait),
+            found,
+            step_us: STEP_US,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 3, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    let seen = seen.into_inner();
+    assert!(!seen.is_empty(), "no republication");
+    assert!(seen.iter().any(|(at, _)| *at >= STATUS_US), "{seen:?}");
+    for (at, age) in seen {
+        assert_eq!(age, Some(at), "the status republished at {at}");
+    }
 }
 
 /// A detector window below two status periods bounds each call of the period signal by half the window, and the
@@ -3026,6 +3164,64 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         ended.recovery,
         refused(RecoveryCheck::TakeOver, RecoveryNext::Restart, unknown)
     );
+}
+
+/// The wait over a takeover that step 1's two last checks refuse. Over a shard record whose named checkpoint lies at
+/// the layout's slot count, and over one whose page cap lies one byte below the encoded empty page, each of two
+/// nominations starts one takeover, which refuses `named` or `coverage` with the next step `stop`. The wait goes on
+/// to its stop request, sends no write to the store and no command to the device, and the record stands as it was.
+#[test]
+fn a_takeover_refused_for_a_record_it_cannot_complete_on_keeps_the_wait_with_no_write_and_no_device_command()
+ {
+    use crate::failover::report::{Recovery, RecoveryOutcome};
+    let outside = ShardRecord {
+        checkpoint: shard_record().checkpoint.map(|named| {
+            crate::failover::records::NamedCheckpoint {
+                slot: with_c().layout.slots,
+                ..named
+            }
+        }),
+        ..shard_record()
+    };
+    let narrow = ShardRecord {
+        page_cap: restart::tests::below_the_empty_page(),
+        ..shard_record()
+    };
+    for (record, check) in [
+        (outside, RecoveryCheck::Named),
+        (narrow, RecoveryCheck::Coverage),
+    ] {
+        let store = store(record, with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let waited = stood(
+            &store,
+            &standby(c_host(), c_record(), &registry, &now),
+            &mut |period, stop| match period {
+                2 | 3 => Some(witness),
+                5 => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(waited.exit, Some(Exit::Stopped), "{check:?}");
+        assert_eq!(
+            waited.recovery,
+            Recovery {
+                check: Some(check),
+                next: Some(RecoveryNext::Stop),
+                ..takeover_part(RecoveryOutcome::Refused, 2)
+            },
+            "{check:?}: each nomination's takeover is refused"
+        );
+        assert_eq!(writes(&waited.calls), [], "{check:?}: no write is sent");
+        assert!(commands(&registry).is_empty(), "{check:?}");
+        assert_eq!(shard_now(&store), record, "{check:?}");
+    }
 }
 
 /// A wait that runs no takeover marks no attempt: an expired witness and a witness for another shard start none,

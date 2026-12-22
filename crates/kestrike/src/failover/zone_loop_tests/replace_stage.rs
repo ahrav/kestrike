@@ -243,7 +243,11 @@ fn an_unconfirmed_wait_behind_an_unnamed_created_spare_alarms_fence_at_the_stage
     let through = (bound, bound + 3 * TICK_US);
     let alarms = alarms_through(&mut cell, &lost, through, unconfirmed, |cell| {
         assert_eq!(cell.shard(1).spare, None, "the spare stays unnamed");
-        assert_eq!(cell.zone.fence_from(shard(1)), None, "the loop holds no fence");
+        assert_eq!(
+            cell.zone.fence_from(shard(1)),
+            None,
+            "the loop holds no fence"
+        );
         turn(cell)
     });
     assert!(alarms > 2, "{alarms}");

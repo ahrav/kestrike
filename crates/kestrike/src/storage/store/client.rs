@@ -464,11 +464,51 @@ mod sealed {
     impl Sealed for VolumeRecord {}
     impl Sealed for super::Census {}
     impl Sealed for super::Receipt {}
+
+    /// Only the client can construct `Loan`, which authorizes a store write to borrow a record's encoding through
+    /// [`super::Tracked::lend`] and return it through [`super::Tracked::restore`].
+    pub struct Loan(pub(super) ());
 }
 
 /// A record kind the client reads and writes: the key it must name, its codec at the store boundary and the
 /// watermark entry its results check. This module implements it for the shard record, the coverage page, the
 /// volume record, the standby census and the replacement receipt, and no other.
+///
+/// [`Tracked::lend`] and [`Tracked::restore`] take a loan that only the client constructs:
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key, Default::default()).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new(), Default::default())
+/// }
+/// ```
+///
+/// Both methods require the loan as their last argument:
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new())
+/// }
+/// ```
 pub trait Tracked: Record + sealed::Sealed {
     fn names(&self, key: &Key) -> bool;
 
@@ -494,12 +534,12 @@ pub trait Tracked: Record + sealed::Sealed {
 
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
     /// Takes back the bytes [`Tracked::lend`] handed over.
-    fn restore(&mut self, _bytes: Vec<u8>) {}
+    fn restore(&mut self, _bytes: Vec<u8>, _loan: sealed::Loan) {}
 
     /// The store instance the value names; a record kind that names none returns `None`.
     fn namespace(&self) -> Option<Namespace> {
@@ -647,7 +687,7 @@ impl Tracked for Census {
         *key == Key::Standbys(self.zone())
     }
 
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         let named = self.names(key);
         let bytes = Census::lend(self)?;
         if named {
@@ -657,7 +697,7 @@ impl Tracked for Census {
         Err(CodecError::Field)
     }
 
-    fn restore(&mut self, bytes: Vec<u8>) {
+    fn restore(&mut self, bytes: Vec<u8>, _loan: sealed::Loan) {
         Census::restore(self, bytes);
     }
 
@@ -750,8 +790,14 @@ pub struct Client<S, L> {
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
     /// [`Watermark::default`] to its log before its first open, and only then. The client takes the watermark from
-    /// [`WatermarkLog::reload`], which makes it durable before the client issues a request, so a record whose
-    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable.
+    /// [`WatermarkLog::reload`], which makes the watermark it returns durable before the client issues a
+    /// request: behind a record whose directory sync was unconfirmed, or a raise whose sync did not return,
+    /// each mark the reload read is durable at the value it read, its value before or after that write. The
+    /// open promises nothing of the interrupted record or raise itself. A sync that reported a
+    /// failed writeback stands outside that, as [`WatermarkLog::reload`] states: behind one, an open that
+    /// succeeds is no proof that the log's bytes and its directory entry reached the device, and a caller that
+    /// saw the failure does not take the next open's success for a repair. The failure is held by the process
+    /// that saw it alone: no opener carries it across a restart.
     ///
     /// # Errors
     ///
@@ -1076,12 +1122,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
-        let value = next.lend(&read.key).map_err(StoreError::Codec)?;
+        let value = next
+            .lend(&read.key, sealed::Loan(()))
+            .map_err(StoreError::Codec)?;
         let expect = read.version;
         let write = Write::Exact { expect, value };
         let submitted = self.submit(&read.key, &write);
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
-        next.restore(value);
+        next.restore(value, sealed::Loan(()));
         self.adopt(read.key, submitted?, next)
     }
 
@@ -1236,8 +1284,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// acknowledged Publish named, and the caller stopped emitting and withdrew its authority before this call.
     /// `outgoing` names the tenure of an activated session, so a transfer conditions on that tenure only. This method
     /// reads no volume record: the caller reads the volume record of `read`'s active volume after `read` and calls
-    /// it only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. That read and
-    /// this write are two requests, so an attach end that commits between them is not excluded.
+    /// this method only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. The
+    /// volume read and the shard write are separate requests, so an attach end can commit between them.
     ///
     /// [`Job::Transfer`]: crate::host::lane::Job::Transfer
     ///

@@ -344,7 +344,26 @@ pub(crate) fn attach_reserving<'s, 'a>(
     super::super::device::sim::SimControl,
     Control,
 ) {
-    use super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with};
+    attach_reserving_ticked(
+        storage,
+        arena,
+        authority,
+        super::super::volume_fixture::TICK,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn attach_reserving_ticked<'s, 'a>(
+    storage: &'s super::super::Storage<super::super::test_platform::TestPlatform>,
+    arena: &'a super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
+    authority: super::ServingAuthority,
+    tick: super::TickConfig,
+) -> (
+    super::Volume<'s, 'a, super::super::test_platform::TestPlatform, Reserving>,
+    super::super::device::sim::SimControl,
+    Control,
+) {
+    use super::super::volume_fixture::{BUFFER, DEPTH, device_with};
     let (disk, control) = device_with(7, BUFFER);
     let (disk, registry) = reserving(disk);
     let volume = super::Volume::attach(
@@ -354,7 +373,7 @@ pub(crate) fn attach_reserving<'s, 'a>(
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
         DEPTH,
-        TICK,
+        tick,
         &mut super::super::ledger::EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)
@@ -462,6 +481,11 @@ thread_local! {
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+    /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
+    pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
+    /// While `Some(passes)`, `reservation_limits` of each [`Reserving`] instance on this thread answers that many
+    /// calls, counted down here, and unwinds at each later one.
+    pub(crate) static LIMITS_UNWIND_BEHIND: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
@@ -764,6 +788,9 @@ impl Reserving {
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
+        if GEOMETRY_UNWINDS.get() {
+            std::panic::resume_unwind(Box::new("the driver's geometry unwound"));
+        }
         self.inner.geometry()
     }
 
@@ -798,6 +825,13 @@ unsafe impl Disk for Reserving {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        match LIMITS_UNWIND_BEHIND.get() {
+            Some(0) => {
+                std::panic::resume_unwind(Box::new("the driver's reservation limits unwound"))
+            }
+            Some(passes) => LIMITS_UNWIND_BEHIND.set(Some(passes - 1)),
+            None => {}
+        }
         Some(self.limits)
     }
 

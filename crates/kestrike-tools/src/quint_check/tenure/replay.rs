@@ -187,8 +187,6 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let h3 = [r#"nameStandby("h3")"#, fence[0], fence[1], r#"takeoverStart("h3")"#, "decideAny", "reply(3)"];
     let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)", fence[0], fence[1],
                 r#"takeoverStart("h2")"#, "restartBump(2)"];
-    let again = [r#"takeoverStart("h2")"#, "decideAny", "reply(4)", "takeoverReport1(4)", "takeoverPreempt(4)",
-                 "restartReport2(4)"];
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
@@ -211,7 +209,7 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("restart_reply_lost_then_rerun", "serving", &[&withdrawn, &own2[..5], &["timeout(2)"], &own3, &pass3]),
         recipe("restart_timeout_then_commit", "serving", &[&withdrawn, &own2[..4], &["timeout(2)", "decideAny"], &own3, &pass3]),
         recipe("restart_refuses_behind_the_fence", "serving", &[&withdrawn, &own2[..2], &[fence[0], "restartReport1(2)", fence[1]], &cas[..1], &["decideAny", "reply(3)"], &win3]),
-        recipe("restart_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)"], &pass2, &again]),
+        recipe("restart_wins_the_race", "serving", &[&withdrawn, &own2[..5], &fence, &own2[5..], &pass2, &[cas[0], "decideAny", "reply(3)"], &win3]),
         recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()

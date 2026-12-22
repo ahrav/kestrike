@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-standby-listed-and-mark-room",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim adds two conditions of the takeover fence. The End of the owner's live attach waits while the survey's listing of the active volume reads unread, or shows the owner's instance and omits the standby's instance, the one its live entry binds or its directory row's where that entry binds none, as reconcile::standby_listed reads it for the planner's Zone::fences and for the fenced End's writer; a readable listing that shows neither lets the End proceed. While the owner's ended entry, bound to an instance and holding its pair, waits for its mark, a new attach entry of another host needs a free row behind its own, as standbys::mark_reserved reads it for Reconciler::record_standby and the loop's attach admission. Every other clause of the nomination, the end, the detach, the mark and their settle times are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"the End also waits while the survey's listing of the active volume reads unread, or shows the owner's instance and omits the standby's instance\" and in \"a new attach entry of another host on that volume record needs a free row behind its own\". failover::zone_loop::tests::takeover_fence::a_survey_listing_that_omits_the_standby_s_instance_plans_no_end_until_it_shows_it keeps a live and a lost owner attached with no detach while the listing omits the standby's instance, then reaches the End and the mark once it shows it; failover::reconcile_deposition_tests::an_end_whose_listing_omits_the_standby_s_instance_ends_nothing asserts the writer's Stale for a listing of the owner alone, of the owner and another instance, and for an unread listing, and its End for an empty listing and one of another instance alone; failover::reconcile_tests::a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row asserts record_standby's Conflict at one row below MAX_EVENTS behind the owner's ended, paired entry and the free row it leaves."
+  }
+}

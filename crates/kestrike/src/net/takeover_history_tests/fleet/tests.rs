@@ -2752,6 +2752,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         "any-hold",
         "unordered",
         "kept-order",
+        "early-credit",
     ];
     for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
@@ -6100,7 +6101,7 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let mut fleet = after_a_loss(&config);
         let h1 = fleet.topology.members[1].host;
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
-        let (shard, volume) = (placement.shard, placement.volume);
+        let shard = placement.shard;
         let mut survey = fleet.survey_turn(0);
         survey.edit().plan.steps.push(Step::End { shard, host: h1 });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
@@ -6123,8 +6124,7 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         };
         if moved {
             let mut effects = fleet.reconcilers[0].effects.borrow_mut();
-            effects.after = Some(Key::Volume(volume));
-            effects.hook = Some((Key::Shard(shard), Box::new(flip)));
+            effects.before = Some((Key::Shard(shard), Box::new(flip)));
         }
         fleet.actuate_turn(0, survey);
         let active = fleet.record_now(hosts::ATTACH_CELL).active;

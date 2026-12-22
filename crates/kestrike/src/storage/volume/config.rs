@@ -28,11 +28,13 @@ pub struct VolumeConfig {
     pub read_commands: u32,
     /// Commands a read may hold outstanding ahead of its current one, at most [`MAX_READ_AHEAD`](super::MAX_READ_AHEAD): a grant made while its current command is outstanding or verifying submits the next command at once, also while the first command's header is still unverified, so a record larger than one command streams up to `1 + read_ahead` commands at a time from its first command on. Zero reads one command at a time.
     pub read_ahead: u8,
-    /// Table slots reserved for metadata commands; attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth` and a maintenance pool of at least this many buffers, each at least one metadata block long. The attach bootstrap's root probes and RESET writes hold one command at a time, and a warm bootstrap's named-slot and suffix reads hold up to `metadata_commands`. New fill writes may take each of these slots that no staged or outstanding metadata command claims. A staged command can submit only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares; the metadata step's submit quota, authority, outstanding-command limit and recovery I/O share, and the table and the device queue, still apply.
+    /// `metadata_commands` sets the metadata share of the command table. Attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth`, and at least `metadata_commands` maintenance buffers of one metadata block or larger. Root probes and RESET writes use one command at a time during attach. WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads. New fill writes may take the metadata slots left free after staged and outstanding metadata commands claim theirs. For each other staged metadata command, `submit` requires an outstanding metadata count below `metadata_commands` and a combined write and outstanding metadata count below the combined write and metadata shares. Submission also requires the metadata step's quota, authority, recovery I/O share, and room in the table and the device queue.
     pub metadata_commands: u32,
     /// `write_join` bounds the bytes of one joined write command; 0 disables joining. Attach requires a nonzero
     /// value to be a multiple of [`IO_UNIT`](super::super::IO_UNIT) and at most the bytes one write command may
     /// carry, and returns `WriteJoin` otherwise.
+    /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
+    /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
     /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
@@ -139,7 +141,7 @@ pub struct VolumeWatermarks {
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickConfig {
-    /// Commands the tick may submit.
+    /// Commands the tick may submit; a tick can submit one joined command per open run in addition to these.
     pub submit_burst: u32,
     /// Terminals the tick may apply; also the capacity of the terminal scratch vector.
     pub terminal_burst: u32,
