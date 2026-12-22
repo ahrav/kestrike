@@ -1749,8 +1749,6 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         format!("echo '{line} x'"),
         format!("echo '{line}'; echo '{line}'"),
         format!("echo '{line}'; head -c 65536 /dev/zero"),
-        format!("echo '{line}'; echo '{}'", GETS_OF_LOAD),
-        format!("echo '{}'; echo '{line}'", GETS_OF_LOAD),
     ] {
         stand_in(&inputs, &body);
         let judge = || {
@@ -1770,6 +1768,36 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         );
         assert!(end.record["judge"].is_string());
     }
+    let counts = |phase| {
+        format!("GETS {{\"phase\": \"{phase}\", \"gets\": 0, \"refused\": 0, \"error\": 0}}")
+    };
+    let gets = super::phases::PHASES.map(counts);
+    assert_eq!(gets[0], GETS_OF_LOAD);
+    let behind = gets.map(|gets| format!("; echo '{gets}'")).concat();
+    let bodies = [
+        format!("echo '{line}'{behind}"),
+        format!("echo '{GETS_OF_LOAD}'; echo '{line}'"),
+    ];
+    let ends = bodies.map(|body| {
+        stand_in(&inputs, &body);
+        let judge = || {
+            judged(
+                (&inputs, &sh()),
+                "made",
+                &samples,
+                (&mut clock_us, deadline(&inputs)),
+            )
+            .map_err(unjudged)
+        };
+        let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+        (end.exit, end.measures.len(), end.record["judge"].clone())
+    });
+    let refused = serde_json::Value::from(format!("measure-judge printed {GETS_OF_LOAD:?}"));
+    assert_eq!(
+        ends,
+        [(1, 0, refused.clone()), (1, 0, refused)],
+        "the GETS line of each phase behind a MEASURE line, and one GETS line ahead of it"
+    );
 
     let judged_by = |body: &str| {
         stand_in(&inputs, body);
