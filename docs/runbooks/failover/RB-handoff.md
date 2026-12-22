@@ -719,7 +719,9 @@ name on the volume's record, with the shard record still naming this host owner 
 publishes a parked status, and the host reads healthy. The park ends at its first role read that returns no such
 name, and the process's next incarnation, which its supervisor starts behind its backoff, publishes its
 `Starting` status: the silence that starts the takeover this section describes counts from that incarnation's
-first status, and not from the name's correction. The zone counts `need-fresh` and `owner-attach-ended`
+first status, and not from the name's correction. While the park's role reads fail on a store client that stays
+usable, it keeps a parked status it publishes, also behind the name's correction, until a read returns the
+records. The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
