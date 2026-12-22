@@ -3377,6 +3377,12 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
             panic!("a listed reach");
         };
         assert!(actors.iter().copied().all(faults::duty_scoped), "{episode}");
+        // Each of the two windows is a latency: with its duty scope, a duty-store latency.
+        let action = window.map(|window| &window.action);
+        assert!(
+            matches!(action, Some(Action::Latency(_))),
+            "{episode}: {action:?}"
+        );
         for one in [false, true] {
             let (held, at, ticks) = held(episode, one);
             assert_eq!(ticks, 4, "{episode}");
