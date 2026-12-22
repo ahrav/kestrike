@@ -366,6 +366,20 @@ fn marked(log: &str, marker: &str) -> bool {
     lines(log).any(|line| line.text.starts_with(marker))
 }
 
+const PASSED: &str = "[ok] No violation found";
+const VIOLATED: &str = "[violation] Found an issue";
+
+fn settled(log: &str, verdict: &str, other: &str) -> bool {
+    let mut found = 0_usize;
+    for line in lines(log) {
+        if line.text.starts_with(other) {
+            return false;
+        }
+        found += usize::from(line.text.starts_with(verdict));
+    }
+    found == 1
+}
+
 /// `summary` returns the search's state counts.
 /// `summary` uses the last line of `log` that starts with the summary prefix.
 ///
@@ -636,7 +650,7 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
 }
 
 fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {
-    if !passed || !marked(log, "[ok] No violation found") {
+    if !passed || !settled(log, PASSED, VIOLATED) {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
     let lengths = LENGTHS.captures(log);
@@ -692,12 +706,12 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let ok = f.expected == Expected::Ok;
     if ok {
         let terminal = ["Model checking completed. No error has been found."];
-        if !passed || !marked(log, "[ok] No violation found") || outcomes(log) != terminal {
+        if !passed || !settled(log, PASSED, VIOLATED) || outcomes(log) != terminal {
             refuse! { Mismatch, name, "expected a completed check without violation (exit {code})" }
         }
     } else {
         let want = if invariant { INVARIANT } else { TEMPORAL };
-        if passed || !marked(log, "[violation] Found an issue") || outcomes(log) != [want] {
+        if passed || !settled(log, VIOLATED, PASSED) || outcomes(log) != [want] {
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }

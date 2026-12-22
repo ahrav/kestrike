@@ -1557,8 +1557,8 @@ fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
     for report in [
         "9 states generated, x distinct\n".to_owned(),
         format!("9\t{rest}\n"),
-        "[violation] Found an issue\n".to_owned(),
-        "[ok] No violation found\n".to_owned(),
+        "[violation] 1 issue\n".to_owned(),
+        "[ok] 1 run\n".to_owned(),
         format!("Progress(3) at 2026-01-01 00:00:00: 9 {rest}\n"),
         "Trace exploration spec path: ./stray_TTrace_1.tla\n".to_owned(),
         "The coverage statistics at 2026-01-01 00:00:00\n".to_owned(),
@@ -1588,7 +1588,7 @@ fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
         assert_eq!(traced(&case, &states), length(2), "{wrapped}");
     }
     for inline in ["State 2: x = 1\n", "State 2: <<1, 2>>\n"] {
-        let states = format!("{FIRST}{inline}[violation] Found an issue\n{COUNTS}");
+        let states = format!("{FIRST}{inline}End of statistics.\n{COUNTS}");
         assert_eq!(traced(&case, &states), length(2), "{inline}");
     }
     let failing = Value::Integer(Integer::from(1u64));
@@ -2453,4 +2453,66 @@ fn a_back_edge_behind_white_space_or_with_other_blanks_among_its_words_is_a_dama
     }
     let other = format!("{FIRST}State 2: <step>\nBack to statement = 1\n{COUNTS}");
     assert_eq!(traced(&stray(false), &other), length(2));
+}
+
+#[test]
+fn a_tlc_case_and_a_simulation_take_one_verdict_line_of_the_wrapper() {
+    let session = recorded_session();
+    let passing = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let judged = |case: &Case, log: &str, status: u64| {
+        let status = Value::Integer(Integer::from(status));
+        let found = verdict(case, log, &status, Ok(false), Ok(None), None, &session);
+        found.map(|_| ())
+    };
+    let ok = "[ok] No violation found";
+    let violation = "[violation] Found an issue";
+    let completed = |ahead: &str| format!("{ahead}{COMPLETED}{WHOLE}\n");
+    assert_eq!(judged(&passing, &completed(""), 0), Ok(()));
+    let incomplete = "stray: expected a completed check without violation (exit 0)";
+    for ahead in [violation, ok] {
+        assert_eq!(
+            judged(&passing, &completed(&format!("{ahead}\n")), 0),
+            Err(Refused::Mismatch(incomplete.into())),
+            "{ahead}"
+        );
+    }
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let violated =
+        |ahead: &str| format!("{ahead}{violation}\n{INVARIANT}\n{FIRST}{second}{COUNTS}");
+    assert_eq!(judged(&stray(true), &violated(""), 1), Ok(()));
+    let unsettled = format!("stray: expected '{INVARIANT}' (exit 1)");
+    for ahead in [ok, violation] {
+        assert_eq!(
+            judged(&stray(true), &violated(&format!("{ahead}\n")), 1),
+            Err(Refused::Mismatch(unsettled.clone())),
+            "{ahead}"
+        );
+    }
+    let state = |verdict: &str| {
+        let states = format!("{FIRST}State 2: <step>\n/\\ x = 1\n{verdict}\n{COUNTS}");
+        format!("{violation}\n{INVARIANT}\n{states}")
+    };
+    for below in [ok, violation] {
+        assert_eq!(
+            judged(&stray(true), &state(below), 1),
+            Err(Refused::Mismatch(unsettled.clone())),
+            "{below}"
+        );
+    }
+    let row = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(row, "log"));
+    assert_eq!(log.matches(ok).count(), 1);
+    assert_eq!(rejudged(row, log).map(|_| ()), Ok(()));
+    let failed = "simulation: the simulation found a violation or failed";
+    for ahead in [violation, ok] {
+        assert_eq!(
+            rejudged(row, &format!("{ahead}\n{log}")).map(|_| ()),
+            Err(Refused::Mismatch(failed.into())),
+            "{ahead}"
+        );
+    }
 }
