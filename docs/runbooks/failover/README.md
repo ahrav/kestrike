@@ -441,7 +441,8 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   operators never edit one zone's file at once.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
-  file's `version`, no shard reads `Unobserved` with source `Succession` or
+  file's `version`, `{directory_file}` is the path that the running unit loaded,
+  no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
   and the `version` raised by one. Hold the times as counts of whole seconds
   since the Unix epoch, which read the same in every time zone.
@@ -459,14 +460,27 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   Record each count with its time in UTC, which `date -u -d @<seconds>` prints
   for a count of `stat`. This
   proof does not cover a writer that
-  ignores `{directory_lock}`, or the first directory a restarted run admits.
+  ignores `{directory_lock}`, or the first directory a restarted run admits. The
+  path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison
+  that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes: each tick rereads the directory file at the path that the unit loaded
+  at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
+  `status.json` prints no path. Where `{config}` changed since the start, or the
+  change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
-  check; restore the previous content at a version above both and stop.
+  check. Hold the whole seconds of the document that shows a refusal against
+  both counts of `stat` first, as the target proof takes them: a document that
+  is not later than both says nothing of the file on disk, so change nothing and
+  read the proof again on the next document. Only a refusal on a document later
+  than both counts is a refusal of this file: restore the previous content at a
+  version above both and stop.
 
 ## Production reach on this tree
 

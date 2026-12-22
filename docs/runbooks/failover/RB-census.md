@@ -274,7 +274,8 @@
   does not show it, since the file stays after the service stops. The directory on disk is the one the loop
   admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
   comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
-  `directory_version` is non-null and equals the file's `version`, and no shard reads `Unobserved` with source
+  `directory_version` is non-null and equals the file's `version`, `{directory_file}` is the path that the
+  running unit loaded, and no shard reads `Unobserved` with source
   `Succession` or `Directory`. Hold the times as counts of whole seconds since the Unix epoch, which read the
   same in every time zone. `observed_at_us` counts microseconds since that epoch, and
   `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
@@ -290,7 +291,13 @@
   modification time and that tick read the file it replaced, and on the document of a run that has admitted no
   directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
   chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
-  file the running loop refuses.
+  file the running loop refuses. The path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes: each tick rereads the directory file at the path that the unit loaded at its start
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Where
+  `{config}` changed since
+  the start, or the change cannot be read, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
@@ -353,11 +360,14 @@
 - **Timeout:** two ticks after the restart.
 - **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
-  The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
-  `Succession` or `Directory`, the tick refused the file: follow the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
-  is not shown later than the file's last modification, its whole seconds at or below one of the two counts that the
-  target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the
+  The directory proof fails: stop. Hold the document's whole seconds against the two counts that the target
+  proof takes from `stat` first. Where the document is not shown later than the file's last modification, its
+  whole seconds at or below one of the two counts, it says nothing of the file on disk, whatever its
+  `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
+  document. Only a document later than both counts that reads `directory_version` null, or a shard
+  `Unobserved` with source `Succession` or `Directory`, shows a tick that refused this file: follow the rule of
+  [editing the directory file](README.md#editing-the-directory-file) for a refused file. Where a document
+  later than both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and

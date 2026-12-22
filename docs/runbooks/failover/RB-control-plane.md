@@ -313,9 +313,14 @@
   a change that a file server stamped is no such reading and shows no order. Record
   each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
   each of the first four cases escalate on the unit's documents and record the run apart. In the
-  fifth, wait inside this step's timeout for the unit's next document and compare with that one, or escalate
+  fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
+  with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
-  than the start. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
+  than the start. The document read before the run has no such wait behind the run, since the next
+  document's tick begins behind the run and shows nothing of a read ahead of it: hold that document to the
+  start ahead of the run and, where it does not count, make no run yet and read the unit's next document in
+  its place. Where a finished run has no document read before it that counts, record the run with no
+  comparison. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
   record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
   or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
@@ -388,12 +393,19 @@
   value that names the line's file from `{config}` ahead of the `stat`, and read the owner, group, mode, type
   and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
   of the file. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
-  and attach no reading of `{directory_file}` to the run's line. Where `{config}` changed after the run, by
-  its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
+  and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
+  last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
+  start, and take no earlier reading of them for this check: a change of `{config}` between an earlier
+  reading and the value would pass it. Where `{config}` changed after the run, by
+  those change times, or the value or the `stat` is not to be had, record the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. `{config}` is held to
-  have changed after the run where the later of those changes reads at or above a reading of `date -u +%s`
-  taken on `{reconciler_host}` ahead of that run, where no such reading was taken, and where a step of the
-  wall clock between that reading and the `stat` cannot be ruled out. A file that its group
+  have changed after the run where the later of those changes reads at or above the second before a reading
+  of `date -u +%s`
+  taken on `{reconciler_host}` ahead of that run, that is at or above the reading less 1, where no such
+  reading was taken, and where a step of the
+  wall clock between that reading and the `stat` cannot be ruled out. The second of room covers the kernel,
+  which stamps a file's change from a coarser clock than `date` reads: a change just behind the reading can
+  print the second before it. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads

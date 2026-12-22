@@ -448,10 +448,11 @@ For the shard of each role, the named host:
    clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
-   the first document's read record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`), as this item's hold records
-   it at its first document. Behind the later document read the `InvocationID` again with the unit's state
-   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`). The two documents count only while the
+   the first document's read take the unit's state and `InvocationID` from one reply
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`) and record the
+   `InvocationID`, as this item's hold records
+   it at its first document. Behind the later document take both again from one reply of the same command. A
+   reply that lacks one of the two is a reading that failed. The two documents count only while the
    unit reads `active` and its `InvocationID` equals the one recorded at the first document: one invocation of
    the unit then ran from ahead of the first document's read to behind the later one's, so it published the
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
@@ -481,10 +482,24 @@ For the shard of each role, the named host:
    count again: the new loop's restart read dates each debt it starts to the loop's first survey
    (`ZoneLoop::recall` in `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
-   alone. At the hold's first document record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`) beside that document's
-   `observed_us`, both in `{evidence_store}`: the person who closes the hold, the same one or another behind a
-   hand-over, reads the recorded value there. The hold's deadline is
+   alone. At the hold's first document record the unit's `InvocationID`, from one reply with the unit's state
+   as this item's check takes it
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), beside the
+   shard, that document's `tick` and `observed_us`, and the `debt_max_us` that the running unit loaded, all in
+   `{evidence_store}`: the person who closes the hold, the same one or another behind a
+   hand-over, takes there the record that names this shard and this hold, and a record of another hold shows
+   no restart. Each reading of the `InvocationID` for the hold, the first and each closing one, is one reply
+   of that command with the unit's state, and a reply that lacks one of the two is a reading that failed.
+   `debt_max_us` is, here and wherever this item names it, the value that the running unit loaded at its
+   start, by which the loop charges: the `debt_max_us` of `{config}` or, where `{config}` holds none, the
+   larger of 900000000 and three times the `detach_settle_us` in force
+   ([the reconciler guide](../../agents/reconciler.md#configuration-file)), and `{config}` shows it only where
+   that file has not changed
+   since the unit's start, by the comparison that
+   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+   makes. Behind a restart read it again. Where the value cannot be shown, take no timed hold: count each
+   replacement volume of the shard against each host this proof covers, as this item states above. The hold's
+   deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
    is shown. One thing shows a restart: the unit's `InvocationID` reads another value than the recorded one.
    The time since the hold began on the operator's own clock shows none and decides nothing, whatever the run
