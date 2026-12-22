@@ -228,7 +228,7 @@ impl Dispatch {
 /// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
 /// A reservation that the read of a model or of a trace, or the JSON reader over a trace, is refused
 /// leaves the thread's note through [`lacked_room`] beside its refusal: such a read says nothing of
-/// the file.
+/// the file. The read leaves it behind its file's close, and only where that close succeeds.
 pub fn verify_fixtures(
     directory: &Path,
     source: &Path,
@@ -405,15 +405,43 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
     closed(outcome, close(file), path)
 }
 
+/// What [`whole`] and [`sized`] return in the bytes' place: the refusal of the read, with the
+/// reservation that the allocator refused apart from every other, since it alone says nothing of
+/// the file.
+#[derive(Debug, PartialEq)]
+enum Unfilled {
+    /// The refusal of the reservation of the file's size and one byte.
+    NoRoom(Refusal),
+    /// Every other refusal of the read.
+    Refused(Refusal),
+}
+
+impl From<Refusal> for Unfilled {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// `closed` returns the read's `outcome` behind a `close` that succeeded, and the refusal of a
+/// failed close in every outcome's place. Behind a close that succeeded it leaves the thread's
+/// note through [`lacked_room`] for a refused reservation, beside that refusal. A failed close
+/// leaves none: the refusal it returns is the close's, and the note would mark it as a read that
+/// found no room.
 fn closed(
-    outcome: Result<Vec<u8>, Refusal>,
+    outcome: Result<Vec<u8>, Unfilled>,
     close: io::Result<()>,
     path: &Path,
 ) -> Result<Vec<u8>, Refusal> {
-    match close {
-        Ok(()) => outcome,
-        Err(e) => Err(Refusal(format!("{}: {}", path.display(), reason(&e)))),
+    if let Err(e) = close {
+        return Err(Refusal(format!("{}: {}", path.display(), reason(&e))));
     }
+    outcome.map_err(|unfilled| match unfilled {
+        Unfilled::NoRoom(refusal) => {
+            lacked_room();
+            refusal
+        }
+        Unfilled::Refused(refusal) => refusal,
+    })
 }
 
 pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
@@ -423,7 +451,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Unfilled> {
     let size = bounded(file, path)?;
     sized(file, size, path)
 }
@@ -445,36 +473,31 @@ pub(super) fn bounded(file: &File, path: &Path) -> Result<u64, Refusal> {
 }
 
 /// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;
-/// a read past `size` gives the refusal of a file that grew. A refused reservation leaves the thread's
-/// note through [`lacked_room`] beside its refusal.
-fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> {
+/// a read past `size` gives the refusal of a file that grew. A refused reservation is
+/// [`Unfilled::NoRoom`], for which [`closed`] leaves the thread's note.
+fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Unfilled> {
     let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
     usize::try_from(wanted)
         .ok()
         .and_then(|wanted| bytes.try_reserve_exact(wanted).ok())
         .ok_or_else(|| {
-            lacked_room();
-            Refusal(format!(
+            Unfilled::NoRoom(Refusal(format!(
                 "{}: {wanted} more bytes do not fit in memory",
                 path.display()
-            ))
+            )))
         })?;
     reader
         .take(wanted)
         .read_to_end(&mut bytes)
         .map_err(|e| unread(path, &e))?;
     if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
-        return Err(Refusal(format!(
-            "{} grew while it was read",
-            path.display()
-        )));
+        let grown = format!("{} grew while it was read", path.display());
+        return Err(Refusal(grown).into());
     }
     if u64::try_from(bytes.len()).is_ok_and(|read| read < size) {
-        return Err(Refusal(format!(
-            "{} shrank while it was read",
-            path.display()
-        )));
+        let shrunk = format!("{} shrank while it was read", path.display());
+        return Err(Refusal(shrunk).into());
     }
     Ok(bytes)
 }

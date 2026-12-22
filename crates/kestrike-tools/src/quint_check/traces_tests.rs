@@ -1093,7 +1093,7 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
     let path = Path::new("p");
     let mut grown = io::Cursor::new(vec![7u8; 10]);
     let found = sized(&mut grown, 4, path).unwrap_err();
-    assert_eq!(found, Refusal("p grew while it was read".into()));
+    assert_eq!(found, Refusal("p grew while it was read".into()).into());
     assert_eq!(grown.position(), 5);
     assert_eq!(
         sized(io::Cursor::new(vec![7u8; 4]), 4, path),
@@ -1101,7 +1101,7 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
     );
     let mut shrunk = io::Cursor::new(vec![7u8; 3]);
     let found = sized(&mut shrunk, 4, path).unwrap_err();
-    assert_eq!(found, Refusal("p shrank while it was read".into()));
+    assert_eq!(found, Refusal("p shrank while it was read".into()).into());
     assert_eq!(shrunk.position(), 3);
     assert_eq!(sized(io::Cursor::new(Vec::new()), 0, path), Ok(Vec::new()));
     #[cfg(target_os = "linux")]
@@ -1117,8 +1117,9 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
     let close = Refusal(format!("p: {}", system(&eio())));
     assert_eq!(closed(Ok(vec![1]), Err(eio()), path), Err(close.clone()));
     let earlier = Refusal("earlier".into());
-    assert_eq!(closed(Err(earlier.clone()), Err(eio()), path), Err(close));
-    assert_eq!(closed(Err(earlier.clone()), Ok(()), path), Err(earlier));
+    let unfilled = || Err(earlier.clone().into());
+    assert_eq!(closed(unfilled(), Err(eio()), path), Err(close));
+    assert_eq!(closed(unfilled(), Ok(()), path), Err(earlier.clone()));
     assert_eq!(closed(Ok(vec![1]), Ok(()), path), Ok(vec![1]));
     let missing = source.join("c.qnt");
     let found = read(&missing).unwrap_err().to_string();
@@ -1127,6 +1128,35 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
         found,
         format!("{} cannot be read: {enoent}", missing.display())
     );
+}
+
+/// The binder's read leaves the thread's note only where it returns its refused reservation,
+/// behind a close that succeeded. Under the thread's limit the reader is refused its one
+/// reservation of the file's size and one byte. With a close that succeeds the read returns
+/// that refusal and leaves the note, which one call takes. Where the close fails, the read
+/// returns the close's refusal and leaves no note, and the listing tells a read that found
+/// no room from a refusal by that note alone, so it ends on the close's refusal with the
+/// status of a refusal. A binder that sets the note at the reservation leaves it behind the
+/// failed close, for a sentence that is the close's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_whose_reservation_is_refused_leaves_its_note_only_behind_a_good_close() {
+    use super::super::dispatch::unreserved;
+    const SIZE: u64 = 1 << 13;
+    let path = Path::new("p");
+    let read = |close: io::Result<()>| {
+        let outcome = crate::heap::limited(1 << 12, || sized(io::empty(), SIZE, path));
+        closed(outcome, close, path)
+    };
+    unreserved();
+    let room = Refusal(format!("p: {} more bytes do not fit in memory", SIZE + 1));
+    assert_eq!(read(Ok(())), Err(room));
+    assert!(unreserved(), "the refused reservation leaves the note");
+    assert!(!unreserved(), "taking the note clears it");
+    let eio = io::Error::from_raw_os_error(libc::EIO);
+    let close = Refusal(format!("p: {}", system(&eio)));
+    assert_eq!(read(Err(eio)), Err(close));
+    assert!(!unreserved(), "a failed close leaves no note");
 }
 
 #[test]
