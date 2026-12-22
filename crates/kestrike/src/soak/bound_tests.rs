@@ -1150,61 +1150,93 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
 }
 
 #[test]
-fn a_soak_refused_at_its_gate_by_a_foreign_registrant_prints_that_registrant_s_host_id_and_key() {
+fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once() {
     crate::exact_child::run(
-        "soak::bound_tests::a_soak_refused_at_its_gate_by_a_foreign_registrant_prints_that_registrant_s_host_id_and_key",
+        "soak::bound_tests::a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once",
         Duration::from_secs(120),
         || {
             use std::os::fd::AsFd;
 
-            use crate::failover::evidence::Registrant;
-            use crate::storage::{GateRefusal, MetadataOutcome};
+            use crate::failover::evidence::{Pair, Registrant};
+            use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+            use crate::storage::{GateRefusal, GateStep, MetadataOutcome};
             let dir = state("gate-foreign");
-            let log = dir.join("standard-error");
-            let file = fs::File::create(&log).unwrap();
-            let storage = smoke_storage();
-            let arena = sim_arena();
-            let (disk, control) = sim_device();
-            let (disk, registry) = reserving(disk);
-            registry.borrow_mut().after_acquire = Some(Registrant {
-                cntlid: 20,
-                holder: false,
-                pair: gate_fixture::foreign(),
-            });
-            let volume = attach(
-                &storage,
-                &arena,
-                disk,
-                ScriptedClock::trusted(),
-                ServingAuthority::fixture(),
-            )
-            .map_err(|(error, _)| error)
-            .expect("the soak's attach");
-            let reader = storage.register().unwrap();
-            let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
-            soak.device = Some(control);
-            let failure = crate::exact_child::on_standard_error(file.as_fd(), || {
-                for _ in 0..200 {
-                    if soak.failure().is_some() {
-                        break;
+            let row = |cntlid, holder, pair| Registrant {
+                cntlid,
+                holder,
+                pair,
+            };
+            let other = Pair {
+                exhid: Exhid::new(
+                    *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+                )
+                .unwrap(),
+                key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+            };
+            let foreign = gate_fixture::foreign();
+            let registrant = GateRefusal::ForeignRegistrant;
+            let acquire = GateRefusal::CommandFailed(GateStep::Acquire);
+            let two = vec![
+                row(20, false, foreign),
+                row(21, false, foreign),
+                row(22, false, other),
+            ];
+            for (case, rows, rtype, refusal, interrupted) in [
+                ("registrant", two.clone(), 0, registrant, false),
+                ("interrupted", two, 0, registrant, true),
+                ("acquire", vec![row(20, true, foreign)], 2, acquire, false),
+            ] {
+                let log = dir.join(case);
+                let file = fs::File::create(&log).unwrap();
+                let storage = smoke_storage();
+                let arena = sim_arena();
+                let (disk, control) = sim_device();
+                let (disk, registry) = reserving(disk);
+                let printed = rows.len();
+                registry.borrow_mut().entries.extend(rows);
+                registry.borrow_mut().rtype = rtype;
+                let volume = attach(
+                    &storage,
+                    &arena,
+                    disk,
+                    ScriptedClock::trusted(),
+                    ServingAuthority::fixture(),
+                )
+                .map_err(|(error, _)| error)
+                .expect("the soak's attach");
+                let reader = storage.register().unwrap();
+                let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+                soak.device = Some(control);
+                let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
+                    for _ in 0..200 {
+                        if interrupted && registry.borrow().log.len() == 3 {
+                            soak.interrupt();
+                        }
+                        if soak.failure().is_some() {
+                            break;
+                        }
+                        soak.poll();
                     }
-                    soak.poll();
+                    soak.close().failure
+                });
+                let line = |host: &str, key: &str| {
+                    format!(
+                        "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {key}\n"
+                    )
+                };
+                let mut lines = line("02020202020202020202020202020202", "0x0000000200000001");
+                if printed > 1 {
+                    lines += &line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
                 }
-                soak.failure()
-            });
-            let printed = fs::read_to_string(&log).unwrap();
-            assert_eq!(
-                (failure.ok().flatten(), printed.as_str()),
-                (
-                    Some(SoakFailure::Metadata {
-                        outcome: MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant)
-                    }),
-                    "kestrike-soak: the gate's Report beside ForeignRegistrant lists the registrant of host ID \
-                     02020202020202020202020202020202 and key 0x0000000200000001\n"
-                ),
-                "(the soak's failure, its standard error) behind a gate that found a second registrant"
-            );
-            fs::remove_file(&log).unwrap();
+                assert_eq!(fs::read_to_string(&log).unwrap(), lines, "{case}");
+                let recorded = match interrupted {
+                    true => SoakFailure::Interrupted,
+                    false => SoakFailure::Metadata {
+                        outcome: MetadataOutcome::Unfenced(refusal),
+                    },
+                };
+                assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
+            }
             remove(&dir);
         },
     );

@@ -817,48 +817,57 @@ fn refused_control_cannot_authorize_a_cancelled_terminal() {
 }
 
 #[test]
-fn a_foreign_registrant_and_a_refused_acquire_name_the_registrant_the_gate_s_report_lists() {
+fn a_registrant_line_prints_the_host_id_s_bytes_in_order_and_the_key_and_stands_beside_two_refusals_alone()
+ {
     use crate::failover::evidence::Pair;
     use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
     use crate::storage::{GateRefusal, GateStep};
-    let pair = Pair {
-        exhid: Exhid::new([0x5a; 16]).unwrap(),
-        key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+    let pair = |host, epoch| Pair {
+        exhid: Exhid::new(host).unwrap(),
+        key: Key::new(Epoch::new(epoch).unwrap(), Incarnation::new(9).unwrap()),
     };
-    let line = |refusal: &str| {
+    let first = pair(
+        *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+        3,
+    );
+    let second = pair([0x5a; 16], 4);
+    let line = |refusal: &str, host: &str, key: &str| {
         format!(
-            "the gate's Report beside {refusal} lists the registrant of host ID 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a and key 0x0000000300000009"
+            "kestrike-soak: the serving authority's last Report beside {refusal} lists another registrant: host ID {host}, key {key}"
         )
     };
-    assert_eq!(
-        super::registrant_lines(
-            MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant),
-            &[pair]
+    let lines = |outcome, seen: &[Pair]| super::registrant_lines(outcome, seen.iter().copied());
+    for (refusal, name) in [
+        (GateRefusal::ForeignRegistrant, "ForeignRegistrant"),
+        (
+            GateRefusal::CommandFailed(GateStep::Acquire),
+            "CommandFailed(Acquire)",
         ),
-        [line("ForeignRegistrant")]
-    );
-    assert_eq!(
-        super::registrant_lines(
-            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Acquire)),
-            &[pair]
-        ),
-        [line("CommandFailed(Acquire)")]
-    );
+    ] {
+        let outcome = MetadataOutcome::Unfenced(refusal);
+        assert_eq!(
+            lines(outcome, &[first, second]),
+            Some(format!(
+                "{}\n{}",
+                line(
+                    name,
+                    "0123456789abcdeffedcba9876543210",
+                    "0x0000000300000009"
+                ),
+                line(
+                    name,
+                    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                    "0x0000000400000009"
+                )
+            ))
+        );
+        assert_eq!(lines(outcome, &[]), None, "{name}");
+    }
     for outcome in [
         MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
         MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Register)),
         MetadataOutcome::FormatMismatch,
     ] {
-        assert!(
-            super::registrant_lines(outcome, &[pair]).is_empty(),
-            "{outcome:?}"
-        );
+        assert_eq!(lines(outcome, &[first]), None, "{outcome:?}");
     }
-    assert!(
-        super::registrant_lines(
-            MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant),
-            &[]
-        )
-        .is_empty()
-    );
 }

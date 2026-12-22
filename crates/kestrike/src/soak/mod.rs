@@ -343,25 +343,26 @@ macro_rules! format_mismatch {
 
 pub(crate) fn registrant_lines(
     outcome: MetadataOutcome,
-    seen: &[crate::failover::evidence::Pair],
-) -> Vec<String> {
+    seen: impl Iterator<Item = crate::failover::evidence::Pair>,
+) -> Option<String> {
     use crate::storage::{GateRefusal, GateStep};
     let refusal = match outcome {
         MetadataOutcome::Unfenced(
             refusal @ (GateRefusal::ForeignRegistrant
             | GateRefusal::CommandFailed(GateStep::Acquire)),
         ) => refusal,
-        _ => return Vec::new(),
+        _ => return None,
     };
-    seen.iter()
+    let lines: Vec<String> = seen
         .map(|pair| {
             let host: String = pair.exhid.bytes().iter().map(|byte| format!("{byte:02x}")).collect();
             format!(
-                "the gate's Report beside {refusal:?} lists the registrant of host ID {host} and key {:#018x}",
+                "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {:#018x}",
                 pair.key.encode()
             )
         })
-        .collect()
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 impl SoakFailure {
@@ -512,6 +513,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// The feed position of the last invalidation that returned `Ok`: positions go only to those, in order, so every lower one returned `Ok` and the soak advances coverage to each as it is assigned.
     feed: u64,
     failure: Option<SoakFailure>,
+    named: bool,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -590,6 +592,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             refused: 0,
             feed: 0,
             failure: None,
+            named: false,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -1118,12 +1121,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             outcome => Some(outcome),
         };
         if let Some(outcome) = outcome {
-            if self.failure.is_none() {
-                for line in registrant_lines(outcome, self.volume.gate_foreign()) {
-                    bound::complain(format_args!("kestrike-soak: {line}"));
-                }
-            }
             self.fail(SoakFailure::Metadata { outcome });
+            if !self.named
+                && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
+            {
+                self.named = true;
+                bound::complain(lines);
+            }
         }
     }
 

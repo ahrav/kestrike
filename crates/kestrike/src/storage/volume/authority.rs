@@ -159,7 +159,6 @@ pub struct ServingAuthority {
     pub(super) ended_admitted: usize,
     /// The subset of `recorded` that the volume-record read associated with an ended attach.
     pub(super) ended_pairs: Box<[Pair]>,
-    pub(super) gate_foreign: Box<[Pair]>,
     /// The number of the attach entry for which the admission's volume record enrolled the token's pair, which
     /// [`Volume::owner_poll`] passes to [`poll::poll`]; `None` for an authority no restart, takeover or fresh
     /// activation built.
@@ -429,7 +428,6 @@ impl ServingAuthority {
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
-            gate_foreign: Box::new([]),
             attach: None,
             pending: Vec::new(),
             rejudge: None,
@@ -609,8 +607,18 @@ impl ServingAuthority {
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
-    pub(crate) fn gate_foreign(&self) -> &[Pair] {
-        &self.authority.gate_foreign
+    pub(crate) fn foreign_registrants(&self) -> impl Iterator<Item = Pair> + '_ {
+        let a = &self.authority;
+        let own = a.machine.token();
+        let entries = match (a.polled, own) {
+            (Ok((.., count)), Some(_)) => &a.entries[..count],
+            _ => &[],
+        };
+        let mut before = None;
+        entries.iter().map(|entry| entry.pair).filter(move |pair| {
+            let own = own.is_some_and(|own| (own.exhid, own.key) == (pair.exhid, pair.key));
+            before.replace(*pair) != Some(*pair) && !own
+        })
     }
 
     #[cfg(test)]
@@ -1238,17 +1246,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 Some(own) => super::fence::judge(succeeded, &parsed, own, &self.authority.bounds),
                 None => Err(super::fence::GateRefusal::AuthorityLost),
             };
-            let seen = match (&verdict, &parsed, own) {
-                (Err(super::fence::GateRefusal::ForeignRegistrant), Ok(report), Some(own)) => {
-                    let pairs = report.entries.iter().map(|entry| entry.pair);
-                    Some(pairs.filter(|pair| *pair != own).collect::<Box<[Pair]>>())
-                }
-                _ => None,
-            };
             self.gate_judged(verdict);
-            if let Some(seen) = seen {
-                self.authority.gate_foreign = seen;
-            }
         }
         if current || trigger.is_some() {
             let telemetry = match (refusal, foreign) {
