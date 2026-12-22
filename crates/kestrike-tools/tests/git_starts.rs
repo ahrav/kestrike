@@ -47,6 +47,8 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/plants_due.rs", "named"),
     // `probe` starts the command of `lane-probe` with the tool's environment, unchanged.
     ("src/tools/lane_probe/command.rs", "probe"),
+    // `ran` starts a fence row's two strings with the tool's environment, unchanged.
+    ("src/tools/probe_fence.rs", "ran"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
     ("src/verify_receipts/command.rs", "git_revision"),
