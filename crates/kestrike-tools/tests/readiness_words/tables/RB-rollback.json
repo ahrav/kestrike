@@ -609,7 +609,7 @@
   {"case": "a_committed_rollback_names_its_partial_end_on_a_single_reach_owner",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["A color whose wave stands `Held` on a host that owns a shard of `Instance` or `Attached` reach does not read done, so the rollback ends there in part: the hosts the wave restarted run the earlier artifact, that host runs its own build, and a send for a later color is refused `order` (step 2's deviation)"]},
+   "in": ["A color whose wave stands `Held` on a host that owns a shard of `Instance` or `Attached` reach does not read done, so the rollback ends there in part: the hosts the wave restarted run the earlier artifact, that host runs its own build, and a send for a later color is refused `order` (step 2's deviation). Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it refuses it `no-standby`, and no input of the wave clears that refusal ([RB-wave](RB-wave.md) step 1's Deviation): record the host and the shard row and escalate to `{escalation_owner}` before the send."]},
   {"case": "a_committed_rollback_names_its_partial_end_on_a_single_reach_owner",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2", "field": "Deviation"}],
