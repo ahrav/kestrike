@@ -14,8 +14,8 @@ use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, counted, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due,
-    rx_ring_for, uncertain,
+    Written, counted, errno_of, holds_frame, llq, metrics, on_reset, qualify, received, reset_due,
+    rx_ring_for, uncertain, unmarked,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -556,6 +556,34 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
     assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
+}
+
+/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the attach's one line names the mark and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the attach writes no line.
+#[test]
+fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark() {
+    let mut started = false;
+    let read = || {
+        started = true;
+        Some([11_u64, 12, 13, 14, 15])
+    };
+    assert_eq!(metrics(false, read), None, "a driver without the mark");
+    assert!(!started, "a read started over a driver without the mark");
+    assert_eq!(
+        metrics(true, || Some([11_u64, 12, 13, 14, 15])),
+        Some([11, 12, 13, 14, 15])
+    );
+    assert_eq!(
+        metrics(true, || None::<[u64; 5]>),
+        None,
+        "a read that gave none over a driver with the mark"
+    );
+    assert_eq!(
+        unmarked(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads, so this port reads no allowance counter; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unmarked(true, "the_mark"), None);
 }
 
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.

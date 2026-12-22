@@ -56,7 +56,9 @@
 //! shims compile with the install's own pkg-config flags.
 //!
 //! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! patch-specific symbols. It reads the ENA driver's archive for the mark of
+//! the patch set's statistics reads and refuses no install for it:
+//! [`ENA_STATISTICS_MARKED`] states what it found.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -249,6 +251,24 @@ pub const INSTALL_PATCHES: Option<&str> = {
 /// no other. An executable that linked an install whose build record states
 /// this patch set holds this value in [`INSTALL_PATCHES`] as well.
 pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
+
+/// The symbol that a patch of `native/patches` defines in the ENA driver's
+/// object beside the driver's two reads of extended statistics. A driver
+/// that defines it returns the error of a failed admin command from both
+/// reads and reads no value the command did not write. A later change of the
+/// patched reads renames the mark, so that an install built from the earlier
+/// text reads as unmarked.
+pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
+
+/// Whether the ENA driver this build linked defines [`ENA_STATISTICS_MARK`]:
+/// the build read the symbols of the linked `librte_net_ena.a` for it.
+/// `false` for an install built from a patch set that lacks the mark, for an
+/// install whose link plan names no ENA driver archive, and for a
+/// bindings-only build, which reads no install. The build refuses no install
+/// for it. Over a driver without the mark a caller cannot tell a statistic
+/// the device sent from what a failed admin command left, so the caller
+/// reads no customer metric of the device there.
+pub const ENA_STATISTICS_MARKED: bool = !env!("SPDK_SYS_ENA_STATISTICS_MARKED").is_empty();
 
 #[cfg(test)]
 extern crate std;

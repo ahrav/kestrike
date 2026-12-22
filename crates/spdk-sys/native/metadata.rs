@@ -1,7 +1,8 @@
 //! The build derives the link plan from the install's static pkg-config
-//! metadata, checks the SPDK release against the installed header, and checks
+//! metadata, checks the SPDK release against the installed header, checks
 //! the environment archive's symbols for evidence that initialization bypasses
-//! SPDK's log.
+//! SPDK's log, and reads the ENA driver archive's symbols for the mark of the
+//! patch set's statistics reads.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -450,4 +451,26 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
         )),
         Some((_, false)) => Ok(()),
     }
+}
+
+/// The archive of the ENA driver, by the name the link plan holds it under.
+pub const ENA_ARCHIVE: &str = "rte_net_ena";
+
+/// The symbol a patch of `native/patches` defines in the ENA driver's object beside the driver's
+/// two reads of extended statistics, `ena_xstats_get` and `ena_xstats_get_by_id`. An object that
+/// defines it returns the error of a failed admin command from both reads and reads no value the
+/// command did not write. The reads are static functions that keep their names, so the mark is
+/// what tells the driver of this patch set from an earlier one in an archive's symbol table. A
+/// later change of the patched reads, or of the two copies they call, renames the mark, in the
+/// patch and here: an install built from the earlier text then reads as unmarked.
+pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
+
+/// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
+/// a record that defines [`ENA_STATISTICS_MARK`]: the name alone in the first field, with a type
+/// other than `U`, which is a member's reference to a symbol it does not define.
+pub fn ena_statistics_marked(symbols: &str) -> bool {
+    symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        fields.next() == Some(ENA_STATISTICS_MARK) && fields.next().is_some_and(|kind| kind != "U")
+    })
 }

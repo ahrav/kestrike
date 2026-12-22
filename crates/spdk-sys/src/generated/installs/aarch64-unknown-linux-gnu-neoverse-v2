@@ -2,4 +2,4 @@ Target: aarch64-unknown-linux-gnu. Flags: -I/usr/local/include -include rte_conf
 Header digest: 6fab61e91044c7e88d58505159d403894ee2e5b7ddb16b1696d253e41f6b3f33
 Output: f843334d60015c40
 Source: SPDK 44b23be7c35469bc0aba4b942c08c935125e2315 DPDK cf36799c473a686fa14fde9af97f917a2125d3d5
-Patches: 5ece206c4e6c34117df5092164b42ada04c26bbe9650fc57af946e8c7d1400b6
+Patches: 968b201c7ae11c185dbdfdc9c762bff44744ca910ac27769b6c1638c1e00cc41

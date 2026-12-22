@@ -16,6 +16,16 @@
 //! The build checks the installed NVMe and environment archives for
 //! patch-specific symbols.
 //!
+//! The build reads the symbols of the ENA driver's archive for the mark that a
+//! patch of `native/patches` defines beside the driver's two reads of extended
+//! statistics, and hands the crate the mark's name and whether the linked
+//! archive defines it, which the library holds as `ENA_STATISTICS_MARK` and
+//! `ENA_STATISTICS_MARKED`. An archive without the mark, as an install of an
+//! earlier patch set holds it, fails no build: the port of the main crate
+//! reads no allowance counter over such a driver. A listing that `nm` cannot
+//! give fails the build, as the listings of the two archives above do, and a
+//! link plan that names no ENA driver archive hands the mark on as absent.
+//!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
 //! `Patches` line of the build record `native/install.sh build` wrote into
@@ -88,8 +98,8 @@
 //! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
-//! sanitizer, the commit's patch set with no install's, and a library that
-//! does not exist.
+//! sanitizer, the commit's patch set with no install's, the ENA driver's
+//! mark as absent and a library that does not exist.
 
 use std::env;
 use std::fmt::Write as _;
@@ -326,6 +336,16 @@ fn main() {
     archive_symbols(&env_archive)
         .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
         .unwrap_or_else(|reason| fail(&reason));
+    // The mark is read in the copy of the driver's archive that the link takes. An archive that
+    // lacks it is an older install's and fails nothing here.
+    let marked = plan
+        .archives
+        .iter()
+        .any(|name| name == metadata::ENA_ARCHIVE)
+        && archive_symbols(&archive(metadata::ENA_ARCHIVE))
+            .map(|symbols| metadata::ena_statistics_marked(&symbols))
+            .unwrap_or_else(|reason| fail(&reason));
+    emit_ena_statistics(marked);
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
     let mut recorded = String::new();
@@ -570,9 +590,22 @@ fn bindings_only(name: &str, target: &str) {
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
+    emit_ena_statistics(false);
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
+}
+
+/// Hands the crate the name of the ENA driver's statistics mark and whether the linked driver's
+/// archive defines it: the name once more for an archive that does, and no bytes for one that
+/// does not, as for an install whose patch set the build cannot state.
+fn emit_ena_statistics(marked: bool) {
+    let mark = metadata::ENA_STATISTICS_MARK;
+    println!("cargo::rustc-env=SPDK_SYS_ENA_STATISTICS_MARK={mark}");
+    println!(
+        "cargo::rustc-env=SPDK_SYS_ENA_STATISTICS_MARKED={}",
+        if marked { mark } else { "" }
+    );
 }
 
 /// Emits what a build under `sanitizer` compiles with: `cfg(spdk_sys_asan)`

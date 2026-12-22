@@ -61,6 +61,12 @@
 //!   address with a live claim. The claim lasts for the port's lifetime, so
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
+//! - An allowance counter the port reads is a number the device sent, or
+//!   none. The port reads a customer metric only over a linked driver that
+//!   defines the statistics mark of the native install's patch set
+//!   ([`metrics`]): a driver without it answers a failed statistics command
+//!   with a count and values the device did not send, which the port cannot
+//!   tell from a reading.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
@@ -445,6 +451,20 @@ pub(crate) fn counted<const N: usize>(
     (usize::try_from(n) == Ok(N)).then_some(values)
 }
 
+/// A read of the port's customer metrics: what `read` gives over a linked ENA driver that defines the statistics mark of the native install's patch set (`marked`), and `None`, with `read` never started, over one that does not. Such a driver answers a failed statistics command with a full count and values the device did not send, so over it the port reads no metric and the driver runs no admin command for one.
+pub(crate) fn metrics<T>(marked: bool, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    if marked { read() } else { None }
+}
+
+/// The line [`EnaPort::attach`] writes over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`).
+pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
+    (!marked).then(|| {
+        format!(
+            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads, so this port reads no allowance counter; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Written {
     pub(crate) count: usize,
@@ -576,6 +596,10 @@ impl<'e> EnaPort<'e> {
             )
         })?;
         port.lease = Some(registration.device_attached());
+        // The line stands where the driver's probe log stands, once for the attached port.
+        if let Some(line) = unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK) {
+            echo(&line);
+        }
         Ok(port)
     }
 
@@ -716,11 +740,13 @@ impl<'e> EnaPort<'e> {
 
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
     /// where the driver exposes them; each read uses the admin queue. A
-    /// read whose admin command failed gives `None` where the linked
-    /// native install was built from the patches of
-    /// `crates/spdk-sys/native/patches/`.
+    /// read whose admin command failed gives `None`. Over a linked ENA
+    /// driver that lacks the statistics mark of the native install's patch
+    /// set every read gives `None` and starts no command: [`metrics`].
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
-        xstats(self.id, &xstat_ids(self.id, ALLOWANCES)?)
+        metrics(sys::ENA_STATISTICS_MARKED, || {
+            xstats(self.id, &xstat_ids(self.id, ALLOWANCES)?)
+        })
     }
 
     /// Why the last restart failed.
@@ -861,7 +887,10 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn egress_exceeded(&self) -> Option<u64> {
-        xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
+        metrics(sys::ENA_STATISTICS_MARKED, || {
+            xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?)
+        })
+        .map(|[count]| count)
     }
 
     #[inline(always)]

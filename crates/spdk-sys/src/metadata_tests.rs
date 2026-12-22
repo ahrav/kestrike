@@ -20,7 +20,7 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
-    check_spdk_version, link_plan, modules_link_from,
+    check_spdk_version, ena_statistics_marked, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -636,6 +636,47 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
     );
+}
+
+/// The listing of the ENA driver's archive is read as marked only where a record defines the
+/// mark of the patch set's statistics reads. The fixtures are lines of `nm --format=posix` over
+/// `librte_net_ena.a`: the three records of an install of an earlier patch set, whose reads are
+/// local symbols under the names the patched reads keep, and the record of the mark as an install
+/// built from this tree's patches lists it. A listing with the earlier records alone is
+/// unmarked, and so is one in which a member only refers to the mark and one that defines a
+/// longer name that opens with the mark's. A reading that took any mention of the name, or every
+/// archive, as marked fails here.
+#[test]
+fn an_ena_archive_is_marked_only_where_a_record_defines_the_statistics_mark() {
+    let member = |name: &str, records: &str| {
+        std::format!("/opt/spdk/lib/librte_net_ena.a[{name}]:\n{records}")
+    };
+    let reads = "ena_copy_customer_metrics t 4510 4d8\nena_xstats_get t 4be8 2e4\n\
+                 ena_xstats_get_by_id t 49e8 200\n";
+    let earlier = member("net_ena_ena_ethdev.c.o", reads);
+    let defined = "ena_xstats_return_failed_command R 8e8 2\n";
+    let marked = member("net_ena_ena_ethdev.c.o", &std::format!("{reads}{defined}"));
+    let referred = member(
+        "net_ena_ena_rss.c.o",
+        "ena_xstats_return_failed_command U         \n",
+    );
+    let longer = member(
+        "net_ena_ena_ethdev.c.o",
+        &std::format!("{reads}ena_xstats_return_failed_command_of_old R 8e8 2\n"),
+    );
+    assert!(ena_statistics_marked(&marked), "{marked}");
+    assert!(
+        ena_statistics_marked(&std::format!("{referred}{marked}")),
+        "a definition behind a reference"
+    );
+    for unmarked in [
+        String::new(),
+        earlier.clone(),
+        std::format!("{earlier}{referred}"),
+        longer,
+    ] {
+        assert!(!ena_statistics_marked(&unmarked), "{unmarked}");
+    }
 }
 
 #[test]

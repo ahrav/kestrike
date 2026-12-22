@@ -26,7 +26,7 @@ a primary process writes only in its handler of a secondary's request (lines
 4167 to 4170): in a primary with no secondary it returned that copy's zeros
 whatever the device answered.
 
-The patch changes four things.
+The patch changes five things.
 
 ena_copy_ena_srd_info returns 0 where the device answered and the command's
 result where the command failed. It returns 0 as well for a device without
@@ -57,6 +57,15 @@ one as a count (lib/ethdev/rte_ethdev.c lines 3667 to 3670 and 3784 to
 other as -EIO: no failure reads as a count, also where a later pin changes
 a layer below the copies. The lines are the pinned commit's.
 
+The patch adds one symbol to the driver's object,
+ena_xstats_return_failed_command, which no code reads. The two reads and the
+two copies are static functions that keep their names, so the symbol table
+of the driver's archive is the same ahead of this patch and behind it but
+for this symbol, and a build that links the archive reads the table for it
+to tell which driver it links. A later change of the two reads, or of the
+two copies they call, renames the symbol: an install built from the earlier
+text then reads as one without it.
+
 Two sentences of the message of 0004 no longer hold behind this patch: that
 ena_xstats_get_by_id "neither writes nor counts a metric ID" behind a
 failed copy and "returns a count below the number of IDs asked for", and
@@ -82,7 +91,23 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  				  struct ena_stats_srd *srd_info);
  static int ena_setup_rx_intr(struct rte_eth_dev *dev);
  static int ena_rx_queue_intr_enable(struct rte_eth_dev *dev,
-@@ -3359,13 +3359,13 @@ static int ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf,
+@@ -3314,6 +3314,15 @@ static uint16_t eth_ena_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts,
+ 	return sent_idx;
+ }
+ 
++/*
++ * Marks in the symbol table of this file's object that the two reads of
++ * extended statistics below return the error of a failed admin command and
++ * read no value that command did not write. A build that links the driver
++ * reads the symbol out of the driver's archive. A change of those reads, or
++ * of the two copies they call, renames it.
++ */
++const char ena_xstats_return_failed_command[] = "1";
++
+ static int ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf,
+ 					     size_t num_metrics)
+ {
+@@ -3359,13 +3368,13 @@ static int ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf,
  	return 0;
  }
  
@@ -98,7 +123,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  
  	rte_spinlock_lock(&adapter->admin_lock);
  	rc = ENA_PROXY(adapter,
-@@ -3376,8 +3376,20 @@ static void ena_copy_ena_srd_info(struct ena_adapter *adapter,
+@@ -3376,8 +3385,20 @@ static void ena_copy_ena_srd_info(struct ena_adapter *adapter,
  	if (rc != ENA_COM_OK && rc != ENA_COM_UNSUPPORTED) {
  		PMD_DRV_LOG_LINE(WARNING,
  				"Failed to get ENA express srd info, rc: %d", rc);
@@ -120,7 +145,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  }
  
  /**
-@@ -3545,6 +3557,7 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
+@@ -3545,6 +3566,7 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
  	unsigned int xstats_count = ena_xstats_calc_num(dev->data);
  	unsigned int stat, i, count = 0;
  	int stat_offset;
@@ -128,7 +153,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	void *stats_begin;
  	uint64_t metrics_stats[ENA_MAX_CUSTOMER_METRICS];
  	struct ena_stats_srd srd_info = {0};
-@@ -3564,7 +3577,10 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
+@@ -3564,7 +3586,10 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
  			((char *)stats_begin + stat_offset));
  	}
  
@@ -140,7 +165,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	stats_begin = metrics_stats;
  	for (stat = 0; stat < adapter->metrics_num; stat++, count++) {
  		stat_offset = ena_stats_metrics_strings[stat].stat_offset;
-@@ -3574,7 +3590,9 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
+@@ -3574,7 +3599,9 @@ static int ena_xstats_get(struct rte_eth_dev *dev,
  		    ((char *)stats_begin + stat_offset));
  	}
  
@@ -151,7 +176,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	stats_begin = &srd_info;
  	for (stat = 0; stat < ENA_STATS_ARRAY_ENA_SRD; stat++, count++) {
  		stat_offset = ena_stats_srd_strings[stat].stat_offset;
-@@ -3621,7 +3639,7 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+@@ -3621,7 +3648,7 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
  	int valid = 0;
  	bool were_metrics_copied = false;
  	bool was_srd_info_copied = false;
@@ -160,7 +185,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	uint64_t metrics_stats[ENA_MAX_CUSTOMER_METRICS];
  	struct ena_stats_srd srd_info = {0};
  
-@@ -3643,15 +3661,17 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+@@ -3643,15 +3670,17 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
  			 */
  			if (!were_metrics_copied) {
  				were_metrics_copied = true;
@@ -183,7 +208,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  			values[i] = *((uint64_t *)&metrics_stats + id);
  			++valid;
  			continue;
-@@ -3668,9 +3688,11 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+@@ -3668,9 +3697,11 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
  			 */
  			if (!was_srd_info_copied) {
  				was_srd_info_copied = true;

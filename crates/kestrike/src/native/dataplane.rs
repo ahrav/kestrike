@@ -48,7 +48,7 @@ pub struct StartupReport {
     pub instance: String,
     pub eni: String,
     pub bdf: String,
-    /// The ENI's allowance-exceeded counters at start, where the driver exposes them.
+    /// The ENI's allowance-exceeded counters at start, or `None` where the port's read gave none: [`EnaPort::allowances`].
     pub allowances: Option<[u64; 5]>,
     /// The host's supported-configuration arithmetic from
     /// [`envelope::check`](crate::net::envelope::check), printed on its own line after the measured values.
