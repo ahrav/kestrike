@@ -5,6 +5,7 @@
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -20,10 +21,23 @@ use kestrike::failover::records::{
     TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
+use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 6] = [
+    Format::Family(Family::ShardRecord, Access::Reads),
+    Format::Family(Family::VolumeRecord, Access::Reads),
+    Format::Family(Family::CoveragePage, Access::Reads),
+    Format::Family(Family::Census, Access::Reads),
+    Format::Family(Family::Receipt, Access::Reads),
+    Format::Family(Family::AttachmentEra, Access::Reads),
+];
 
 const HELP: &str = include_str!("../../help/kestrike-record.txt");
 
@@ -546,12 +560,16 @@ fn input(reader: impl Read) -> Result<Vec<u8>, String> {
 }
 
 fn main() -> ExitCode {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) {
+        return ExitCode::from(version::answer("kestrike-record", REVISION, &FORMATS));
+    }
     // With `SIGXFSZ` ignored ahead of the first write, a write past the file size limit returns `EFBIG`, which
     // `written` reports as exit 2.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let mut args = std::env::args_os().skip(1);
+    let mut args = words.into_iter();
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
     };
@@ -602,6 +620,32 @@ mod tests {
 
     fn shard(value: u32) -> Shard {
         Shard::new(value).unwrap()
+    }
+
+    #[test]
+    fn the_formats_hold_the_record_of_every_key_kind_and_the_era_of_a_volume_record_s_events() {
+        let keys = [
+            Key::Shard(shard(7)),
+            Key::Volume(VolumeId::new("vol-0123456789abcdef0").unwrap()),
+            Key::Page(shard(7), 0),
+            Key::Standbys(Zone(0)),
+            Key::Replacement(shard(1)),
+        ];
+        assert_eq!(keys.len(), KINDS.len());
+        let mut read: Vec<Format> = (keys.iter())
+            .map(|key| match key {
+                Key::Shard(_) => Family::ShardRecord,
+                Key::Volume(_) => Family::VolumeRecord,
+                Key::Page(..) => Family::CoveragePage,
+                Key::Standbys(_) => Family::Census,
+                Key::Replacement(_) => Family::Receipt,
+            })
+            .map(|family| Format::Family(family, Access::Reads))
+            .collect();
+        read.push(Format::Family(Family::AttachmentEra, Access::Reads));
+        assert_eq!(FORMATS.to_vec(), read);
+        let kinds: Vec<&[u8; 4]> = keys.iter().map(|key| kind(key).0).collect();
+        assert_eq!(kinds, KINDS.map(|(magic, _, _)| magic));
     }
 
     #[test]

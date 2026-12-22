@@ -1,5 +1,6 @@
 kestrike-record <key> < value
 kestrike-record --help
+kestrike-record --version
 
 Decodes one record of the off-volume store and prints its fields, one a
 line. <key> is the pk of the record's item in the store table, spelled as
@@ -164,3 +165,15 @@ of it leaves the exit status as it stands.
 
 `--help` or `-h` as the one argument prints this text and exits 0, or 2
 where the text cannot be written.
+
+`--version` or `-V`, at any place on the command line, answers ahead of the
+key's check and reads no standard input. It prints `kestrike-record
+<revision>` on standard output, then one line for each record format the
+command reads, `format <family> reads <versions>`, and exits 0. `<versions>`
+is one version or a range, `<low>-<high>`, and `<revision>` is the commit
+the build recorded, with `-dirty` behind it where a tracked file of the
+built tree differed from that commit. A build whose command gave no
+`KESTRIKE_SOURCE_REVISION` prints `kestrike-record unrecorded` with the same
+format lines, names the variable on standard error and exits 1, as it does
+where standard output refuses the text. The help of `kestrike-bind` gives
+the build command that records the revision.

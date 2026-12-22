@@ -728,6 +728,41 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     assert_prints("standbys#3", &census, census_lines);
 }
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the_key() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::ShardRecord),
+        version::reads(Family::VolumeRecord),
+        version::reads(Family::CoveragePage),
+        version::reads(Family::Census),
+        version::reads(Family::Receipt),
+        version::reads(Family::AttachmentEra),
+    ];
+    let record = shard_record().encode();
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["shard#7", "--version"],
+        &["-V", "shard#7"],
+        &["--help", "--version"],
+        &["bogus#7", "shard#7", "-V"],
+    ] {
+        let output = decode(words, &record);
+        version::assert_answer("kestrike-record", &formats, &output, &words);
+    }
+    for word in ["version", "--Version", "-v"] {
+        assert_usage(word, &decode(&[word], &record));
+    }
+}
+
 #[test]
 fn help_prints_the_help_text_and_exits_0() {
     for flag in ["--help", "-h"] {
