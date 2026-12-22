@@ -282,12 +282,24 @@ fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> 
     })();
     result.map_err(|e| at(path, e))
 }
+
+/// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
+/// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
+/// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
+/// of `PATH`, and the first `quint` of the inherited path would run in the selected binary's
+/// place. Such a `directory` is refused ahead of the making of `bin`.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    if directory.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(at(
+            directory,
+            "holds a colon, so its bin cannot be one entry of the case's PATH",
+        ));
+    }
     let bin = directory.join("bin");
     mkdir(&bin)?;
     let script = shim(quint, session);
