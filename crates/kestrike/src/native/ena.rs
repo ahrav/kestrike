@@ -427,8 +427,8 @@ fn xstat_ids<const N: usize>(id: u16, names: [&CStr; N]) -> Option<[u64; N]> {
 /// read by ID allocate nothing. Each of `ids` is a statistic of the
 /// driver's own: with a basic statistic among them the library allocates
 /// a table of every statistic and, where a driver's statistic stands
-/// beside it, fills the table through the driver's other read, which
-/// counts the allowance counters as read behind a failed fetch.
+/// beside it, fills the table through the driver's read of every
+/// statistic.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     counted(|values| {
         // SAFETY: both arrays hold `N` entries.
