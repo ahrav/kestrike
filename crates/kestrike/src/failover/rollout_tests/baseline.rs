@@ -1328,7 +1328,7 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
     assert_eq!(reopened.halt(), None, "{resumed:?}");
 }
 
-fn rollback_of(release: Release) -> Command {
+pub(super) fn rollback_of(release: Release) -> Command {
     Command::Rollback {
         authorization: Authorization {
             wave: Wave {
@@ -1613,7 +1613,7 @@ fn a_rollback_of_the_kept_release_id_under_another_descriptor_is_refused_on_the_
         assert_eq!(
             (again.decisions, again.admitted.len()),
             (vec![Decision::Refused(Reason::Authorization)], 0),
-            "{name}: behind the resume the carried release's id stays bound to its descriptor"
+            "{name}: behind the resume the installed release's id stays bound to its descriptor"
         );
         world.later(1);
         let restart = ActionKind::Restart {
@@ -1641,7 +1641,7 @@ fn a_rollback_of_the_kept_release_id_under_another_descriptor_is_refused_on_the_
         assert_eq!(
             bound.decisions,
             [Decision::Refused(Reason::Authorization)],
-            "{name}: the installed wave holds the id to the descriptor the gate carried"
+            "{name}: the installed wave holds the id to the descriptor of the kept wave's release"
         );
     }
 }
@@ -1715,7 +1715,7 @@ fn a_logged_restart_of_the_kept_release_toward_another_digest_refuses_the_rebuil
     assert_eq!(
         (rebuilt, unreleased_rows(&resumed)),
         (Ok(()), vec![aimed]),
-        "behind the resume a row toward the carried target is restored"
+        "behind the resume a row toward the installed release's target is restored"
     );
     let mut freed = Gate::succeeding(bounds(), &replaced);
     let ahead = tick(&mut freed, &mut world, vec![Command::Resume]);

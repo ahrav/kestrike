@@ -1751,14 +1751,17 @@ impl Gate {
         let mut ahead = Vec::new();
         if self.unsupplied {
             ahead.extend(log.by_ref().take(MAX_HOSTS + 1));
-            // The log supplies a row by that row's identity, and a retry also by the identity of the row it
-            // replaced. A row it leaves out ends ahead of the checks below, which read the rows that stay in flight.
+            // The log supplies a row by that row's identity, a retry also by the identity of the row it replaced,
+            // and a row also by the identity of its retry, which the loop below then stands in its place. A row it
+            // leaves out ends ahead of the checks below, which read the rows that stay in flight.
+            let logged: BTreeSet<[u8; 16]> = ahead.iter().map(|action| action.id.bytes()).collect();
             let supplied: BTreeSet<[u8; 16]> = (ahead.iter())
-                .flat_map(|action| [action.id, retry_identity(action.id, 1)])
-                .map(|id| id.bytes())
+                .map(|action| retry_identity(action.id, 1).bytes())
+                .chain(logged.iter().copied())
                 .collect();
             for admitted in &mut actions {
-                let omitted = !supplied.contains(&admitted.action.id.bytes());
+                let retried = logged.contains(&retry_identity(admitted.action.id, 1).bytes());
+                let omitted = !supplied.contains(&admitted.action.id.bytes()) && !retried;
                 if admitted.progress == Progress::Unverified && omitted {
                     admitted.progress = Progress::Abandoned { past: false };
                 }
@@ -1780,7 +1783,6 @@ impl Gate {
             if index.contains_key(&action.id.bytes()) {
                 return Err(RebuildError::Conflict(action.id));
             }
-            self.one_digest(&actions, &action)?;
             let progress = match canary.abandoned {
                 true => Progress::Abandoned { past: false },
                 false => Progress::Verified { full: false },
