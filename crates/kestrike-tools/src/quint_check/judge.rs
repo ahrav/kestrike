@@ -894,10 +894,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         let length = trace.states.len();
         facts.insert("trace", Value::Integer(Integer::from(length)));
         violated(case, &lines, length, bound)?;
-        let numbered = |line: &&Line<'_>| HEADER.is_match(line.text);
-        let labels = lines.iter().filter(|line| !numbered(line));
-        if let Some(header) = labels.filter_map(|line| LABEL.find(line.text)).next() {
-            let header = quoted(header.as_str());
+        let mut labels = lines.iter().filter(|line| LABEL.is_match(line.text));
+        if let Some(line) = labels.find(|line| !HEADER.is_match(line.text)) {
+            let header = LABEL.find(line.text).map_or("", |label| label.as_str());
+            let header = quoted(header);
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
         }
         if trace.states.contains_key(&Integer::from(0u64)) {

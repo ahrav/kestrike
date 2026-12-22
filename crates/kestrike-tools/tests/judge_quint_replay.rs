@@ -4888,13 +4888,23 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
             let uncredited = |given: Given| {
                 let files: Vec<&str> = given.written.keys().map(String::as_str).collect();
                 assert_eq!(files, ["evidence/receipt.json", "evidence/report.json"]);
-                for (file, text) in &given.written {
-                    assert!(text.contains("\"credited\": false"), "{file}: {text}");
-                    assert!(!text.contains("\"credited\": true"), "{file}: {text}");
+                let read = |file: &str| match json::parse_unique(&given.written[file]) {
+                    Ok(Value::Object(held)) => held,
+                    other => panic!("{file} is no JSON object: {other:?}"),
+                };
+                let (report, receipt) =
+                    (read("evidence/report.json"), read("evidence/receipt.json"));
+                assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
+                let Some(Value::Object(selection)) = receipt.get("selection") else {
+                    panic!("the receipt holds no selection: {receipt:?}");
+                };
+                assert_eq!(selection.get("credited"), Some(&Value::Bool(false)));
+                let none = Value::Integer(Integer::from(0u64));
+                assert_eq!(receipt.get("executions"), Some(&none));
+                assert_eq!(receipt.get("executed"), Some(&Value::Array(Vec::new())));
+                for text in given.written.values() {
+                    assert!(!text.contains("\"credited\": true"), "{text}");
                 }
-                let receipt = &given.written["evidence/receipt.json"];
-                assert!(receipt.contains("\"executions\": 0"), "{receipt}");
-                assert!(receipt.contains("\"executed\": []"), "{receipt}");
             };
             let fewer = Laid::new(&declared.registry, &declared.names[1..]);
             let lacks = format!("the declaration names ['{first}'] the runner lacks and omits []");
