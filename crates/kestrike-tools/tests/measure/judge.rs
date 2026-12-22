@@ -7350,6 +7350,7 @@ fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offse
 #[test]
 fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     use kestrike_tools::tools::measure_judge::published;
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     let scratch = Bench::new();
     let bytes = WROTE;
@@ -7699,7 +7700,8 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     assert_eq!(read(&path), bytes, "the staged file stands written whole");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     let (_, path, part, _) = room("unsyncable");
-    let (_reader, writer) = std::io::pipe().expect("a pipe is made");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe is made");
+    crate::restart::nonblocking(&reader).expect("the reader takes the flag");
     let pipe = fs::File::from(std::os::fd::OwnedFd::from(writer));
     let system = Publication {
         staged_sync: Publication::SYSTEM.staged_sync,
@@ -7715,6 +7717,13 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         Err(invalid),
         "fio-run's own staged sync syncs the staged handle, here the writer of a pipe, which \
          takes the bytes and refuses the sync, and its refusal stands ahead of the link"
+    );
+    let mut arrived = Vec::new();
+    let ended = reader.read_to_end(&mut arrived);
+    assert_eq!(
+        (arrived.as_slice(), ended.map_err(|error| error.kind())),
+        (bytes, Ok(bytes.len())),
+        "the pipe holds the receipt's bytes once, and its writer is closed behind the refusal"
     );
     assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     let (dir, path, part, staged) = room("unsearched");
