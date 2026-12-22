@@ -1092,6 +1092,7 @@ struct Texts {
 impl Texts {
     fn read(top: &Path) -> Result<Texts, String> {
         rooted(&sealed_text(top, MANIFEST))?;
+        discovered(&top.join("crates/kestrike-tools/src"))?;
         let [lib, main, module, tools] =
             [LIB, MAIN, MODULE, TOOLS].map(|path| sealed_text(top, path));
         Ok(Texts {
@@ -1118,6 +1119,12 @@ fn rooted(text: &str) -> Result<(), String> {
     let refusal = |reason: String| format!("{MANIFEST}: {reason}");
     let document = toml::de::DeTable::parse(text).map_err(|error| refusal(error.to_string()))?;
     let document = document.get_ref();
+    let package = document
+        .get("package")
+        .and_then(|package| package.get_ref().as_table())
+        .ok_or_else(|| refusal("package is no table".to_owned()))?;
+    let own = package.get("name").and_then(|name| name.get_ref().as_str());
+    let own = own.ok_or_else(|| refusal("package.name is no string".to_owned()))?;
     let mut named = Vec::new();
     if let Some(lib) = document.get("lib") {
         let lib = lib.get_ref().as_table();
@@ -1131,13 +1138,23 @@ fn rooted(text: &str) -> Result<(), String> {
         let unread = || refusal(format!("{kind} is no array of tables"));
         for target in targets.get_ref().as_array().ok_or_else(unread)?.iter() {
             let target = target.get_ref().as_table().ok_or_else(unread)?;
-            named.extend(target.get("path").map(|path| (kind, path.get_ref())));
+            if let Some(path) = target.get("path") {
+                named.push((kind, path.get_ref()));
+                continue;
+            }
+            let name = target.get("name").and_then(|name| name.get_ref().as_str());
+            let inferred = match kind {
+                "bin" => name != Some(own),
+                "bench" => name == Some("bench"),
+                _ => false,
+            };
+            if inferred {
+                let name = name.map_or("no name".to_owned(), |name| format!("the name {name:?}"));
+                return Err(refusal(format!("{kind} gives {name} and no path")));
+            }
         }
     }
-    let package = document
-        .get("package")
-        .and_then(|package| package.get_ref().as_table());
-    let build = package.and_then(|package| package.get("build"));
+    let build = package.get("build");
     let build = build.map(|build| ("package.build", build.get_ref()));
     named.extend(build.filter(|(_, build)| !build.is_bool()));
     for (kind, path) in named {
@@ -1160,6 +1177,24 @@ fn rooted(text: &str) -> Result<(), String> {
         }
         if parts[0].to_uppercase() == "SRC" && (kind, path) != ("bin", "src/main.rs") {
             return Err(refusal(format!("{kind} names the root {path:?} under src")));
+        }
+    }
+    Ok(())
+}
+
+/// By default, Cargo takes each `.rs` file of `src/bin`, and each `main.rs` one directory below
+/// it, as the crate root of a binary.
+fn discovered(src: &Path) -> Result<(), String> {
+    let held = |reason: String| format!("crates/kestrike-tools/src: {reason}");
+    for entry in fs::read_dir(src).map_err(|error| held(error.to_string()))? {
+        let name = entry.map_err(|error| held(error.to_string()))?.file_name();
+        let name = name
+            .into_string()
+            .map_err(|name| held(format!("{name:?} is no UTF-8 name")))?;
+        if name.to_uppercase() == "BIN" {
+            return Err(held(format!(
+                "the entry {name:?} stands where Cargo finds the roots of binaries"
+            )));
         }
     }
     Ok(())
@@ -2478,6 +2513,9 @@ fn the_manifest_names_no_crate_root_under_src_beside_lib_rs_and_main_rs() {
         format!("{named}[[bin]]\nname = \"kestrike-tools\"\npath = \"src/main.rs\"\n"),
         format!("{named}[[test]]\nname = \"tools\"\npath = \"tests/tools.rs\"\n"),
         format!("{named}[[example]]\nname = \"probe\"\npath = \"examples/src/probe.rs\"\n"),
+        format!("{named}[[example]]\nname = \"probe\"\n"),
+        format!("{named}[[test]]\nname = \"bench\"\n"),
+        format!("{named}[[bench]]\nname = \"probe\"\n"),
     ] {
         assert_eq!(rooted(&manifest), Ok(()), "{manifest}");
     }
@@ -2545,6 +2583,47 @@ fn the_manifest_names_no_crate_root_under_src_beside_lib_rs_and_main_rs() {
         ),
         (format!("bin = 7\n{named}"), "bin is no array of tables"),
         (format!("bin = [7]\n{named}"), "bin is no array of tables"),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\n"),
+            "bin gives the name \"probe\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"Kestrike-Tools\"\n"),
+            "bin gives the name \"Kestrike-Tools\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"kestrike-tools\"\n[[bin]]\nname = \"probe\"\n"),
+            "bin gives the name \"probe\" and no path",
+        ),
+        (
+            "[package]\nname = \"probe\"\n[[bin]]\nname = \"kestrike-tools\"\n".to_owned(),
+            "bin gives the name \"kestrike-tools\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\ntest = false\n"),
+            "bin gives no name and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = 7\n"),
+            "bin gives no name and no path",
+        ),
+        (
+            format!("{named}[[bench]]\nname = \"bench\"\n"),
+            "bench gives the name \"bench\" and no path",
+        ),
+        (
+            "[project]\nname = \"kestrike-tools\"\nbuild = \"src/build.rs\"\n".to_owned(),
+            "package is no table",
+        ),
+        ("package = 7\n".to_owned(), "package is no table"),
+        (
+            "[package]\nversion = \"0.1.0\"\n".to_owned(),
+            "package.name is no string",
+        ),
+        (
+            "[package]\nname = 7\n".to_owned(),
+            "package.name is no string",
+        ),
     ] {
         let refusal = Err(format!("{MANIFEST}: {reason}"));
         assert_eq!(rooted(&manifest), refusal, "{manifest}");
@@ -2554,41 +2633,130 @@ fn the_manifest_names_no_crate_root_under_src_beside_lib_rs_and_main_rs() {
 
     let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
     let call = "let rows = vec![format!(\"{}\", 1)];";
+    let moved_manifest = format!("{named}[ lib ]\npath = \"src/alt.rs\"\n");
+    let alt = format!("{format}\npub mod measure;\n");
+    let moved_root = planted_scan(
+        &[("Cargo.toml", &moved_manifest), ("src/alt.rs", &alt)],
+        call,
+    );
+    assert_eq!(moved_root, Err(format!("{MANIFEST}: {moved}")));
+    assert_eq!(planted_scan(&[("src/alt.rs", &alt)], call), Ok(()));
+}
+
+fn planted_scan(changed: &[(&str, &str)], call: &str) -> Result<(), String> {
+    let mut files = HashMap::from([
+        ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
+        ("src/lib.rs", "pub mod measure;\npub mod tools;\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/measure/mod.rs", "pub mod tape;\n"),
+        ("src/tools/mod.rs", ""),
+    ]);
+    files.extend(changed.iter().copied());
     let scratch = scratch();
-    let top = scratch.0.clone();
-    let made = |name: &str, text: &str| {
-        let path = top.join("crates/kestrike-tools").join(name);
+    for (name, text) in files {
+        let path = scratch.0.join("crates/kestrike-tools").join(name);
         fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
         planted(&path, text);
-    };
-    made(
-        "Cargo.toml",
-        &format!("{named}[ lib ]\npath = \"src/alt.rs\"\n"),
-    );
-    made("src/lib.rs", "pub mod measure;\npub mod tools;\n");
-    made("src/alt.rs", &format!("{format}\npub mod measure;\n"));
-    made(
-        "src/main.rs",
-        &format!("{format}\nmod measure;\nfn main() {{}}\n"),
-    );
-    made("src/measure/mod.rs", "pub mod tape;\n");
-    made("src/tools/mod.rs", "");
-    let scanned = |top: &Path| {
-        let texts = Texts::read(top)?;
-        scan(call, TAPE, &[], &modules_above(TAPE, &texts.tree(""))?)
-    };
-    let moved_root = scanned(&top);
-    fs::remove_file(top.join(MANIFEST)).expect("the manifest is removed");
-    made("Cargo.toml", named);
-    let second_root = scanned(&top);
-    fs::remove_file(top.join(MAIN)).expect("the binary's root is removed");
-    made("src/main.rs", "fn main() {}\n");
-    let one_root = scanned(&top);
+    }
+    let texts = Texts::read(&scratch.0);
+    let verdict =
+        texts.and_then(|texts| scan(call, TAPE, &[], &modules_above(TAPE, &texts.tree(""))?));
     scratch.removed().expect("the scratch tree is removed");
-    assert_eq!(moved_root, Err(format!("{MANIFEST}: {moved}")));
-    let refusal = format!("tape.rs: line 1 calls format, which line 1 of {MAIN} defines");
-    assert_eq!(second_root, Err(refusal));
-    assert_eq!(one_root, Ok(()));
+    verdict
+}
+
+#[test]
+fn a_root_that_cargo_infers_under_src_is_refused_on_each_road() {
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let root = "fn main() {}\n";
+    let named = "[package]\nname = \"kestrike-tools\"\n";
+    let own = format!("{named}[[bin]]\nname = \"kestrike-tools\"\ntest = false\n");
+    let off = format!("{named}autobins = false\n");
+    let other = format!("{off}[[bin]]\nname = \"probe\"\n");
+    let bench = format!("{named}[[bench]]\nname = \"bench\"\n");
+    let project = "[project]\nname = \"kestrike-tools\"\nbuild = \"src/build.rs\"\n";
+    for (road, files) in [
+        ("the package of five files", vec![]),
+        (
+            "the package's own entry",
+            vec![("Cargo.toml", own.as_str())],
+        ),
+        ("a module named bin", vec![("src/bin.rs", "")]),
+        ("a directory named bins", vec![("src/bins/probe.rs", root)]),
+    ] {
+        assert_eq!(planted_scan(&files, call), Ok(()), "{road}");
+    }
+    let found = |name: &str| {
+        format!(
+            "crates/kestrike-tools/src: the entry {name:?} stands where Cargo finds the roots of binaries"
+        )
+    };
+    let pathless =
+        |kind: &str, name: &str| format!("{MANIFEST}: {kind} gives the name {name:?} and no path");
+    for (road, files, refusal) in [
+        (
+            "a file of src/bin",
+            vec![("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a directory of src/bin",
+            vec![("src/bin/probe/main.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a file of src/bin beside the package's own entry",
+            vec![("Cargo.toml", own.as_str()), ("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a file of src/bin under autobins = false",
+            vec![("Cargo.toml", off.as_str()), ("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "an entry of another name at a file of src/bin",
+            vec![("Cargo.toml", other.as_str()), ("src/bin/probe.rs", root)],
+            pathless("bin", "probe"),
+        ),
+        (
+            "an entry of another name at a directory of src/bin",
+            vec![
+                ("Cargo.toml", other.as_str()),
+                ("src/bin/probe/main.rs", root),
+            ],
+            pathless("bin", "probe"),
+        ),
+        (
+            "an entry of another name at src/main.rs",
+            vec![("Cargo.toml", other.as_str())],
+            pathless("bin", "probe"),
+        ),
+        (
+            "a bench named bench at src/bench.rs",
+            vec![("Cargo.toml", bench.as_str()), ("src/bench.rs", "")],
+            pathless("bench", "bench"),
+        ),
+        (
+            "a build script of a project table",
+            vec![("Cargo.toml", project), ("src/build.rs", root)],
+            format!("{MANIFEST}: package is no table"),
+        ),
+        ("a file named bin", vec![("src/bin", root)], found("bin")),
+        ("src/BIN", vec![("src/BIN/probe.rs", root)], found("BIN")),
+        (
+            "src/Bin",
+            vec![("src/Bin/probe/main.rs", root)],
+            found("Bin"),
+        ),
+        (
+            "src/b\u{131}n",
+            vec![("src/b\u{131}n/probe.rs", root)],
+            found("b\u{131}n"),
+        ),
+    ] {
+        assert_eq!(planted_scan(&files, call), Err(refusal), "{road}");
+    }
 }
 
 #[test]
