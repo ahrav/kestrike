@@ -215,8 +215,9 @@ fn a_refused_format_list_carries_no_detail() {
     assert_eq!(outcome.details, [None]);
 }
 
-#[test]
-fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_wave_once_fresh() {
+/// Halts a wave on the build of host 3, whose report is stale at the start, and puts each way on to the gate.
+/// The wave starts under the list `first` and meets the halt `reason`.
+fn ways_on_from_a_build_halt(first: Vec<([u8; 32], FormatSet)>, reason: Reason) {
     let current = FormatSet::current();
     let mut world = World::new();
     let quiet = world.hosts.get_mut(&host(3)).unwrap();
@@ -226,7 +227,7 @@ fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_w
     let started = run(
         &mut gate,
         &mut world,
-        vec![start(A, release(1, NEW))],
+        vec![start(A, listed(1, NEW, first))],
         3,
         World::complete,
     );
@@ -234,7 +235,7 @@ fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_w
     assert_eq!(started.pairs, [(1, State::Held, Some(Reason::Stale))]);
     world.hosts.get_mut(&host(3)).unwrap().fresh = true;
     let fresh = run(&mut gate, &mut world, vec![], 3, World::complete);
-    assert_eq!(fresh.pairs, [(1, State::Halted, Some(Reason::Digest))]);
+    assert_eq!(fresh.pairs, [(1, State::Halted, Some(reason))]);
     assert_eq!(fresh.restarts(), []);
 
     let whole = vec![(OLD, current), (NEW, current), (THIRD, current)];
@@ -256,25 +257,25 @@ fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_w
             "the installed id with the entry added",
             vec![same()],
             vec![Decision::Refused(Reason::Halted)],
-            (State::Halted, Some(Reason::Digest)),
+            (State::Halted, Some(reason)),
         ),
         (
             "a resume alone",
             vec![Command::Resume],
             vec![Decision::Accepted],
-            (State::Halted, Some(Reason::Digest)),
+            (State::Halted, Some(reason)),
         ),
         (
             "a resume and the installed id with the entry added",
             vec![Command::Resume, same()],
             vec![Decision::Accepted, Decision::Refused(Reason::Authorization)],
-            (State::Halted, Some(Reason::Digest)),
+            (State::Halted, Some(reason)),
         ),
         (
             "another id with the entry, as a start",
             vec![other()],
             vec![Decision::Refused(Reason::Halted)],
-            (State::Halted, Some(Reason::Digest)),
+            (State::Halted, Some(reason)),
         ),
         (
             "a resume and another id with the entry",
@@ -288,6 +289,12 @@ fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_w
             vec![Decision::Accepted],
             (State::Admitting, None),
         ),
+        (
+            "a start that carries a return to the old build",
+            vec![start(A, listed(3, OLD, whole.clone()))],
+            vec![Decision::Refused(Reason::Halted)],
+            (State::Halted, Some(reason)),
+        ),
     ];
     for (way, commands, decisions, pair) in ways {
         let (mut gate, mut world) = (gate.clone(), world.clone());
@@ -295,6 +302,22 @@ fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_w
         assert_eq!(shown.decisions, decisions, "{way}");
         assert_eq!(shown.last(), pair, "{way}");
     }
+}
+
+#[test]
+fn a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_wave_once_fresh() {
+    let current = FormatSet::current();
+    ways_on_from_a_build_halt(vec![(OLD, current), (NEW, current)], Reason::Digest);
+}
+
+#[test]
+fn a_listed_set_that_fails_the_comparison_passes_the_start_under_a_stale_report_and_halts_once_fresh()
+ {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame).writes.1;
+    let apart = set_with(Family::Frame, Versions::one(frame + 1));
+    let first = vec![(OLD, current), (NEW, current), (THIRD, apart)];
+    ways_on_from_a_build_halt(first, Reason::Incompatible);
 }
 
 #[test]
