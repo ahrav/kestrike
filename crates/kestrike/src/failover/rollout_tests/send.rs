@@ -3,7 +3,7 @@
 use super::gate::{solo, tick};
 use super::*;
 use Decision::{Accepted, Refused};
-use Sent::{Expired, First, Formatless, Later, Other, Renewed};
+use Sent::{Expired, First, Foreign, Formatless, Later, Other, Renewed, Retargeted};
 use State::{Admitting, Done, Halted, Held, Idle, Verifying};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,10 +13,14 @@ enum Sent {
     Later,
     Other,
     Expired,
+    Foreign,
+    Retargeted,
     Formatless,
 }
 
-const SENDS: [Sent; 6] = [First, Renewed, Later, Other, Expired, Formatless];
+const SENDS: [Sent; 8] = [
+    First, Renewed, Later, Other, Expired, Foreign, Retargeted, Formatless,
+];
 
 fn command(send: Sent, rollback: bool) -> Command {
     let (id, target, color, until_us) = match send {
@@ -25,9 +29,12 @@ fn command(send: Sent, rollback: bool) -> Command {
         Later => (1, NEW, B, 1_000_000_000),
         Other => (2, NEW, A, 1_000_000_000),
         Expired => (1, NEW, A, 0),
+        Foreign => (1, NEW, A, 1_000_000_000),
+        Retargeted => (1, OLD, A, 1_000_000_000),
         Formatless => (3, [0x33; 32], A, 1_000_000_000),
     };
-    let (wave, release) = (Wave { zone: ZONE, color }, release(id, target));
+    let zone = if send == Foreign { Zone(2) } else { ZONE };
+    let (wave, release) = (Wave { zone, color }, release(id, target));
     let authorization = Authorization {
         wave,
         target,
@@ -93,11 +100,11 @@ fn open(at: Option<State>, rollback: bool) -> bool {
 
 fn installs(at: Option<State>, rollback: bool, send: Sent) -> bool {
     let installed = match send {
-        First => at == Some(Idle),
+        First | Retargeted => at == Some(Idle),
         Renewed => true,
         Later => at == Some(Done),
         Other => matches!(at, Some(Idle | Halted | Done)),
-        Expired | Formatless => false,
+        Expired | Foreign | Formatless => false,
     };
     open(at, rollback) && installed
 }
@@ -114,7 +121,7 @@ const TABLE: [Entry; 9] = [
         halted(at, back) && send != First
     }),
     (Refused(Reason::Authorization), false, |at, back, send| {
-        open(at, back) && send == Expired
+        open(at, back) && (matches!(send, Expired | Foreign) || (send == Retargeted && waved(at)))
     }),
     (Refused(Reason::Digest), false, |at, back, send| {
         open(at, back) && send == Formatless
@@ -185,7 +192,7 @@ fn control_a_missing_entry_a_pair_under_two_entries_and_another_decision_each_fa
     let mut busy = TABLE;
     busy[2].0 = Refused(Reason::Busy);
     let other = walk(&busy);
-    assert_eq!(other.len(), 10, "{other:?}");
+    assert_eq!(other.len(), 14, "{other:?}");
     let stated = "the entry states Refused(Busy), the gate [Refused(Halted)]";
     assert!(other.iter().all(|line| line.contains(stated)));
 }
