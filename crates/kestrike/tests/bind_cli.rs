@@ -76,7 +76,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`--state-dir` names the state directory, `/run/kestrike` where the option is absent, which the tool creates with mode 0700 where it is missing. For a volume that a `kestrike-soak` run follows, `--state-dir` names a directory of mode 0700 that belongs to the user that runs the soak, under ancestors that only root or that user can write, outside `/run` and `/var/run`: a reboot empties those two, and the soak refuses a state directory under them. The bind admits a directory that root owns and alone can write, so one directory passes both where the soak runs as root. The default `/run/kestrike` serves a bind that no soak follows.",
         "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
         "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
-        "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it: the volume is not attached, or its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
+        "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the `--volume` or the `--serial` is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
         "a record of another format than this build writes (`Mappings(Version)`), at a release and, for the record of an `--other-state-dir`, at a bind as well; a record of another instance or of another boot at a release (`Mappings(Instance)`, `Mappings(Boot)`);",
         "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind in that directory refuses with `AlreadyBound`.",
         "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, the release removes the record alone: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
@@ -84,6 +84,15 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "In every other case of a record of an earlier boot the release keeps the record byte for byte and refuses with `Mappings(Boot)`, before any write: a boot ID of another form, in the record or as the host reads its own, or a recorded device that is absent, holds other PCI IDs, sits on another driver or on none, as one bound to `vfio-pci` again does, or whose driver link could not be read. The cause line names that device with the PCI IDs and the driver the release read.",
         "a release that restores devices applies the running binary's kernel and VFIO checks to the running host against the manifest the mappings file records, and refuses a binding those checks reject with `Wc` before any driver write, keeping the mappings file. A release that clears the record of an earlier boot writes no driver file and runs none of those checks, so it clears under another kernel or other VFIO modules than the record's manifest names.",
         "a bind and a release that restores devices refuse another configuration with `Wc(Interface(\"<symbol>\"))`, and a release that clears the record of an earlier boot reads no configuration.",
+        "`AlreadyBound: a mappings record exists in \"<state-dir>\"; the requested bind of volume \"<volume>\" was not performed`",
+        "`Request`: an ENI bind names more than 65,535 peers.",
+        "of `override`, `unbind`, `bind`, `restore`, `mappings` and `network`",
+        "`namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size`",
+        "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
+        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
+        "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
+        "The state directory, and every entry on the way to it, must reside on a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
+        "`--kind` and `--serial` each need `--volume`.",
         "the release holds the link-type field of that index's line to the recorded MAC",
         "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
@@ -483,7 +492,13 @@ fn closed_pipe() -> fs::File {
     fs::File::from(writer)
 }
 
-fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    Output,
+    Errors,
+}
+
+fn refusing(args: &[&OsStr], refused: Refused) -> [(&'static str, Output); 2] {
     use std::io::Write;
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let sinks = [
@@ -491,12 +506,12 @@ fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
         ("a closed pipe", closed_pipe(), libc::EPIPE),
     ];
     sinks.map(|(what, mut sink, errno)| {
-        let refused = sink.write(b"x").unwrap_err();
-        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {what}");
+        let error = sink.write(b"x").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno), "premise: {what}");
         let mut command = command(args);
-        match output {
-            true => command.stdout(sink),
-            false => command.stderr(sink),
+        match refused {
+            Refused::Output => command.stdout(sink),
+            Refused::Errors => command.stderr(sink),
         };
         (what, command.output().unwrap())
     })
@@ -509,7 +524,7 @@ fn help_exits_0_with_its_whole_text_over_a_standard_error_that_refuses_every_wri
         "/help/kestrike-bind.md"
     ))
     .unwrap();
-    for (what, run) in refusing(&["--help".as_ref()], false) {
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Errors) {
         assert_eq!(run.status.code(), Some(0), "{what}: {:?}", run.status);
         assert_eq!(first_difference(&run.stdout, &text), None, "{what}");
     }
@@ -528,24 +543,27 @@ fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
         "--volume".as_ref(),
         "vol-0123456789abcdef0".as_ref(),
     ];
-    for output in [true, false] {
-        for (what, run) in refusing(&bind, output) {
-            let stderr = String::from_utf8_lossy(&run.stderr);
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&bind, refused) {
             assert_eq!(
                 run.status.code(),
                 Some(1),
-                "a bind with an absent manifest, {what} as standard output: {output}: {:?}: {stderr}",
+                "a bind that the privilege check or a later check refuses, {refused:?} on {what}: {:?}",
                 run.status
             );
-            assert!(run.stdout.is_empty(), "{what}");
-            assert_eq!(
-                stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
-                output,
-                "{what} as standard output: {output}: {stderr}"
-            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
+                        "{what}: standard error takes the refusal's line: {stderr}"
+                    );
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
         }
     }
-    for (what, run) in refusing(&["--help".as_ref()], true) {
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Output) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "{what}: {:?}", run.status);
         assert!(
@@ -558,21 +576,26 @@ fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
 
 #[test]
 fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
-    for output in [true, false] {
-        for (what, run) in refusing(&["--bogus".as_ref()], output) {
-            let stderr = String::from_utf8_lossy(&run.stderr);
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&["--bogus".as_ref()], refused) {
             assert_eq!(
                 run.status.code(),
                 Some(2),
-                "{what} as standard output: {output}: {:?}: {stderr}",
+                "{refused:?} on {what}: {:?}",
                 run.status
             );
-            assert!(run.stdout.is_empty(), "{what}");
-            assert_eq!(
-                stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
-                output,
-                "{what} as standard output: {output}: {stderr}"
-            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with(
+                            "kestrike-bind: unknown argument --bogus; give --wc-manifest"
+                        ),
+                        "{what}: standard error takes the usage line: {stderr}"
+                    );
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
         }
     }
 }
