@@ -1311,6 +1311,46 @@ fn a_request_during_a_roll_is_refused_busy_and_starts_nothing() {
     assert_eq!(left.exit, Exit::Stopped);
 }
 
+/// The owner receives a restart request after its withdrawal, while the transfer's completion is held: the request
+/// binds `NotServing`, leaving the transfer as the only machine started. The intake passes the authority's
+/// withdrawn state to [`Ledger::admit`], so `NotServing` takes precedence over `Busy` while the transfer runs.
+///
+/// [`Ledger::admit`]: crate::failover::planned::Ledger::admit
+#[test]
+fn a_request_behind_the_withdrawal_binds_not_serving_ahead_of_busy() {
+    let mut sent = false;
+    let left = holding(HELD_TURNS, || {
+        requested_with(
+            (warm(), transfer_request, at_open),
+            Answer::Commit,
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                let withdrawn =
+                    duties.planned_state() == Some(crate::failover::planned::State::Withdrawn);
+                if withdrawn && !sent {
+                    let own = ShardRecord {
+                        attempts: record_of(&warm().0).attempts + 1,
+                        ..record_of(&warm().0)
+                    };
+                    duties.deliver(&sealed(&own, Kind::Restart, 2));
+                    sent = true;
+                }
+            },
+        )
+    });
+    assert!(
+        sent,
+        "the transfer's completion was held behind the withdrawal"
+    );
+    assert_eq!(bindings(), [Binding::Accept, Binding::NotServing]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(left.held, (HELD_TURNS, true));
+}
+
 /// Control: a transfer submitted with the authority still serving keeps its device running after the transfer write:
 /// its serving Reports reach the reservation, so the no-emission check `commands_after == 0` fails.
 #[test]
