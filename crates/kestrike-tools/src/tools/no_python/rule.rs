@@ -372,7 +372,9 @@ pub fn matched(
 /// the other under, an empty name in its place, which no word is: a name that is reached
 /// again finds its renames taken. `names` gains one entry for each rename taken, so a name
 /// can stand in it more than once. The entries are charged to `room` through [`kept`], and a
-/// spent room or a refused reserve gives `None`.
+/// spent room or a refused reserve gives `None`. The lists serve one call: a second call on
+/// renames that a first has taken from, one that gave `None` among them, takes the empty
+/// names for names and can miss a rename behind a taken one.
 ///
 /// The count returned is how many times `spread` read a rename behind the sort, to test it
 /// or to take it: one read of the first rename that brings no name spelled above 127 and of
@@ -1019,7 +1021,10 @@ pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>,
     Ok(vec![Finding::Shell(path.to_vec())])
 }
 
-/// The most bytes of a path and of a line that a fault or a refusal shows.
+/// The most bytes of a path and of a line that a fault or a refusal shows, counted as
+/// [`preview`] writes them. The tool escapes a whole refusal once more ahead of standard
+/// error, which writes a character such as U+00A0 as its escape, so a refusal's path can take
+/// up to three times as many bytes there.
 pub const SHOWN: usize = 4096;
 
 /// `preview` writes the start of `bytes` as one line of UTF-8, each byte sequence outside it as

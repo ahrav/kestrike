@@ -1483,6 +1483,29 @@ fn a_start_by_the_last_name_of_a_chain_of_renames_draws_its_line_in_either_order
     }
 }
 
+/// A rename of a name spelled with a byte above 127 stands ahead of the other renames in the
+/// reader's order, and the search for a name's renames runs behind it. The source holds one
+/// such rename beside a chain of two others, and both starts draw their lines, written by
+/// hand: the one by the chain's last name and the one by the name brought from the wide
+/// name. A reader that searches the renames from the list's start loses the first line, and
+/// one that orders the renames by their names' bytes alone loses the second. Neither start
+/// draws a line where the constant names `git`.
+#[test]
+fn a_rename_of_a_wide_name_beside_a_chain_of_others_loses_neither_start() {
+    let source = |program: &str| {
+        format!(
+            "const P: &str = \"{program}\";\nconst NOTE: &str = \"python3 -V\";\nuse m::Z\u{c9} as \
+             X;\nuse P as T;\nuse T as U;\n\nfn run() {{\n    Command::new(U);\n    \
+             Command::new(X);\n}}\n"
+        )
+    };
+    assert_eq!(
+        launched(&source("python3")),
+        ["    Command::new(U);", "    Command::new(X);"]
+    );
+    assert_eq!(launched(&source("git")), [] as [&str; 0]);
+}
+
 /// A generic list behind `new` runs to the `>` that closes it: the `>` of an arrow and a `>`
 /// inside braces close nothing. Each of the three lists holds such a `>` ahead of its end, the
 /// third behind an alias that uses its parameter, and the start behind each draws its line,

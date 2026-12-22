@@ -779,18 +779,20 @@ fn the_findings_of_a_tree_are_held_within_their_bound() {
 }
 
 /// The tool ends on a port list whose rows pass the room of a tree's lists with no verdict in
-/// one line that names the bound. The list here holds 1,048,577 rows of an empty path and an
-/// empty line. On a 64-bit host a row takes a slot of 48 bytes and 64 bytes for its two
-/// buffers. The slots are asked for 32 at first and as many more as the list holds from there,
-/// so 1,048,576 rows stand in as many slots and take 50,331,648 bytes of slots and 67,108,864
-/// of buffers, 117,440,512 of the room's 134,217,728. The next row asks for 1,048,576 slots
-/// more, which passes the room. A reader that charges the rows to nothing ends with the
-/// refusal of the faults of 1,048,577 rows that no line takes, in another line.
+/// one line that names the bound. The list here holds 1,048,576 rows of a path of 17 bytes and
+/// an empty line. On a 64-bit host a row takes a slot of 48 bytes and, for its two buffers, 64
+/// bytes beside the path's 17. The slots are asked for 32 at first and as many more as the
+/// list holds from there, so the rows ask for 1,048,576 slots, 50,331,648 bytes, and for
+/// 84,934,656 bytes of buffers, 135,266,304 in all, which passes the room's 134,217,728. A
+/// reader that charges the rows to nothing holds the view of the verdict, 1,048,576 slots of 32
+/// bytes, and the count of the rows, as many slots of 40, within the room, 75,497,472 bytes in
+/// all, and goes on to the faults of 1,048,576 rows that no line takes: it ends in another
+/// line.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn a_port_list_whose_rows_pass_the_room_of_a_tree_s_lists_has_no_verdict_in_one_line() {
     let repo = passing("no-python-list-room");
-    let rows = "(\"\",r#\"\"#),".repeat(1_048_577);
+    let rows = "(\"aaaaaaaaaaaaaaaaa\",r#\"\"#),".repeat(1_048_576);
     let list = format!("pub const LEFT: &[(&str, &str)] = &[{rows}];\n");
     added(&repo, LEFT_PATH, &list);
     let sentence = format!("no-python: {LISTS_FULL}\n");
