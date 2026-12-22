@@ -1140,7 +1140,8 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
 }
 
 /// `init` signs the assignment for the zone the host's metadata reports and publishes nothing where that zone
-/// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1
+/// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1 and
+/// a line of its own,
 /// ahead of the owner lock with no byte of either directory changed. A reader that names another zone than
 /// the other cases' gives an assignment of that zone, which admission takes for a shared volume on that zone
 /// and refuses on another. An assignment that stands for another zone than the
@@ -1151,12 +1152,21 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
     let (files, state, config) = lab_host("zone", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let host = Some((INSTANCE, BOOT));
-    let unread = "kestrike-owner: init: the host's zone cannot be read\n";
+    // The line tells the two apart: a read that failed ends on the reader's error, and an answer that is no
+    // zone's name is said to be one, with no byte of the answer.
+    let failed = io::Error::from(io::ErrorKind::NotFound);
+    let unread = format!(
+        "kestrike-owner: init: the host's zone cannot be read from its metadata: {failed}\n"
+    );
+    let unnamed = "kestrike-owner: init: the host's zone cannot be read: its metadata answers with no zone's name\n";
     let before = snapshot([&files, &state]);
-    for reader in [Reader(None), Reader(Some("Lab 1a"))] {
+    for (reader, line) in [
+        (Reader(None), unread.as_str()),
+        (Reader(Some("Lab 1a")), unnamed),
+    ] {
         assert_eq!(
             invoked_on(&words, host, &reader),
-            (Some(FAILED), String::new(), unread.to_owned())
+            (Some(FAILED), String::new(), line.to_owned())
         );
         assert_eq!(snapshot([&files, &state]), before, "nothing is published");
     }
@@ -1164,7 +1174,7 @@ fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_c
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     assert_eq!(
         invoked_on(&words, host, &Reader(None)),
-        (Some(FAILED), String::new(), unread.to_owned())
+        (Some(FAILED), String::new(), unread.clone())
     );
     drop(lock);
     let wrote =

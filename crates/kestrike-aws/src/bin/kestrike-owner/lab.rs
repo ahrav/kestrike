@@ -177,10 +177,22 @@ impl Lab<'_> {
         };
         // The zone is read ahead of the lock, so a metadata request that waits holds no owner out. It is the
         // zone admission reads at a start, held to the same rule of a zone's name: a host whose zone cannot
-        // be read gets no assignment, since one of another zone is one its start refuses.
-        let read = self.metadata.get(ZONE);
-        let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
-            return self.ended(FAILED, "init: the host's zone cannot be read");
+        // be read gets no assignment, since one of another zone is one its start refuses. The line tells a
+        // read that failed, with its error, from an answer that is no zone's name, and prints no byte of
+        // that answer.
+        let az = match self.metadata.get(ZONE) {
+            Ok(az) if is_az(az.trim()) => az,
+            Ok(_) => {
+                return self.ended(
+                    FAILED,
+                    "init: the host's zone cannot be read: its metadata answers with no zone's name",
+                );
+            }
+            Err(error) => {
+                let line =
+                    format!("init: the host's zone cannot be read from its metadata: {error}");
+                return self.ended(FAILED, line);
+            }
         };
         let lock = match self.locked("init", &config) {
             Ok(lock) => lock,
