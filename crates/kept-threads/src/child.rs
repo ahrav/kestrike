@@ -173,6 +173,9 @@ static READERS: Kept<()> = Kept::new();
 /// child's exit record exists.
 pub const GRACE: Duration = Duration::from_secs(5);
 
+/// [`UNREAPED`] holds each [`Launched`] that a failed launch, a failed wait
+/// or a cleanup left unreaped, with the process descriptor it owns.
+///
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
 ///
@@ -183,6 +186,9 @@ static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
 /// calls `Launched::released` outside the [`UNREAPED`] lock.
+/// Each call makes one nonblocking reap attempt per child taken from [`UNREAPED`] and one for the child in `kept`, if present.
+/// [`UNREAPED`] keeps a child whose attempt fails with an error other than
+/// `ECHILD`, so a later call repeats the attempt.
 fn reap_unreaped(kept: Option<Launched>) -> bool {
     let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
     held.retain_mut(|launched| !launched.released());
