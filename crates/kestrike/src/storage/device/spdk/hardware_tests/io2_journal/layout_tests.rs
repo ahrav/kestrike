@@ -4,7 +4,7 @@ use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
-use super::super::io2::tenure_tests::{block_commented, doubled, form_functions};
+use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
 use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
 use super::volume_form::{join_of, volume_on};
@@ -191,7 +191,7 @@ fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
     assert_eq!(names, ["volume_on", "joined", "join_of"]);
     let signature =
         "fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig";
-    assert_eq!(functions[0].1, signature);
+    assert_eq!(Ok(&functions[0].1), signature_tokens(signature).as_ref());
     let commented = agreed(compiled, &block_commented(start, "volume_on"));
     let second = agreed(compiled, &doubled(start, "volume_on"));
     let refused = |count: usize| {
