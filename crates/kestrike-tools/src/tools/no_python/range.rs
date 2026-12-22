@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::rule::{Finding, shown};
-use super::tree::{Held, LEFT_PATH, Start, Tree, is_object_id, output, read, rows, verdict};
+use super::rule::{Finding, LINE, SHOWN, Spent, preview, taken};
+use super::tree::{Held, LEFT_PATH, Start, Tree, full, is_object_id, output, read, rows, verdict};
 
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
@@ -56,8 +56,18 @@ pub fn chain(
 }
 
 /// `gained` returns one fault line per row of `list` that `parent` lacks. Each occurrence in
-/// `parent` matches one occurrence in `list`.
-pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<String> {
+/// `parent` matches one occurrence in `list`. A line shows the row's path and its line within
+/// [`SHOWN`] bytes each, as a fault of the tree does, and is charged to `room`, the room of the
+/// fault lines that the run holds.
+///
+/// # Errors
+///
+/// `gained` returns [`Spent::Room`] where `room` does not hold the lines.
+pub fn gained(
+    list: &[(String, String)],
+    parent: &[(String, String)],
+    room: &mut u64,
+) -> Result<Vec<String>, Spent> {
     let mut free: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for (path, line) in parent {
         *free.entry((path.as_str(), line.as_str())).or_default() += 1;
@@ -66,14 +76,18 @@ pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<Str
     for (path, line) in list {
         match free.get_mut(&(path.as_str(), line.as_str())) {
             Some(count) if *count > 0 => *count -= 1,
-            _ => faults.push(format!(
-                "{}: the port list holds a row that the first parent's list lacks: {}",
-                shown(path.as_bytes()),
-                shown(line.as_bytes())
-            )),
+            _ => {
+                let fault = format!(
+                    "{}: the port list holds a row that the first parent's list lacks: {}",
+                    preview(path.as_bytes(), SHOWN),
+                    preview(line.as_bytes(), SHOWN)
+                );
+                taken(fault.len() + LINE, room)?;
+                faults.push(fault);
+            }
         }
     }
-    faults
+    Ok(faults)
 }
 
 /// `ranged` retains `Kept` for first-parent comparisons.
@@ -96,23 +110,26 @@ fn kept(held: &Held) -> Result<Kept, String> {
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
 /// faults, then the lines of [`gained`] against the first parent's list, then one line per
 /// shell path the commit adds relative to its first parent. For an empty chain it returns
-/// `head` with its tree's faults.
+/// `head` with its tree's faults. Each line is charged to `room`, the room of the fault lines
+/// that the run holds.
 ///
 /// # Errors
 ///
-/// `ranged` returns the errors of [`chain`], [`read`] and [`rows`]. `ranged` requires a port
-/// list in each commit it judges, including `head` when the chain is empty.
+/// `ranged` returns the errors of [`chain`], [`read`], [`rows`] and [`verdict`], and [`full`]
+/// where `room` does not hold a line of its own. `ranged` requires a port list in each commit
+/// it judges, including `head` when the chain is empty.
 pub fn ranged(
     start: Start<'_>,
     head: &str,
     base: &str,
+    room: &mut u64,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     let commits = chain(start, head, base)?;
     let missing = || format!("the tree holds no port list at {LEFT_PATH}");
     if commits.is_empty() {
         let held = read(start, Tree::Commit(head))?;
         let list = rows(&held)?.ok_or_else(missing)?;
-        return Ok(vec![(head.to_owned(), verdict(&held, &list))]);
+        return Ok(vec![(head.to_owned(), verdict(&held, &list, room)?)]);
     }
     let mut judged = Vec::new();
     // `below` lets `ranged` reuse the previous commit's `Kept` when that commit is the next
@@ -122,7 +139,7 @@ pub fn ranged(
         let held = read(start, Tree::Commit(&commit))?;
         let now = kept(&held)?;
         let list = now.list.as_ref().ok_or_else(missing)?;
-        let mut faults = verdict(&held, list);
+        let mut faults = verdict(&held, list, room)?;
         let before = match (parent, below.take()) {
             (Some(parent), Some((id, tree))) if id == parent => Some(tree),
             (Some(parent), _) => Some(kept(&read(start, Tree::Commit(&parent))?)?),
@@ -130,11 +147,13 @@ pub fn ranged(
         };
         if let Some(before) = before {
             if let Some(earlier) = &before.list {
-                faults.extend(gained(list, earlier));
+                faults.extend(gained(list, earlier, room).map_err(full)?);
             }
-            let added = now.shells.difference(&before.shells);
-            faults
-                .extend(added.map(|path| format!("{}: the commit adds a shell file", shown(path))));
+            for path in now.shells.difference(&before.shells) {
+                let fault = format!("{}: the commit adds a shell file", preview(path, SHOWN));
+                taken(fault.len() + LINE, room).map_err(full)?;
+                faults.push(fault);
+            }
         }
         below = Some((commit.clone(), now));
         judged.push((commit, faults));

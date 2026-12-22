@@ -782,8 +782,8 @@ pub const SHOWN: usize = 4096;
 
 /// `preview` writes the start of `bytes` as [`shown`] writes the whole: as many characters as
 /// keep the text within `most` bytes, and behind a cut the count of the bytes it leaves out. It
-/// holds no copy of `bytes`.
-fn preview(bytes: &[u8], most: usize) -> String {
+/// holds no copy of `bytes`. A fault writes its path and its line through it.
+pub fn preview(bytes: &[u8], most: usize) -> String {
     let mut line = String::new();
     let mut read = 0;
     'cut: for chunk in bytes.utf8_chunks() {
@@ -816,18 +816,42 @@ fn preview(bytes: &[u8], most: usize) -> String {
     line
 }
 
+/// What one fault line is charged beside its bytes: the size of a `String` and [`ALLOCATION`]
+/// for the allocator's record of its buffer.
+pub const LINE: usize = size_of::<String>() + ALLOCATION;
+
+/// `taken` takes `bytes` from `room`, the room of the fault lines that one run holds, and gives
+/// [`Spent::Room`] where the room holds fewer.
+pub fn taken(bytes: usize, room: &mut u64) -> Result<(), Spent> {
+    let left = u64::try_from(bytes)
+        .ok()
+        .and_then(|bytes| room.checked_sub(bytes));
+    *room = left.ok_or(Spent::Room)?;
+    Ok(())
+}
+
 /// `faults` returns one line for each fault of the tree whose entries gave `found`, in the order
 /// of the paths' bytes. `left` is the port list, [`super::left::LEFT`] for a tree of the
 /// repository: a starting line passes where the list holds a row of its path and its bytes that
 /// no other line of the file has taken, and each row that no line takes is a fault. A fault shows
-/// its line within [`SHOWN`] bytes.
+/// its path and its line within [`SHOWN`] bytes each. `faults` charges the lines to no room, so
+/// it has no cause to give.
 pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
-    faults_within(found, left, SHOWN)
+    let mut room = u64::MAX;
+    faults_within(found, left, SHOWN, &mut room).unwrap_or_default()
 }
 
-/// `faults_within` is [`faults`] with `most` as the bytes of a line that a fault shows: a longer
-/// line is cut while it is written, with the count of the bytes left out behind it.
-pub fn faults_within(found: &[Finding], left: &[(&str, &str)], most: usize) -> Vec<String> {
+/// `faults_within` is [`faults`] with `most` as the bytes of a path and of a line that a fault
+/// shows, and with `room` as the room of the fault lines that the run holds. A longer path or
+/// line is cut while it is written, with the count of the bytes left out behind it. Each line is
+/// charged to `room` as it is written, its bytes and [`LINE`], and [`Spent::Room`] stands for the
+/// lines of a tree that the room does not hold.
+pub fn faults_within(
+    found: &[Finding],
+    left: &[(&str, &str)],
+    most: usize,
+    room: &mut u64,
+) -> Result<Vec<String>, Spent> {
     let shown_line = |line: &[u8]| preview(line, most);
     let mut rows: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
     for (path, line) in left {
@@ -862,25 +886,28 @@ pub fn faults_within(found: &[Finding], left: &[(&str, &str)], most: usize) -> V
                 ),
             ),
         };
+        taken(fault.len() + LINE, room)?;
         lines.push((path.as_slice(), fault));
     }
     for ((path, line), free) in rows {
         for _ in 0..free {
-            lines.push((
-                path,
-                format!(
-                    "the port list names a line the file does not hold; remove its row from \
-                     the list: {}",
-                    shown_line(line)
-                ),
-            ));
+            let fault = format!(
+                "the port list names a line the file does not hold; remove its row from the \
+                 list: {}",
+                shown_line(line)
+            );
+            taken(fault.len() + LINE, room)?;
+            lines.push((path, fault));
         }
     }
     lines.sort();
-    lines
-        .into_iter()
-        .map(|(path, fault)| format!("{}: {fault}", shown(path)))
-        .collect()
+    // A line takes the place of the fault it is written from, so the room holds both.
+    let written = |(path, fault): (&[u8], String)| {
+        let path = preview(path, most);
+        taken(path.len() + 2, room)?;
+        Ok(format!("{path}: {fault}"))
+    };
+    lines.into_iter().map(written).collect()
 }
 
 /// The text that opens the port list in its source file.

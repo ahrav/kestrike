@@ -17,7 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::rule::{Finding, SCRATCH, Spent, bounded, faults, listed, scanned, shown, source};
+use super::rule::{
+    Finding, SCRATCH, SHOWN, Spent, bounded, faults_within, listed, scanned, shown, source,
+};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
@@ -58,7 +60,8 @@ const WORDS: Duration = Duration::from_secs(1);
 /// [`REAP`] caps the wait for a killed child's exit.
 const REAP: Duration = Duration::from_secs(5);
 
-/// [`FOUND`] caps the bytes charged for the findings of one tree.
+/// [`FOUND`] caps the bytes charged for the findings of one tree, and the bytes charged for the
+/// fault lines that one run holds.
 pub const FOUND: u64 = 1 << 27;
 
 /// `Start` starts `git` with the arguments it is given in the entry's environment and working
@@ -786,27 +789,41 @@ pub fn rows(held: &Held) -> Result<Option<Vec<(String, String)>>, String> {
         .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))
 }
 
+/// `full` is the refusal of a run whose fault lines take more than [`FOUND`] bytes.
+pub fn full(_: Spent) -> String {
+    format!("the faults of the trees read take more than the {FOUND} bytes the rule holds")
+}
+
 /// `verdict` returns one line per fault in `held`'s tree using the caller-supplied port-list
-/// `rows`.
-pub fn verdict(held: &Held, rows: &[(String, String)]) -> Vec<String> {
+/// `rows`, and charges each line to `room`, the room of the fault lines that the run holds.
+///
+/// # Errors
+///
+/// `verdict` returns [`full`] where `room` does not hold the lines.
+pub fn verdict(
+    held: &Held,
+    rows: &[(String, String)],
+    room: &mut u64,
+) -> Result<Vec<String>, String> {
     let rows: Vec<(&str, &str)> = rows
         .iter()
         .map(|(path, line)| (path.as_str(), line.as_str()))
         .collect();
-    faults(&held.found, &rows)
+    faults_within(&held.found, &rows, SHOWN, room).map_err(full)
 }
 
 /// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
-/// that passes. The port list is the one the tree holds at [`LEFT_PATH`].
+/// that passes. The port list is the one the tree holds at [`LEFT_PATH`]. The lines are charged
+/// to `room`, which a run sets to [`FOUND`] ahead of its first tree.
 ///
 /// # Errors
 ///
-/// `judged` returns the errors of [`read`], and one sentence where the tree holds no port list
-/// and where its port list has another form than [`listed`] reads.
-pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
+/// `judged` returns the errors of [`read`] and of [`verdict`], and one sentence where the tree
+/// holds no port list and where its port list has another form than [`listed`] reads.
+pub fn judged(start: Start<'_>, tree: Tree<'_>, room: &mut u64) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
     let rows = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
-    Ok(verdict(&held, &rows))
+    verdict(&held, &rows, room)
 }
 
 #[cfg(test)]

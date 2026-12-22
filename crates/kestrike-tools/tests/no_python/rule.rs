@@ -1418,10 +1418,54 @@ fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
          start: {code}{} [4 more bytes]",
         "\\t".repeat(16)
     );
-    assert_eq!(faults_within(&held, &[], 64), [fault]);
+    let mut room = u64::MAX;
+    assert_eq!(faults_within(&held, &[], 64, &mut room), Ok(vec![fault]));
     // A line within the bound is shown whole, as `faults` shows it.
     let short = [launching("crates/a/src/b.rs", code)];
-    assert_eq!(faults_within(&short, &[], 64), faults(&short, &[]));
+    assert_eq!(
+        faults_within(&short, &[], 64, &mut room),
+        Ok(faults(&short, &[]))
+    );
+}
+
+/// A fault shows its path within the bound as it shows its line: the path here is 4,999 letters
+/// and `.py`, 5,002 bytes, of which the fault shows the first 4,096 and counts 906 left out. A
+/// writer that escapes the path whole shows all of it.
+#[test]
+fn a_fault_shows_a_path_within_its_bound_and_counts_the_bytes_it_leaves_out() {
+    let path = format!("{}.py", "b".repeat(4_999));
+    let fault = format!(
+        "{} [906 more bytes]: the file's name is a Python file's",
+        "b".repeat(4_096)
+    );
+    assert_eq!(faults(&[Finding::Named(path.into_bytes())], &[]), [fault]);
+}
+
+/// The fault lines of a run are charged to one room as they are written: a line takes its
+/// bytes, the three words of its `String` and 32 bytes for the allocator's record. The two
+/// lines here are written by hand, and a room of their charges holds both, to the byte; with
+/// one byte less the lines pass it. A writer that charges its lines to nothing gives both
+/// under any room.
+#[test]
+fn the_fault_lines_of_a_run_are_charged_to_its_room() {
+    let found = [
+        Finding::Named(b"a.py".to_vec()),
+        Finding::Interpreter(b"bin/run".to_vec()),
+    ];
+    let lines = [
+        "a.py: the file's name is a Python file's",
+        "bin/run: the file's first line names a Python interpreter",
+    ];
+    let charge = |line: &str| (line.len() + 3 * size_of::<usize>() + 32) as u64;
+    let mut room = charge(lines[0]) + charge(lines[1]);
+    assert_eq!(
+        faults_within(&found, &[], 64, &mut room),
+        Ok(lines.map(str::to_owned).to_vec())
+    );
+    assert_eq!(room, 0);
+    let mut room = charge(lines[0]) + charge(lines[1]) - 1;
+    let spent = faults_within(&found, &[], 64, &mut room).expect_err("the room is spent");
+    assert_eq!(format!("{spent:?}"), "Room");
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in

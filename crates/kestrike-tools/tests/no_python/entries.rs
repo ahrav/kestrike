@@ -1110,6 +1110,30 @@ fn a_starting_line_added_together_with_its_row_fails_the_hosted_step() {
     );
 }
 
+/// A gained row shows its line within the bound of a fault's line and counts the bytes it
+/// leaves out. The line here is `python3 ` and 5,000 letters, 5,008 bytes, of which the fault
+/// shows the first 4,096 and counts 912 left out; the expected line is written by hand. A
+/// writer that shows a gained row whole writes every letter.
+#[test]
+fn a_gained_row_shows_its_line_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let repo = passing("no-python-range-long-row");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let line = format!("python3 {}", "x".repeat(5_000));
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    added(&repo, LANE, &format!("{lane}{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(LANE, &line));
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "scripts/rust-lane.sh: the port list holds a row that the first parent's list lacks: \
+         python3 {} [912 more bytes]",
+        "x".repeat(4_088)
+    );
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
 #[test]
 fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
     let repo = passing("no-python-range-port");
