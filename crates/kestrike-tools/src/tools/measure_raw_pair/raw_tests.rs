@@ -13,7 +13,7 @@ use super::{
     QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
     STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
-use super::{COUNTERS, bounded};
+use super::{COUNTER_NAMES, COUNTERS, Snapshot, bounded};
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
@@ -138,7 +138,17 @@ pub(crate) fn part(
         end_us,
         samples,
         lag_us: 0,
+        counters: None,
         pages: None,
+    }
+}
+
+/// [`part`] as a rate part of the wire's file holds it: with the snapshots of both ports' counters `ahead` of
+/// it and `behind` it.
+pub(crate) fn counted(part: Part, [ahead, behind]: [Snapshot; 2]) -> Part {
+    Part {
+        counters: Some([ahead, behind]),
+        ..part
     }
 }
 
@@ -2197,6 +2207,28 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     }
 }
 
+/// The source of the native port, which declares the allowance counters its read gives and their order.
+const PORT: &str = include_str!("../../../../kestrike/src/native/ena.rs");
+
+/// The reader's names of a port's counters are the names the native port declares for its read, in the port's
+/// order, which is the order a raw wire case writes a port's counts in: the regime's rule reads the inbound
+/// bandwidth count at the first place and the outbound at the second.
+#[test]
+fn the_reader_names_a_port_s_counters_in_the_order_of_the_port_s_read() {
+    let names: String = COUNTER_NAMES
+        .iter()
+        .map(|name| format!("    c\"{name}\",\n"))
+        .collect();
+    let read = format!("pub const ALLOWANCES: [&CStr; {COUNTERS}] = [\n{names}];\n");
+    let port = "crates/kestrike/src/native/ena.rs";
+    let kept = code_text(PORT, Path::new(port)).expect("each comment closes");
+    assert_eq!(
+        kept.matches(&read).count(),
+        1,
+        "{port} declares the counters of the port's read once, in the reader's order"
+    );
+}
+
 /// The source of the raw wire case's cases, which hold the two lines of a rate part as the case writes them.
 const RAW_WIRE_CASES: &str =
     include_str!("../../../../kestrike/src/net/host_pair_tests/raw_wire_tests.rs");
@@ -2228,28 +2260,93 @@ fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
     };
     let opened = ["part", "depth", "begin_us"];
     assert!(matches!(
-        bounded(&whole(opening), opened, true),
+        bounded(&whole(opening), "hit", opened, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(opening), opened, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(opening), "hit", opened, true).err(),
+        Some(lacks)
+    );
     let closed = ["part", "end_us"];
     assert!(matches!(
-        bounded(&whole(closing), closed, true),
+        bounded(&whole(closing), "hit", closed, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(closing), closed, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(closing), "hit", closed, true).err(),
+        Some(lacks)
+    );
+}
+
+/// A line of a rate part of the wire that names another part is no line of the part, whatever it holds behind
+/// the name: the opening line and the closing line of `hit-1`, each made to name `fill`, are refused in the
+/// part's own words, with the member, with a member out of form and in the stamps' form alone. The member's
+/// faults are for a line that
+/// names the part: the same two lines under their own name and without the member are refused for it.
+#[test]
+fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_part() {
+    let text = samples(Which::Wire, 3);
+    let renamed = |line: &str| {
+        let named = line.replace("\"part\":\"hit-1\"", "\"part\":\"fill\"");
+        assert_ne!(named, line, "the line names the part hit-1");
+        named
+    };
+    let bare = |line: &str| {
+        let stamps = line.replace(bound(Which::Wire), "");
+        assert_ne!(stamps, line, "the line holds the member");
+        stamps
+    };
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, own, line) in [
+        (3004, "does not open the part hit-1", "opening"),
+        (
+            3255,
+            "is no row and no closing line of the part hit-1",
+            "closing",
+        ),
+    ] {
+        let other = (at, own.to_owned());
+        let with_member = changed(&text, at, |held| Some(renamed(held)));
+        assert_eq!(refusal(Which::Wire, &with_member), other, "{line}");
+        let out_of_form = changed(&text, at, |held| {
+            let four = r#","counters":{"client":[0,0,0,0],"owner":null}"#;
+            let formed = held.replace(bound(Which::Wire), four);
+            assert_ne!(formed, held, "the line holds the member");
+            Some(renamed(&formed))
+        });
+        assert_eq!(refusal(Which::Wire, &out_of_form), other, "{line}");
+        let stamps_alone = changed(&text, at, |held| Some(bare(&renamed(held))));
+        assert_eq!(refusal(Which::Wire, &stamps_alone), other, "{line}");
+        let named = changed(&text, at, |held| Some(bare(held)));
+        let fault = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refusal(Which::Wire, &named), (at, fault));
+    }
 }
 
 /// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and the reader
-/// takes the part with them: each port's five counts, the greatest count whole, or `null`. It keeps none of
-/// them. The fixture's wire file holds the part `hit-1` from line 3,004 to line 3,255.
+/// keeps them: each port's five counts, the greatest count whole, or `None` for a port the line holds
+/// `null` for, also where the line holds `null` for both. `Part::counters` gives the snapshot of the opening
+/// line ahead of the closing line's, and
+/// `None` for the wire's open part and for every part of the volume's file. The fixture's wire file holds
+/// the part `hit-1` from line 3,004 to line 3,255.
 /// A rate part whose opening line or closing line lacks the member is refused at that line; so is a member
-/// of another form, a member under another name in its place, and a line of the open part or of the
-/// volume's file that holds one.
+/// of another form, under `client` or under `owner`, a member under another name in its place, and a line
+/// of the open part or of the volume's file that holds one.
 #[test]
 fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them() {
     let text = samples(Which::Wire, 3);
     assert_eq!(COUNTERS, 5);
+    let still = Snapshot {
+        client: Some([0; COUNTERS]),
+        owner: Some([0; COUNTERS]),
+    };
+    let raw = read(Which::Wire, &text).unwrap();
+    let held: Vec<_> = raw.parts().iter().map(Part::counters).collect();
+    let bounds = Some(&[still; 2]);
+    assert_eq!(held, [None, bounds, bounds, bounds, bounds]);
+    let volume = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert!(volume.parts().iter().all(|part| part.counters().is_none()));
     let with = |text: &str, at: usize, counters: &str| {
         changed(text, at, |line| {
             Some(line.replace(bound(Which::Wire), counters))
@@ -2257,12 +2354,31 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
     };
     let ahead = r#","counters":{"client":[1,2,3,4,18446744073709551615],"owner":null}"#;
     let behind = r#","counters":{"client":null,"owner":[5,6,7,8,9]}"#;
-    let taken = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
-    let whole = read(Which::Wire, &text).unwrap();
+    let read_back = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
     assert_eq!(
-        taken.parts()[1].samples().len(),
-        whole.parts()[1].samples().len()
+        read_back.parts()[1].samples().len(),
+        raw.parts()[1].samples().len()
     );
+    let expected = [
+        Snapshot {
+            client: Some([1, 2, 3, 4, u64::MAX]),
+            owner: None,
+        },
+        Snapshot {
+            client: None,
+            owner: Some([5, 6, 7, 8, 9]),
+        },
+    ];
+    assert_eq!(read_back.parts()[1].counters(), Some(&expected));
+    assert_eq!(read_back.parts()[2].counters(), bounds);
+    // A line that holds `null` for both ports is taken: neither port gave counts at that bound.
+    let neither = r#","counters":{"client":null,"owner":null}"#;
+    let unread = read(Which::Wire, &with(&text, 3255, neither)).unwrap();
+    let none = Snapshot {
+        client: None,
+        owner: None,
+    };
+    assert_eq!(unread.parts()[1].counters(), Some(&[still, none]));
     let lacks =
         "holds no counters of the two ports, which each line of a rate part of the wire holds";
     for (at, line) in [(3004, "opening"), (3255, "closing")] {
@@ -2277,6 +2393,7 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
         r#","counters":{"client":[0,0,0,0,"0"],"owner":null}"#,
         r#","counters":{"client":[0,0,0,0,-1],"owner":null}"#,
         r#","counters":{"client":0,"owner":null}"#,
+        r#","counters":{"client":null,"owner":[0,0,0,0]}"#,
         r#","counters":{"client":null}"#,
         r#","counters":{"owner":null,"client":null}"#,
         r#","counters":{"client":null,"owner":null,"missed":0}"#,
@@ -2910,6 +3027,12 @@ fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
     assert_eq!(reads.rate_part(false).map(Part::name), Some("read"));
     let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
     assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
+}
+
+/// `raw` with `part` in the place of its part `at`, for the cases of the modules that read an accepted file.
+pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
+    raw.parts[at] = part;
+    raw
 }
 
 /// The three lines of a reading of the statistics page that returned a page, `at` a part's `open` or `close`,

@@ -1,8 +1,7 @@
 //! The cases hold [`check_alarms`], [`monitors`], [`check_runbooks`] and [`entry_digest`] to the
 //! results that `runbooks_recorded.json` records for each arrangement. A row of the runbook check or
 //! of the digest runs over a scratch tree of the recorded sources, tracked with git, with the row's
-//! documents written beside them, and builds its `Sources` with stand-ins for Cargo, the lister and
-//! the Python command.
+//! documents written beside them, and builds its `Sources` with stand-ins for Cargo and the lister.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,10 +13,9 @@ use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
+use crate::python;
 use crate::readiness::documents_support::{self, text_of};
-use crate::readiness::sources::tests::{
-    ModuleStandIns, built, module_stand_ins, python, respelled,
-};
+use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, respelled};
 use crate::readiness::{
     Cited, Context, INPUT_LIMIT, Seen, check_pins, check_sections, cited_anchors, readme_text,
     record_support,
@@ -193,14 +191,7 @@ pub(crate) fn planted() -> Planted {
         written(&root, path, content);
     }
     tracked_tree::tracked_tree(&root);
-    let Some(Value::Array(declared)) = tree().get("declared") else {
-        panic!("the tree declares a list");
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let tools = module_stand_ins(&scratch.0, &declared);
+    let tools = module_stand_ins(&scratch.0);
     Planted {
         scratch,
         root,
@@ -330,14 +321,25 @@ pub(crate) fn checked_index(
         None => check_alarms(&ctx)?,
     };
     let record = object(row.args.get("record"), row.name);
-    let (statuses, cross_check, open) = check_runbooks(record, &ctx, alarms.as_ref(), sources)?;
+    let checked = check_runbooks(record, &ctx, alarms.as_ref(), sources)?;
+    valued(row, alarms.as_ref(), checked)
+}
+
+/// `valued` puts what a runbook check of `row` returned into the form the rows record: the
+/// statuses, the cross-check's state and the runbooks gate's reasons of `checked`, and the reasons
+/// of `monitors` over `alarms`.
+fn valued(
+    row: &Row,
+    alarms: Option<&Object>,
+    (statuses, cross_check, open): (Object, Text, Object),
+) -> Result<Value, Refusal> {
     assert_eq!(
         open.len(),
         1,
         "{}: the reasons stand under one gate",
         row.name
     );
-    let reasons = monitors(alarms.as_ref())?;
+    let reasons = monitors(alarms)?;
     let mut got = Object::new();
     got.insert("statuses", Value::Object(statuses));
     got.insert("cross_check", Value::String(cross_check));
@@ -377,7 +379,6 @@ pub(crate) fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal
         let planted = planted.expect("a row of the runbook check or the digest runs over a tree");
         laid(planted, row);
         let sources = built(&planted.root, &planted.tools);
-        assert_eq!(sources.python(), planted.tools.python.as_os_str());
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         (planted, sources)
     };
@@ -518,8 +519,8 @@ fn case_rows(case: &str, count: usize) {
     checked(&held);
 }
 
-/// The separate logs distinguish two executables that both record `python`, so the start the first
-/// log holds is the stand-in's that the `Sources` names.
+/// The separate logs distinguish two executables that both record `cargo`, so the starts the first
+/// log holds are the stand-ins' that the `Sources` names.
 #[test]
 fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let rows = rows();
@@ -530,24 +531,26 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let planted = planted();
     holds(row, &ran(row, Some(&planted)));
     let logged = starts(&planted.tools.log);
-    assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
+    for tool in ["cargo", "lister"] {
+        assert!(logged.iter().any(|start| start == tool), "{logged:?}");
+    }
     let other = planted.scratch.0.join("other");
     fs::create_dir(&other).expect("the other stand-in's directory is made");
-    let other_log = other.join("starts.log");
-    python(&other.join("python"), &other_log, &["def check"]);
-    let mut elsewhere =
-        built(&planted.root, &planted.tools).with_python(other.join("python").into_os_string());
+    let others = module_stand_ins(&other);
+    let mut elsewhere = built(&planted.root, &others);
     holds(row, &checked_index(row, &planted.root, &mut elsewhere));
-    assert_eq!(starts(&other_log), ["python"]);
+    assert_eq!(starts(&others.log), logged);
     assert_eq!(starts(&planted.tools.log), logged);
     let placed = named(
         &rows,
         "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry 1",
     );
     holds(placed, &ran(placed, Some(&planted)));
+    // The log is cumulative, so the placement is held to the starts it adds to the first arm's.
     let placing = starts(&planted.tools.log);
+    let added = &placing[logged.len()..];
     for tool in ["cargo", "lister"] {
-        assert!(placing.iter().any(|start| start == tool), "{placing:?}");
+        assert!(added.iter().any(|start| start == tool), "{added:?}");
     }
 }
 
@@ -911,7 +914,6 @@ const STATED: [(&str, &str, &str); 9] = [
 
 const RUNBOOK: &str = "docs/runbooks/failover/hold-device.md";
 const PAIRS: usize = 144;
-const INDEX_PATH: &str = "docs/runbooks/failover/index.json";
 
 #[test]
 fn each_row_of_no_carried_case_gives_the_script_s_result_or_its_stated_difference() {
@@ -1141,25 +1143,34 @@ fn the_index_case_s_pin_arm_is_refused_by_the_pins_check_beside_its_first_call()
     );
 }
 
+/// The one row whose pin covers other bytes than its own index's: the index case's second call
+/// keeps the first call's pin over a changed index.
+const MOVED_PIN: &str = "the_index_is_judged_from_the_bytes_its_pin_covers 2";
+
+/// Each row that holds an index's text and a pin of it holds the SHA-256 of that text as the pin,
+/// but the row [`MOVED_PIN`]. The runbook check reads the index from the row's files and compares
+/// no pin, so a row's replay gives the row's recorded outcome, a refusal or a fault for some rows,
+/// whatever its pin holds: no replay fails for a pin of other bytes, as one that a change of the
+/// index's text left behind.
 #[test]
-fn the_entries_of_one_check_resolve_one_anchor_once_through_one_seen() {
+fn each_row_s_pin_is_the_digest_of_its_index_but_the_moved_pin_s() {
     let rows = rows();
-    let shared = named(&rows, "two entries of one file agree");
-    let together = planted();
-    holds(shared, &ran(shared, Some(&together)));
-    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
-    assert_eq!(pythons(&starts(&together.tools.log)), 1);
-    let single = named(
-        &rows,
-        "a DRAFT entry reads its reason and the absent catalog's",
-    );
-    let apart = planted();
-    laid(&apart, single);
-    let mut sources = built(&apart.root, &apart.tools);
-    for _ in 0..2 {
-        holds(single, &checked_index(single, &apart.root, &mut sources));
-    }
-    assert_eq!(pythons(&starts(&apart.tools.log)), 2);
+    let pinned: Vec<(&str, Vec<u8>, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            let index = object(Some(row.args.get("files")?), row.name).get("runbooks_sha256")?;
+            let pins = object(Some(row.args.get("record")?), row.name).get("pins")?;
+            let pin = text_of(object(Some(pins), row.name).get("runbooks_sha256"))?;
+            Some((row.name, bytes_of(index, row.name)?, pin))
+        })
+        .collect();
+    assert_eq!(pinned.len(), 240, "the rows of an index and its pin");
+    let moved: Vec<&str> = pinned
+        .iter()
+        .filter(|(_, index, pin)| python::hexdigest(index) != *pin)
+        .map(|(name, ..)| *name)
+        .collect();
+    assert_eq!(moved, [MOVED_PIN]);
 }
 
 /// `counted` runs the runbook check of `row` over `planted` with a README reader and a sections
@@ -1267,36 +1278,112 @@ fn the_absent_index_case_s_pin_is_refused_by_the_pins_check_beside_a_null_pin() 
     }
 }
 
+/// Two entries of one index anchor one declaration, and each links the README. The README's reader
+/// here, which the check calls behind the first entry's actions, gates the anchored source out of
+/// a production build in the line of its parent that declares it. The second entry's action takes
+/// the anchor the first resolved, so the check returns what the row records, with both entries
+/// verified. A second check, whose `Seen` is its own, walks the changed parent and refuses the
+/// first entry's anchor as test code. A check that kept one read of the source's bytes and resolved
+/// the anchor again for each entry would refuse the second entry in the first check.
+#[test]
+fn the_entries_of_one_check_resolve_one_anchor_once() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a second entry that links the README reads the kept sections list",
+    );
+    let planted = planted();
+    laid(&planted, row);
+    let ctx = context(row, &planted.root);
+    let mut sources = built(&planted.root, &planted.tools);
+    let parent = planted.root.join("crates/kestrike/src/lib.rs");
+    let mut reads = 0;
+    let got = check_alarms(&ctx).and_then(|alarms| {
+        let checked = runbooks_with(
+            object(row.args.get("record"), row.name),
+            &ctx,
+            alarms.as_ref(),
+            &mut sources,
+            || {
+                reads += 1;
+                let declared = fs::read_to_string(&parent).expect("the parent reads");
+                let gated = declared.replacen("\nmod config;\n", "\n#[cfg(test)] mod config;\n", 1);
+                assert_ne!(gated, declared, "the parent declares the module");
+                fs::write(&parent, gated).expect("the parent is rewritten");
+                readme_text(&ctx.root, INPUT_LIMIT)
+            },
+            check_sections,
+        )?;
+        valued(row, alarms.as_ref(), checked)
+    });
+    assert_eq!(reads, 1);
+    holds(row, &got);
+    let refusal = checked_index(row, &planted.root, &mut sources)
+        .expect_err("a second check walks the changed parent");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from(
+            "malformed runbook index: runbook RB-hold-device is STALE: its action anchor crates/kestrike/src/config.rs 'pub fn load' does not resolve as production code: producer crates/kestrike/src/config.rs is test code"
+        )
+    );
+}
+
+/// The entry's action and a listed section anchor one declaration of one source. The README's reader
+/// here rewrites that source before it reads the README, which the check reads behind the entry's
+/// actions, so the bytes on disk no longer declare the symbol when the sections are checked. Handed
+/// the `Seen` of the entries, the sections check takes the anchor the action resolved, and the check
+/// returns the statuses and the reasons the row records. Handed a fresh `Seen`, it reads the source
+/// again and refuses the section's anchor. A check whose kept anchor gave the source's bytes as they
+/// stand at its later use would return too, with the rehearsed entry read `STALE` by the digest over
+/// the rewritten source.
 #[test]
 fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
     let rows = rows();
-    let pythons = |log: &[String]| log.iter().filter(|start| *start == "python").count();
+    let source = "crates/kestrike/src/storage/store/dynamo.rs";
     for name in [
         "a DRAFT entry's action and a listed section anchor one source",
         "a rehearsed entry's action and the section it links anchor one source",
     ] {
         let row = named(&rows, name);
-        let together = planted();
-        holds(row, &ran(row, Some(&together)));
-        let shared = pythons(&starts(&together.tools.log));
-        let apart = planted();
-        laid(&apart, row);
-        let ctx = context(row, &apart.root);
-        let mut sources = built(&apart.root, &apart.tools);
-        let got = check_alarms(&ctx).and_then(|alarms| {
-            runbooks_with(
-                object(row.args.get("record"), row.name),
-                &ctx,
-                alarms.as_ref(),
-                &mut sources,
-                || readme_text(&ctx.root, INPUT_LIMIT),
-                |listed: &Value, text: Option<&str>, _: &mut Seen, sources: &mut Sources| {
-                    check_sections(listed, text, &mut Seen::default(), sources)
-                },
-            )
-        });
-        assert!(got.is_ok(), "{name}: {got:?}");
-        assert_eq!(pythons(&starts(&apart.tools.log)), shared + 1, "{name}");
+        for shared in [true, false] {
+            let planted = planted();
+            laid(&planted, row);
+            let ctx = context(row, &planted.root);
+            let mut sources = built(&planted.root, &planted.tools);
+            let got = check_alarms(&ctx).and_then(|alarms| {
+                let checked = runbooks_with(
+                    object(row.args.get("record"), row.name),
+                    &ctx,
+                    alarms.as_ref(),
+                    &mut sources,
+                    || {
+                        fs::write(planted.root.join(source), "pub fn text() {}\n")
+                            .expect("the source is rewritten");
+                        readme_text(&ctx.root, INPUT_LIMIT)
+                    },
+                    |listed: &Value, text: Option<&str>, seen: &mut Seen, sources: &mut Sources| {
+                        if shared {
+                            check_sections(listed, text, seen, sources)
+                        } else {
+                            check_sections(listed, text, &mut Seen::default(), sources)
+                        }
+                    },
+                )?;
+                valued(row, alarms.as_ref(), checked)
+            });
+            if shared {
+                holds(row, &got);
+            } else {
+                let refusal = got.expect_err("a fresh Seen reads the rewritten source");
+                assert!(
+                    refusal
+                        .sentence()
+                        .contains(&Text::from("declares no 'pub fn classify'")),
+                    "{name}: {refusal:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1328,85 +1415,6 @@ fn a_digest_over_sources_of_another_root_panics_in_debug_builds() {
     holds(row, &ran(row, Some(&one)));
     let mut sources = built(&other.root, &other.tools);
     let _ = entry_digest(&Text::from(RUNBOOK), &one.root, &mut sources);
-}
-
-/// `anchors` pushes onto `found` the path and symbol of each action and section source in the index
-/// text `index`, where [`crate::readiness::read_index`] admits it.
-fn anchors(index: &str, found: &mut Vec<(Text, Text)>) {
-    let Ok((entries, sections)) = crate::readiness::read_index(Some(&padded(index))) else {
-        return;
-    };
-    let listed = |holder: &Value, key: &str| match holder {
-        Value::Object(holder) => match holder.get(key) {
-            Some(Value::Array(items)) => items.clone(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-    let held = entries
-        .iter()
-        .flat_map(|entry| listed(entry, "actions"))
-        .chain(
-            sections
-                .iter()
-                .flat_map(|section| listed(section, "sources")),
-        );
-    for anchor in held {
-        if let Value::Object(anchor) = anchor
-            && let (Some(Value::String(path)), Some(Value::String(symbol))) =
-                (anchor.get("path"), anchor.get("symbol"))
-        {
-            found.push((path.clone(), symbol.clone()));
-        }
-    }
-}
-
-/// The Python stand-in prints the recorded declarations for any source, so this case holds each row's
-/// anchor of a recorded declaration in a `.py` source to that source's own text.
-#[test]
-fn each_python_anchor_of_a_row_names_a_declaration_of_its_own_source() {
-    let sources = object(tree().get("sources"), "the sources");
-    let Some(Value::Array(declared)) = tree().get("declared") else {
-        panic!("the tree declares a list");
-    };
-    let declared: Vec<&str> = declared
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let mut found = Vec::new();
-    for row in rows() {
-        let pinned = row
-            .args
-            .get("files")
-            .and_then(|files| text_of(object(Some(files), row.name).get("runbooks_sha256")));
-        let laid = row.files.into_iter().flat_map(|files| {
-            [INDEX_PATH, EXTRA_DOC]
-                .into_iter()
-                .filter_map(|path| text_of(files.get(path)))
-        });
-        for index in pinned.into_iter().chain(laid) {
-            anchors(index, &mut found);
-        }
-    }
-    let held = |path: &Text, symbol: &str| {
-        sources.get_text(path).is_some_and(|source| {
-            let source = String::from_utf8(padded(word(Some(source), "a source")))
-                .expect("a source is UTF-8");
-            source.contains(&format!("{symbol}("))
-        })
-    };
-    let mut checked = 0;
-    for (path, symbol) in &found {
-        let Some(symbol) = symbol.to_str() else {
-            continue;
-        };
-        if path.ends_with(&Text::from(".py")) && declared.contains(&symbol) {
-            assert!(held(path, symbol), "{path:?} declares {symbol}");
-            checked += 1;
-        }
-    }
-    assert!(checked > 0, "the rows anchor a recorded declaration");
-    assert!(!held(&Text::from("scripts/readiness.py"), "def read_open"));
 }
 
 #[test]

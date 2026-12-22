@@ -26,6 +26,11 @@
 //! A throughput line is the smaller of the volume's and the wire's body bytes a second in the rate part at
 //! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part: all three
 //! figures come from the file whose part counts fewer bytes, and from the volume's where both count the same.
+//! Each of the three prints as the smaller of that figure and the row's cap, the body bytes a second that the
+//! client class's sustained rate carries in the row's direction, as `allowance` derives it from the rate an
+//! order gives and the workload's byte costs: nothing above the wire's limit at the sustained rate is
+//! credited to the raw path, whichever file's part is the slower. A note names a row with a figure above its
+//! cap, with the three figures and the cap.
 //! The raw cases start the rows of a rate part only on turns that begin inside its first `saturation_s`, and no
 //! row on a later turn, so that
 //! span is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
@@ -80,6 +85,7 @@
 //! so neither has a line, each with its note. The record names the arm of the volume's run, and a line carries
 //! no mark of it: the first note, on standard error, names the arm of such a file.
 
+use super::allowance::{Given, Mix};
 use super::raw::{LOST_US, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
@@ -168,19 +174,19 @@ pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which the turns begin on which the raw cases start a rate part's rows, at its depth or, in a part of hits of
-/// the wire, at its depth
-/// at the most, as the module's text states it, and with them those bytes a second and the least and the
-/// greatest rate of ten equal parts of that window, each row counted in the tenth its end falls in. A row that
-/// ends at or behind the window's end belongs to the part's drain and counts for no rate. `None` where the
-/// window has no length or no counting row ends in it.
+/// which the turns begin on which the raw cases start a rate part's rows, at its depth on the volume and, on
+/// the wire, toward a depth that is a target and an upper bound in a part of fills and in a part of hits, as
+/// the module's text states it, and with them the rate of each of ten equal parts of
+/// that window in the window's order, in body bytes a second, each row counted in the tenth its end falls in.
+/// A row that ends at or behind the window's end belongs to the part's drain and counts for no rate. `None`
+/// where the window has no length or no counting row ends in it.
 ///
 /// # Panics
 ///
 /// If a counting row that ends inside the window holds a class `bodies` has no entry for, or, where overflow
 /// checks are on, a counting row ends ahead of the part's begin; a file accepted against the workload whose
 /// sizes `bodies` are holds neither.
-pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
+pub fn tenths(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 10])> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
     for sample in part.samples().iter().filter(|sample| sample.ok()) {
@@ -192,12 +198,29 @@ pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128;
         tenths[(offset * 10 / window) as usize] += bytes;
         total += bytes;
     }
-    if total == 0 {
-        return None;
-    }
-    let rates = tenths.map(|bytes| bytes * MICROS * 10 / window);
+    (total > 0).then(|| (total, tenths.map(|bytes| bytes * MICROS * 10 / window)))
+}
+
+/// `total` body bytes counted over `window_us` microseconds, in whole bytes a second, rounded down.
+///
+/// # Panics
+///
+/// If `window_us` is 0. Each caller reaches this behind [`tenths`], which gives none for a window of no
+/// length.
+pub fn per_second(total: u128, window_us: u64) -> u128 {
+    total * MICROS / u128::from(window_us)
+}
+
+/// The body bytes [`tenths`] counts of `part`, and with them those bytes a second and the least and the
+/// greatest of the ten rates. `None` where [`tenths`] gives none.
+///
+/// # Panics
+///
+/// As [`tenths`] states.
+pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
+    let (total, rates) = tenths(part, bodies, window_us)?;
     let (least, greatest) = (rates.iter().min()?, rates.iter().max()?);
-    Some((total, [total * MICROS / window, *least, *greatest]))
+    Some((total, [per_second(total, window_us), *least, *greatest]))
 }
 
 /// The three figures of a throughput line from the volume's and the wire's rate part: the bytes a second, the
@@ -367,13 +390,14 @@ pub fn placed(volume: &Raw, wire: &Raw) {
 
 /// The lines of `workload`'s kind from the volume's file and the wire's, in that order, with a note for each
 /// line that has no value and one for each file's rows that count for no measure. The two files are a pair the
-/// reader accepted against `workload` and one schedule of it.
+/// reader accepted against `workload` and one schedule of it. A throughput line prints no figure above its
+/// row's cap at the sustained rate that `given` holds.
 ///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
 /// which no file accepted against `workload` does.
-pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
+pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw, given: &Given) -> Verdict {
     placed(volume, wire);
     let bodies = workload.object_bytes();
     let large = large(workload);
@@ -520,6 +544,17 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         }
         match slower(device, transport, bodies, window_us) {
             Some([value, low, high]) => {
+                // The cap is taken ahead of the line, which holds no figure above it. The greatest tenth is
+                // the greatest of the three figures.
+                let cap = Mix::of(workload, above).carried(given.sustained_bits);
+                if high > cap {
+                    notes.push(format!(
+                        "{name}: the value {value}, the low {low} and the high {high} bytes a second are \
+                         the part's figures, and each one above the cap of {cap}, the wire's limit at the \
+                         sustained rate, prints as the cap"
+                    ));
+                }
+                let [value, low, high] = [value, low, high].map(|figure| figure.min(cap));
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));
             }
             None => notes.push(format!(

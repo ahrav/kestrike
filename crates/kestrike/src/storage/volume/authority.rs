@@ -507,7 +507,6 @@ impl ServingAuthority {
     }
 
     /// The warm source a restart or takeover named, until the attach takes it.
-    #[cfg(test)]
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
         self.warm.as_deref()
     }
@@ -937,7 +936,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         let submitted = self.table.submit_reservation(command(ordinal), ordinal);
         withdrawal.returned();
-        let token = submitted.map_err(Unsent::Refused)?;
+        let token = match submitted {
+            Ok(token) => token,
+            Err(refusal) => {
+                self.queue_full |= super::tick::queue_full(refusal);
+                return Err(Unsent::Refused(refusal));
+            }
+        };
         self.authority.ordinal = ordinal;
         Ok(token)
     }

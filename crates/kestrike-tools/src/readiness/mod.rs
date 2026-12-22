@@ -88,7 +88,7 @@
 //! path, `kind` (procedure or investigation), `actions`, `alarms`, `status` ([`STATUSES`]),
 //! `verified_sha256`, `verified_revision`, `rungs`, `paths`, `limitations` and `rehearsal`. Each
 //! action is `{path, symbol, sha256}`. `path` is repository-relative and resolves as production
-//! code in a source file that decodes under its language's rules, and `sha256` holds the SHA-256 of
+//! code in a Rust source file whose bytes are UTF-8, and `sha256` holds the SHA-256 of
 //! that source's bytes once rehearsed, null on a DRAFT entry. `rehearsal` is null or
 //! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`].
 //!
@@ -242,9 +242,9 @@
 //! `check` builds the committed context with [`crate::acceptance::context`] over the committed
 //! acceptance record, hardware manifest, obligation catalog, measurement records, Quint manifest
 //! and sizing worksheet, and runs [`crate::acceptance::check`] over them. The context's measurement
-//! frame resolves source anchors: it builds its source lister with Cargo and starts it, starts the
-//! Python command to read the declarations of a Python source, and starts Git to list the tracked
-//! files, so `check` needs the Rust toolchain, Python and Git. `check` reads the always-pinned
+//! frame resolves source anchors: it builds its source lister with Cargo and starts it, refuses an
+//! anchor on a Python source, and starts Git to list the tracked
+//! files, so `check` needs the Rust toolchain and Git. `check` reads the always-pinned
 //! files before that context, judges the acceptance record and the hardware manifest from the bytes
 //! it compares with their pins and the Quint manifest from the bytes the acceptance context hashed,
 //! and refuses a repeated object key in the record, the acceptance record, the hardware manifest or
@@ -300,7 +300,7 @@
 //!   spelling. An action's path is its source's repository-relative spelling, and a DRAFT entry's
 //!   actions hold null digests. `check` refuses an action anchor that does not resolve with a
 //!   sentence that names the runbook STALE, the anchor's path and its symbol, and an action source
-//!   that does not decode with a sentence that names the runbook STALE and the source's path.
+//!   whose bytes are no UTF-8 with a sentence that names the runbook STALE and the source's path.
 //! - Each rehearsal path names an anchor of the file. An entry's alarms are the present catalog's
 //!   rows that link it, and each paging row's runbook names an index entry. An entry other than
 //!   DRAFT holds the rehearsal, rungs, paths, digests and revision its status needs, and its
@@ -405,7 +405,7 @@
 //!
 //! `judge` reads the record and builds the committed context as `check` does, reads and parses an
 //! inputs file of the keys [`INPUT_KEYS`] and holds the checkout to its `revision`, then runs the
-//! rules of `check` before checking the inputs' fields. `judge` needs the Rust toolchain, Python and
+//! rules of `check` before checking the inputs' fields. `judge` needs the Rust toolchain and
 //! Git too:
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and
@@ -766,7 +766,6 @@ pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
 };
 pub use sources::{
-    Declaration, Decoding, Sections, Seen, anchored_source, bound_sources, check_action,
-    check_sections, source_text,
+    Declaration, Sections, Seen, anchored_source, bound_sources, check_action, check_sections,
 };
 pub use verdict::{class_cells, lift_contradictions, register, valid_until, verdict};

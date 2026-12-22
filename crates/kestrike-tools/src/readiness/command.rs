@@ -163,7 +163,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: `check` and `digest` build the lister from it with Cargo
-/// and start the lister, the Python command and Git's listing of the tracked files there, each child
+/// and start the lister and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
 /// children too, the tool `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and
@@ -393,7 +393,6 @@ fn judged(
         environ.clone(),
     )
     .with_cargo(sources.cargo().to_owned())
-    .with_python(sources.python().to_owned())
     .with_limit(sources.limit())
     .with_blob_limit(sources.blob_limit());
     let mut constants = Constants::new();
