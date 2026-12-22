@@ -1696,7 +1696,11 @@ mod shown {
         let held = default_records();
         let written = self_test_text(sheet);
         let out = run
-            .lined(sheet, &input_lines(written.as_bytes()), &held)
+            .lined(
+                sheet,
+                &input_lines(written.as_bytes()).expect("the lines fit"),
+                &held,
+            )
             .unwrap_or_else(|refusal| panic!("the filled worksheet evaluates: {refusal}"));
         (out, written)
     }

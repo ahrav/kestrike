@@ -810,6 +810,18 @@ pub fn parse_members(text: &str) -> Result<Value, Error> {
 /// the object's matching `}` is no object of the forms [`parse`] reads. A member's value counts its depth from itself, so the walk takes a value of
 /// [`MAX_DEPTH`] levels and refuses one of `MAX_DEPTH + 1`.
 pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, Error> {
+    try_member_spans(text, at).unwrap_or_else(|unfit| unfit.end())
+}
+
+/// `try_member_spans` returns reservation failures as [`Unfit`].
+///
+/// # Errors
+///
+/// The outer `Err` reports a reservation failure. The inner `Err` reports a syntax error.
+pub fn try_member_spans(
+    text: &str,
+    at: usize,
+) -> Result<Result<Vec<(Text, Range<usize>)>, Error>, Unfit> {
     fn walk(reader: &mut Reader, spans: &mut Vec<(Text, Range<usize>)>) -> Result<(), Stop> {
         reader.nest(0)?;
         if reader.peek() == Some(b'}') {
@@ -834,16 +846,17 @@ pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, 
         mode: Mode::Keep,
     };
     if reader.peek() != Some(b'{') {
-        return Err(error_at(at, "expected '{'"));
+        return Ok(Err(error_at(at, "expected '{'")));
     }
     let mut spans = Vec::new();
-    walk(&mut reader, &mut spans).map_err(|stop| match stop.refused() {
-        StrictError::Syntax(error) => error,
-        StrictError::Repeated(..) | StrictError::Number(_) => {
+    match walk(&mut reader, &mut spans) {
+        Ok(()) => Ok(Ok(spans)),
+        Err(Stop::Refused(StrictError::Syntax(error))) => Ok(Err(error)),
+        Err(Stop::Unfit(unfit)) => Err(unfit),
+        Err(Stop::Refused(StrictError::Repeated(..) | StrictError::Number(_))) => {
             unreachable!("a read that keeps repeated keys and every number refuses neither")
         }
-    })?;
-    Ok(spans)
+    }
 }
 
 /// Counts `key` in `runs`, runs of one key and the count of its spellings in a row.

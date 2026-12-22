@@ -1288,10 +1288,14 @@ mod pinned {
 
     impl Checked {
         fn ran(&self, worksheet: &str) -> Ran {
+            self.ran_within(usize::MAX, worksheet)
+        }
+
+        fn ran_within(&self, limit: usize, worksheet: &str) -> Ran {
             std::fs::write(self.inputs.scratch.0.join("worksheet.json"), worksheet)
                 .expect("the worksheet is written");
             let args = recorded_args(row("check"), &self.inputs);
-            ran(&args, &mut self.tree.sources(), &self.inputs)
+            super::ran_within(limit, &args, &mut self.tree.sources(), &self.inputs)
         }
 
         fn valued(&self, owners: usize) -> String {
@@ -1390,6 +1394,40 @@ mod pinned {
                      records.sizing other than once\n"
                 )
             )
+        );
+    }
+
+    #[test]
+    fn check_refuses_an_acceptance_record_whose_value_finds_no_room() {
+        let checked = checked();
+        let fitting = checked.ran_within(UNFIT_LIMIT, &checked.held);
+        assert_eq!(
+            fitting,
+            expected(row("check"), &checked.inputs),
+            "the record without its padding is read under the limit"
+        );
+        let record = padded(&acceptance(&sha(&checked.held)), "padding");
+        placed_over(&checked.tree, ACCEPTANCE, &record);
+        let found = checked.ran_within(UNFIT_LIMIT, &checked.held);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: "sizing-worksheet: refused: \n".to_owned(),
+                written: None,
+            }
+        );
+        let passed = checked.ran(&checked.held);
+        assert_eq!((passed.exit, passed.err.as_str()), (0, ""));
+        assert_eq!(
+            pins_of(&passed.out),
+            [(
+                READINESS.to_owned(),
+                "pins.acceptance_sha256".to_owned(),
+                sha(&record)
+            )],
+            "the padded record holds its sizing pin and moves the readiness pin"
         );
     }
 

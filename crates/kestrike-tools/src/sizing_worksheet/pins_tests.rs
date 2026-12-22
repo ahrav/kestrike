@@ -2,8 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use super::{ACCEPTANCE, READINESS, moved};
+use crate::heap::limited;
 use crate::hit_gate::Kind;
-use crate::hit_gate::test_support::top;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, top};
 use crate::json::Value;
 use crate::measurement_frame::test_support::members;
 use crate::paths::tests::Scratch;
@@ -147,9 +148,13 @@ fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
     let held = acceptance(&sha(WORKSHEET_TEXT));
     let twice = held.replacen("\"sizing\":", "\"sizing\": \"\", \"sizing\":", 1);
     let unheld = held.replacen("\"sizing\":", "\"other\":", 1);
-    let rows: [(&str, Vec<u8>); 7] = [
+    let rows: [(&str, Vec<u8>); 8] = [
         ("a pin held twice", twice.into_bytes()),
         ("no pin", unheld.into_bytes()),
+        (
+            "an object that does not close",
+            held.trim_end().trim_end_matches('}').as_bytes().to_vec(),
+        ),
         (
             "two owners",
             format!("{{\"records\": {{}}, {}", &held[1..]).into_bytes(),
@@ -180,6 +185,28 @@ fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
         refusal.sentence().to_string(),
         format!("readiness record {READINESS} holds pins.acceptance_sha256 other than once")
     );
+}
+
+#[test]
+fn a_record_whose_value_finds_no_room_is_refused_as_unfit() {
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    let stale = readiness(&"0".repeat(64));
+    for (name, path, text) in [
+        ("the acceptance record", ACCEPTANCE, held.as_str()),
+        ("the readiness record", READINESS, stale.as_str()),
+    ] {
+        let tree = pinned();
+        written(&tree.0, READINESS, stale.as_bytes());
+        let read = || moved(&tree.0, &sha(WORKSHEET_TEXT));
+        let fitting = limited(UNFIT_LIMIT, read).expect(name);
+        assert_eq!(fitting.len(), 1, "{name}: the stale readiness pin is named");
+        written(&tree.0, path, padded(text, "padding").as_bytes());
+        let refusal = limited(UNFIT_LIMIT, read).expect_err(name);
+        assert!(refusal.is_unfit(), "{name}: {refusal}");
+        assert_eq!(refusal.sentence().to_string(), "", "{name}");
+        let passed = read().expect(name);
+        assert_eq!(passed.len(), 1, "{name}, the limit lifted");
+    }
 }
 
 #[test]

@@ -2158,7 +2158,10 @@ differs from the digest to write, the acceptance record's first, with its
 that of the acceptance record's text with the worksheet's digest written under
 `records.sizing`, so both pins can be written from one run. A record with no
 entry at its path names no pin, and a record that holds its pin member other
-than once is refused. `acceptance check` refuses a record whose pins differ
+than once is refused. Where the walk of a record's members, or of the
+worksheet's members for the lines of `evaluate`, finds no memory for a
+reservation, the command prints `sizing-worksheet: refused: ` on standard
+error and exits 2. `acceptance check` refuses a record whose pins differ
 from the committed ones with `records.<name> takes <pin>` for each such pin.
 A scored or unbounded row of `evaluate` holds `inputs`: each input its
 expression reads with its `kind`, its admitted `value`, its `unit` and its

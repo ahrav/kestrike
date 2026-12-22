@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::hit_gate::{Form, Refusal, read_open};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Object, Unfit, Value};
 use crate::python::hexdigest;
 use crate::text::{Text, text};
 
@@ -63,7 +63,7 @@ impl Record {
             ))
         };
         let text = String::from_utf8(data).map_err(|_| unpinned())?;
-        let pin = span(&text, owner, pin).ok_or_else(unpinned)?;
+        let pin = span(&text, owner, pin)?.ok_or_else(unpinned)?;
         Ok(Some(Self { text, pin }))
     }
 
@@ -71,12 +71,14 @@ impl Record {
         &self.text[self.pin.clone()]
     }
 
-    fn rewritten(&self, value: &str) -> String {
-        let mut text = String::with_capacity(self.text.len() + value.len());
+    fn rewritten(&self, value: &str) -> Result<String, Refusal> {
+        let mut text = String::new();
+        text.try_reserve_exact(self.text.len().saturating_add(value.len()))
+            .map_err(|_| Refusal::unfit())?;
         text.push_str(&self.text[..self.pin.start]);
         text.push_str(value);
         text.push_str(&self.text[self.pin.end..]);
-        text
+        Ok(text)
     }
 }
 
@@ -88,18 +90,29 @@ fn once(members: &[(Text, Range<usize>)], key: &str) -> Option<Range<usize>> {
     }
 }
 
-fn span(text: &str, owner: &str, pin: &str) -> Option<Range<usize>> {
+fn span(text: &str, owner: &str, pin: &str) -> Result<Option<Range<usize>>, Unfit> {
     let skipped = if text.starts_with(MARK) {
         MARK.len()
     } else {
         0
     };
-    let top = text.as_bytes()[skipped..]
+    let Some(top) = text.as_bytes()[skipped..]
         .iter()
-        .position(|byte| !b" \t\n\r".contains(byte))?
-        .checked_add(skipped)?;
-    let owners = once(&json::member_spans(text, top).ok()?, owner)?;
-    once(&json::member_spans(text, owners.start).ok()?, pin)
+        .position(|byte| !b" \t\n\r".contains(byte))
+        .and_then(|at| at.checked_add(skipped))
+    else {
+        return Ok(None);
+    };
+    let Ok(members) = json::try_member_spans(text, top)? else {
+        return Ok(None);
+    };
+    let Some(owners) = once(&members, owner) else {
+        return Ok(None);
+    };
+    drop(members);
+    Ok(json::try_member_spans(text, owners.start)?
+        .ok()
+        .and_then(|members| once(&members, pin)))
 }
 
 fn quoted(digest: &str) -> String {
@@ -125,7 +138,7 @@ pub fn moved(top: &Path, worksheet_sha256: &str) -> Result<Vec<Value>, Refusal> 
         acceptance.text
     } else {
         pins.push(named(ACCEPTANCE, "records.sizing", worksheet_sha256));
-        acceptance.rewritten(&wanted)
+        acceptance.rewritten(&wanted)?
     };
     let Some(readiness) = Record::read(
         top,

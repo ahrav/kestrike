@@ -11,7 +11,7 @@ use crate::json::{
     Unwritten, Value, dump, indented, indented_by_nonfinite, indented_in_order,
     indented_in_order_by, indented_unescaped, line, line_sorted, member_spans, parse,
     parse_members, parse_unique, text, text_sorted, try_indented_by_nonfinite,
-    try_indented_in_order_by, try_parse, try_parse_unique, write,
+    try_indented_in_order_by, try_member_spans, try_parse, try_parse_unique, write,
 };
 
 fn round_trip(text: &str) -> String {
@@ -1367,6 +1367,49 @@ const LIMIT: usize = 64 << 10;
 
 fn zeros(count: usize) -> String {
     format!("[{}]", vec!["0"; count].join(","))
+}
+
+#[test]
+fn try_member_spans_returns_a_refused_reservation_and_keeps_a_syntax_error_inside() {
+    let counted = |text: &str| {
+        try_member_spans(text, 0).map(|read| {
+            read.map(|spans| spans.len())
+                .map_err(|error| (error.reason(), error.offset()))
+        })
+    };
+    let valued = |items: usize| format!("{{\"a\": {}, \"b\": 1}}", zeros(items));
+    let pair = size_of::<(Text, std::ops::Range<usize>)>();
+    for (name, text, smaller, members, bytes) in [
+        (
+            "the items of a member's value",
+            valued(100_000),
+            valued(1_000),
+            2,
+            size_of::<Value>(),
+        ),
+        (
+            "the vector of pairs",
+            keyed(20_000),
+            keyed(400),
+            20_000,
+            pair,
+        ),
+    ] {
+        let fitting = limited(LIMIT, || counted(&smaller));
+        assert!(matches!(fitting, Ok(Ok(_))), "{name}: {fitting:?}");
+        let refused = limited(LIMIT, || counted(&text));
+        assert_eq!(refused.map_err(Unfit::bytes), Err(bytes), "{name}");
+        assert_eq!(counted(&text), Ok(Ok(members)), "{name}, the limit lifted");
+    }
+    for (text, refusal) in [
+        ("{\"a\": 1,}", ("expected a key", 8)),
+        ("[]", ("expected '{'", 0)),
+    ] {
+        let syntax = limited(LIMIT, || counted(text));
+        assert_eq!(syntax, Ok(Err(refusal)), "{text}");
+        let whole = member_spans(text, 0).map_err(|error| (error.reason(), error.offset()));
+        assert_eq!(whole.map(|spans| spans.len()), Err(refusal), "{text}");
+    }
 }
 
 fn keyed(count: usize) -> String {

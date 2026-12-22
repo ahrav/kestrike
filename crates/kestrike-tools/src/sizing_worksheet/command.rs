@@ -218,7 +218,10 @@ fn commanded(
     let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
     let worksheet = hit_gate::parse(&data, &what)?;
     let worksheet_sha256 = hexdigest(&data);
-    let inputs = inputs.map(|(inputs_sha256, inputs)| (input_lines(&data), inputs_sha256, inputs));
+    let inputs = match inputs {
+        Some((inputs_sha256, inputs)) => Some((input_lines(&data)?, inputs_sha256, inputs)),
+        None => None,
+    };
     drop(data);
     let (records, log) = measurement_frame::load(&path("--records", RECORDS_PATH))?;
     let (document, manifest_sha256) =
