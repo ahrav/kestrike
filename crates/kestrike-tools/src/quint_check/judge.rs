@@ -382,10 +382,6 @@ fn held<'l>(
     Ok(held)
 }
 
-fn marked(log: &str, marker: &str) -> bool {
-    lines(log).any(|line| line.text.starts_with(marker))
-}
-
 const PASSED: &str = "[ok] No violation found";
 const VIOLATED: &str = "[violation] Found an issue";
 
@@ -690,9 +686,20 @@ fn error_word(log: &str) -> bool {
 
 type Facts = Result<Object, Refused>;
 
+fn only<'l>(pattern: &Regex, log: &'l str) -> Option<regex::Captures<'l>> {
+    let mut found = lines(log).filter_map(|line| pattern.captures(line.text));
+    let report = found.next()?;
+    found.next().is_none().then_some(report)
+}
+
 fn reported<'l>(pattern: &Regex, log: &'l str, passed: bool) -> Option<regex::Captures<'l>> {
-    let report = lines(log).find_map(|line| pattern.captures(line.text));
-    report.filter(|_| passed && marked(log, "test result: ok. 1 passed;"))
+    let mut results = lines(log).filter(|line| line.text.starts_with("test result:"));
+    let ended = (results.next(), results.next());
+    let (Some(result), None) = ended else {
+        return None;
+    };
+    let report = only(pattern, log);
+    report.filter(|_| passed && result.text.starts_with("test result: ok. 1 passed;"))
 }
 
 fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
@@ -732,6 +739,11 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
         let reaching = python::repr(&Value::Object(per_action));
         refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {reaching}" }
     }
+    let count = usize::try_from(REPLAY_TRACES).unwrap_or(usize::MAX);
+    let most = Integer::sum(std::iter::repeat_n(&longest, count));
+    if most.is_some_and(|most| actions > most) {
+        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions, more than {traces} traces of its longest, {longest} actions, hold" }
+    }
     let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
     let mut facts = members([("traces", traces), ("actions", actions)]);
     facts.insert("longest", longest);
@@ -743,19 +755,20 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if !passed || !settled(log, PASSED, VIOLATED) {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
-    let lengths = lines(log).find_map(|line| LENGTHS.captures(line.text));
-    let mut counts = BTreeMap::new();
+    let lengths = only(&LENGTHS, log);
+    let (mut counts, mut totals) = (BTreeMap::new(), BTreeSet::new());
     for found in lines(log).filter_map(|line| WITNESSED.captures(line.text)) {
         let (_, [witness, hit, total]) = found.extract();
-        counts.insert(witness, (number(hit)?, number(total)?));
+        let (hit, total) = (number(hit)?, number(total)?);
+        totals.insert(total.clone());
+        counts.insert(witness, (hit, total));
     }
     let mut witnesses: Vec<_> = session.witnesses.iter().map(String::as_str).collect();
     witnesses.sort_unstable();
     let Some(lengths) = lengths.filter(|_| counts.keys().copied().eq(witnesses)) else {
         refuse! { Mismatch, name, "the simulation reported no trace lengths or other witnesses" }
     };
-    let totals: BTreeSet<_> = counts.values().map(|(_, total)| total).collect();
-    let [explored] = totals.into_iter().collect::<Vec<_>>()[..] else {
+    let [explored] = totals.iter().collect::<Vec<_>>()[..] else {
         refuse! { Mismatch, name, "the witnesses count different trace sets" }
     };
     let shortest = number(&lengths[2])?;
@@ -770,6 +783,12 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
         let average = python::repr(&Value::String(lengths[3].into()));
         refuse! { Value, name, "the average {average} is no float" }
     };
+    if longest < shortest {
+        refuse! { Mismatch, name, "the longest trace holds {longest} states, fewer than the shortest, {shortest}" }
+    }
+    if let Some((witness, (hit, _))) = counts.iter().find(|(_, (hit, total))| hit > total) {
+        refuse! { Mismatch, name, "{witness} was witnessed in {hit} traces of {explored} explored" }
+    }
     let [max, min] = [longest, shortest].map(Value::Integer);
     let average = ("average", Value::Float(average));
     let lengths = Value::Object(members([("max", max), ("min", min), average]));

@@ -2987,3 +2987,106 @@ fn a_header_in_another_form_below_the_stuttering_marker_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_second_report_or_result_line_and_counts_that_disagree_are_refused() {
+    let refused = |sentence: &str| Err(Refused::Mismatch(sentence.to_owned()));
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let passed = "test result: ok. 1 passed;";
+    for (row, report, other, sentence) in [
+        (
+            core,
+            "core replay: traces=22 actions=226 agreement=all",
+            "core replay: traces=1 actions=1 agreement=all",
+            "tenure-replay: core replay failed or reported no agreement",
+        ),
+        (
+            connect,
+            "q1 connect replay: traces=60 actions=2050 longest=41 ",
+            "q1 connect replay: traces=60 actions=61 longest=1 per_action=init:61 agreement=all",
+            "connect-replay: the Connect replay diverged, failed or reported no agreement",
+        ),
+    ] {
+        let log = text(get(row, "log"));
+        let own = rejudged(row, log);
+        assert!(own.is_ok(), "{own:?}");
+        for held in [report, passed] {
+            assert_eq!(log.matches(held).count(), 1, "{held}");
+        }
+        for ahead in ['\n', '\u{b}'] {
+            for second in [
+                other,
+                "test result: FAILED. 0 passed; 1 failed;",
+                "test result: ok. 1 passed;",
+                "test result: ok. 0 passed;",
+            ] {
+                let before = format!("{second}{ahead}{log}");
+                assert_eq!(rejudged(row, &before), refused(sentence), "{before}");
+                let behind = format!("{log}note{ahead}{second}\n");
+                assert_eq!(rejudged(row, &behind), refused(sentence), "{behind}");
+            }
+        }
+    }
+    let longer = "q1 connect replay: traces=60 actions=2050 longest=41 ";
+    let log = text(get(connect, "log"));
+    let short = log.replace(
+        longer,
+        "q1 connect replay: traces=60 actions=2050 longest=34 ",
+    );
+    assert_eq!(
+        rejudged(connect, &short),
+        refused(
+            "connect-replay: the replay ran 60 traces of 2050 actions, more than 60 traces of its \
+             longest, 34 actions, hold"
+        )
+    );
+    let bound = log.replace(
+        longer,
+        "q1 connect replay: traces=60 actions=2050 longest=35 ",
+    );
+    assert!(rejudged(connect, &bound).is_ok());
+
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let unread = "simulation: the simulation reported no trace lengths or other witnesses";
+    let short = "Trace length statistics: max=41, min=1, average=41.00";
+    for ahead in ['\n', '\u{2028}'] {
+        let first = log.replace(lengths, &format!("{lengths}{ahead}{short}"));
+        assert_eq!(rejudged(simulation, &first), refused(unread), "{ahead:?}");
+        let last = log.replace(lengths, &format!("{short}{ahead}{lengths}"));
+        assert_eq!(rejudged(simulation, &last), refused(unread), "{ahead:?}");
+    }
+    let witness = "witnessHello was witnessed in 400 trace(s) out of 400 explored";
+    assert_eq!(log.matches(witness).count(), 1);
+    let fewer = "witnessHello was witnessed in 400 trace(s) out of 399 explored";
+    let sets = "simulation: the witnesses count different trace sets";
+    for ahead in ['\n', '\u{2028}'] {
+        let first = log.replace(witness, &format!("{fewer}{ahead}{witness}"));
+        assert_eq!(rejudged(simulation, &first), refused(sets), "{ahead:?}");
+    }
+    let again = log.replace(witness, &format!("{witness}\n{witness}"));
+    assert_eq!(rejudged(simulation, &again), whole);
+    let below = log.replace(
+        lengths,
+        "Trace length statistics: max=40, min=41, average=41.00",
+    );
+    assert_eq!(
+        rejudged(simulation, &below),
+        refused("simulation: the longest trace holds 40 states, fewer than the shortest, 41")
+    );
+    let more = "witnessHello was witnessed in 401 trace(s) out of 400 explored";
+    assert_eq!(
+        rejudged(simulation, &log.replace(witness, more)),
+        refused("simulation: witnessHello was witnessed in 401 traces of 400 explored")
+    );
+    let none = "witnessHello was witnessed in 0 trace(s) out of 400 explored";
+    assert!(rejudged(simulation, &log.replace(witness, none)).is_ok());
+}
