@@ -15,11 +15,12 @@
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
-//! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
+//! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
+//! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop alone turns that off. So where the bring-up's call returns with no stop of the port proven, the polling thread clears the bus mastering of the inventory's one network function through the function's own configuration space and reads the clear back, once, as the port's stop does, ahead of what it tells its starter and of the lock's return. It skips the clear only for a start known to have ended ahead of the environment's native initialization, which probed nothing, and for one that proved its port's stop. Where the clear is not shown, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; the client program's observer hands the hold to its starter, which parks behind its attempt at its end record. A start or a stop that returns has its network function stopped or never probed. The clear releases nothing.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 
@@ -60,6 +61,7 @@ use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
 };
+use crate::storage::device::connect::hold;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
 };
@@ -148,7 +150,7 @@ pub struct StopReport {
 
 /// One started hosted client: the one owner of its polling thread, not `Clone`. Dropping it stops it as [`stop`](Self::stop) does and discards the report: a service that wants to read the report calls `stop`.
 ///
-/// Where a stop, the drop's among them, leaves its release held, the process keeps the memory of the held stage and of every stage behind it for its life, and where the port's stop stays unproven the supervisor holds the polling thread and the stop with it. Which hold binds the process turns on the port's stop, as the stop's report answers it: proven where the registration accepted the port's proof, in a release that ran to its end or one held behind the registration's undo. A release held at the undo itself reads as unproven whether or not the registration accepted the proof ahead of the hold, as where the teardown watchdog's thread cannot start or the unregistration refuses: the report errs to the safe side on purpose. A release held with that stop unproven, at a pool or at the undo among them, and a stop the supervisor holds, leave memory the device may still reach: the process and that memory are to stay alive until the host or the device is confirmed contained from outside, and neither the return of a call nor the drop of a handle is that confirmation. A release held behind the port's proven stop, at the port's close or a later stage, leaves the device stopped: its memory stays for the life of the process, and the process may end. The drop discards the report that tells the two apart.
+/// Where a stop, the drop's among them, leaves its release held, the process keeps the memory of the held stage and of every stage behind it for its life, and where the port's stop stays unproven the supervisor holds the polling thread and the stop with it. The stop's report says whether the registration accepted the port's proof: proven in a release that ran to its end or one held behind the registration's undo. A release held at the undo itself reads as unproven whether or not the registration accepted the proof ahead of the hold, as where the teardown watchdog's thread cannot start or the unregistration refuses: the report errs to the safe side on purpose, and the requests then get no outcome of the stop. Behind a release that shows no proven stop, at a pool or at the undo among them, the polling thread clears the network function's bus mastering itself and reads the clear back before the stop returns, and where that is not shown it parks and the stop does not return. So a stop that returns leaves the device stopped, whatever its release held: the held memory stays for the life of the process, and the process may end. A stop the supervisor or that park holds leaves memory the device may still reach: the process and that memory are to stay alive until the host or the device is confirmed contained from outside, and neither the return of another call nor the drop of a handle is that confirmation.
 ///
 /// # A process that ends with no stop
 ///
@@ -194,7 +196,7 @@ impl Runtime {
 
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
-    /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
+    /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return. It does not return either where the release shows no proven stop of the port and the clear of the network function's bus mastering that the polling thread then makes is not shown: that thread parks for good.
     ///
     /// Nothing calls this for a service: a signal that ends the process, `std::process::exit`, a runtime in a `static` and a panic that aborts each end the process with no stop, as [`Runtime`] states, so a service's own code brings its manager's stop here.
     ///
@@ -235,13 +237,36 @@ impl Drop for Runtime {
     }
 }
 
-/// Whether `release` shows the port's stop proven, which is where the registration accepted its proof. A release that ran to its end through the port's stop shows that, and so does a held release whose stages hold the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse. The stop's report and the client program's read of a held release both ask this, so the reading has one copy.
-pub(super) fn proven(release: &Release<Infallible>) -> bool {
+/// Whether `release` shows the port's stop proven: the port existed, its stop cleared the function's bus mastering and read the clear back, and the registration accepted that stop's proof. A release that ran to its end through the port's stop shows that. A held release shows it where its stages hold the port's stop and, behind it, the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse, and the undo alone shows nothing of a port: the release of a start whose port never attached runs the undo with no port to stop. The stop's report and the reading of a start's network function, [`in_reach`], both ask this, so the reading has one copy.
+fn proven(release: &Release<Infallible>) -> bool {
+    let stopped = |stages: &[ReleaseStage]| stages.contains(&ReleaseStage::PortStop);
     match release {
-        Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
-        Err(held) => held.ran.contains(&ReleaseStage::Undo),
+        Ok(report) => stopped(&report.stages),
+        Err(held) => stopped(&held.ran) && held.ran.contains(&ReleaseStage::Undo),
     }
 }
+
+/// Whether a start that ended with the bring-up's error `refused` is known to have ended ahead of its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it: a refusal that belongs to no stage or to the arena's, which stand ahead of the environment's stage, and a refusal of the environment's stage that came ahead of that call, by [`EnvError::probed`](super::super::env::EnvError::probed). Every other end of a start counts as probed, an initialization that does not say whether its probe ran among them.
+fn unprobed(refused: &bringup::StartError<Infallible>) -> bool {
+    match refused {
+        bringup::StartError::Environment(refused) => !refused.probed(),
+        refused => matches!(refused.stage(), None | Some(bringup::Stage::Arena)),
+    }
+}
+
+/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`unprobed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `clear` clears it where neither holds the function stopped, through the function's own configuration space with a read-back; it runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and that clear was not shown: a refused open, write or read, an all-zero read and a read-back that differs are each no proof.
+///
+/// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
+fn in_reach(
+    probed: bool,
+    release: &Release<Infallible>,
+    clear: impl FnOnce() -> std::io::Result<()>,
+) -> bool {
+    probed && !proven(release) && clear().is_err()
+}
+
+/// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it writes ahead of parking, the polling thread of a start nobody watches and the client program's starter alike.
+pub(super) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
@@ -335,6 +360,11 @@ pub(crate) trait Observer {
 
     /// Behind the release, with the environment's native log where the stages kept it for their caller.
     fn released(&mut self, _native_log: Option<String>) {}
+
+    /// Behind [`released`](Self::released), where the start ended with its network function in reach, by [`in_reach`], a refused start and a stop alike. The default holds the calling thread, the start's polling thread, for good, with [`HELD_IN_REACH`] as its notice: the start or the stop that waits on that thread does not return, no refusal and no report leaves the runtime, and the thread keeps the lock of the mappings' directory. An observer that returns takes the hold for its starter, which owes it behind what it does first.
+    fn in_reach(&mut self) {
+        hold(HELD_IN_REACH);
+    }
 }
 
 /// The observer of a start nobody watches.
@@ -435,7 +465,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
-/// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A hold with the port's stop unproven leaves memory the device may still reach, and the process is to stay alive until the host or the device is confirmed contained from outside; a release held behind the port's proven stop, which its stages show by the registration's undo among them, leaves the device stopped and binds the process to nothing but that memory.
+/// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A start that ends behind its environment's native initialization with no stop of a port proven clears its network function's bus mastering and reads the clear back before it returns its refusal. Where that clear is not shown, the device may still reach memory the process hands back at its exit, and this call does not return: the polling thread parks for good with the lock of the mappings' directory, and the process is to stay alive until the host or the device is confirmed contained from outside. So a refusal that returns leaves the network function stopped or never probed, and a held release then binds the process to nothing but the memory it kept.
 ///
 /// # Errors
 ///
@@ -578,8 +608,17 @@ where
             (Returned::Port(burst.into_port()), served)
         },
     );
+    // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return.
+    let probed = !body.as_ref().is_err_and(unprobed);
+    let in_reach = in_reach(probed, &release, || {
+        Stages::<P>::function(&mut rig.stages, &rig.mappings)?.set_bus_master(false)
+    });
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.
     (timed.observer).released(Stages::<P>::native_log(&mut rig.stages));
+    if in_reach {
+        // The default holds this thread here, for good, with the lock of the mappings' directory in this frame; an observer that returns has taken the hold for its starter.
+        (timed.observer).in_reach();
+    }
     let failed = match body {
         Ok(Ok(())) => None,
         Ok(Err(failed)) => Some(failed),
@@ -602,7 +641,8 @@ where
         let refused = StartError::stage(stage, cause, release.clone(), timed.times);
         tell(Err(refused));
     }
-    if release.is_ok() {
+    // THE LOCK OUTLIVES AN UNWIND: a start that ended with its network function in reach keeps the lock as a held release does, also behind a release that ran to its end.
+    if release.is_ok() && !in_reach {
         drop(ManuallyDrop::into_inner(guard));
     }
     release

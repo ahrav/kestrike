@@ -76,6 +76,16 @@ pub enum EnvError {
     Core { expected: u32, found: u32 },
 }
 
+impl EnvError {
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
+    pub(crate) fn probed(self) -> bool {
+        match self {
+            Self::AlreadyInitialized | Self::Config | Self::PreInit(_) => false,
+            Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
+        }
+    }
+}
+
 /// The hugepage directory as the C string the native initialization takes, or `None` for a path that is no UTF-8 or holds a NUL byte, which the initialization refuses as [`EnvError::Config`] ahead of its first step. A caller that refuses a configuration ahead of the environment's stage asks this same question and copies no rule of the encoding.
 pub(crate) fn hugedir(path: &Path) -> Option<CString> {
     path.to_str().and_then(|dir| CString::new(dir).ok())

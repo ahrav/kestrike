@@ -100,6 +100,7 @@ use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
+use super::pci::Function;
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
@@ -227,7 +228,12 @@ pub enum StartError<E> {
     /// EAL leaves the EAL started: the arena's release is safe, since
     /// nothing registered it, and the process is to exit. The release
     /// report then covers the arena alone, and the pages the EAL holds
-    /// become free at the process's exit, not at the arena's release. A
+    /// become free at the process's exit, not at the arena's release. Such
+    /// a failure can stand behind the EAL's probe of the network function,
+    /// which turns the function's bus mastering on, and this release stops
+    /// no function: the driver's cleanup at an orderly exit frees the
+    /// queues the probe programmed and does not stop the device's writes.
+    /// A
     /// refused configuration ([`EnvError::Config`]) started nothing and
     /// leaves the process's one environment unspent.
     Environment(EnvError),
@@ -631,6 +637,12 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
+    /// The network function `mappings` record, opened through its own configuration space for the bus-master clear a hosted start makes where it ends with no stop of a port proven. The bring-up calls it nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an inventory that records no network interface, and the error of the function's open.
+    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Function>;
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
@@ -861,6 +873,12 @@ impl<P: Platform> Stages<P> for Native {
 
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>> {
         arena.release()
+    }
+
+    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Function> {
+        let eni = mappings.eni.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+        // The directory the port's attach opens for its own handle.
+        Function::open(&Host::system().pci(&eni.eni.bdf))
     }
 
     fn native_log(&mut self) -> Option<String> {

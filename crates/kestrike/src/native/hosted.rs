@@ -189,12 +189,15 @@
 //!   stream, which waits on its reader without bound while the start
 //!   holds its arena and its locks. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. A start whose release
-//!   held from the port's attach on with the port's stop unproven, a served
-//!   start's stop and a refused start alike, makes its attempt at its end
-//!   record, with the stage that held, and then parks its starter for good
-//!   in place of ending, whether or not the publication succeeded: the
-//!   device may still reach the memory that release kept. It writes none
+//!   a contained start writes none of that log. A start that ends behind
+//!   its environment's native initialization with no stop of its port
+//!   proven, a served start's stop and a refused start alike, has the
+//!   function's bus mastering cleared and read back on its polling thread.
+//!   Where that clear is not shown the start makes its attempt at its end
+//!   record, with the stage that refused and the stage that held, and
+//!   then parks its starter for good in place of ending, whether or not
+//!   the publication succeeded: the device may still reach memory the
+//!   process hands back at its exit. It writes none
 //!   of the lines behind the record either, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds
 //!   cover the lines this module writes for a start under its guard, and
@@ -221,9 +224,10 @@
 //! the parked program owes its port no serving loop. Asked to contain,
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
-//! a start whose release held from the port's attach on with the port's stop
-//! unproven parks its starter the same way, behind its attempt at its end
-//! record, whether or not that attempt published the record.
+//! a start that ended with no stop of its port proven and whose clear of
+//! its network function's bus mastering was not shown parks its starter
+//! the same way, behind its attempt at its end record, whether or not
+//! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, and a scripted count reader.
 
@@ -1182,6 +1186,8 @@ struct Seen {
     took: Option<Duration>,
     /// The environment's native log, where the stages kept it and the release has run or holds.
     native: Option<String>,
+    /// Whether the start ended with its network function in reach, as the runtime's polling thread read it where the bring-up's call returned.
+    in_reach: bool,
 }
 
 /// COUNTS: the second count, read at the first call, by whichever thread asks first.
@@ -1224,6 +1230,11 @@ impl Observer for Probe {
 
     fn released(&mut self, native_log: Option<String>) {
         shared(&self.seen).native = native_log;
+    }
+
+    /// The program's starter holds the process itself, behind its attempt at the end record, so the polling thread goes on to tell it how the start ended.
+    fn in_reach(&mut self) {
+        shared(&self.seen).in_reach = true;
     }
 }
 
@@ -1435,16 +1446,20 @@ fn failed_at(refused: &StartError) -> String {
 /// record's publication, so a reader that takes no more of that stream
 /// delays no release and no record.
 ///
-/// A start whose release held from the port's attach on with the port's
-/// stop unproven does not return, whether the release is its stop's or a
-/// refused start's: the device may still reach the memory the release
-/// kept. The attempt at the end record, with the stage that held, comes
-/// first, and the calling thread then parks for good whether or not that
-/// attempt published the record, as the supervisor parks a thread asked
-/// to contain, so the process keeps that memory and its locks. The
-/// reading of an unproven stop is the runtime's own, the one that leaves
-/// a stop's outcome absent. A start refused ahead of the port's attach
-/// returns with its held stage as before.
+/// A start that the runtime reads as leaving its network function in
+/// reach does not return, whether it stopped or was refused: no stop of a
+/// port is proven, and the clear of the function's bus mastering that the
+/// runtime made where the start ended was not shown, so the device may
+/// still reach memory the process hands back at its exit. The attempt at
+/// the end record, with the stage that refused and the stage that held,
+/// comes first, and the calling thread then parks for good whether or not
+/// that attempt published the record, as the supervisor parks a thread
+/// asked to contain, so the process keeps that memory and its locks.
+/// Every other start returns: one known to have ended ahead of its
+/// environment's native initialization, one whose port's stop is proven,
+/// and one whose clear read back. Where such a start's release held it
+/// ends with the hold: the record names the held stage and reads no
+/// release that ran to its end.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
@@ -1541,12 +1556,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads which stage held where that attempt published the record. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed and where it is the stage that refused.
-    let attach = bringup::Stage::PortAttach;
-    let refused_there = matches!(&refused, Some(StartError::Stage(refusal)) if refusal.stage == Stage::Dataplane(attach));
-    let attempted = refused_there || times.iter().any(|(stage, _)| *stage == attach);
-    if attempted && release.is_err() && !runtime::proven(&release) {
-        hold("the release of the client's dataplane held with its port's stop unproven");
+    // RECORDS: the attempt at the end record comes first, so the exercise reads which stage refused and which held where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused.
+    if seen.in_reach {
+        hold(runtime::HELD_IN_REACH);
     }
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());

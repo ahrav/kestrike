@@ -870,6 +870,11 @@ impl Stages<TestPlatform> for Scripted {
     fn native_log(&mut self) -> Option<String> {
         self.script.kept.take()
     }
+
+    fn function(&mut self, _: &Mappings) -> std::io::Result<Function> {
+        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        Function::open(&self.pci.0)
+    }
 }
 
 /// The caller's stage's refusal.
