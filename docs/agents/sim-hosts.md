@@ -55,6 +55,7 @@ written with a SHA-256 checksum, and a whole-object download checks it.
 | `builds/<build>/campaign` | publisher, once | the `campaign` binary built from the same commit |
 | `commits/<sha>.json` | publisher, once | `{"format": 1, "commit", "build", "campaign"}`: the build commit `<sha>` produced and the SHA-256 of its `campaign` binary |
 | `current.json` | publisher | a copy of the commit record to sweep |
+| `publisher.json` | publisher | `{"format": 1, "written", "interval", "head", "outcome", "reason"}`: [the publisher's record](#prepare-the-publisher) of its running pass or of how its last pass ended |
 | `assignment.json` | operator | [the assignment](#the-assignment) |
 | `roots/<campaign>/suspects.jsonl` | the runner that created the root | the root's suspect list up to its last complete line |
 | `roots/<campaign>/findings.json` | the same runner | `campaign findings` for the root's `confirm/state` |
@@ -88,7 +89,7 @@ stay as the last successful upload left them.
 
 | Host kind | Read | Write |
 | --- | --- | --- |
-| publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json` |
+| publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json`, `publisher.json` |
 | sweeping host | `builds/`, `commits/`, `current.json`, `assignment.json`, and its own `roots/<name>.<instance-id>.*` | its own `roots/<name>.<instance-id>.*` and its own `hosts/<instance-id>/` |
 | watch | lists the bucket; `roots/`, `hosts/`, and `events/` to read back a host event it finds present | `reports/`, `events/` |
 | operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host |
@@ -197,6 +198,35 @@ object present keeps the stored object, and the commit record names the
 stored binary's SHA-256 from its header. A stored commit record whose
 `commit` is not the head is reported and promotes nothing. `git` waits at
 most 600 seconds and each build step at most four hours.
+
+The publisher keeps its record at `publisher.json`: `format` (1),
+`written` (Unix seconds), `interval` (its `--interval`), `head` (the
+head of `main` the pass resolved, `null` until it has), `outcome` and
+`reason`. A pass ends with one put of the record, whose `outcome` is
+`published` for a head it built and stored, `current` for a head whose
+commit record was stored already, `refused` for a head that publishes
+nothing, with the cause as its `reason`, `skipped` for a pass that leaves
+such a head alone, with the reason of its refusal, and `failed` for a
+pass that a failed step ended, with the error. The other outcomes hold a
+`reason` of `null`. While a pass runs, a helper thread puts the record
+with the `outcome` `running` and the pass's step as its `reason`,
+`fetch`, `build`, `archive` or `upload`: once at the pass's start, and
+again `--interval` seconds after each of its puts returns. The pass ends
+the helper and waits for it before its own put, so a pass's outcome is
+its last record. A put that fails is printed and the loop goes on; a
+stop request stores no further record, so a stopped publisher's last
+record ages. `report` flags a record that is older than twice its
+`interval` plus 120 seconds, the store's wait for one put. A stored
+record is replaced when the next put succeeds, and that put starts at
+most one `--interval` after the record's own put returned, so a running
+publisher whose puts succeed passes that bound only where two puts in a
+row together take more than its `--interval` plus 120 seconds. The waits count on the monotonic
+clock and `written` is the wall clock's second. The record is one key of
+the bucket: two publishers on one bucket replace each other's record. A
+copy of the last record the publisher wrote stands at `publisher.json`
+in its state directory. A publisher of an earlier binary stores no
+record, and `report` then prints the publisher as `unknown` with no
+flag.
 
 The publisher removes `target/release/campaign` as one file before it
 builds; a directory at that path stays and fails the interval. A dirty
@@ -809,7 +839,7 @@ of that README section states.
 
 `sim-host report --bucket NAME [--build ID]` reads its clock once to judge
 ages, then every `roots/<campaign>/` prefix and every host record under
-`hosts/`, in key order, through the `aws` CLI, and prints one JSON
+`hosts/`, in key order, and then the publisher's record, through the `aws` CLI, and prints one JSON
 document. Reading the roots first means a host whose first record and
 snapshot land between the two listings has its record read. It reads the
 clock again after each root's `status.json` download and after each host
@@ -823,8 +853,9 @@ admission, credit or state directory.
 `--build ID` takes a build's SHA-256 in 64 lowercase hex digits, the
 `build` of `current.json` or of a commit record; any other value exits 64.
 The totals, root rows and per-root flags then cover that build's roots
-alone. Three kinds of flag stay global and can set the exit code under any
-`--build`: every host flag, from the host section below; a `missing` flag
+alone. Four kinds of flag stay global and can set the exit code under any
+`--build`: every host flag, from the host section below; the `publisher`
+flag and a `missing` flag for the publisher's record; a `missing` flag
 for a root whose `status.json` is absent, not read, unparseable or
 contradicts its root; and a `missing` flag for a root of another build
 whose `host`, `written` or `stint_seconds` is unusable. A build that no
@@ -839,7 +870,7 @@ shows `silent`. The updated reporter flags `unreached` and `no_window` on
 the root independently of the host state.
 
 The document holds `format` (1), `builds`, `roots`, `hosts`,
-`host_counts`, `flags` and `exit`, the exit code below.
+`host_counts`, `publisher`, `flags` and `exit`, the exit code below.
 
 - `builds` holds one entry per build, and no field adds across builds:
   `roots`, `hosts` (distinct instance ids, `unknown` when a root names
@@ -939,6 +970,31 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   lengths. To have that host read `missing` instead, delete its
   `hosts/<instance-id>/health.json` after `systemctl stop` and before the
   older binary starts.
+- `publisher` holds the publisher's record as the report read it, after
+  the hosts: `head`, `interval`, `outcome`, `reason` and `written` from
+  the record, `stale`, and `error`, `null` for a judged record. The
+  record takes the first rule that matches:
+  1. A bucket with no `publisher.json` prints `unknown` for every member
+     and raises no flag: a publisher of an earlier binary stores none.
+  2. A record past 1 MiB, one that is no JSON object or does not parse,
+     one whose `format` is not 1, whose `written` is absent or more than
+     300 seconds ahead of the report's clock as read right after its
+     download, whose `outcome` is none of `running`, `published`,
+     `current`, `skipped`, `refused` and `failed`, or whose `interval` is
+     absent or no whole number raises `missing`, exit 1, with a `root` of
+     `null`. Its row prints `unknown` for every member and names the
+     cause under `error`.
+  3. Every other record prints its members. `stale` is true once the
+     report's clock passes `written` by more than twice the `interval`
+     plus 120 seconds; a `written` up to 300 seconds ahead is age 0, and
+     an `interval` outside 1 to 4294967295 prints `stale` as `unknown`.
+     The record raises `publisher`, exit 2, when its `outcome` is
+     `refused`, `skipped` or `failed` or when `stale` is true. While a
+     pass runs the record reads `running`, so a head that publishes
+     nothing raises the flag between the passes that skip it.
+
+  A watch cycle reads no publisher's record: the document it stores
+  holds no `publisher` member and no `publisher` flag.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
@@ -1002,6 +1058,10 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     with `resolved` false, with those rows' ids as its `detail`. A root
     that no `confirm` has read stores no finding and no release blocker
     and raises neither flag.
+  - `publisher`, with a `root` of `null`, for a publisher's record whose
+    `outcome` is `refused`, `skipped` or `failed`, and for one that is
+    stale; its `detail` holds the record's `head`, `outcome`, `reason`
+    and `written` and the row's `stale`.
   - `missing` for an absent or mistyped value, which adds to no sum and
     prints `unknown` in the field the document shows for it, where a
     `stint_seconds` outside the assignment's 1 to 4294967295, an array
@@ -1083,7 +1143,8 @@ A report makes one listing call per 1,000 objects under `hosts/` and under
 `status.json` download for each printably named root of every build, and
 up to two more downloads for each root of a reported build; a root without
 suspects costs two downloads. An object the listing shows absent or empty
-adds at most one length read. `--build` leaves the `status.json` downloads
+adds at most one length read. The publisher's record costs one length
+read and, when it holds 1 byte up to its bound of 1 MiB, one download. `--build` leaves the `status.json` downloads
 in place, because rule 6 judges each host without a record by its newest
 snapshot of any build. The calls run one after another, so a report's run
 time grows with the number of roots the bucket holds, and `report` refuses
@@ -1093,8 +1154,9 @@ root stays under `roots/` until an operator deletes its
 objects. Deleting the prefix with credentials that allow it shortens later
 reports and takes that root out of its build's totals.
 
-`report` exits 2 when any host is `silent` or `unhealthy` or any root is
-flagged `alarm`, `no_pass`, `unreached`, `no_window` or `blocker`, 1 when any other
+`report` exits 2 when any host is `silent` or `unhealthy`, any root is
+flagged `alarm`, `no_pass`, `unreached`, `no_window` or `blocker`, or the
+`publisher` flag is raised, 1 when any other
 flag is set, 3
 when a bucket listing fails or passes its bound, or a download, a length
 read, the creation of the scratch directory or the signal handlers fail,

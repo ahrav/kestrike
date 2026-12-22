@@ -1792,6 +1792,85 @@ fn a_build_filter_that_matches_no_root_is_flagged_without_a_root() {
 }
 
 #[test]
+fn the_publishers_record_sets_the_exit_code_under_any_build_filter() {
+    let (one, two) = (build('1'), build('2'));
+    let healthy = root(status('a', "a", &one, 10, 9), "");
+    let hosts = || vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+    let reading = |record: Option<Value>| services::Reading {
+        object: record.map_or(Object::Absent, |record| {
+            Object::Read(record.to_string().into_bytes())
+        }),
+        observed: NOW,
+    };
+    let judged = |record: Option<Value>, only: Option<&str>| {
+        let mut report = Report::new(only, NOW);
+        report.add(&healthy);
+        report.publisher(&reading(record));
+        let (code, document) = report.finish(hosts());
+        let document = serde_json::to_value(&document).expect("the document serializes");
+        assert_eq!(document["exit"], code);
+        (code, document)
+    };
+    let stored_record = |outcome: &str, written: u64, reason: Value| {
+        json!({"format": 1, "written": written, "interval": 60, "head": "a".repeat(40),
+               "outcome": outcome, "reason": reason})
+    };
+    let (code, document) = judged(None, None);
+    assert_eq!((code, &document["flags"]), (0, &json!([])));
+    assert_eq!(document["publisher"]["outcome"], "unknown");
+    let one_interval = stored_record("published", NOW - 60, Value::Null);
+    let (code, document) = judged(Some(one_interval), None);
+    assert_eq!((code, &document["flags"]), (0, &json!([])));
+    assert_eq!(document["publisher"]["outcome"], "published");
+    let stale = stored_record("running", NOW - 241, json!("build"));
+    let refused = stored_record("refused", NOW, json!("the checkout is dirty"));
+    for (record, stale, reason) in [
+        (stale, true, "build"),
+        (refused, false, "the checkout is dirty"),
+    ] {
+        for only in [None, Some(one.as_str())] {
+            let (code, document) = judged(Some(record.clone()), only);
+            assert_eq!(code, 2, "{record}: {document:#}");
+            assert_eq!(
+                document["flags"],
+                json!([{"root": null, "flag": "publisher", "detail": {
+                    "head": "a".repeat(40), "outcome": record["outcome"], "reason": reason,
+                    "stale": stale, "written": record["written"],
+                }}]),
+                "under the build filter {only:?}"
+            );
+        }
+    }
+    let (code, document) = judged(
+        Some(stored_record("published", NOW - 241, Value::Null)),
+        Some(&two),
+    );
+    assert_eq!(code, 2, "a filter that matches no root keeps the flag");
+    assert_eq!(
+        flags(&document),
+        [
+            (Value::Null, "missing".to_owned()),
+            (Value::Null, "publisher".to_owned())
+        ]
+    );
+    let (code, document) = judged(Some(json!({"format": 2})), None);
+    assert_eq!(code, 1, "{document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "missing",
+                "detail": object("publisher.json", "its format is not 1")}])
+    );
+    let mut folded = Report::new(None, NOW);
+    folded.add(&healthy);
+    let (_, document) = folded.finish(hosts());
+    let document = serde_json::to_value(&document).expect("the document serializes");
+    assert!(
+        document.get("publisher").is_none(),
+        "a fold that read no record prints no member for it"
+    );
+}
+
+#[test]
 fn each_host_state_sets_its_flag_and_exit_code() {
     let one = build('1');
     let a = host('a');

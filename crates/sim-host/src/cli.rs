@@ -49,11 +49,16 @@ state; a new root that cannot be recorded pauses the runner in phase
 blocked instead. check reads assignment.json from the bucket, prints the
 partition and exits 0, or 2 when it refuses it. status prints the health
 record and exits 0, 1 for a warning, or 2 for a critical condition.
-publish stores each new head of main once, until SIGTERM or SIGINT.
+publish stores each new head of main once, until SIGTERM or SIGINT, and
+keeps its record at publisher.json: running with the pass's step while a
+pass runs, and how the last pass ended otherwise.
 report prints the host set's totals, one row per host under hosts and one
 count per host state under host_counts, and exits 0, 1 for a flag, 2 for
-a silent or unhealthy host or a root flagged alarm, no_pass, unreached,
-no_window or blocker, or 3 when the bucket cannot be read. A host is missing (1) when its record cannot be
+a silent or unhealthy host, a root flagged alarm, no_pass, unreached,
+no_window or blocker or a publisher flag, or 3 when the bucket cannot be
+read. A publisher flag is raised for a publisher.json whose outcome is
+refused, skipped or failed or that is older than twice its interval plus
+120 seconds. A host is missing (1) when its record cannot be
 read or parsed or contradicts its key, or when it uploads snapshots with
 no record; silent (2) when its record has a stint length of 1 to
 4294967295 seconds and is older than two of them; stopped, with no flag,
@@ -63,7 +68,8 @@ by its status verdict. A planned restart raises no flag while the stored
 record stays within two stint lengths of its written. Deleting a host's
 record retires the host once its newest snapshot is older than two stint
 lengths. --build ID, a build's SHA-256 in lowercase hex, limits the
-totals and the per-root flags to that build's roots; host flags and
+totals and the per-root flags to that build's roots; host flags, the
+publisher flag and
 unreadable envelopes of every build still set the exit code. watch runs
 one cycle, waits --interval seconds and repeats, until SIGTERM or SIGINT,
 then exits 0. Each cycle that reaches its report step replaces

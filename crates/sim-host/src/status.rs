@@ -57,7 +57,13 @@ pub fn share(cpu: Option<u64>, capacity: Option<u64>) -> Option<f64> {
 
 /// A record written after `now` is of age 0.
 pub fn stale(written: u64, stint_seconds: u64, now: u64) -> bool {
-    now.saturating_sub(written) > stint_seconds.saturating_mul(2)
+    older(written, stint_seconds.saturating_mul(2), now)
+}
+
+/// Whether a record written at `written` is more than `bound` seconds
+/// old at `now`. A record written after `now` is of age 0.
+pub fn older(written: u64, bound: u64, now: u64) -> bool {
+    now.saturating_sub(written) > bound
 }
 
 pub fn judge(health: &Health, now: u64) -> Verdict {

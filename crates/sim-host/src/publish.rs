@@ -3,10 +3,18 @@
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
 //! is refused for its content is skipped while `origin/main` names it.
+//!
+//! The loop keeps the publisher's record at [`RECORD`]. While a pass
+//! runs, a helper thread stores a record with outcome `running` and the
+//! pass's step: once at the pass's start, and again `--interval` seconds
+//! after each of its puts returns. The pass joins the helper before it
+//! stores the record of its own outcome, so that record is the last one
+//! of its pass.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -14,7 +22,7 @@ use crate::build::{self, Commit};
 use crate::capture::{self, Halt};
 use crate::cli::Publish;
 use crate::store::{Bucket, Error, LONG, SHORT};
-use crate::{file, signal};
+use crate::{file, host, signal};
 
 const GIT_WAIT: Duration = Duration::from_secs(600);
 const BUILD_WAIT: Duration = Duration::from_secs(4 * 3600);
@@ -22,9 +30,142 @@ const OUTPUT: u64 = 16 << 20;
 const HOST_FAULT: i32 = 4;
 const INTERRUPTED: i32 = 5;
 
+pub const RECORD: &str = "publisher.json";
+pub const RECORD_BOUND: u64 = 1 << 20;
+
+/// The age in seconds past which the report reads a record of a
+/// publisher with this `--interval` as stale: two intervals and
+/// [`SHORT`], the wait of one put. The helper measures `--interval` from
+/// the return of each put, and the loop measures it from the return of a
+/// pass's last put to the start of the next pass.
+pub fn stale_after(interval: u64) -> u64 {
+    interval.saturating_mul(2).saturating_add(SHORT.as_secs())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Running,
+    Published,
+    Current,
+    Skipped,
+    Refused,
+    Failed,
+}
+
+impl Outcome {
+    pub const ALL: [Self; 6] = [
+        Self::Running,
+        Self::Published,
+        Self::Current,
+        Self::Skipped,
+        Self::Refused,
+        Self::Failed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Published => "published",
+            Self::Current => "current",
+            Self::Skipped => "skipped",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|outcome| outcome.name() == name)
+    }
+}
+
+#[derive(Default)]
+struct Pass {
+    step: &'static str,
+    head: Option<String>,
+    ended: bool,
+}
+
+struct Progress {
+    pass: Mutex<Pass>,
+    changed: Condvar,
+}
+
+impl Progress {
+    fn new() -> Self {
+        let pass = Pass {
+            step: "fetch",
+            ..Pass::default()
+        };
+        Self {
+            pass: Mutex::new(pass),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Pass)) {
+        change(&mut self.pass.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.notify_all();
+    }
+
+    fn head(&self) -> Option<String> {
+        let pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        pass.head.clone()
+    }
+}
+
 struct Paths {
     checkout: PathBuf,
     state: PathBuf,
+}
+
+fn put_record(
+    bucket: &Bucket,
+    state: &Path,
+    interval: u64,
+    head: Option<&str>,
+    outcome: Outcome,
+    reason: Option<&str>,
+) -> Result<(), String> {
+    let reason = reason.map(|reason| file::cut(reason, crate::health::TEXT_MAX));
+    let record = json!({
+        "format": 1, "written": host::now_s(), "interval": interval, "head": head,
+        "outcome": outcome.name(), "reason": reason,
+    });
+    let path = state.join(RECORD);
+    file::save_json(&path, &record, RECORD_BOUND)?;
+    bucket
+        .replace(RECORD, &path, SHORT)
+        .map_err(|error| format!("{RECORD}: {error}"))
+}
+
+fn beat(bucket: &Bucket, state: &Path, interval: u64, progress: &Progress) {
+    let mut pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+    while !pass.ended && !signal::stopping() {
+        let (step, head) = (pass.step, pass.head.clone());
+        drop(pass);
+        let stored = put_record(
+            bucket,
+            state,
+            interval,
+            head.as_deref(),
+            Outcome::Running,
+            Some(step),
+        );
+        if let Err(error) = stored {
+            eprintln!("sim-host publish: {error}");
+        }
+        let until = Instant::now().checked_add(Duration::from_secs(interval));
+        pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        while !pass.ended && !signal::stopping() && until.is_none_or(|until| Instant::now() < until)
+        {
+            let poll = Duration::from_millis(100);
+            pass = progress
+                .changed
+                .wait_timeout(pass, poll)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
 }
 
 pub fn publish(options: &Publish) -> u8 {
@@ -63,9 +204,46 @@ pub fn publish(options: &Publish) -> u8 {
     let bucket = Bucket::new(&options.bucket);
     let mut skipped = None;
     while !signal::stopping() {
-        match once(&paths, &bucket, &mut skipped) {
-            Ok(report) => println!("{report}"),
-            Err(error) => eprintln!("sim-host publish: {error}"),
+        let progress = Progress::new();
+        let ended = std::thread::scope(|scope| {
+            let helper = std::thread::Builder::new().spawn_scoped(scope, || {
+                beat(&bucket, &paths.state, options.interval, &progress);
+            });
+            if let Err(error) = helper {
+                eprintln!("sim-host publish: the record's helper thread: {error}");
+            }
+            let ended = once(&paths, &bucket, &mut skipped, &progress);
+            progress.update(|pass| pass.ended = true);
+            ended
+        });
+        let head = progress.head();
+        let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
+        let (outcome, reason) = match ended {
+            Ok((outcome, report)) => {
+                println!("{report}");
+                (outcome, kept().filter(|_| outcome == Outcome::Skipped))
+            }
+            Err(Failure::Refused(error)) => {
+                eprintln!("sim-host publish: {error}");
+                (Outcome::Refused, kept())
+            }
+            Err(Failure::Retry(error)) => {
+                eprintln!("sim-host publish: {error}");
+                (Outcome::Failed, Some(error))
+            }
+        };
+        if !signal::stopping() {
+            let stored = put_record(
+                &bucket,
+                &paths.state,
+                options.interval,
+                head.as_deref(),
+                outcome,
+                reason.as_deref(),
+            );
+            if let Err(error) = stored {
+                eprintln!("sim-host publish: {error}");
+            }
         }
         signal::wait(options.interval);
     }
@@ -75,6 +253,12 @@ pub fn publish(options: &Publish) -> u8 {
 enum Failure {
     Refused(String),
     Retry(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Retry(error)
+    }
 }
 
 fn run(
@@ -180,7 +364,12 @@ fn clean_record(record: &[u8], head: &str) -> Result<(), String> {
     }
 }
 
-fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<Value, String> {
+fn once(
+    paths: &Paths,
+    bucket: &Bucket,
+    skipped: &mut Option<(String, String)>,
+    progress: &Progress,
+) -> Result<(Outcome, Value), Failure> {
     let checkout = &paths.checkout;
     let work = paths.state.join("publish");
     let scratch = paths.state.join("scratch");
@@ -193,10 +382,11 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
         .trim()
         .to_owned();
     if !build::is_commit(&head) {
-        return Err(format!("origin/main names {head:?}, which is no commit id"));
+        return Err(format!("origin/main names {head:?}, which is no commit id").into());
     }
+    progress.update(|pass| pass.head = Some(head.clone()));
     // A refused head is skipped only while `origin/main` still names it.
-    if skipped.as_deref() != Some(head.as_str()) {
+    if skipped.as_ref().is_some_and(|(named, _)| *named != head) {
         *skipped = None;
     }
     let commit_key = format!("commits/{head}.json");
@@ -204,17 +394,19 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
         Ok(record) => {
             record_of(&record, &commit_key, &head)?;
             let pointed = point(bucket, &scratch, &record)?;
-            return Ok(json!({"head": head, "published": false, "current": pointed}));
+            let report = json!({"head": head, "published": false, "current": pointed});
+            return Ok((Outcome::Current, report));
         }
         Err(Error::Missing) => {}
-        Err(error) => return Err(format!("{commit_key}: {error}")),
+        Err(error) => return Err(format!("{commit_key}: {error}").into()),
     }
-    if skipped.as_deref() == Some(head.as_str()) {
-        return Ok(json!({"head": head, "skipped": true}));
+    if skipped.is_some() {
+        return Ok((Outcome::Skipped, json!({"head": head, "skipped": true})));
     }
-    let refused = |skipped: &mut Option<String>, reason: String| {
-        *skipped = Some(head.clone());
-        Err(format!("{head} publishes nothing: {reason}"))
+    let refused = |skipped: &mut Option<(String, String)>, reason: String| {
+        let error = format!("{head} publishes nothing: {reason}");
+        *skipped = Some((head.clone(), reason));
+        Err(Failure::Refused(error))
     };
     let dirty = git(checkout, &["status", "--porcelain"])?;
     if !dirty.trim().is_empty() {
@@ -226,6 +418,7 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
             ),
         );
     }
+    progress.update(|pass| pass.step = "build");
     git(checkout, &["checkout", "--quiet", "--detach", &head])?;
     let program = checkout.join("target/release/campaign");
     file::remove_file(&program).map_err(|error| format!("{}: {error}", program.display()))?;
@@ -245,7 +438,7 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     match built {
         Ok(_) => {}
         Err(Failure::Refused(reason)) => return refused(skipped, reason),
-        Err(Failure::Retry(reason)) => return Err(reason),
+        Err(retry) => return Err(retry),
     }
     match file::exists(&program) {
         Ok(true) => {}
@@ -253,8 +446,9 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
             let reason = format!("cargo build wrote no {}", program.display());
             return refused(skipped, reason);
         }
-        Err(error) => return Err(format!("{}: {error}", program.display())),
+        Err(error) => return Err(format!("{}: {error}", program.display()).into()),
     }
+    progress.update(|pass| pass.step = "archive");
     let archive = work.join("archive");
     let archived = run(
         &program,
@@ -266,11 +460,11 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     match archived {
         Ok(_) => {}
         Err(Failure::Refused(reason)) => return refused(skipped, reason),
-        Err(Failure::Retry(reason)) => return Err(reason),
+        Err(retry) => return Err(retry),
     }
     let record = file::read(&archive.join("build"), 1 << 20)
         .map_err(|error| error.to_string())?
-        .ok_or("the archive holds no build record")?;
+        .ok_or_else(|| "the archive holds no build record".to_owned())?;
     if let Err(reason) = clean_record(&record, &head) {
         return refused(skipped, reason);
     }
@@ -287,16 +481,17 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
                 let reason = format!("{} is longer than {bound} bytes", path.display());
                 return refused(skipped, reason);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
+    progress.update(|pass| pass.step = "upload");
     let archive_put = put_or_keep(bucket, &build::key(&build, "archive.tar"), &tarball)?;
     let campaign_key = build::key(&build, "campaign");
     let campaign_put = put_or_keep(bucket, &campaign_key, &program)?;
     let campaign = if campaign_put {
         file::sha256_file(&program)
             .map_err(|error| format!("{}: {error}", program.display()))?
-            .ok_or("the built campaign binary is missing")?
+            .ok_or_else(|| "the built campaign binary is missing".to_owned())?
     } else {
         bucket
             .sha256(&campaign_key)
@@ -320,14 +515,15 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     record_of(&record, &commit_key, &head)?;
     let pointed = point(bucket, &scratch, &record)?;
     file::remove_entry(&work).map_err(|error| format!("{}: {error}", work.display()))?;
-    Ok(json!({
+    let report = json!({
         "head": head,
         "build": build,
         "published": true,
         "archive_stored": archive_put,
         "campaign_stored": campaign_put,
         "current": pointed,
-    }))
+    });
+    Ok((Outcome::Published, report))
 }
 
 #[cfg(test)]

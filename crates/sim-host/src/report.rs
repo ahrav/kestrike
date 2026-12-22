@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 use crate::hosts::{self, CLOCK_SKEW_S, Record, State};
 use crate::lenient::{ELEMENTS, Lenient, Shape, object as typed};
 use crate::snapshot::{self, LIST_BOUND, OBJECTS, OUTPUT_BOUND};
-use crate::store::{Bounded, Bucket, Error, LONG};
-use crate::{assignment, file, host, instance, signal, status};
+use crate::store::{Bounded, Bucket, Error, LONG, SHORT};
+use crate::{assignment, file, host, instance, publish, services, signal, status};
 
 const EXAMPLES: u64 = 8;
 const OTHER: &str = "other";
@@ -483,7 +483,7 @@ fn counts_suspects(envelope: &Envelope) -> bool {
     })
 }
 
-fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
+pub(crate) fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
     match bucket.head(key) {
         Ok(head) => Ok(Some(head.length)),
         Err(Error::Missing) => Ok(None),
@@ -491,7 +491,7 @@ fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
-fn parse<T: Shape>(object: &Object<Vec<u8>>) -> Object<T> {
+pub(crate) fn parse<T: Shape>(object: &Object<Vec<u8>>) -> Object<T> {
     match object {
         Object::Read(bytes) => match serde_json::from_slice::<Lenient<T>>(bytes) {
             Ok(Lenient::Typed(value)) => Object::Read(value),
@@ -546,6 +546,7 @@ enum Flag {
     Held,
     Blocker,
     Unresolved,
+    Publisher,
 }
 
 impl Flag {
@@ -563,6 +564,7 @@ impl Flag {
             Self::Held => "held",
             Self::Blocker => "blocker",
             Self::Unresolved => "unresolved",
+            Self::Publisher => "publisher",
         }
     }
 
@@ -576,6 +578,7 @@ impl Flag {
                 | Self::Unreached
                 | Self::NoWindow
                 | Self::Blocker
+                | Self::Publisher
         )
     }
 }
@@ -720,6 +723,7 @@ pub(crate) struct Report<'a> {
     rows: Map<String, Value>,
     flags: Flags,
     newest: BTreeMap<String, Newest>,
+    publisher: Option<services::Publisher>,
 }
 
 impl<'a> Report<'a> {
@@ -732,6 +736,23 @@ impl<'a> Report<'a> {
             rows: Map::new(),
             flags: Flags::default(),
             newest: BTreeMap::new(),
+            publisher: None,
+        }
+    }
+
+    pub(crate) fn publisher(&mut self, reading: &services::Reading) {
+        let (row, raised) = services::publisher(reading, self.now);
+        self.raise(publish::RECORD, Flag::Publisher, raised);
+        self.publisher = Some(row);
+    }
+
+    fn raise(&mut self, key: &str, flag: Flag, raised: services::Raised) {
+        match raised {
+            services::Raised::Nothing => {}
+            services::Raised::Missing(reason) => {
+                self.flags.raise(None, Flag::Missing, object(key, &reason));
+            }
+            services::Raised::Flagged(detail) => self.flags.raise(None, flag, detail),
         }
     }
 
@@ -862,6 +883,7 @@ impl<'a> Report<'a> {
             format: 1,
             host_counts: section.counts(),
             hosts: section.rows,
+            publisher: self.publisher,
             roots: self.rows,
         };
         (code, document)
@@ -880,6 +902,8 @@ pub(crate) struct Document {
     format: u8,
     host_counts: BTreeMap<&'static str, u64>,
     hosts: BTreeMap<String, hosts::Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<services::Publisher>,
     roots: Map<String, Value>,
 }
 
@@ -1621,7 +1645,13 @@ pub fn run(bucket: &str, only: Option<&str>) -> u8 {
     let now = host::now_s();
     let mut report = Report::new(only, now);
     let fetched = fetch(&bucket, &scratch, only, |root| report.add(root))
-        .and_then(|()| hosts::fetch(&bucket, &scratch, LISTED, now));
+        .and_then(|()| hosts::fetch(&bucket, &scratch, LISTED, now))
+        .and_then(|records| {
+            let bound = publish::RECORD_BOUND;
+            let reading = services::read(&bucket, &scratch, publish::RECORD, bound, SHORT)?;
+            report.publisher(&reading);
+            Ok(records)
+        });
     let _ = std::fs::remove_dir_all(&scratch);
     let records = match fetched {
         Ok(records) => records,
