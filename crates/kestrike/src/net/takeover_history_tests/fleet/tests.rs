@@ -1621,12 +1621,30 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     assert_eq!(of, shard.get());
     let raised = (reread.shards[at].activated.iter()).find(|(tenure, _)| *tenure == deposed);
     let &(_, host) = raised.expect("the deposed tenure's activation");
+    assert!(
+        reread
+            .evidence
+            .activations
+            .contains(&(shard, deposed, host))
+    );
+    let drops = &reread.evidence.drops;
+    assert!(
+        drops
+            .iter()
+            .all(|drop| (drop.shard, drop.tenure) != (shard, deposed))
+    );
     assert_eq!(reread.shards[at].recoveries.len(), 2);
+    let own = reread.shards[at].recoveries[1].tenure;
+    assert!(reread.duties.lines.contains(&(shard.get(), own)));
     misread(
         &reread,
         &[(
-            "a recovery refiled under a tenure that a takeover deposed before its session opened",
+            "a recovery refiled under a tenure that a takeover deposed before its session opened, with its own tenure's recovery line taken out",
             &|report| {
+                report
+                    .duties
+                    .lines
+                    .retain(|line| *line != (shard.get(), own));
                 let served = &mut report.shards[at].recoveries[1];
                 (served.tenure, served.host) = (deposed, host);
             },
