@@ -278,11 +278,19 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   returns a unit so left, and RB-control-plane step 3 applies to it only where step R1's evidence shows it free
   of every hold. Only on that showing, follow
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of each run
-  whose rollback skipped the start because another run held the unit; step 3 requires each such run's reply to
-  show its recorded `TableId` before any start it would otherwise give the unit, and proceeds by exit status
+  of step R1 whose rollback skipped the start because another run held the unit and for which no later
+  checked start of that unit on that host is recorded; step 3 requires each such run's reply to show its
+  recorded `TableId` before any start it would otherwise give the unit, and proceeds by exit status
   without that check if the records show no such skip. A unit that read `inactive`, `failed` or `deactivating`
   stays as it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a
-  listed `start` or `restart` job for that unit. On that showing return it as for a unit that read
+  listed `start` or `restart` job for that unit. On that showing, use this step's state and jobs reads, the
+  unit's status and its journal. If a run that started behind the listing ended by itself before the stop or
+  exited 2, 3 or 4, record that run's exit and leave the unit stopped; for 3 take this step's Deviation. If
+  the unit is not shown stopped, give no start and take the Deviation. If the reads cannot account for the
+  listed job and every run started behind the listing, leave the unit stopped, record which outcome is unknown
+  and escalate to `{escalation_store}` with each record of step R1 that was read. Only where none of those
+  refusals applies and this step's records show that its stop cancelled the listed job or ended a run started
+  behind the listing, and that no such run ended by itself before the stop, return it as for a unit that read
   `activating`, but only if the planned restore did not take place, `describe-table` still shows the `TableId`
   this run recorded and the read of step R1's evidence immediately ahead of the start shows the unit free of
   every other run's hold. For the unit's own return, `Restart=always`, the 30-second wait and the exception for
