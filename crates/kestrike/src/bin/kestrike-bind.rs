@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniError, EniRequest, Host,
-    IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
+    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniError, EniRequest,
+    Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
     ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES,
     VfioPosture, WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial,
     is_volume_id, mappings_path, prepare_state_dir, serial_of,
@@ -706,10 +706,10 @@ fn bind_slip(
             ),
             "give each --other-state-dir another owner's state directory",
         ),
-        BindError::Mappings(
-            error @ (MappingsError::Version | MappingsError::Instance | MappingsError::Boot),
-        ) => record_slip(error, arguments),
-        BindError::EarlierBoot(_) => record_slip(&MappingsError::Boot, arguments),
+        BindError::Mappings(error @ (MappingsError::Version | MappingsError::Instance)) => {
+            record_slip(error, arguments)
+        }
+        BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
@@ -741,16 +741,58 @@ fn bind_slip(
     }
 }
 
+fn left_in_place(record: &str) -> String {
+    format!(
+        "where the binding meant belongs to another directory, give that one as --state-dir; \
+         otherwise escalate with this output to the owner of the host's bindings, and leave the \
+         record {record} in place"
+    )
+}
+
+fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> {
+    let record = arguments.record();
+    let earlier = format!(
+        "the record {record} holds another boot ID than /proc/sys/kernel/random/boot_id reads, \
+         as a bind of an earlier boot of this instance leaves it in a state directory that a \
+         reboot keeps, and a release clears such a record only where"
+    );
+    let cause = match kept {
+        EarlierBoot::BootId => format!(
+            "{earlier} both IDs have the kernel's form, five groups of 8, 4, 4, 4 and 12 \
+             lowercase hexadecimal digits joined by hyphens: one of the two has another form"
+        ),
+        EarlierBoot::Device {
+            bdf,
+            kernel,
+            recorded,
+            pci,
+            driver,
+        } => {
+            let pair = match pci {
+                Some((vendor, device)) => format!("the PCI pair {vendor:04x}:{device:04x}"),
+                None => "no PCI pair that could be read".to_owned(),
+            };
+            let on = match driver {
+                Some(Some(driver)) => format!("the driver {driver}"),
+                Some(None) => "no driver".to_owned(),
+                None => "a driver link that could not be read".to_owned(),
+            };
+            format!(
+                "{earlier} each device it names holds a PCI pair the record admits and is on \
+                 its kernel driver, which the record names as its original driver: for the \
+                 device at {bdf} the release read {pair} and {on}, the record names the \
+                 original driver {recorded}, and the clear needs {kernel}"
+            )
+        }
+    };
+    Slip::of(cause, left_in_place(&record))
+}
+
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = matches!(arguments.action, Action::Release);
     let others = arguments.others_named();
     let format = "holds no format= line of the format this build writes";
-    let kept = format!(
-        "where the binding meant belongs to another directory, give that one as --state-dir; \
-         otherwise escalate with this output to the owner of the host's bindings, and leave the \
-         record {record} in place"
-    );
     match error {
         MappingsError::Version => match (release, arguments.others.is_empty()) {
             (true, true) => Slip::of(
@@ -784,15 +826,7 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                  /sys/devices/virtual/dmi/id/board_asset_tag reads on this host: a bind on \
                  another instance wrote it"
             ),
-            kept,
-        ),
-        MappingsError::Boot if release => Slip::of(
-            format!(
-                "the record {record} holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads: a bind of an earlier boot of this \
-                 instance wrote it, and the state directory kept it through the reboot"
-            ),
-            kept,
+            left_in_place(&record),
         ),
         MappingsError::Instance
         | MappingsError::Boot
@@ -2330,23 +2364,105 @@ mod tests {
                 "leave the record /run/kb/mappings in place",
             ],
         );
-        let boot = BindError::Mappings(MappingsError::Boot);
-        let boot = bind_lines(&boot, &release_request(&others), None);
+        let earlier = "the record /run/kb/mappings holds another boot ID than \
+                       /proc/sys/kernel/random/boot_id reads, as a bind of an earlier boot of this \
+                       instance leaves it in a state directory that a reboot keeps";
+        let kept = [
+            "where the binding meant belongs to another directory, give that one as --state-dir",
+            "escalate with this output to the owner of the host's bindings",
+            "leave the record /run/kb/mappings in place",
+        ];
+        let device = |bdf: &str, kernel, pci, driver: Option<Option<&str>>| {
+            BindError::EarlierBoot(EarlierBoot::Device {
+                bdf: bdf.into(),
+                kernel,
+                recorded: kernel.into(),
+                pci,
+                driver: driver.map(|driver| driver.map(str::to_owned)),
+            })
+        };
+        let on_vfio = device(
+            "0000:00:1f.0",
+            "nvme",
+            Some((0x1d0f, 0x8061)),
+            Some(Some("vfio-pci")),
+        );
+        let boot = bind_lines(&on_vfio, &release_request(&others), None);
         assert_slip(
             &boot,
             "kestrike-bind: Mappings(Boot)",
             &[
-                "the record /run/kb/mappings holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads",
-                "a bind of an earlier boot of this instance wrote it",
+                earlier,
+                "a release clears such a record only where each device it names holds a PCI pair \
+                 the record admits and is on its kernel driver, which the record names as its \
+                 original driver",
+                "for the device at 0000:00:1f.0 the release read the PCI pair 1d0f:8061 and the \
+                 driver vfio-pci, the record names the original driver nvme, and the clear needs \
+                 nvme",
             ],
-            &[
-                "where the binding meant belongs to another directory, give that one as --state-dir",
-                "escalate with this output to the owner of the host's bindings",
-                "leave the record /run/kb/mappings in place",
-            ],
+            &kept,
         );
-        for lines in [&own, &either, &bound, &instance, &boot] {
+        let unbound = device("0000:00:06.0", "ena", Some((0x1d0f, 0xec20)), Some(None));
+        let unbound = bind_lines(&unbound, &release_request(&[]), None);
+        assert_slip(
+            &unbound,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "for the device at 0000:00:06.0 the release read the PCI pair 1d0f:ec20 and no \
+                 driver, the record names the original driver ena, and the clear needs ena",
+            ],
+            &kept,
+        );
+        let unread = device("0000:00:1f.0", "nvme", None, None);
+        let unread = bind_lines(&unread, &release_request(&[]), None);
+        assert_slip(
+            &unread,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "for the device at 0000:00:1f.0 the release read no PCI pair that could be read \
+                 and a driver link that could not be read, the record names the original driver \
+                 nvme, and the clear needs nvme",
+            ],
+            &kept,
+        );
+        let renamed = BindError::EarlierBoot(EarlierBoot::Device {
+            bdf: "0000:00:1f.0".into(),
+            kernel: "nvme",
+            recorded: "pci\nstub".into(),
+            pci: Some((0x1d0f, 0x8061)),
+            driver: Some(Some("nvme".into())),
+        });
+        let renamed = bind_lines(&renamed, &release_request(&[]), None);
+        assert_slip(
+            &renamed,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                r"the release read the PCI pair 1d0f:8061 and the driver nvme, the record names the original driver pci\nstub, and the clear needs nvme",
+            ],
+            &kept,
+        );
+        let form = BindError::EarlierBoot(EarlierBoot::BootId);
+        let form = bind_lines(&form, &release_request(&[]), None);
+        assert_slip(
+            &form,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                earlier,
+                "a release clears such a record only where both IDs have the kernel's form, five \
+                 groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by hyphens: one \
+                 of the two has another form",
+            ],
+            &kept,
+        );
+        let plain = BindError::Mappings(MappingsError::Boot);
+        assert_eq!(
+            bind_lines(&plain, &release_request(&[]), None),
+            ["kestrike-bind: Mappings(Boot)"],
+            "the code with no fact of a release's check carries no cause"
+        );
+        for lines in [
+            &own, &either, &bound, &instance, &boot, &unbound, &unread, &renamed, &form,
+        ] {
             for word in ["remove", "delete", "rm ", "unlink", "discard"] {
                 assert!(!lines[2].contains(word), "{word}: {lines:#?}");
             }
@@ -2894,7 +3010,8 @@ mod tests {
         .chain(identity.map(BindError::Identity))
         .chain(eni.map(BindError::Eni))
         .chain(wc.map(BindError::Wc))
-        .chain(mappings.map(BindError::Mappings));
+        .chain(mappings.map(BindError::Mappings))
+        .chain([BindError::EarlierBoot(EarlierBoot::BootId)]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
         for sample in samples {
@@ -3264,7 +3381,7 @@ mod tests {
 
     fn refused_in_the_child() -> ! {
         let arguments = release_request(&[]);
-        let error = BindError::Mappings(MappingsError::Boot);
+        let error = BindError::EarlierBoot(EarlierBoot::BootId);
         let refusal = Refusal {
             error: &error,
             slip: bind_slip(&error, &arguments, None),
