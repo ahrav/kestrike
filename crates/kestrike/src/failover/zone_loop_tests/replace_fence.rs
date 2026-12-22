@@ -3348,6 +3348,35 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_fli
 }
 
 #[test]
+fn a_lost_spare_behind_the_loop_s_own_detach_waits_under_fence_with_no_loss_read_fresh() {
+    use super::super::observe::{condition, error};
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    cell.fixture.world.volume(lost.active, unread);
+    let spare = cell.shard(1).spare.expect("a named spare").0;
+    cell.fixture.world.volume(spare, error());
+    let attempt = receipt(&cell, 1).expect("a pending receipt").attempt;
+    let mut alarms = 0;
+    for _ in 0..FLIP_TICKS / 4 {
+        let waited = turn(&mut cell);
+        let held = receipt(&cell, 1).expect("a pending receipt");
+        assert_eq!(
+            held.attempt, attempt,
+            "{}: the lost spare's abandon ran with no loss read fresh behind the loop's own detach",
+            waited.at
+        );
+        if verdict(&waited) == Some(Verdict::Alarm(Reason::Fence)) {
+            alarms += 1;
+        }
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+    }
+    assert!(alarms > 2, "{alarms}");
+}
+
+#[test]
 fn kept_loss_evidence_beside_an_impaired_volume_latches_the_hold_until_its_release() {
     use crate::failover::reconcile::OperatorRelease;
     let Fenced { mut cell, lost, .. } = fenced_zone();

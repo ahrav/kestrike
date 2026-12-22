@@ -527,7 +527,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
-            if !judged.complete || judged.streak < needed {
+            let behind = self.fence_detached(shard, records);
+            if !judged.complete || judged.streak < needed || (behind && !loss_read) {
                 return (self.unconfirmed(gate, tick, (shard, target), records), None);
             }
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
