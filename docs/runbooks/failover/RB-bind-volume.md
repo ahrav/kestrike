@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -439,6 +439,29 @@ statements, and what does not:
   kept lines were read on a host. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
+
+### Before step 1: the reads of the Entry conditions, as a list
+
+The Entry conditions' row holds the rule of each read below. This list holds the lines to type, in the row's
+order, and the condition each stands under. A read that prints another form than the row states, or that does
+not return within `{bind_wait}`, stops the procedure as the row says.
+
+1. On every host: `findmnt --nofsroot -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN --target {bind_state_dir}`. It prints
+   one line; the type reads `xfs` or `ext4`, and the options hold none of `norecovery`, `noload`, `nobarrier`
+   and `barrier=0`.
+2. Where that line's type reads `ext4`: `dumpe2fs -h <device>`, `lsblk -dno KNAME,MAJ:MIN <device>` and
+   `cat /proc/fs/ext4/<kernel name>/options`, as the row reads each.
+3. On every host: `ps -ww -C kestrike-client -o pid,user,lstart,args`. A line with `serve`, `start-fail` or
+   `stop`, or one whose words cannot be read, bars the bind. The heading alone clears nothing: the evidence
+   that no hosted client ran on this boot is the operator's recorded account in `{evidence_store}`.
+4. Where the operator file names a client unit `{client_unit}`: `journalctl -b --no-pager -u {client_unit}`.
+5. Where the operator file names a client state directory `{client_state_dir}`:
+   `LC_ALL=C ls -la {client_state_dir}`, then the row's three `grep -x` reads of `ready` and `end`.
+6. Where an earlier build published a record under a staging name in `{bind_state_dir}`: the row's move of
+   that file to a `.legacy` name, behind its masks, before an upgraded process first takes the directory's
+   owner lock.
+
+The reads of items 3 to 5 are made afresh right before step 3's bind.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
