@@ -96,14 +96,16 @@ entry under the staging name of a key file it is about to write, the staged key 
 ended ahead of the rename leaves among them; that refusal's line holds `the staging name of` and names the file.
 Where the sweep of a host key's or an assignment's staging name fails, at its listing, at its read of the user,
 at an entry's open or read, at an unlink or at the directory's sync, `init` ends with status 1, writes nothing,
-and prints a line that holds `the staging sweep ahead of the write of`, names the file and gives the cause. That
-end names no entry to move. The sweep can have removed a whole or empty staging file ahead of its failure, the
-host key's ahead of the assignment's, and behind a failed sync of the directory that removal is not yet durable.
+and prints a line that holds `the staging sweep ahead of the write of`, names the file and gives the cause.
+That end names no entry to move: where its cause names a staging entry, as behind a failed open, read or
+unlink, that entry is left where it stands. The sweep can have removed a whole or empty staging file ahead of
+its failure, the host key's ahead of the assignment's, and behind a failed sync of the directory that removal
+is not yet durable.
 Run `init` again once the cause is cleared; where the line returns, escalate to `{escalation_owner}` with it.
-Such an entry stays until the lab host's operator moves it aside and runs `init` again, by the item on a kept
-staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation: under that item's guard for the
-state directory's owner lock, with no listing, from the item's first read of the entry through its move and
-its sync.
+An entry that `init` ends over with a line that holds `the staging name of` stays until the lab host's operator
+moves it aside and runs `init` again, by the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md)
+step 3's Deviation: under that item's guard for the state directory's owner lock, with no listing, from the
+item's first read of the entry through its move and its sync.
 That guard holds off the takers of one state directory's lock. A key file that the configurations of several
 owners name has a writer in the `init` of each, and one state directory's lock holds off none of the others: for
 a key file, the operator holds off the `init` of every configuration of the host whose `keys` line names that
