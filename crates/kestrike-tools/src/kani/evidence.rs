@@ -72,7 +72,7 @@ impl Evidence {
     /// name whose status shows a symbolic link or whose open fails with `ELOOP`,
     /// `<name> is larger than <READ_BOUND> bytes` for a file whose opened descriptor reports a
     /// length above the bound, `<name> names no entry of the evidence directory` for a name that is
-    /// empty, `.`, `..` or holds a `/`, and [`Error::Os`] for a status or an open of the name that
+    /// empty, `.`, `..` or holds a `/`, and [`Error::Os`] for a status of the name that
     /// fails with an error other than `ENOENT` or `ENOTDIR`, for a failed status of the opened
     /// descriptor, for a failed read, for a buffer of the reported length and one byte that cannot
     /// be reserved, and for a failed close after a whole read. `ENOENT` and `ENOTDIR` give
