@@ -2385,14 +2385,19 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
         std::format!("{prefix}\nparent 2049 131\n"),
     )
     .unwrap();
+    std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
+    std::fs::write(replies.join("scratch"), "").unwrap();
+    let readable = root.join("midr_el1");
+    std::fs::write(&readable, "0x00000000410fd841\n").unwrap();
     symlink("link-to-itself", root.join("link-to-itself")).unwrap();
     symlink("nowhere", root.join("link-to-nothing")).unwrap();
     let mut registers = std::vec![
-        (root.join("link-to-itself"), ""),
-        (root.join("link-to-nothing"), ""),
+        (readable, None),
+        (root.join("link-to-itself"), Some("")),
+        (root.join("link-to-nothing"), Some("")),
     ];
     match unreadable_file() {
-        Some(memory) => registers.push((memory.to_path_buf(), "(os error 5)")),
+        Some(memory) => registers.push((memory.to_path_buf(), Some("(os error 5)"))),
         None => std::eprintln!(
             "the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails: the row of a read \
              that fails behind its open is skipped: this host gives no /proc/self/mem that opens \
@@ -2422,6 +2427,15 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
             "{name}: the build starts one read, of this register: {stderr}"
         );
         std::fs::remove_file(&read).unwrap();
+        let Some(ending) = ending else {
+            let words = read_if_present(&called).unwrap_or_default();
+            assert!(
+                words.starts_with("clone "),
+                "{name}: a build over a register it reads reaches git clone: {words:?}: {stderr}"
+            );
+            std::fs::remove_file(&called).unwrap();
+            continue;
+        };
         let line = std::format!("native-install: reading {name} failed: ");
         let reason = stderr
             .split_once(&line)
@@ -4321,6 +4335,7 @@ impl Warm {
             .arg(&config)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", target)
+            .env("CARGO_BUILD_BUILD_DIR", self.tree.0.join("caller-build"))
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
             .env_remove("SPDK_SYS_ARCHIVES")
