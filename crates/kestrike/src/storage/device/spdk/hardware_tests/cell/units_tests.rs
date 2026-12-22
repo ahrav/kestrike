@@ -3641,13 +3641,12 @@ fn ended_sleeps_one_poll_between_two_listings() {
     let base = base(scratch.path());
     let own = unit_name(&base, 1);
     let mut units = Placed::of(vec![(own.clone(), Ok(launched_at(STATE)))]);
-    let (mut read_at, mut readings) = (Vec::new(), 0_u64);
+    let mut read_at = Vec::new();
     let mut stamped = || {
         read_at.push(Instant::now());
-        readings += 1;
-        Some(readings)
+        u64::try_from(read_at.len()).ok()
     };
-    let ended_now = ended(&base, STATE, &mut units, (&mut stamped, u64::MAX));
+    let ended_now = ended(&base, STATE, &mut units, (&mut stamped, 3));
     assert_eq!(ended_now, Ok(true));
     assert_eq!((units.stopped.clone(), units.listings), (vec![own], 2));
     assert_eq!(read_at.len(), 2, "one reading behind each listing");
