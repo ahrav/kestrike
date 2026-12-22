@@ -1770,9 +1770,34 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
             -8 * window,
             "{destinations} destinations: ten named units count eight split reads, eleven count none"
         );
+        assert_eq!(
+            (step(2) - step(12), step(1) - step(12)),
+            (window, 1),
+            "{destinations} destinations: a third named unit adds the first split read, a second adds a mask byte alone"
+        );
+        let at = |units: u32| {
+            let held = (1, 4 * UNIT_LEN);
+            SlotDecode::bytes((units, slot_units), &limits, destinations, held).unwrap() as i128
+        };
+        let step = |units: u32| at(units + 1) - at(units);
+        assert_eq!(
+            step(10) - step(14),
+            -4 * window,
+            "{destinations} destinations: ten named units in four-unit windows count the four reads they touch"
+        );
         let wide = (UNIT_LEN as u128) << 64;
-        assert_eq!(chunk_bytes((2, 2), destinations, wide) as i128, window);
+        assert_eq!(
+            chunk_bytes((8, 8), destinations, wide) as i128,
+            3 * window,
+            "{destinations} destinations: one window of eight named units and a split for each of its two touched reads"
+        );
     }
+    use super::checkpoint::split_reads;
+    assert_eq!(
+        [(2, 9), (3, 9), (10, 9), (10, 3), (11, 9)]
+            .map(|(units, reads)| split_reads(units, 1000, reads)),
+        [0, 1, 8, 3, 0]
+    );
 }
 
 #[test]
@@ -1911,12 +1936,23 @@ fn a_compact_slot_whose_every_read_splits_beside_entries_crossing_both_cuts_peak
         let charged = SlotDecode::bytes((named, named), &limits(), 1, (1, UNIT_LEN)).unwrap();
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
+        super::checkpoint::HELD.set(Some(Vec::with_capacity(2 * units)));
         let mut fed = Fed::reading_under(write, units, (limits(), named), 1, (READER, CAPTURE));
         let replay = fed.decode.work().unwrap();
         assert!(matches!(replay, Work::Replay(_)), "{write:?}");
         for (at, unit) in slot.units.iter().enumerate() {
             fed.land(at, &unit[..]);
         }
+        let held = super::checkpoint::HELD.take().unwrap();
+        let continued: Vec<_> = held.iter().filter(|&&(_, skip, _)| skip > 0).collect();
+        let expected: Vec<_> = (1..data as u32)
+            .map(|unit| (unit, CHARGED, least - CHARGED))
+            .collect();
+        assert_eq!(
+            continued,
+            expected.iter().collect::<Vec<_>>(),
+            "{write:?}: every read of a data unit before the last splits"
+        );
         let state = fed.decode.chunk_state();
         fed.decode.landed(run(replay));
         settle(&mut fed.decode, None);

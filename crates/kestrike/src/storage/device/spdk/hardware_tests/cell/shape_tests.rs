@@ -1140,9 +1140,10 @@ fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budg
         (600_000, 249_378_796),
         (763_789, 268_431_495),
     ];
-    for (objects, base) in base {
-        let units = u32::try_from(crate::failover::records::slot_units(objects)).unwrap();
-        let charge = charge_of(&shape, Some(units));
+    let units = base.map(|(objects, _)| {
+        Some(u32::try_from(crate::failover::records::slot_units(objects)).unwrap())
+    });
+    for ((objects, base), charge) in base.into_iter().zip(charges_of(&shape, &units)) {
         assert!(
             charge <= base && charge <= ENGINE_BUDGET,
             "{charge} bytes charged for {objects} objects beside {base} on main at ebe317850439"
@@ -1174,8 +1175,8 @@ fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figu
         179_604_829,
         179_609_440,
     ];
-    for (units, main) in (3..).zip(main) {
-        let charge = charge_of(&shape, Some(units));
+    let named: Vec<Option<u32>> = (3..=10).map(Some).collect();
+    for ((units, main), charge) in (3..).zip(main).zip(charges_of(&shape, &named)) {
         assert!(
             charge <= main,
             "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"

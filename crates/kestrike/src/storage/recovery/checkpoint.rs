@@ -1677,6 +1677,11 @@ pub(crate) fn split_reads(units: u32, slot_units: u32, reads: usize) -> usize {
     }
 }
 
+fn touched(units: u32, window_len: u128) -> (u128, u128) {
+    let per = (window_len / UNIT_LEN as u128).max(1);
+    (per, u128::from(units.saturating_sub(1)).div_ceil(per) + 1)
+}
+
 /// [`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four
 /// chunk handles, four pending places, and two four-word masks. Each read [`split_reads`] counts adds its second
 /// window.
@@ -1685,8 +1690,7 @@ pub(crate) fn chunk_bytes(
     destinations: usize,
     window_len: u128,
 ) -> u128 {
-    let per = (window_len / UNIT_LEN as u128).max(1);
-    let touched = u128::from(units.saturating_sub(1)).div_ceil(per) + 1;
+    let (per, touched) = touched(units, window_len);
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
     let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
@@ -1823,6 +1827,10 @@ impl Tally {
     /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
     fn past(&self, charged: u64) -> bool {
         self.has_compact() && self.rows > charged
+    }
+
+    fn clears(&self, charged: u64, past_charge: bool) -> bool {
+        self.past(charged) || (past_charge && self.compact)
     }
 
     /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
@@ -2443,8 +2451,7 @@ impl SlotDecode {
         let chunks = chunk_bytes((units, slot_units), count, window_len);
         // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
         // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
-        let per = (window_len / UNIT_LEN as u128).max(1);
-        let touched = u128::from(units.saturating_sub(1)).div_ceil(per) + 1;
+        let (per, touched) = touched(units, window_len);
         let decoding = (windows as u128).min(touched);
         let spare = window_len + size_of::<Vec<u8>>() as u128;
         let held = (windows as u128)
@@ -2634,8 +2641,7 @@ impl SlotDecode {
     fn join(&mut self, mut out: Box<WindowOut>) {
         self.regroup.append(out.regroup);
         self.tally.add(out.tally);
-        let past_room = self.tally.past(self.context.charged_rows)
-            || (self.context.past_charge && self.tally.compact);
+        let clears = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
         for (unit, damage) in out.damage {
             if let Some(damage) = damage {
                 self.failed.push(unit);
@@ -2647,11 +2653,10 @@ impl SlotDecode {
                 self.damage.get_or_insert(UnitDamage::Unread { unit });
             }
         }
-        let empty = past_room.then(|| Chunk::of(Entries::default()));
+        let empty = clears.then(|| Chunk::of(Entries::default()));
         for (dest, mut facts) in out.facts.into_iter().enumerate() {
             facts.stitched = std::mem::take(&mut self.regroup.chunks[dest]);
             self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;
-            // When `past_room` is true, the window's destinations share one empty chunk in place of its entries.
             if let Some(empty) = &empty {
                 facts.clear(empty);
             }
@@ -3006,6 +3011,8 @@ impl SlotDecode {
         let past_room = compact && low > self.context.charged_rows;
         let inconsistent =
             short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
+        let cleared = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
+        debug_assert!(!cleared || inconsistent, "a cleared slot loads cold");
         // An inconsistency among decoded units outranks a failed read; a broken entry may follow the gap an unread
         // unit left. For a compact slot, the highest decoded data unit serves as the fallback location for reporting an
         // inconsistency.

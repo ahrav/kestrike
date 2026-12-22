@@ -2638,8 +2638,8 @@ fn split_compact(
     };
     let step = |units: u32| at(units + 1) - at(units);
     assert_eq!(
-        (step(7) - step(12), step(10) - step(12)),
-        (1536, -8 * 1536),
+        (step(7) - step(12), step(10) - step(12), step(2) - step(12)),
+        (1536, -8 * 1536, 1536),
         "the reader's estimate counts 384 bytes a destination for each read `split_reads` counts"
     );
     let load = slot.load();

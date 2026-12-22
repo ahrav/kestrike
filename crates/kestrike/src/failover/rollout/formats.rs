@@ -61,6 +61,16 @@ pub enum Family {
     AttachmentEra,
 }
 
+const CHECKPOINT_READS: (u32, u32) = (
+    crate::storage::CHECKPOINT_LEAST_READ_FORM,
+    crate::storage::CHECKPOINT_READ_FORM,
+);
+const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
+const _: () = assert!(
+    crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
+    "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
+);
+
 impl Family {
     pub const COUNT: usize = 21;
 
@@ -259,15 +269,8 @@ impl FormatSet {
                 }
             }
             Family::CheckpointUnit => Versions {
-                // Read form 1 covers compact slots within the slot's row charge.
-                reads: (
-                    crate::storage::CHECKPOINT_LEAST_READ_FORM,
-                    crate::storage::CHECKPOINT_READ_FORM,
-                ),
-                writes: (
-                    crate::storage::CHECKPOINT_WRITTEN_FORM,
-                    crate::storage::CHECKPOINT_WRITTEN_FORM,
-                ),
+                reads: CHECKPOINT_READS,
+                writes: (CHECKPOINT_WRITES, CHECKPOINT_WRITES),
             },
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
