@@ -1276,6 +1276,9 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         let mut memory = Memory::default();
         let mut status = survey::zone(Some(0));
         status.complete.store = store;
+        if !store {
+            status.unnamed = None;
+        }
         Tick {
             status,
             hosts: vec![(survey::view(11, HostEvidence::Live, None), false)],
@@ -1315,6 +1318,7 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         0,
         "an unavailable budget leaves the row silent"
     );
+    let budgets = fault.budgets;
     let again = [fault.clone(), unread, fault.clone(), clean, fault];
     assert_eq!(
         fired(&again),
@@ -1322,10 +1326,28 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         "an unavailable tick and a tick below the edge each end a run"
     );
     let store_down = crate::failover::zone_loop::observe::Source::Store(StoreError::Unavailable);
-    let mut failed = survey::row(ShardState::Unobserved(store_down), None, false);
+    let blocked = crate::failover::zone_loop::status::Blocker::StoreUnavailable;
+    let mut failed = survey::row(ShardState::Unobserved(store_down), Some(blocked), false);
     failed.shard = crate::net::ownership::Shard::new(2).unwrap();
-    let partial = built(false, vec![shard_at(1, edge), (failed, None)]);
+    let (row, read) = shard_at(1, edge);
+    let read = read.map(|mut records| {
+        records.judgement.complete = false;
+        records
+    });
+    let partial = built(false, vec![(row, read), (failed, None)]);
     assert!(!partial.flags.store, "the tick's store flag reads false");
+    assert_eq!(
+        (
+            partial.blockers[blocked.position()],
+            partial.unnamed_volumes
+        ),
+        (1, None),
+        "the failed shard read is counted as its blocker and leaves the unnamed count unavailable"
+    );
+    assert_eq!(
+        partial.budgets, budgets,
+        "a shard read at the edge beside a shard whose read failed keeps its three budgets"
+    );
     assert_eq!(
         partial.budgets.lsn,
         controls::budget_lsn().fault,

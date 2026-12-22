@@ -3027,3 +3027,6 @@ mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;
+
+#[path = "serve_reach_spent_tests.rs"]
+mod reach_spent_tests;

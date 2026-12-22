@@ -72,7 +72,8 @@ pub(super) fn polled_until<T>(
     polled_on(&Instant::now, cutoff, cap, ended, pause, step)
 }
 
-fn polled_on<T>(
+/// `polled_on` runs the wait of [`polled_until`] and takes each clock reading from `now`.
+pub(super) fn polled_on<T>(
     now: &dyn Fn() -> Instant,
     cutoff: Option<Instant>,
     cap: Duration,
