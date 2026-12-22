@@ -681,9 +681,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // How many repetitions are open at `read`, whether the `use` holds one, and
                 // the index of the mark that ended one last.
                 let (mut open, mut repeated, mut ended) = (0_usize, false, 0_usize);
-                // The last word of the import's path that the source spells, a word behind a
-                // `$` being a macro's parameter, and that word as it stood where the
-                // outermost repetition opened.
+                // The last word of the import's path where the source spells it, none where
+                // that word stands behind a `$` and is a macro's parameter, and the same as it
+                // stood where the outermost repetition opened.
                 let (mut brought, mut ahead) = (None, None);
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
@@ -704,9 +704,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             }
                         }
                         (Piece::Word(word), before, _) => {
-                            if before != Some(Piece::Mark(b'$')) {
-                                brought = Some(word);
-                            }
+                            brought = (before != Some(Piece::Mark(b'$'))).then_some(word);
                         }
                         (Piece::Mark(b',' | b'{' | b'}'), ..) => brought = None,
                         (Piece::Mark(b':' | b'*' | b'$'), ..) => {}

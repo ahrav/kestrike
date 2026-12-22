@@ -1417,14 +1417,16 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
 }
 
 /// What a `use` with a `$(` brings is read from the names the source spells and from a group
-/// that is a repetition. In each of the first four sources the constant `PROGRAM` names the
+/// that is a repetition. In each of the first six sources the constant `PROGRAM` names the
 /// interpreter and the start by `TOOL` starts nothing that the source shows: a macro's
-/// parameter `$PROGRAM` stands ahead of `as`, inside a repetition and behind one, a group has
+/// parameter `$PROGRAM` stands ahead of `as`, inside a repetition and behind one, a parameter
+/// ends the path behind the constant's name, inside a repetition and ahead of one, a group has
 /// no mark, and a group's `)` stands ahead of the brace that closes the tree around the `use`,
 /// with a `*` behind that brace. None draws a line. A reader that takes the word ahead of `as`
-/// whatever stands ahead of it refuses the first two, one that records a rename before it
-/// knows the group for a repetition refuses the third, and one that takes any piece for a
-/// separator refuses the fourth. The last two sources stay refused, as the reader without
+/// whatever stands ahead of it refuses the first two, one that takes the last word it passed
+/// for the path's last refuses the next two, one that records a rename before it knows the
+/// group for a repetition refuses the fifth, and one that takes any piece for a separator
+/// refuses the sixth. The last two sources stay refused, as the reader without
 /// repetitions refuses them: a parameter ahead of `as` in a `use` with no repetition, and a
 /// `use` of its own inside a group that is no repetition.
 #[test]
@@ -1445,6 +1447,11 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
         ruled(
             "$PROGRAM:ident, $($m:ident),*",
             "use $($m::)*$PROGRAM as TOOL;",
+        ),
+        ruled("$($m:ident),+", "use $(PROGRAM::$m)::+ as TOOL;"),
+        ruled(
+            "$p:ident, $($m:ident),*",
+            "use PROGRAM::$p$(::$m)* as TOOL;",
         ),
         called("stringify!(use $(PROGRAM as TOOL))"),
         called("stringify!({ use $(tag) } * PROGRAM as TOOL)"),
