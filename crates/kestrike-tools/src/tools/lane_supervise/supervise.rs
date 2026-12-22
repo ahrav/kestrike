@@ -744,9 +744,10 @@ fn piped() -> io::Result<(File, OwnedFd)> {
 ///
 /// `flags` returns the OS error of a failed `fcntl`.
 fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int> {
+    let unused_operand: libc::c_long = 0;
     // SAFETY: `fcntl` with `F_GETFL` or `F_GETFD` needs only the descriptor number and the
     // query, passed by value.
-    match unsafe { libc::fcntl(descriptor, query) } {
+    match unsafe { libc::fcntl(descriptor, query, unused_operand) } {
         -1 => Err(io::Error::last_os_error()),
         flags => Ok(flags),
     }

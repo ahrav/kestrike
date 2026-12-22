@@ -1840,9 +1840,7 @@ fn a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing()
     crate::process_support::call_answered(libc::SYS_pipe2, 0);
     let refused = piped().expect_err("a pipe with no descriptor");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory.
-    let flags = unsafe { libc::fcntl(0, libc::F_GETFD) };
-    assert_ne!(flags, -1, "descriptor 0 is closed");
+    assert!(open(0), "descriptor 0 is closed");
 }
 
 /// The C library issues `fcntl64` for `fcntl` on 32-bit ARM and x86.
