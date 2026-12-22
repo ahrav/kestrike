@@ -1,7 +1,9 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens and the mark its lines carry; and seven
+//! in the file's order, with the phases the file opens, each with what its two lines state of
+//! the client's counters, and the mark its lines carry; and eight
 //! helpers, the least and the
-//! most count of requests in flight that a file's stamps leave open, the text of a quotient in
+//! most count of requests in flight that a file's stamps leave open, the rise of a count
+//! between a phase's two bounds, the text of a quotient in
 //! thousandths rounded down, which a phase's mean count in flight is written as, and rounded
 //! up, which the share of a phase's slot time is written as, the ends of two turns
 //! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
@@ -106,7 +108,7 @@ pub(super) const MARKS: [&str; 3] = [NO_INSTALL, NO_DIGESTS, OWNER_UNSTATED];
 
 /// One phase that a driver's file opens, with its `begin_us` and `end_us`, which stands at or
 /// behind the begin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Phase {
     pub(super) stage: Stage,
     pub(super) begin_us: u64,
@@ -114,6 +116,51 @@ pub(super) struct Phase {
     /// The greatest `in_flight` among the phase's rows, the driver's own count of the requests
     /// its client held admitted at one instant, and 0 for a phase of no row.
     pub(super) in_flight: u64,
+    /// What the phase's opening and its closing line state of the client's counters, in that
+    /// order: the reading ahead of the phase's begin and the one behind its end. `None` for a
+    /// file of the earlier form, whose phase lines state no counters.
+    pub(super) counters: Option<[Snapshot; 2]>,
+}
+
+/// The client's counter of GET retries among the counters a phase line names: the count of
+/// GET retries that fell due and were queued to be sent again.
+pub(super) const GET_RETRIES: &str = "fetch.get_retries";
+
+/// What one phase line of a driver's file states of the client's counters at that bound.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    /// The six counts of the client's port in the line's order, the port's five allowance
+    /// counts and then the receiving port's count of missed frames, each `None` where the line
+    /// states `null`.
+    pub(super) port: [Option<u64>; 6],
+    /// The client's own counters, each under the name the line gives it, in the line's order.
+    pub(super) handle: Vec<(String, u64)>,
+}
+
+impl Snapshot {
+    /// The client's own counter `name`, where the line states it.
+    fn named(&self, name: &str) -> Option<u64> {
+        let held = self.handle.iter().find(|(held, _)| held == name);
+        held.map(|(_, count)| *count)
+    }
+}
+
+/// How far a count rose between a phase's two bounds: the reading behind the phase less the
+/// reading ahead of it, and `None` where either reading is missing or the later one is the
+/// lower, so a count that was not read is unknown and never 0. Two readings show no more: a
+/// count that was reset and then passed its earlier reading ahead of the later one gives a
+/// difference under its true rise.
+pub(super) fn risen(ahead: Option<u64>, behind: Option<u64>) -> Option<u64> {
+    behind?.checked_sub(ahead?)
+}
+
+impl Phase {
+    /// How far the client's counter [`GET_RETRIES`] rose over the phase, as [`risen`] reads its
+    /// two lines, and `None` for a phase whose lines state no counters or not that one.
+    pub(super) fn get_retries(&self) -> Option<u64> {
+        let [ahead, behind] = self.counters.as_ref()?;
+        risen(ahead.named(GET_RETRIES), behind.named(GET_RETRIES))
+    }
 }
 
 /// One samples file that passed its form's checks. In

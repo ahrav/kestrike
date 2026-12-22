@@ -630,7 +630,7 @@ fn texts_of(names: &[&str]) -> Value {
 /// `NOT READY`.
 ///
 /// The caller builds `sources` and `ctx.context` over one absolute, resolved checkout path. Through
-/// [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python command.
+/// [`check_runbooks`], `sources` can start Git, Cargo and the lister.
 /// `deferred` pairs a gate id with the reason its lift stays deferred, a gate that two pairs name
 /// taking both reasons, and `owners` pairs a package id with its owning judge's key, the first pair
 /// for an id naming its judge; a caller usually passes [`super::DEFERRED`] and

@@ -3633,7 +3633,7 @@ pub(super) struct Flight {
     pages: Vec<usize>,
     /// The route's high-water and whether the client admitted the response, read at the turn the client first
     /// surfaced a byte: a read cut short is judged as of then.
-    surfaced: Option<(Option<Tenure>, bool)>,
+    surfaced: Option<super::Surfaced>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
 }
@@ -3641,9 +3641,15 @@ pub(super) struct Flight {
 impl Flight {
     /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
     /// admitted the response while its route refused no frame since the send.
-    fn surface(&mut self, unrouted: u32, high_water: Option<Tenure>) {
+    fn surface(
+        &mut self,
+        unrouted: u32,
+        high_water: Option<Tenure>,
+        events: &mut Vec<super::Event>,
+    ) {
         if self.surfaced.is_none() && !self.bytes.is_empty() {
-            self.surfaced = Some((high_water, unrouted == self.unrouted));
+            let accepted = unrouted == self.unrouted;
+            self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
         }
     }
 }
@@ -4976,7 +4982,8 @@ impl<'c> Fleet<'c> {
             }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
             collect(&mut serving.client, flight.id, &mut flight.bytes);
-            flight.surface(serving.unrouted, self.cells[flight.at].world.high_water());
+            let world = &mut self.cells[flight.at].world;
+            flight.surface(serving.unrouted, world.high_water(), &mut world.events);
             let Some(outcome) = serving.client.outcome(flight.id) else {
                 self.flights.push(flight);
                 continue;
@@ -4990,10 +4997,14 @@ impl<'c> Fleet<'c> {
                 ..
             } = flight;
             let accepted = serving.unrouted == flight.unrouted;
-            let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
+            let whole = flight.bytes == content(n, first(n));
+            let exact = outcome == Fetched::Complete && whole;
+            let admitted_first = flight.surfaced.is_some_and(|first| first.accepted);
+            let cut = matches!(outcome, Fetched::Incomplete(_)) && whole && admitted_first;
             let world = &mut self.cells[at].world;
-            serving.record(world, n, &[first(n)], (outcome, flight.bytes, accepted));
-            if exact && accepted {
+            let got = (outcome, flight.bytes, accepted);
+            serving.record(world, n, &[first(n)], got, flight.surfaced);
+            if exact && accepted || cut {
                 assert_eq!(
                     serving.tenure, flight.tenure,
                     "a GET settles under the tenure it was sent to"
