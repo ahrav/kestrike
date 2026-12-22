@@ -21,6 +21,7 @@ use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
+use super::lock::probe::{self, Noted};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
@@ -105,10 +106,32 @@ struct Gate {
     settled: AtomicU64,
     /// What a case armed for the uncertain post: the send that makes it runs this once on the polling thread, inside its turn and ahead of that turn's publication.
     posted: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The receives made on the lent transport.
+    receives: AtomicU64,
+    /// The INVALIDATE frames the driver's transport saw, in order.
+    purges: Mutex<Vec<Purge>>,
+    /// What the driver's transport did since a case armed this trail, in order; nothing is recorded while it is not armed.
+    trail: Mutex<Option<Vec<Did>>>,
+    /// The entry a case named: the polling thread, in its hook ahead of its next turn, waits until a caller is parked on that entry's condition.
+    parked: Mutex<Option<u32>>,
 }
 
-/// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
-type AtReclaim = Box<dyn FnOnce() + Send>;
+/// One INVALIDATE the driver's transport saw: whether the link took it, its key and the two ends of its interval. The link took each it accepted in a send and the one the uncertain post handed it; it did not take one that headed a send refused behind a frame set aside.
+type Purge = (bool, [u8; 32], u64, u64);
+
+/// One act of the driver's transport that a case's trail records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Did {
+    /// The link took a PUT DATA frame.
+    Data,
+    /// The cleanup half ran, where the device returns the header buffer it finished with.
+    Cleanup,
+    /// The link took an INVALIDATE.
+    Purge,
+}
+
+/// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery. It is handed what the wake probe noted on that thread since the armed frame came in: the release of the turn's publication section and each wake that publication made.
+type AtReclaim = Box<dyn FnOnce(Vec<Noted>) + Send>;
 
 /// What a case asks of a link's owner side, each by a shard number.
 #[derive(Debug, Clone, Copy)]
@@ -161,6 +184,7 @@ impl<D> Cutting<'_, D> {
     /// The first half of the reclaim, as the burst's cleanup: the device returns the header buffer it finished with.
     fn tx_returns(&mut self) {
         self.gate.returns.fetch_add(1, Ordering::SeqCst);
+        self.gate.did(Did::Cleanup);
         self.spent = false;
     }
 
@@ -172,7 +196,7 @@ impl<D> Cutting<'_, D> {
         self.gate.reclaims.fetch_add(1, Ordering::SeqCst);
         if (self.due.is_some() || self.poisoned) && !withheld() {
             if let Some(act) = self.due.take() {
-                act();
+                act(probe::noted());
             }
             // The service behind the turn settles a frame set aside, as the burst's recovery does.
             let settled = u64::from(self.poisoned);
@@ -191,6 +215,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         let received = self.end.receive(pool, into, meta)?;
+        self.gate.receives.fetch_add(1, Ordering::SeqCst);
         let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
                 (lease.as_ref()).and_then(|lease| Message::decode(0, 0, 0, lease.bytes()).header);
@@ -205,6 +230,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         let handed = |kind| into[..received].iter().any(|lease| carries(lease, kind));
         if armed.as_ref().is_some_and(|(kind, _)| handed(*kind)) {
             self.due = armed.take().map(|(_, act)| act);
+            // The armed act reads the wakes of this turn's publication: the probe notes them from here on.
+            probe::arm(8);
         }
         drop(armed);
         if !self.gate.cuts() {
@@ -240,6 +267,9 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
+            if let Some((key, low, high)) = batch.first().and_then(purge_of) {
+                (self.gate.purges.lock().unwrap()).push((false, key, low, high));
+            }
             let code = Some(libc::EIO);
             return Err(DatagramError::Failed { code });
         }
@@ -249,12 +279,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             return Ok(0);
         }
         let batch = if one { &batch[..1] } else { batch };
-        let invalidates = |datagram: &Outgoing<'_, '_>| {
-            let header = Message::decode(0, 0, 0, datagram.header).header;
-            header.is_some_and(|header| header.kind == Kind::Invalidate)
-        };
         // The uncertain post: the link gets the frame, the send reports no frame taken, and the transport stands poisoned with that frame set aside.
-        if batch.first().is_some_and(invalidates)
+        if let Some((key, low, high)) = batch.first().and_then(purge_of)
             && self.gate.uncertain.swap(false, Ordering::SeqCst)
         {
             assert_eq!(
@@ -264,6 +290,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             );
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
             self.gate.requests.fetch_add(1, Ordering::SeqCst);
+            (self.gate.purges.lock().unwrap()).push((true, key, low, high));
             self.poisoned = true;
             // A case's armed post: the act runs here, inside the turn, with the frame set aside.
             let armed = self.gate.posted.lock().unwrap().take();
@@ -274,8 +301,17 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
-        let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
-        (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
+        // A case's witnesses of what the link took, in its order: each INVALIDATE with its key and interval, and each PUT DATA frame.
+        for frame in &batch[..taken] {
+            if let Some((key, low, high)) = purge_of(frame) {
+                self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
+                (self.gate.purges.lock().unwrap()).push((true, key, low, high));
+                self.gate.did(Did::Purge);
+            } else if carries_put_data(frame) {
+                self.gate.put_data.fetch_add(1, Ordering::SeqCst);
+                self.gate.did(Did::Data);
+            }
+        }
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
         let asks = |datagram: &&Outgoing<'_, '_>| {
             let header = Message::decode(0, 0, 0, datagram.header).header;
@@ -284,11 +320,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         };
         let requests = batch[..taken].iter().filter(asks).count();
         self.gate.requests.fetch_add(requests, Ordering::SeqCst);
-        // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
-        let data = batch[..taken].iter().filter(|sent| carries_put_data(sent));
-        (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
         Ok(taken)
     }
+}
+
+/// The key of an INVALIDATE and the two ends of its interval, where `datagram` is one by its first frame.
+fn purge_of(datagram: &Outgoing<'_, '_>) -> Option<([u8; 32], u64, u64)> {
+    let header = Message::decode(0, 0, 0, datagram.header).header?;
+    (header.kind == Kind::Invalidate).then_some((header.key, header.allocation, header.offset))
 }
 
 /// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it.
@@ -417,47 +456,99 @@ impl Gate {
         (cut.crossed.clone(), cut.withheld.clone())
     }
 
-    /// Arms one turn's reclaim: the turn whose receive hands in the first frame of `kind` runs `act` in its reclaim, on the polling thread.
-    fn arm(&self, kind: Kind, act: impl FnOnce() + Send + 'static) {
+    /// Arms one turn's reclaim: the turn whose receive hands in the first frame of `kind` runs `act` in its reclaim, on the polling thread, with what the wake probe noted of that turn's publication.
+    fn arm(&self, kind: Kind, act: impl FnOnce(Vec<Noted>) + Send + 'static) {
         *self.armed.lock().unwrap() = Some((kind, Box::new(act)));
     }
 
-    /// Arms a recovery of the client's own port: the reclaim of the turn whose receive hands in the first frame of `kind` holds the polling thread for [`PAUSE`], as the burst's recovery holds it inside its reclaim. Returns where the runtime's clock at the pause's two ends arrives once the pause is over.
-    fn recovers(&self, kind: Kind, handle: &Handle) -> mpsc::Receiver<(u64, u64)> {
+    /// Records `what` in the trail, where a case armed it.
+    fn did(&self, what: Did) {
+        if let Some(trail) = self.trail.lock().unwrap().as_mut() {
+            trail.push(what);
+        }
+    }
+
+    /// Arms a recovery of the client's own port that the case holds: the reclaim of the turn whose receive hands in the first frame of `kind` holds the polling thread, as the burst's recovery holds it, until `read` reports that the waiter read its result, and then until the runtime's clock stands behind `deadline_us`. Each of the two holds is bound by [`PROMPT`] on the wall clock, which only ends a hang. Returns where what the held recovery saw arrives once it is over.
+    fn recovers(
+        &self,
+        kind: Kind,
+        handle: &Handle,
+        deadline_us: u64,
+        read: mpsc::Receiver<()>,
+    ) -> mpsc::Receiver<Recovered> {
         let (tell, told) = mpsc::channel();
         let handle = handle.clone();
-        self.arm(kind, move || {
+        self.arm(kind, move |woke| {
             let began_us = handle.now_us();
-            thread::sleep(PAUSE);
-            let _ = tell.send((began_us, handle.now_us()));
+            let reported = read.recv_timeout(PROMPT).is_ok();
+            // The deadline's crossing is the runtime's own clock's, read here on the polling thread.
+            let held = Instant::now();
+            while handle.now_us() <= deadline_us && held.elapsed() < PROMPT {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let ended_us = handle.now_us();
+            let _ = tell.send(Recovered {
+                woke,
+                reported,
+                began_us,
+                ended_us,
+            });
         });
         told
     }
 }
 
-/// The pause of an armed recovery of the client's own port: two seconds.
-const PAUSE: Duration = Duration::from_secs(2);
-
-/// The wait of a request whose deadline falls inside that pause: one second, in microseconds.
+/// The wait of a request whose deadline a held recovery crosses: one second, in microseconds.
 const WAIT_US: u64 = 1_000_000;
 
-/// The runtime's clock at the end of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, which a pause that holds the table's lock when the wait takes it does not allow.
-fn paused_behind(
-    told: &mpsc::Receiver<(u64, u64)>,
-    answered: &Completion,
-    returned_us: u64,
-    deadline_us: u64,
-) -> u64 {
-    let (began_us, ended_us) = (told.recv_timeout(PROMPT))
-        .expect("the reclaim of the turn that took the armed frame held the polling thread");
-    let published_us = answered.end_us();
-    assert!(
-        published_us <= began_us
-            && began_us.max(returned_us) < deadline_us
-            && deadline_us < ended_us,
-        "{answered:?} published at {published_us} and read at {returned_us}, beside a pause from {began_us} to {ended_us} and a deadline of {deadline_us}"
-    );
-    ended_us
+/// What a held recovery of the client's own port saw, on the polling thread.
+struct Recovered {
+    /// What the wake probe noted of the recovering turn's publication.
+    woke: Vec<Noted>,
+    /// Whether the waiter reported its read while the recovery held the thread.
+    reported: bool,
+    /// The runtime's clock where the recovery began, and where it ended.
+    began_us: u64,
+    ended_us: u64,
+}
+
+impl Recovered {
+    /// Asserts that `answered`, the completion that the caller parked on `entry` read, reached that caller ahead of the recovery's end: the caller reported its read while the recovery held the polling thread; the publication of the recovering turn woke a caller parked on `entry`; that publication stands ahead of the recovery's beginning; and the recovery ended behind `deadline_us`. No reading of a clock behind the wait's return decides.
+    fn behind(&self, answered: &Completion, entry: u32, deadline_us: u64) {
+        assert!(
+            self.reported,
+            "the parked caller read no result while the recovery held the polling thread: {answered:?}"
+        );
+        assert!(
+            self.woke.contains(&Noted::Woke(entry)),
+            "the recovering turn's publication woke no caller parked on entry {entry}: {:?}",
+            self.woke
+        );
+        let published_us = answered.end_us();
+        assert!(
+            published_us <= self.began_us && deadline_us < self.ended_us,
+            "{answered:?} published at {published_us}, beside a recovery from {} to {} and a deadline of {deadline_us}",
+            self.began_us,
+            self.ended_us
+        );
+    }
+}
+
+/// A caller parked on `ticket`'s entry ahead of the polling thread's next turn. A thread of its own waits for the ticket's completion and, once it read it, says so through the returned channel; the gate holds the polling thread in its hook until that caller is parked. Returns the thread, whose result is the completion it read.
+fn parked_waiter(
+    gate: &Gate,
+    handle: &Handle,
+    ticket: Ticket,
+) -> (thread::JoinHandle<Completion>, mpsc::Receiver<()>) {
+    let (report, read) = mpsc::channel();
+    let waiting = handle.clone();
+    let waiter = thread::spawn(move || {
+        let completion = done(waiting.wait(ticket));
+        let _ = report.send(());
+        completion
+    });
+    *gate.parked.lock().unwrap() = Some(ticket.entry);
+    (waiter, read)
 }
 
 /// One scripted process: the latch its starts share, the gate of its polling threads, and the starts whose polling thread reached its stages.
@@ -689,6 +780,15 @@ fn link_start(
                     gate.sources
                         .store((sources - free()) as usize, Ordering::SeqCst);
                     gate.pass();
+                    // A case's parked caller: the next turn starts only once a caller is parked on the entry the case named.
+                    let awaited = gate.parked.lock().unwrap().take();
+                    if let Some(entry) = awaited {
+                        let began = Instant::now();
+                        while shell.lock.sleepers(entry).1 == 0 {
+                            assert!(began.elapsed() < PROMPT, "a caller parks on entry {entry}");
+                            thread::sleep(Duration::from_micros(50));
+                        }
+                    }
                 },
             );
             // The body has returned and its driver is dropped; the link's end, the view and the arena still stand.
@@ -2973,9 +3073,9 @@ fn an_invalidate_whose_post_the_device_may_have_taken_reaches_the_owner_once() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the client takes a put's PUT RESULT in the turn whose reclaim then holds the polling thread for two seconds, and the put's caller, whose wait is one second, reads `Published` inside that second, published ahead of the pause. A get with the same deadline that the turn did not decide, every reply of its owner withheld, gets no outcome while the pause lasts: read behind the pause it is `Expired`, decided behind it. That get's retry ladder is set past its wait, so nothing but its deadline ends it. No result is counted late.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the put's caller is parked in its wait before the polling thread turns again, the client takes the put's PUT RESULT in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Published` and the runtime's clock has crossed the put's deadline of one second. The publication of that turn woke the parked caller. A get with the same deadline that the turn did not decide, every reply of its owner withheld, gets no outcome while the recovery lasts: read behind it, it is `Expired`, decided behind the recovery's end. That get's retry ladder is set past its wait, so nothing but its deadline ends it. No result is counted late.
 ///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the put's caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well: that wait then returns only once the pause is over. The count case's take rejects a lock held in the reclaim on every schedule.
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the parked caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the recovery is dropped and counted late. It rejects a publication that wakes no parked caller, which the wake probe's record of that publication shows on every schedule, and a reclaim that holds the table's lock, under which the woken caller cannot read its result while the recovery holds the thread.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2990,7 +3090,8 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     let handle = runtime.handle();
     // The owner's answers to a get of the key reach no turn, so nothing decides that get.
     gate.cut(|_, _| true);
-    let told = gate.recovers(Kind::PutResult, &handle);
+    // The polling thread waits at the gate while the two requests are submitted, and turns again once the put's caller is parked.
+    let shut = gate.stall();
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"answered"), "the object fits the caps");
     let deadline_us = handle.now_us() + WAIT_US;
@@ -2999,62 +3100,115 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     let submitted = lent
         .put([0x51; 32], 1, 0, 8, 60_000, 0, deadline_us)
         .expect("the table takes the put");
-    let published = done(handle.wait(submitted.ticket));
-    let returned_us = handle.now_us();
+    let (waiter, read) = parked_waiter(&gate, &handle, submitted.ticket);
+    let told = gate.recovers(Kind::PutResult, &handle, deadline_us, read);
+    drop(shut);
+    let recovered = (told.recv_timeout(3 * PROMPT))
+        .expect("the reclaim of the turn that took the armed frame held the polling thread");
+    let published = waiter.join().expect("the caller's thread ends");
     assert_eq!(published.outcome(), Outcome::Published, "{published:?}");
     in_order(&published, submitted.attempted_us, deadline_us);
-    let ended_us = paused_behind(&told, &published, returned_us, deadline_us);
+    recovered.behind(&published, submitted.ticket.entry, deadline_us);
     drop(published);
     let expired = done(handle.wait(undecided));
     assert_eq!(expired.outcome(), Outcome::Expired, "{expired:?}");
     assert!(
-        expired.decided_us() >= ended_us,
-        "the get the turn did not decide ended behind the pause, which ended at {ended_us}: {expired:?}"
+        expired.decided_us() >= recovered.ended_us,
+        "the get the turn did not decide ended behind the recovery, which ended at {}: {expired:?}",
+        recovered.ended_us
     );
     drop(expired);
-    // The turns behind the pause end the get with the driver and read what the owner still sends for it.
+    // The turns behind the recovery end the get with the driver and read what the owner still sends for it.
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
-///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well, as the put's case does.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_wait() {
+/// A get of a stored object whose caller is parked in its wait before the polling thread turns again, answered in a turn whose reclaim holds the polling thread until that caller has reported its read and the runtime's clock has crossed the get's deadline of one second. With `offers`, the case steps the turns one at a time and submits an invalidate of another key ahead of each, so the turn that takes the get's COMPLETE also sends an INVALIDATE behind its poll's ask.
+fn get_answered_in_a_recovering_turn(offers: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
     let stored = put(&handle, KEY, 1, b"answered", 0);
     assert_eq!(stored.outcome(), Outcome::Published);
     drop(stored);
-    let told = gate.recovers(Kind::Complete, &handle);
+    // The turns behind the put retire it, so its entry is free again.
+    gate.passed(8);
+    let shut = gate.stall();
     let deadline_us = handle.now_us() + WAIT_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let submitted = submitted.expect("the table takes the get");
-    let read = done(handle.wait(submitted.ticket));
-    let returned_us = handle.now_us();
+    let (waiter, read) = parked_waiter(&gate, &handle, submitted.ticket);
+    let told = gate.recovers(Kind::Complete, &handle, deadline_us, read);
+    let recovered = if offers {
+        // Each step is one turn. An invalidate submitted ahead of a step starts in that step's turn, whose offers send its INVALIDATE behind the poll's ask.
+        let mut step = 0u8;
+        loop {
+            assert!(step < 6, "the owner's COMPLETE comes in within six turns");
+            step += 1;
+            let purge = handle.invalidate([step; 32], 5, 5, 0, handle.now_us() + FAR_US);
+            // The invalidate's own ending is not this case's: the turns behind the recovery or the stop end it.
+            let _ = purge.expect("the table takes the invalidate");
+            *gate.trail.lock().unwrap() = Some(Vec::new());
+            gate.step();
+            let did = gate.trail.lock().unwrap().take();
+            if let Ok(recovered) = told.try_recv() {
+                assert_eq!(
+                    did.as_deref(),
+                    Some(&[Did::Cleanup, Did::Purge][..]),
+                    "the premise: the turn that took the COMPLETE sent an INVALIDATE behind its poll's ask"
+                );
+                break recovered;
+            }
+        }
+    } else {
+        drop(shut);
+        (told.recv_timeout(3 * PROMPT))
+            .expect("the reclaim of the turn that took the armed frame held the polling thread")
+    };
+    let read = waiter.join().expect("the caller's thread ends");
     assert_eq!(
         (read.outcome(), read.bytes()),
         (Outcome::Complete, &b"answered"[..]),
         "{read:?}"
     );
     in_order(&read, submitted.attempted_us, deadline_us);
-    paused_behind(&told, &read, returned_us, deadline_us);
+    recovered.behind(&read, submitted.ticket.entry, deadline_us);
     drop(read);
+    gate.open();
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller is parked in its wait, the client takes the get's COMPLETE in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Complete` with the object's bytes and the runtime's clock has crossed the get's deadline. The publication of that turn woke the parked caller. No result is counted late.
+///
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the parked caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the recovery is dropped and counted late. It rejects a publication that wakes no parked caller and a reclaim that holds the table's lock, as the put's case does.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_wait() {
+    get_answered_in_a_recovering_turn(false);
+}
+
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, where the recovering turn sends behind its poll's ask: the turn that takes the get's COMPLETE also starts an invalidate, whose INVALIDATE its offers send behind the poll's ask, and the parked caller still reads its hit while the recovery holds the polling thread.
+///
+/// The case rejects a loan that makes the reclaim a poll asked for from a later send of the same turn: the recovery then runs inside that turn's offers, ahead of its publication, and the parked caller reads `Expired` at its deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_answered_in_a_recovering_turn_that_sends_behind_its_poll_s_ask_reads_its_hit_through_its_wait()
+ {
+    get_answered_in_a_recovering_turn(true);
+}
+
 /// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more. The transport's reclaim comes in two halves, as the port's burst's, and the case counts each: one service a turn, behind the publication, and one cleanup a turn, which the poll's ask makes.
 ///
-/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanups a turn.
+/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanups a turn; and one that reclaims once a turn and receives twice, whose receives stand ahead of its turns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3070,7 +3224,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     let ticket = get(&handle, KEY);
     let (tell, told) = mpsc::channel();
     let taker = handle.clone();
-    gate.arm(Kind::Error, move || {
+    gate.arm(Kind::Error, move |_| {
         // The take runs on a thread of its own, and the reclaim waits for it inside a bound: a reclaim that held the table's lock fails the case and does not hang it. The thread's handle goes to the case, which joins it.
         let (took, taken) = mpsc::channel();
         let taking = thread::spawn(move || {
@@ -3083,6 +3237,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
         let _ = tell.send((taken.recv_timeout(PROMPT / 2), taking));
     });
     let turns = gate.passes.load(Ordering::SeqCst);
+    let received = gate.receives.load(Ordering::SeqCst);
     for turn in 1..=16 {
         gate.step();
         // All three are read while the polling thread waits in its hook, behind the turn's reclaim and ahead of its wait.
@@ -3093,6 +3248,11 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
             (made, returned, passed),
             (turns + turn, turns + turn, turns + turn),
             "the services, the cleanups and the turns behind step {turn}"
+        );
+        assert_eq!(
+            gate.receives.load(Ordering::SeqCst) - received,
+            turn,
+            "the receives behind step {turn}, one a turn beside the one reclaim"
         );
     }
     let (read, taking) =
@@ -3118,9 +3278,9 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link. The two invalidates name different keys and intervals, and the frame that the later turn sends carries the key and the interval of the frame that was refused.
 ///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline. It rejects a retry that sends another key or another interval for the refused ticket.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3132,12 +3292,13 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     let handle = runtime.handle();
     // A session stands once a get of the link's owner has its answer.
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
-    // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
+    // Both invalidates wait in their entries while the gate is shut, so one turn starts both. Each names a key and an interval of its own.
     let shut = gate.stall();
     gate.uncertain.store(true, Ordering::SeqCst);
     let deadline_us = handle.now_us() + FAR_US;
-    let tickets = [KEY, [0x52; 32]].map(|key| {
-        let submitted = handle.invalidate(key, 5, 5, 0, deadline_us);
+    let asked = [(KEY, 5, 5), ([0x52; 32], 7, 9)];
+    let tickets = asked.map(|(key, low, high)| {
+        let submitted = handle.invalidate(key, low, high, 0, deadline_us);
         submitted.expect("the table takes the invalidate").ticket
     });
     drop(shut);
@@ -3153,6 +3314,24 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
         gate.invalidates.load(Ordering::SeqCst),
         2,
         "each ticket puts one INVALIDATE on the link"
+    );
+    // The frame a later turn sent for the refused ticket carries the key and the interval of the frame that was refused.
+    let purges = gate.purges.lock().unwrap().clone();
+    let frames = |taken: bool| -> Vec<_> {
+        let of = |purge: &&Purge| purge.0 == taken;
+        let frame = |purge: &Purge| (purge.1, purge.2, purge.3);
+        purges.iter().filter(of).map(frame).collect()
+    };
+    let (sent, refused) = (frames(true), frames(false));
+    let mut left = sent.clone();
+    left.sort_unstable();
+    assert_eq!(
+        left, asked,
+        "the key and the interval of each INVALIDATE the link took"
+    );
+    assert!(
+        !refused.is_empty() && refused.iter().all(|frame| *frame == sent[1]),
+        "the frames refused behind the frame set aside, {refused:?}, beside the two the link took, {sent:?}"
     );
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
@@ -3202,9 +3381,9 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer. The one step that sends the INVALIDATE is read by its trail: the link took the put's frame, the cleanup ran, and the link took the INVALIDATE, in that order and inside that one turn.
 ///
-/// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends.
+/// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends. It rejects a purge that leaves in a later turn whose poll used no header, whose trail holds no frame of the put ahead of the cleanup.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3244,16 +3423,27 @@ fn an_invalidate_offered_behind_a_poll_that_took_the_one_header_leaves_while_the
     }
     let purge = handle.invalidate(KEY, 5, 5, 0, deadline_us);
     let purge = purge.expect("the table takes the invalidate").ticket;
+    // The trail of each step alone: what the transport did in that one turn, in order.
     let mut turns = 0;
-    while purges() == 0 {
+    let sending = loop {
         assert!(
             turns < 8,
             "no INVALIDATE left in eight turns behind its submit, with {} of {FRAGMENTS} PUT DATA frames on the link",
             carried()
         );
+        *gate.trail.lock().unwrap() = Some(Vec::new());
         gate.step();
         turns += 1;
-    }
+        let did = gate.trail.lock().unwrap().take();
+        if purges() != 0 {
+            break did;
+        }
+    };
+    assert_eq!(
+        sending.as_deref(),
+        Some(&[Did::Data, Did::Cleanup, Did::Purge][..]),
+        "what the transport did inside the one step that sent the INVALIDATE: the put's frame took the header, the cleanup returned it, and the INVALIDATE took it"
+    );
     assert!(
         carried() < FRAGMENTS,
         "the INVALIDATE left while the put still had frames to send: {} of {FRAGMENTS} were on the link",
