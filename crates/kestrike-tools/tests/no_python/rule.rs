@@ -1571,7 +1571,8 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         [counted]
     );
     // The second reading is taken where `Command` is the receiver, whatever path names it
-    // inside its brackets, and not where it is a type argument of another receiver, whose
+    // inside its brackets, a group or two parameters among its parts, and not where it is a
+    // type argument of another receiver, whose
     // constructor starts nothing. Each list holds an arrow, so the count of `<` and `>` alone
     // finds no call behind it. That count still refuses the last call, as it did.
     let list = "::new::<fn() -> u8>(\"python3\");";
@@ -1579,6 +1580,9 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<std::process::Command>", true),
         ("<::std::process::Command>", true),
         ("<$crate::Command>", true),
+        ("<<Runner as Tool>::Command>", true),
+        ("<Holder::<u8>::Command>", true),
+        ("<$root::$module::Command>", true),
         ("Factory::<std::process::Command>", false),
         ("Pair::<u8, Command>", false),
     ] {

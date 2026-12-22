@@ -597,7 +597,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, its renamed
 /// names, the names that hold the interpreter's, the matching of its brackets, which
-/// [`matched`] makes for a source with a start that asks where a group ends, the places of its
+/// [`matched`] makes for a source with a start that asks where a group ends, the piece that
+/// opens each group, for a source with a start that asks which `<` the `>` behind its
+/// receiver closes, the places of its
 /// findings and its lines,
 /// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
 /// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
@@ -850,6 +852,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             piece = behind + 2;
         }
     };
+    // The piece that opens the group which each piece closes, by the reading with the brackets
+    // and the arrow, and the count of the pieces for a piece that closes none. It is made of
+    // the matching for the first start that asks which `<` the `>` behind its receiver
+    // closes, and charged to the room as the other lists are.
+    let mut openers: Option<Vec<usize>> = None;
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -860,9 +867,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // the arrow ends it, which is behind a `>` of an arrow or inside braces that the first
         // takes for its end: a start behind either end is a finding. The second reading is
         // taken where it ends the list at another piece than the first, and only where
-        // `Command` is the receiver: behind a `>`, its path opens behind a `<` that stands
-        // behind no `::`, as in `<std::process::Command>::new`, where the `<` of
-        // `Factory::<Command>::new` opens the list of another type.
+        // `Command` is the receiver: behind a `>`, the `<` that opens the group which that
+        // `>` closes stands behind no `::`, whatever the path between the two holds, as in
+        // `<std::process::Command>::new` and `<<Runner as Tool>::Command>::new`, where the
+        // `<` of `Factory::<Command>::new` opens the list of another type.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -870,19 +878,30 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         if !opens {
             continue;
         }
-        let own = colons == index + 1 || {
-            let joined =
-                |index: usize| index >= 2 && mark(index - 1, b':') && mark(index - 2, b':');
-            let mut head = index;
-            while joined(head) && matches!(at(head.wrapping_sub(3)), Some(Piece::Word(_))) {
-                head -= 3;
-            }
-            head -= 2 * usize::from(joined(head));
-            head -= usize::from(head >= 1 && mark(head - 1, b'$'));
-            head >= 1 && mark(head - 1, b'<') && !joined(head - 1)
-        };
         let plain = generics(&mut groups, &mut room, colons + 3, false)?;
-        let whole = generics(&mut groups, &mut room, colons + 3, own)?;
+        let mut whole = generics(&mut groups, &mut room, colons + 3, true)?;
+        if whole != plain && colons != index + 1 {
+            if openers.is_none() {
+                let ends = groups.as_deref().unwrap_or_default();
+                let mut list = Vec::new();
+                for _ in 0..ends.len() {
+                    kept(&mut list, ends.len(), &mut room)?;
+                }
+                for (open, [_, behind]) in ends.iter().enumerate() {
+                    if let Some(close) = behind.checked_sub(1) {
+                        list[close] = open;
+                    }
+                }
+                openers = Some(list);
+            }
+            let open = openers.as_deref().and_then(|list| list.get(index + 1));
+            let own = open.is_some_and(|&open| {
+                open < pieces.len() && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
+            });
+            if !own {
+                whole = plain;
+            }
+        }
         for open in [Some(plain), (whole != plain).then_some(whole)] {
             let Some(mut given) = open.filter(|open| mark(*open, b'(')) else {
                 continue;
