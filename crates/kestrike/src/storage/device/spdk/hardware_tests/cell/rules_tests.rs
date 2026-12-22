@@ -4710,3 +4710,75 @@ fn a_cut_refuses_a_line_under_a_session_above_the_judged_opens() {
         "a refused open reads its own label"
     );
 }
+
+#[test]
+fn a_ledger_line_of_another_version_than_the_patterns_act_is_refused() {
+    let pattern = pattern();
+    let keys = KEYS as usize;
+    let sessions = vec![session(3, 2); keys];
+    let open = opening(Opened::Cold, session(3, 4));
+    let answers = misses();
+    let judged = |ledger: &Ledger| {
+        let case = Case {
+            pattern: &pattern,
+            ledger,
+            open: &open,
+            clean: false,
+            answers: &answers,
+            event: Event::Plain,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict())
+    };
+    let own = ledger_of(lines(&pattern.acts()[..keys], &sessions));
+    assert_eq!(
+        judged(&own),
+        (Ok(()), Ok(None)),
+        "the pattern's own versions"
+    );
+    let refused = "the ledger's lines are not the pattern's".to_owned();
+    let raised = pattern.clone().starting_at(2).unwrap();
+    let every = ledger_of(lines(&raised.acts()[..keys], &sessions));
+    assert_eq!(
+        judged(&every),
+        (Err(refused.clone()), Err(refused.clone())),
+        "every line one version above its act's"
+    );
+    let mut one = own.lines.clone();
+    one[1].version += 1;
+    assert_eq!(
+        judged(&ledger_of(one)),
+        (Err(refused.clone()), Err(refused)),
+        "one line one version above its act's"
+    );
+}
+
+#[test]
+fn a_successors_hit_of_its_last_fill_below_the_formers_version_passes_rule_1_and_fails_rule_6() {
+    let pattern = pattern();
+    let keys = KEYS as usize;
+    let raised = pattern.clone().starting_at(2).unwrap();
+    let peer = opening(Opened::Cold, session(3, 2));
+    let former = ledger_of(lines(&raised.acts()[..keys], &vec![session(3, 2); keys]));
+    let own = ledger_of(lines(&pattern.acts()[..keys], &vec![session(3, 6); keys]));
+    let cold = opening(Opened::Cold, session(3, 6));
+    let hits: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    let case = Case {
+        pattern: &pattern,
+        ledger: &own,
+        open: &cold,
+        clean: false,
+        answers: &hits,
+        event: Event::Successor,
+        peer: beside(&peer, &former),
+        boundary: Some(observed(&former, (session(3, 2), session(3, 6)), false)),
+    };
+    assert_eq!(
+        case.verdict_under(Arm::Control),
+        Ok(None),
+        "each hit is the successor's last fill of its key, one version below the former's"
+    );
+    assert_eq!(case.verdict(), Ok(Some("6")));
+    assert_eq!(case.successor(), Ok(Err(Six::Version)));
+}

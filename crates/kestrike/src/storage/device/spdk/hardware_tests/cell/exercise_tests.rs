@@ -4543,3 +4543,50 @@ fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_dir
         assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
     }
 }
+
+#[test]
+fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() {
+    let rows = [
+        (true, 1, false),
+        (true, 1, true),
+        (true, 2, false),
+        (true, 2, true),
+        (false, 1, false),
+        (false, 1, true),
+        (false, 2, false),
+        (false, 2, true),
+    ];
+    for (clean, later, checked) in rows {
+        let row = format!("clean {clean}, later {later}, checked {checked}");
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        let own = rig.generation;
+        let end = if clean { End::Clean } else { End::Dropped };
+        let first = cycle.filled(&mut rig, end);
+        rig.generation = own + later;
+        let newer = match checked {
+            true => cycle.checked(&mut rig, Event::Plain, None, plain).0,
+            false => cycle.tenure(&mut rig, End::Clean, |_| ()).0,
+        };
+        assert_eq!(
+            (newer.open, newer.generation),
+            (Opened::Cold, Some(own + later)),
+            "premise: the later generation opens the medium, {row}"
+        );
+        let last = cycle.ledger().0.lines.last().map(|line| line.session);
+        assert_eq!(
+            last == newer.session,
+            checked && !clean,
+            "premise: the later generation's refills alone put its session on the ledger's last line, {row}"
+        );
+        rig.generation = own;
+        let (returned, result) = cycle.checked(&mut rig, Event::Plain, None, plain);
+        assert_eq!(
+            (returned.open, returned.reason_code.as_str()),
+            (Opened::Refused, "StaleSession"),
+            "{row}"
+        );
+        assert_eq!(returned.generation, first.generation, "{row}");
+        assert_eq!(verdict(&result), (false, "check:open".to_owned()), "{row}");
+    }
+}
