@@ -401,7 +401,10 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", Path::new(plain.cargo()));
-    let python = wrapper("python3", Path::new(plain.python()));
+    let python = wrapper(
+        "python3",
+        Path::new(plain.python().expect("the sources name a stand-in")),
+    );
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
@@ -1019,7 +1022,7 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
     assert_eq!(sources.build(), resolved);
     assert_eq!(sources.environ(), &environ[..2]);
     assert_eq!(sources.cargo(), "cargo");
-    assert_eq!(sources.python(), "python3");
+    assert_eq!(sources.python(), None);
     assert_eq!(sources.limit(), Duration::from_secs(600));
     assert_eq!(sources.blob_limit(), READ_LIMIT);
     std::os::unix::fs::symlink("loop", scratch.0.join("loop")).expect("the loop is made");

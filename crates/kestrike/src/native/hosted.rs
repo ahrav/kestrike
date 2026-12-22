@@ -254,6 +254,7 @@ use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
 };
 
+pub mod boundary;
 mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
