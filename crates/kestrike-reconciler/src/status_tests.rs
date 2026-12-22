@@ -17,7 +17,10 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, document, line, name, publish};
+use super::{
+    CHANGE_LINES, CHANGE_SHARDS, Context, JSON, SEALED, Shown, changes, document, line, name,
+    publish,
+};
 use crate::fixture::Scratch;
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
@@ -570,6 +573,159 @@ fn every_state_is_named_by_its_variant() {
             .unwrap();
         assert_eq!(name(&state), variant, "{debug}");
     }
+}
+
+fn resting(count: u32) -> ZoneStatus {
+    let mut zone = status();
+    zone.shards = (1..=count)
+        .map(|shard| {
+            row(
+                shard,
+                ShardState::OwnerUnknown,
+                Some(Blocker::OwnerNotReady),
+            )
+        })
+        .collect();
+    zone
+}
+
+#[test]
+fn two_shards_that_trade_states_leave_the_line_s_counts_equal_and_each_get_a_change_line() {
+    let context = context(StoreAlarm::Clear);
+    let impaired = |shard| {
+        row(
+            shard,
+            ShardState::VolumeImpaired,
+            Some(Blocker::VolumeImpaired),
+        )
+    };
+    let mut before = resting(8);
+    before.shards[1] = impaired(2);
+    let mut now = resting(8);
+    now.tick = before.tick + 1;
+    now.shards[6] = impaired(7);
+    let counts = |status: &ZoneStatus| {
+        let line = line(status, &context);
+        line.split_once(' ').unwrap().1.to_owned()
+    };
+    assert_eq!(counts(&before), counts(&now));
+    assert_eq!(
+        changes(&Shown::of(&before, &context), &Shown::of(&now, &context)),
+        [
+            "change=6 zone=1 state=OwnerUnknown>VolumeImpaired blocker=OwnerNotReady>VolumeImpaired shards=7",
+            "change=6 zone=1 state=VolumeImpaired>OwnerUnknown blocker=VolumeImpaired>OwnerNotReady shards=2",
+        ]
+    );
+}
+
+#[test]
+fn equal_readings_give_no_change_line_and_a_lost_blocker_or_shard_gives_one() {
+    let context = context(StoreAlarm::Clear);
+    let before = Shown::of(&resting(3), &context);
+    let mut now = resting(3);
+    now.tick = 9;
+    assert!(changes(&before, &Shown::of(&now, &context)).is_empty());
+    now.shards[0].blocker = None;
+    now.shards.pop();
+    assert_eq!(
+        changes(&before, &Shown::of(&now, &context)),
+        [
+            "change=9 zone=1 state=OwnerUnknown>- blocker=OwnerNotReady>- shards=3",
+            "change=9 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>- shards=1",
+        ]
+    );
+}
+
+#[test]
+fn against_no_readings_the_lines_give_the_directory_version_and_every_shard_by_state_and_blocker() {
+    let context = context(StoreAlarm::Clear);
+    let mut zone = resting(4);
+    zone.shards[2] = row(3, ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
+    assert_eq!(
+        changes(&Shown::default(), &Shown::of(&zone, &context)),
+        [
+            "change=5 zone=1 directory=->7",
+            "change=5 zone=1 state=->OwnerUnknown blocker=->OwnerNotReady shards=1,2,4",
+            "change=5 zone=1 state=->VolumeImpaired blocker=->VolumeImpaired shards=3",
+        ]
+    );
+}
+
+#[test]
+fn a_directory_version_that_differs_gives_a_line_with_a_dash_for_a_tick_that_admitted_none() {
+    let admitted = context(StoreAlarm::Clear);
+    let mut next = admitted;
+    next.directory = Some(8);
+    let mut refused = admitted;
+    refused.directory = None;
+    let zone = resting(1);
+    let at = |context: &Context| Shown::of(&zone, context);
+    assert_eq!(
+        changes(&at(&admitted), &at(&next)),
+        ["change=5 zone=1 directory=7>8"]
+    );
+    assert_eq!(
+        changes(&at(&next), &at(&refused)),
+        ["change=5 zone=1 directory=8>-"]
+    );
+    assert_eq!(
+        changes(&at(&refused), &at(&admitted)),
+        ["change=5 zone=1 directory=->7"]
+    );
+}
+
+#[test]
+fn a_transition_of_many_shards_counts_its_rest_and_a_tick_of_many_transitions_counts_theirs() {
+    let context = context(StoreAlarm::Clear);
+    let count = u32::try_from(CHANGE_SHARDS).unwrap() + 3;
+    let before = Shown::of(&resting(count), &context);
+    let mut now = resting(count);
+    for row in &mut now.shards {
+        row.state = ShardState::Unobserved(Source::Directory);
+        row.blocker = Some(Blocker::StoreUnavailable);
+    }
+    let listed: Vec<String> = (1..=CHANGE_SHARDS).map(|shard| shard.to_string()).collect();
+    assert_eq!(
+        changes(&before, &Shown::of(&now, &context)),
+        [format!(
+            "change=5 zone=1 state=OwnerUnknown>Unobserved blocker=OwnerNotReady>StoreUnavailable shards={},+3",
+            listed.join(",")
+        )]
+    );
+    let blockers = [
+        Blocker::AttachClosed,
+        Blocker::CensusFull,
+        Blocker::ControlPlaneUnavailable,
+        Blocker::CorrelatedHold,
+        Blocker::DeviceFailureHold,
+        Blocker::Headroom,
+        Blocker::NoEligibleHost,
+        Blocker::Placement,
+        Blocker::RecordedHolderHold,
+        Blocker::SelfSuspect,
+    ];
+    assert!(blockers.len() > CHANGE_LINES);
+    let mut many = resting(u32::try_from(blockers.len()).unwrap());
+    for (row, blocker) in many.shards.iter_mut().zip(blockers) {
+        row.blocker = Some(blocker);
+    }
+    let before = Shown::of(&resting(u32::try_from(blockers.len()).unwrap()), &context);
+    let lines = changes(&before, &Shown::of(&many, &context));
+    assert_eq!(lines.len(), CHANGE_LINES + 1);
+    for (at, line) in lines[..CHANGE_LINES].iter().enumerate() {
+        let blocker = blockers[at];
+        assert_eq!(
+            *line,
+            format!(
+                "change=5 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>{blocker:?} shards={}",
+                at + 1
+            )
+        );
+    }
+    assert_eq!(
+        lines[CHANGE_LINES],
+        format!("change=5 zone=1 more={}", blockers.len() - CHANGE_LINES)
+    );
 }
 
 fn open(path: &Path) -> File {

@@ -15,7 +15,7 @@
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -33,6 +33,11 @@ use crate::state::within;
 pub const FORMAT: u32 = 4;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
+/// Each transition line lists at most `CHANGE_SHARDS` shard numbers and appends `+N` for the N remaining shards.
+pub const CHANGE_SHARDS: usize = 16;
+/// Each tick prints at most `CHANGE_LINES` transition lines and appends one `more=N` line for the N remaining
+/// transitions.
+pub const CHANGE_LINES: usize = 8;
 
 pub fn schema_line() -> String {
     format!("status_schema={SCHEMA}")
@@ -328,6 +333,87 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
             ("store", complete.store),
         ]),
     )
+}
+
+/// [`changes`] compares the directory version and each shard's state and blocker across ticks. `Shown` holds a
+/// tick's directory version, and for each shard its state by `name(&row.state)` and its blocker by its debug
+/// representation or `-`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shown {
+    tick: u64,
+    zone: u16,
+    directory: Option<u64>,
+    rows: BTreeMap<u32, (&'static str, String)>,
+}
+
+impl Shown {
+    pub fn of(status: &ZoneStatus, context: &Context) -> Self {
+        let rows = (status.shards.iter())
+            .map(|row| {
+                let blocker = row.blocker.map(|blocker| format!("{blocker:?}"));
+                let blocker = blocker.unwrap_or_else(|| "-".to_owned());
+                (row.shard.get(), (name(&row.state), blocker))
+            })
+            .collect();
+        Self {
+            tick: status.tick,
+            zone: context.zone,
+            directory: context.directory,
+            rows,
+        }
+    }
+}
+
+/// Each line starts with `change=<tick> zone=<zone>` using `now.tick` and `now.zone`.
+///
+/// A directory version that differs gives the line `directory=<before>><now>`, with `-` for a tick that admitted
+/// no directory. Each transition line groups shards that share the same before-and-after state and blocker:
+/// `state=<before>><now> blocker=<before>><now> shards=<numbers>`, with `-` for a shard that only one of the two
+/// ticks holds. Two shards that trade states in one tick give two transition lines, each naming its shard.
+/// [`changes`] sorts transitions lexicographically by previous state, new state, previous blocker, then new
+/// blocker. [`CHANGE_LINES`] limits transition lines; [`CHANGE_SHARDS`] limits shard numbers per line. Two ticks
+/// with equal readings give an empty list.
+pub fn changes(before: &Shown, now: &Shown) -> Vec<String> {
+    let head = format!("change={} zone={}", now.tick, now.zone);
+    let mut lines = Vec::new();
+    if before.directory != now.directory {
+        let version = |version: Option<u64>| version.map_or("-".to_owned(), |v| v.to_string());
+        lines.push(format!(
+            "{head} directory={}>{}",
+            version(before.directory),
+            version(now.directory)
+        ));
+    }
+    let absent = ("-", "-".to_owned());
+    let shards: BTreeSet<u32> = (before.rows.keys().chain(now.rows.keys()))
+        .copied()
+        .collect();
+    let mut moves: BTreeMap<[&str; 4], Vec<u32>> = BTreeMap::new();
+    for shard in shards {
+        let was = before.rows.get(&shard).unwrap_or(&absent);
+        let is = now.rows.get(&shard).unwrap_or(&absent);
+        if was != is {
+            let key = [was.0, is.0, was.1.as_str(), is.1.as_str()];
+            moves.entry(key).or_default().push(shard);
+        }
+    }
+    for (at, ([was, is, held, holds], shards)) in moves.iter().enumerate() {
+        if at == CHANGE_LINES {
+            lines.push(format!("{head} more={}", moves.len() - CHANGE_LINES));
+            break;
+        }
+        let mut listed: Vec<String> = (shards.iter().take(CHANGE_SHARDS))
+            .map(u32::to_string)
+            .collect();
+        if shards.len() > CHANGE_SHARDS {
+            listed.push(format!("+{}", shards.len() - CHANGE_SHARDS));
+        }
+        lines.push(format!(
+            "{head} state={was}>{is} blocker={held}>{holds} shards={}",
+            listed.join(",")
+        ));
+    }
+    lines
 }
 
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link

@@ -738,6 +738,31 @@ mod runs {
     }
 
     #[test]
+    fn a_run_prints_its_first_tick_s_change_lines_behind_that_tick_s_status_line() {
+        let scratch = Scratch::new("change-lines");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let changes: Vec<&str> = (stdout.lines())
+            .filter(|line| line.starts_with("change="))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                "change=1 zone=1 directory=->1",
+                "change=1 zone=1 state=->Initial blocker=->- shards=2",
+                "change=1 zone=1 state=->Unobserved blocker=->StoreUnavailable shards=1",
+            ],
+            "{stdout}"
+        );
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("tick=1 ") < at("change=1 "), "{stdout}");
+        assert!(at("change=1 ") < at("tick=2 "), "{stdout}");
+    }
+
+    #[test]
     fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
         let scratch = Scratch::new("schema-line");
         let mut child = spawn(&scratch, "steady");

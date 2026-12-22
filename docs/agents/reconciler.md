@@ -363,6 +363,24 @@ whose publish fails prints no line. The files stay after the run ends, so
 `Admitted` in an old document describes the client at that tick: judge
 liveness by whether new statuses keep arriving.
 
+After each printed status line, a run prints change lines. Each opens with
+`change=<tick> zone=<zone>` and compares the tick with the tick whose
+status line the run printed last.
+`directory=<before>><now>` gives the directory version the two ticks
+admitted, `-` for a tick that admitted none.
+`state=<before>><now> blocker=<before>><now> shards=<numbers>` lists the
+shards that made that transition, `-` for no blocker and for a shard that
+one of the two ticks does not hold; a line lists at most 16 shard numbers
+and then `+<count>` for the rest, and a tick prints at most eight
+transition lines and then `more=<count>`. The status line counts shards by
+state and blocker, so where two shards trade states in one tick its counts
+stand and the change lines name both. A tick whose readings equal the last
+printed tick's prints no change line. A run's first printed tick compares
+with no readings: it prints `directory=-><version>` for the directory it
+admitted and one `state=-><state> blocker=-><blocker>` line for each state
+and blocker its shards hold, so a shard in a state that few shards share
+is named at the run's start.
+
 Each tick stages and syncs both files while the previous ones stay in
 place, then replaces `status.sealed` (or removes it for a tick whose seal
 failed), syncs the directory, replaces `status.json` and syncs the

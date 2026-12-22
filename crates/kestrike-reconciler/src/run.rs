@@ -16,6 +16,10 @@
 //!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
+//!
+//! After each status line the run prints the lines from [`status::changes`], comparing the previous printed tick
+//! with the current tick. For the first printed tick, the run uses [`status::Shown::default`] as the comparison
+//! baseline.
 
 use std::fmt;
 use std::fs::File;
@@ -206,6 +210,7 @@ where
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
     let mut announced = false;
+    let mut shown = status::Shown::default();
     let directory_path = config.directory.clone();
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
     let origin = match loop_us(&mut clock, 0) {
@@ -255,6 +260,11 @@ where
                     let _ = writeln!(std::io::stdout(), "{}", status::schema_line());
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
+                let now = status::Shown::of(status, &context);
+                for line in status::changes(&shown, &now) {
+                    let _ = writeln!(std::io::stdout(), "{line}");
+                }
+                shown = now;
             }
             Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
