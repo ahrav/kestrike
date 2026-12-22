@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::failover::loss::{Health, Phase, Receipt, Request};
+use crate::failover::loss::{CreateError, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     OperatorRelease, ReconcileError, Reconciler, Retired, StandbyGate,
 };
@@ -1294,6 +1294,7 @@ fn an_unknown_retired_state_write_stands_until_a_survey_reads_its_shard_s_record
                 unread,
                 "{stalled:?}, tick {tick}: the survey holds records of shard 1"
             );
+            assert_eq!(survey.status().owed, 1, "{stalled:?}, tick {tick}");
             cell.actuate(&survey);
             cell.after_actuate();
             let witnessed = (cell.zone.owed.get(&shard(1))).map(|owing| owing.retired.is_some());
@@ -1396,6 +1397,8 @@ fn a_receipt_that_is_pending_no_longer_ends_the_owed_write() {
     plant_shard(&cell, 1, |record| {
         record.generation = held.request.generation
     });
+    cell.fixture.world.volume(cell.shard(1).active, in_use());
+    cell.faults.borrow_mut().unwritten.clear();
     let stored = [Key::Replacement(shard(1)), Key::Volume(replacement)];
     let before = stored.map(|key| versions(&cell, key));
     let survey = cell.survey();
@@ -1406,11 +1409,14 @@ fn a_receipt_that_is_pending_no_longer_ends_the_owed_write() {
     assert_eq!(records.receipt.as_ref(), Some(&held));
     assert_eq!(pending(records), None);
     assert!(cell.zone.owed.contains_key(&shard(1)), "the survey alone");
+    let from = cell.fixture.world.events().len();
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
     assert!(cell.zone.owed.is_empty(), "the actuation");
     let effect = replace_of(&outcomes, 1).and_then(|step| step.replaced);
     assert_ne!(effect, Some(Replaced::Abandoned));
+    let sent = writes(&cell, from);
+    assert!(stored.iter().all(|key| !sent.contains(key)), "{sent:?}");
     assert_eq!(stored.map(|key| versions(&cell, key)), before);
     assert_eq!(receipt(&cell, 1), Some(held));
 }
@@ -1438,6 +1444,7 @@ fn a_store_answer_of_unknown_log_or_regression_alone_may_commit() {
         StoreError::Unknown,
         StoreError::Log,
         StoreError::Regression(regressed),
+        StoreError::Regression(Regression::Checkpoint(shard(1))),
     ];
     for answer in open {
         assert!(ReconcileError::Store(answer).may_commit(), "{answer:?}");
@@ -1446,6 +1453,8 @@ fn a_store_answer_of_unknown_log_or_regression_alone_may_commit() {
         ReconcileError::Store(StoreError::Unavailable),
         ReconcileError::Store(StoreError::Refused(Refusal::Condition)),
         ReconcileError::Store(StoreError::Refused(Refusal::Unsent)),
+        ReconcileError::Store(StoreError::Refused(Refusal::Rejected)),
+        ReconcileError::Store(StoreError::Refused(Refusal::Denied)),
         ReconcileError::Store(StoreError::Absent),
         ReconcileError::Store(StoreError::AttemptsExhausted),
         ReconcileError::Store(StoreError::Withdrawn),
@@ -1456,6 +1465,12 @@ fn a_store_answer_of_unknown_log_or_regression_alone_may_commit() {
         ReconcileError::Named,
         ReconcileError::Held,
         ReconcileError::ForeignVolume,
+        ReconcileError::Unclean,
+        ReconcileError::Exhausted,
+        ReconcileError::SingleReach,
+        ReconcileError::Unlisted,
+        ReconcileError::Create(CreateError::Unknown),
+        ReconcileError::Create(CreateError::Failed),
     ];
     for error in closed {
         assert!(!error.may_commit(), "{error:?}");
