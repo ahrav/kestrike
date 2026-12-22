@@ -17,7 +17,7 @@
 //!
 //! Cleanup attempts `SIGKILL` if the supervisor is unsettled.
 //! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup waits up to [`GRACE`] for the child to exit.
-//! Cleanup moves a child that it leaves unreaped to [`UNREAPED`], and
+//! Cleanup moves a child that it leaves unreaped to `UNREAPED`, and
 //! [`ExactChild::finish`] returns [`Outcome::Unreaped`] for that child.
 //!
 //! A start creates its child through a [`Launch`], which takes the child's
