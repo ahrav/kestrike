@@ -1169,7 +1169,8 @@ pub enum RebuildError {
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     /// A rebuild also returns `Release` if a logged row for the restored release restarts toward a digest other
-    /// than [`Members::target`].
+    /// than [`Members::target`], or a logged row of the installed release toward a digest other than that
+    /// release's target.
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
@@ -1564,7 +1565,10 @@ impl Gate {
     ///
     /// `kept` holds the recorded owners that [`Gate::kept`] listed on the predecessor, and `members` what its
     /// [`Gate::members`] returned. Both seed the first successful rebuild alone: a gate that has rebuilt keeps its
-    /// own record and its own members through every later rebuild, a failed one between included. At that first
+    /// own record and its own members through every later rebuild, a failed one between included. The gate of a
+    /// reopen over a latched halt ([`Gate::succeeding`]) holds both from its start: its first rebuild checks
+    /// `kept` and `members` as the errors below state, takes neither, and abandons each unverified row that the
+    /// log leaves out. At a new gate's first
     /// rebuild a row of `kept` stands over the tenure of an unverified action row of its shard, a marked row
     /// ([`Kept::marked`]) and a shard with such an action row become kept baselines, and an unmarked row sets the
     /// shard's recorded owner alone. The members of `members` wait for a `Start` or `Rollback` of their
@@ -1605,7 +1609,8 @@ impl Gate {
     /// [`RebuildError::Release`] names the release of `members` if its canary restarts toward a digest other
     /// than [`Members::target`], or if a logged row of that release does at a first rebuild.
     /// A later rebuild returns [`RebuildError::Release`] if a logged row of the gate's restored release restarts
-    /// toward a digest other than [`Members::target`].
+    /// toward a digest other than [`Members::target`], and a rebuild of a gate that holds a wave if a logged row
+    /// of the installed release restarts toward a digest other than that release's target.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
