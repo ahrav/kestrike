@@ -65,3 +65,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         _ => Err("expected `--config <file>` after the command".to_owned()),
     }
 }
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

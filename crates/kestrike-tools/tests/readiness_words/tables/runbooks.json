@@ -214,7 +214,7 @@
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Revision"}],
-   "equals": "16"},
+   "equals": "17"},
   {"case": "a_committed_fire_drill_opens_each_clean_twins_window_at_its_injection_and_closes_it_before_any_control",
    "document": "verification/readiness/gamedays.json",
    "region": [{"member": ["entries", {"id": "GD-14"}, "injection", "action"]}],

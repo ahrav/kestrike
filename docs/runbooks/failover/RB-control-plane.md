@@ -30,7 +30,7 @@
   and a loss resting on a dwell or an absence count stays unknown while listings fail or arrive more than
   `LISTING_GAP_TICKS` (2) tick periods apart (`zone_loop/evidence.rs`).
 - The service exits 0 on a stop, 1 on an open or clock failure, 2 on a refused configuration, 3 on a withdrawn
-  store client and 4 on a refused state directory. The unit restarts it after 30 s on every exit but 2, 3 and 4
+  store client and 4 on a refused state directory. The unit restarts it after 75 s on every exit but 2, 3 and 4
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
   nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or
@@ -51,7 +51,10 @@
   `journalctl -u kestrike-reconciler --since '{since}'`. Read the last status line and the last
   `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
-  control-plane outage, step 2); the unit is inactive or failed with an exit status (a stopped service, step 3).
+  control-plane outage, step 2); the unit is inactive or failed with an exit status (a stopped service, step 3);
+  the unit runs again after a run ended: the journal since `{since}` holds the exit of an earlier run of the
+  unit ahead of the start of the running one, and `status-absent` fired on the gap between the two runs'
+  statuses (a restarted service, step 3, by the exit status of the run that ended).
 - **Timeout:** two tick periods (`tick_us`, default 10 s) for the unit's next document that counts, where the
   Deviation asks for one; none otherwise.
 - **Deviation:** the unit runs but prints no line: a reader stopped draining its output, or a tick is still running
@@ -407,7 +410,10 @@
   service this step's effect class and approvals read `TBD - BLOCKS EXECUTION` until the change that opens the
   production gate names them ([RB-activation](RB-activation.md)).
 - **Precondition:** the unit is inactive, failed, or restarting after an exit 1 or any other exit outside 2 to 4
-  (`Restart=always`, `RestartSec=30`); or step 1 found a running unit whose loop refuses the directory file.
+  (`Restart=always`, `RestartSec=75`); or step 1 found a running unit whose loop refuses the directory file; or
+  step 1 found a unit that runs again after a run ended. For that unit the Action reads the ended run's exit
+  status and journal lines and issues no start, since the unit runs, and its rule for two runs in a row counts
+  the ended run as the first.
 - **Target proof:** the exit status from step 1.
 - **Action:** first read whether
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) recorded this
@@ -445,7 +451,7 @@
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
   by no read of this step ahead of that start and by no read of that run's Action. For every
   unit not under the hold, by exit status:
-  - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
+  - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 75 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
@@ -654,10 +660,10 @@
     that ran before.
   - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
     or `code=dumped`; a Rust panic exits 101): record the status and the journal's last lines
-    (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 30 s; when it is stopped,
+    (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 75 s; when it is stopped,
     start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
-    restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines.
+    restart every 75 s, and escalate to `{escalation_owner}` with both runs' journal lines.
 - **Expected invariant:** the service reloads the recorded watermark before its first request, prints its
   `status_schema=<n>` line ahead of the status line of the first tick whose sealed status it published, and
   prints a line per
@@ -722,7 +728,13 @@
 ### The status-absent window
 
 `status-absent` reads a zone's status absent after 60 s without a new accepted status on the evaluator's receive
-clock. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. After a wall-clock
+clock. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. The unit's
+restart delay (`RestartSec=75`) stands above the window, so each run that published a status and ended raises
+the row once, a single restart among them: between the ended run's last accepted status and the next run's first
+lie the time from that publish to the exit, the 75 s, the start, the first tick and the collection delay. The
+row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
+the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the
+host is suspended, and the window on the evaluator's receive clock. After a wall-clock
 step back across a restart, a verifier can refuse the new run's statuses as `Duplicate` until a new seal carries a
 stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state
 ([the reconciler guide](../../agents/reconciler.md#status-output)).

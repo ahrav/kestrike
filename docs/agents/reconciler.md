@@ -584,7 +584,22 @@ The stock `status-absent` alarm of
 absent after 60 s without a new accepted status, counted on the
 evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
-row's window raised to match.
+row's window raised to match. Keep the unit's `RestartSec` above that window:
+the unit restarts a run that ended 75 s later, so the next run's first
+status arrives more than 60 s after the last status of the run before it,
+and the row fires once for each run that published a status and ended, a
+single restart among them. A run that ends before its first publish adds
+its time to the gap of the run before it. A case of
+`crates/kestrike-reconciler/src/cli_tests.rs` holds the unit's delay above
+the row's window. The two times count on two clocks. The delay counts on
+the service manager's `CLOCK_MONOTONIC`, which leaves out the time the host
+is suspended, from the unit's entry into its dead or failed state behind
+the run's exit: systemd 252 arms the restart timer at that clock's reading
+plus `RestartSec` (`src/core/service.c` at the tag `v252`). The window
+counts on the evaluator's receive clock from the last accepted status.
+Between two accepted statuses of two runs lie the time from the last
+publish to the exit, the 75 s, the start, the first tick and the collection
+delay.
 
 ### The sealed status's schema
 
@@ -777,7 +792,9 @@ path.
 
 The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A stop waits for the tick in progress,
+withdrawn store client to diagnose. A restart follows the run's end by 75 s
+(`RestartSec=75`), above the 60 s window of `status-absent`
+([Status output](#status-output)). A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
 The run opens the store table once, by `DescribeTable`, and reads the
