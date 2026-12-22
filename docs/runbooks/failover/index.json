@@ -1863,6 +1863,11 @@
      "path": "crates/kestrike-reconciler/src/status.rs",
      "symbol": "pub fn document",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub(crate) fn within_limit",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -3416,6 +3421,11 @@
     {
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "pub(super) fn roll_starts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub(crate) fn within_limit",
      "sha256": null
     }
    ],
