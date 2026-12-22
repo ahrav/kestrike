@@ -195,18 +195,18 @@ Passing the caps' check promises neither bound that stays on the polling thread 
 
 ### The values an owner states
 
-Six values of a `Config` are true of one owner, the one at `dataplane.peers[0]`, and a start, which waits for no session, compares none of them with that owner's. An owner of this tree's host composition states its side of each in its configuration file (`crates/kestrike/src/host/config.rs`) and in the principal key file that file names (`crates/kestrike/src/host/keys.rs`):
+Beside the slot's declared shard ([The slot's declared shard](#the-slots-declared-shard)), six values of a `Config` are true of one owner, the one at `dataplane.peers[0]`, and a start, which waits for no session, compares none of them with that owner's. An owner of this tree's host composition states its side of each, its own address apart, in its configuration file (`crates/kestrike/src/host/config.rs`) and in the principal key file that file names (`crates/kestrike/src/host/keys.rs`):
 
 | `Config` | The owner's side |
 | --- | --- |
-| `dataplane.peers[0]` | The owner's address, and `port`, its base port. |
+| `dataplane.peers[0]` | The address of the owner's network device, which neither file states, and `port`, its base port. |
 | `clients[0].endpoint` | `endpoint`, the owner endpoint's identifier. |
 | `principal`, and `clients[0].principal` with it | The principal of the `client.<n>` entry that holds this host's address. |
 | `dataplane.port` | The base port of that entry. |
 | `key` | That principal's line of the key file, `<principal>=` and 64 hexadecimal digits: the credential's 32 bytes. |
 | `key_epoch` | The epoch the owner's keys stand at. A key file's keys load at epoch 1 (`EPOCH` of that file). |
 
-A put also needs the principal among those the owner's `put` grants.
+A put and an invalidate also need the principal among those the owner's `put` grants ([Permission to change is not session health](#permission-to-change-is-not-session-health)).
 
 A client whose endpoint identifier, principal, credential or key epoch is not the owner's opens no session with it. Every request then ends `OwnerUnavailable`, and each offer of a get counts under `refusals.no_session`, as with an owner that is dark: no outcome and no counter tells the two apart.
 
@@ -234,7 +234,7 @@ The budget limits what the runtime charges, not the memory of the process: the d
 
 **Stated ahead of its code.** Every shortage of the budget is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit. At this head the entries' debit alone is held against the budget at load. A budget that holds it and is short behind it is refused at the stage whose charge passes it, as `StartError::Stage`: a stage of the bring-up, `Memory` or `Driver`.
 
-**At this head a service states the limit with room.** The limit reserves nothing and sizes nothing: the budget compares each charge with it, and no part reads it for its own size, so a start charges the same bytes and allocates the same memory under every limit that holds them. A service can compute two of a start's charges from its `Config`: the entries' buffers and the arena's backing ([The arena's extent and what a host supplies](#the-arenas-extent-and-what-a-host-supplies)). Their sum is below what a start charges, and by no fixed share. The entries' fixed bytes, the arena's pool records, each native pool, the wire, the burst, the client's memory and the driver charge behind them, each sized by the build from the configuration's counts, `entries` and `clients[0].caps.slots` first among them, and with many small entries those charges pass the two figures together. A refusal shows one charge. Its `EngineBudgetExceeded` holds the limit, the bytes charged ahead of the refused part (`used`) and the bytes that part asked for (`requested`): `used + requested` is the least limit that passes that part alone, so a limit raised to it meets the next part's refusal. The entries' debit is refused at load and the arena's two charges at the arena's stage, whose rollback leaves the start unspent. Every later charge is refused behind the environment's initialization and the port's attach, where the corrected limit needs a fresh process ([One start in a process, and which failed starts may be tried again](#one-start-in-a-process-and-which-failed-starts-may-be-tried-again)).
+**At this head a service states the limit with headroom.** The limit reserves nothing and sizes nothing: the budget compares each charge with it, and no part reads it for its own size, so a start charges the same bytes and allocates the same memory under every limit that holds them. A service can compute two of a start's charges from its `Config`: the entries' buffers and the arena's backing ([The arena's extent and what a host supplies](#the-arenas-extent-and-what-a-host-supplies)). Their sum is below what a start charges, and by no fixed share. The other charges are the entries' fixed bytes, which share the entries' debit, and, behind the backing, the arena's pools' heap metadata, each native pool, the wire, the burst, the client's memory and the driver. The build sizes them from its own types and the configuration's counts, `entries` and `clients[0].caps.slots` among them. With many small entries they pass the two figures together. A refusal shows one charge. Its `EngineBudgetExceeded` holds the limit, the bytes charged ahead of the refused part (`used`) and the bytes that part asked for (`requested`): `used + requested` is the least limit that passes that part alone, so a limit raised to it meets the next part's refusal. The entries' debit is refused at load. The arena's two charges are refused at the arena's stage, ahead of its mapping, so the start stays unspent. Every later charge is refused behind the environment's initialization and the port's attach, where the corrected limit needs a fresh process ([One start in a process, and which failed starts may be tried again](#one-start-in-a-process-and-which-failed-starts-may-be-tried-again)).
 
 ### The two byte limits
 
