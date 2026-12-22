@@ -3961,7 +3961,7 @@ modules.
 `build` needs more of its host than the launcher's toolchain: the programs and libraries of the
 pinned SPDK's own build, a C compiler, Make, Meson and Ninja among them. The SPDK tree installs
 them, as root, with `pkgdep.sh` under its `scripts` directory, and this checkout holds no list of
-them. Two needs turn on the variables `configure` and `make` start with, the list `KEPT` that
+them. Three things turn on the variables `configure` and `make` start with, the list `KEPT` that
 this section states for the word `cleared`:
 
 - DPDK's build runs `buildtools/pmdinfogen.py` under the Python that runs Meson, and that Python
