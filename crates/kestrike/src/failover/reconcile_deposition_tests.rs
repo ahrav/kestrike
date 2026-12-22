@@ -638,14 +638,21 @@ fn a_mark_behind_an_entry_that_binds_another_instance_answers_no_retry() {
 
 /// A takeover-fence mark requires a `Detach` with `instance == None` after the owner's ended entry.
 #[test]
-fn a_detach_that_binds_an_instance_is_no_fence_mark() {
+fn only_a_detach_with_no_instance_behind_the_ended_entry_is_the_fence_mark() {
     let (store, _steps, read) = ended();
     let owner = read.owner();
-    let mut volume = volume_now(&store);
-    let seq = volume.push(EventKind::Detach, owner, ERA).unwrap();
-    let detach = volume.events.iter_mut().find(|event| event.seq == seq);
-    detach.unwrap().instance = Some(owner_instance(&store));
-    assert_eq!(volume.deposed(owner), None);
+    let record = volume_now(&store);
+    let followed_by = |kind: EventKind, instance: Option<InstanceId>| {
+        let mut volume = record.clone();
+        let seq = volume.push(kind, owner, ERA).unwrap();
+        let marker = volume.events.iter_mut().find(|event| event.seq == seq);
+        marker.unwrap().instance = instance;
+        volume.deposed(owner).map(|(_, instance)| instance)
+    };
+    let bound = owner_instance(&store);
+    assert_eq!(followed_by(EventKind::Detach, None), Some(bound));
+    assert_eq!(followed_by(EventKind::Detach, Some(bound)), None);
+    assert_eq!(followed_by(EventKind::Force, None), None);
 }
 
 /// A record of single reach refuses as every reconciler step refuses it. The planted defect `deposition-shared`
