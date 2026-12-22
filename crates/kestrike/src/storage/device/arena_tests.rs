@@ -666,6 +666,28 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             envelope.retained.unwrap()
         )
     );
+    let one_gib = BufferConfig {
+        hugepage: HugepageSize::OneGiB,
+        ..config(node_mask(&[0]))
+    }
+    .validate()
+    .unwrap();
+    let short = ArenaFailure {
+        error: InitError::Os {
+            phase: InitPhase::Map,
+            region: Region::Buffers,
+            code: OsCode(libc::ENOMEM),
+        },
+        retained: None,
+    };
+    assert_eq!(
+        short.refusal(&one_gib),
+        format!(
+            "the Map of 1 hugepages of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB pages on node 0 \
+             beyond the native environment's draw from the same pool, and run again",
+            words(libc::ENOMEM)
+        )
+    );
 }
 
 /// A 1 GiB configuration maps with its own size and refuses typed; the heap

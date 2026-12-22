@@ -980,6 +980,41 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
 }
 
 #[test]
+fn each_store_act_names_the_owner_and_the_mode_its_check_holds() {
+    let replace = "restore the soak store that last attached this volume, or bind a replacement volume into a new \
+                   state directory";
+    assert_eq!(RESTORE, replace);
+    assert_eq!(
+        PRIVATE_RECORD,
+        format!(
+            "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) \
+             and run again; otherwise {replace}"
+        )
+    );
+    assert_eq!(
+        PRIVATE_WATERMARK,
+        format!(
+            "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod \
+             600`) and run again; otherwise {replace}"
+        )
+    );
+    assert_eq!(
+        PRIVATE_STORE,
+        format!(
+            "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod \
+             700`) and run again; a symbolic link or another file at that name is no store: {replace}"
+        )
+    );
+    assert_eq!(
+        UNREAD_RECORD,
+        format!(
+            "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come \
+             back by a further run: {replace}"
+        )
+    );
+}
+
+#[test]
 fn a_name_linked_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
     let state = state("linked-late");
     let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();

@@ -116,9 +116,6 @@ const UNLINK: &str = "the file decodes, so keep it: remove its other names, whic
 const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
-/// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
-/// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
-/// directory; a record of this format that refuses is damaged, and only a new state directory replaces it.
 const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
@@ -127,6 +124,9 @@ const PRIVATE_RECORD: &str = "where the file is this store's own record, give it
 
 const UNREAD_RECORD: &str = "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
+/// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
+/// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
+/// directory; a record of this format that refuses is damaged, and only a new state directory replaces it.
 const FORMAT: &str = "if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory";
 
 /// The bytes of a slot before its value: the version `u64`, the value's length `u32` and the SHA-256 of the slot's
