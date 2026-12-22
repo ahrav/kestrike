@@ -6,6 +6,7 @@
 //! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left.
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
+//! - WORKING SET: a lend takes the entry that was freed last, and an entry that was never lent only where no other is free. The table numbers its entries from zero and starts with the lowest first, so the entries that were ever lent are the lowest-numbered ones, and they number at most the most entries the table counted in use at once ([`Counters::entries_in_use`]), beside those that retired at their last generation. An entry counts in use from its lend until its loan or its taken terminal is back and the polling side owes nothing for its request, so a request that was cancelled, or taken and returned, keeps its entry until the polling side reports its retirement. A caller whose count in use stays low is served by that many entries and their buffers, whatever the table's size.
 //!
 //! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
 //!
@@ -249,7 +250,7 @@ impl List {
 pub struct Table {
     limits: Limits,
     entries: Box<[Entry]>,
-    /// The free entries in the order they were freed; a lend takes the first.
+    /// The free entries, the one freed last first, ahead of those never lent, which stand in entry order; a lend takes the first.
     free: List,
     /// The queued entries, in submit order.
     inbox: List,
@@ -360,7 +361,7 @@ impl Table {
         })
     }
 
-    /// Returns a lent buffer unused; its entry is free again, last among the free ones.
+    /// Returns a lent buffer unused; its entry is free again, first among the free ones.
     ///
     /// # Panics
     ///
@@ -375,7 +376,7 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
+    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, first among the free ones, at the generation it had: no ticket names it.
     ///
     /// # Panics
     ///
@@ -438,19 +439,12 @@ impl Table {
         now_us: u64,
     ) -> Result<Ticket, Refusal> {
         let lent = self.lend(now_us)?;
-        let at = lent.entry;
-        let queued = if matches!(request, Request::Put { .. }) {
+        // WORKING SET: a refused loan is freed first among the free entries, where this call's lend found it.
+        if matches!(request, Request::Put { .. }) {
             self.unlend(lent);
-            Err(Refusal::Invalid)
-        } else {
-            self.put(lent, key, request, intended_us, deadline_us, now_us)
-        };
-        if queued.is_err() {
-            // The refused loan was freed last among the free entries; it goes back first, where this call's lend found it.
-            self.free.unlink(&mut self.entries, at);
-            self.free.push_first(&mut self.entries, at);
+            return Err(Refusal::Invalid);
         }
-        queued
+        self.put(lent, key, request, intended_us, deadline_us, now_us)
     }
 
     /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets one here, stamped `now_us`, and that terminal is returned: `Expired`, or `NotStarted` for a put that still waits in its entry. A queued request never starts, and a driven one's later result is dropped.
@@ -765,7 +759,7 @@ impl Table {
         }
     }
 
-    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
+    /// Frees entry `at`, first among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
     fn settle(&mut self, at: u32) {
         let entry = &mut self.entries[at as usize];
         let settled = entry.phase == Phase::Idle
@@ -783,7 +777,8 @@ impl Table {
             };
             entry.generation = next;
         }
-        self.free.push(&mut self.entries, at);
+        // WORKING SET: the entry freed last is lent next.
+        self.free.push_first(&mut self.entries, at);
     }
 }
 

@@ -4,7 +4,7 @@
 //!
 //! [`LIMITS`] keeps every buffer empty throughout the walk. A take or a turn at [`EARLY_US`] precedes every request's deadline; at [`DEADLINE_US`], any pending request is due.
 //!
-//! After each call, the walk checks two invariants. BOUNDED: the entry count stays at or below [`ENTRIES`] and equals [`State::in_use`], the model's count. The `Busy` and late counts match the model's; a refusal issues no ticket and changes no request, generation or late count, and a refused put returns its lent entry. GENERATIONS: a take returns the terminal written for the ticket's request. A stale ticket reads `Gone`, and cancellation returns false even after entry reuse. Each successive ticket for an entry advances its generation by one. A ticket at `u64::MAX` identifies the entry's final request.
+//! After each call, the walk checks three invariants. BOUNDED: the entry count stays at or below [`ENTRIES`] and equals [`State::in_use`], the model's count. The `Busy` and late counts match the model's; a refusal issues no ticket and changes no request, generation or late count, and a refused put returns its lent entry. GENERATIONS: a take returns the terminal written for the ticket's request. A stale ticket reads `Gone`, and cancellation returns false even after entry reuse. Each successive ticket for an entry advances its generation by one. A ticket at `u64::MAX` identifies the entry's final request. WORKING SET: each ticket names an entry below [`State::peak`], the most entries the model has counted in use at once together with those that retired at their last generation.
 //!
 //! The walk covers 15,742,569 sequences in 16,921,098 calls, which [`SEQUENCES`] and [`CALLS`] pin, and shows each outcome of [`OUTCOMES`] at least once. The negative control walks a table that ignores the generation a ticket names and fails the GENERATIONS check.
 //!
@@ -238,6 +238,8 @@ struct State {
     late: u64,
     history: [Call; DEPTH],
     len: usize,
+    /// The most that [`State::in_use`] and [`State::spent`] have counted together behind a lend or a ticket.
+    peak: usize,
 }
 
 fn vacant<T>(slots: &[Option<T>; ENTRIES]) -> usize {
@@ -266,6 +268,7 @@ impl State {
             late: 0,
             history: [Call::Close; DEPTH],
             len: 0,
+            peak: 0,
         }
     }
 
@@ -315,6 +318,7 @@ impl State {
                 );
                 let slot = vacant(&self.lents);
                 self.lents[slot] = Some(lent);
+                self.peak = self.peak.max(self.in_use() + self.spent());
                 tally.note(Seen::LendTaken);
             }
             Err(Refusal::Busy) => tally.note(Seen::LendBusy),
@@ -397,6 +401,12 @@ impl State {
             ..UNASKED
         };
         self.count += 1;
+        self.peak = self.peak.max(self.in_use() + self.spent());
+        let low = (ticket.entry as usize) < self.peak;
+        self.hold(
+            low,
+            "a ticket names an entry at or above the most the table held in use at once",
+        );
     }
 
     fn take(&mut self, request: usize, now_us: u64, tally: &mut Tally) {

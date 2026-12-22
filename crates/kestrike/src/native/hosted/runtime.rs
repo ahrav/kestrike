@@ -18,6 +18,7 @@
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
+//! - A TURN WALKS BELOW ITS MARK: the polling side keeps one record for each entry of the table and a mark, one past the highest entry a start it took has named. Every record at or above the mark has always been empty, so a turn reads the records below the mark and no other. The table lends the entry freed last, its WORKING SET, so the mark is at most the most entries the table counted in use at once, beside the entries that retired, and a turn's walk follows that count and not the table's size.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
@@ -1038,6 +1039,8 @@ struct Driven {
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
     driven: Box<[Option<Driven>]>,
+    /// One past the highest record a start was written to; every record at or above it has always been empty.
+    mark: usize,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
@@ -1074,6 +1077,7 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            mark: 0,
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
@@ -1140,6 +1144,8 @@ impl Polling {
                             continue;
                         }
                     };
+                    // A TURN WALKS BELOW ITS MARK: the mark passes each record ahead of its first write.
+                    self.mark = self.mark.max(started.entry as usize + 1);
                     self.driven[started.entry as usize] = Some(Driven {
                         started,
                         id,
@@ -1165,7 +1171,7 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        for slot in &mut self.driven {
+        for slot in &mut self.driven[..self.mark] {
             let Some(driven) = slot else { continue };
             let started = driven.started;
             #[cfg(test)]

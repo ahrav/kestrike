@@ -654,17 +654,20 @@ fn a_call_with_several_causes_is_refused_for_the_first_in_order() {
     );
 }
 
-/// Entries are reused in the order they were freed: a freed entry goes last among the free ones, whether a cancel, an unlend or a refused put freed it, so the entries serve in turn. The loan a refused `submit` took goes back first, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call. The table holds four entries, so the three refused calls are no whole turn of the free ones.
+/// WORKING SET: the entry freed last is lent next, whether a cancel, an unlend or a refused put freed it, and a refused `submit` leaves the order as it found it, for a put, for a deadline at the call and for a reversed interval. So the next tickets name the entry the cancels, the unlend and the refused calls each took and returned, at the generation behind its two tickets, and then the three entries no request has held, in entry order. A table that lends its free entries in the order they were freed names entry 1 for the second get.
 #[test]
-fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
+fn a_freed_entry_serves_next_and_a_refused_submit_keeps_the_order() {
     let mut table = Table::new(4, LIMITS);
     let first = get(&mut table, 1, 10, 100).unwrap();
     assert!(table.cancel(first));
     let second = get(&mut table, 2, 11, 100).unwrap();
     assert_eq!(
-        (first.entry, second.entry),
-        (0, 1),
-        "the entry a cancel freed waits behind the free ones"
+        (
+            (first.entry, first.generation),
+            (second.entry, second.generation)
+        ),
+        ((0, 1), (0, 2)),
+        "the entry a cancel freed takes the next request, ahead of the entries no request has held"
     );
     assert!(table.cancel(second));
 
@@ -694,9 +697,42 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
     let served = [4, 5, 6, 7].map(|marker| get(&mut table, marker, 18, 100).unwrap());
     assert_eq!(
         served.map(|ticket| (ticket.entry, ticket.generation)),
-        [(0, 2), (1, 2), (2, 1), (3, 1)],
-        "the cancels, the unlend and the refused put each freed an entry last, and no refused submit moved one"
+        [(0, 3), (1, 1), (2, 1), (3, 1)],
+        "the unlend, the refused put and each refused submit returned entry 0 first, with no ticket and so at its generation"
     );
+}
+
+/// WORKING SET: a caller that holds at most three entries at a time is served by the three lowest entries of a table of eight, through sixty requests, and each of the three buffers keeps one address. The caller keeps two completions unread while the next request runs, takes the older one, reads it and returns it. A table that lends its free entries in the order they were freed names entry 3 for the fourth request and walks all eight buffers.
+#[test]
+fn a_caller_that_holds_three_entries_at_a_time_is_served_by_the_three_lowest() {
+    let mut table = Table::new(8, LIMITS);
+    let mut unread = std::collections::VecDeque::new();
+    let mut places = [None; 8];
+    for round in 0..60u64 {
+        let now_us = 10 + round;
+        let ticket = get(&mut table, round, now_us, 1_000).unwrap();
+        let (started, submit) = begin(&mut table, now_us);
+        let place = submit.buffer.as_ptr() as usize;
+        let known = places[ticket.entry as usize].get_or_insert(place);
+        assert_eq!(*known, place, "an entry's buffer keeps its address");
+        let terminal = Terminal::of(submit, Outcome::Missing, now_us);
+        assert_eq!(table.publish(started, terminal, now_us).ok(), Some(true));
+        assert!(table.retired(started));
+        assert!(
+            ticket.entry < 3,
+            "request {round} names entry {} of a table that held three at most",
+            ticket.entry
+        );
+        unread.push_back(ticket);
+        if unread.len() == 3 {
+            let oldest = unread.pop_front().unwrap();
+            let read = done(table.take(oldest, now_us));
+            table.release(read);
+        }
+        assert!(table.counters().entries_in_use <= 3);
+    }
+    let lent: Vec<usize> = (0..8).filter(|&at| places[at].is_some()).collect();
+    assert_eq!(lent, [0, 1, 2], "the entries that ever held a request");
 }
 
 /// A terminal that is not `Complete` shows no byte, whatever object it names. The case builds terminals that neither the driver nor the table writes: on a buffer an earlier loan filled, one of each outcome but `Complete` with an object whose lengths fit the buffer, and each reads empty. A `Complete` one with the same object reads the bytes its own turn wrote into the buffer, as a get's fragments would, and none of the earlier loan's.
@@ -1255,9 +1291,9 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
         "the refused release moved no count"
     );
 
+    table.unlend(first);
     table.release(own);
     assert!(table.retired(started));
-    table.unlend(first);
     let _next = get(&mut table, 2, 14, 100).unwrap();
     let (again, submit) = begin(&mut table, 15);
     assert_eq!(
