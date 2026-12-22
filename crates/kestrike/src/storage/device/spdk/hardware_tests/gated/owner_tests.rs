@@ -3295,6 +3295,8 @@ fn listed(dir: &Path) -> Vec<String> {
     names
 }
 
+/// `exchanged` rejects either path containing a NUL byte before calling `renameat2`. If the syscall fails,
+/// `exchanged` reports the errno from the kernel or a seccomp filter.
 fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
     use crate::bind::Word;
     use std::os::unix::ffi::OsStrExt;
@@ -3347,6 +3349,7 @@ impl<'s> StandIn<'s> {
         Self::placed(state, refusal).unwrap_or_else(|refused| panic!("{refused}"))
     }
 
+    /// `Some(errno)` simulates an OS refusal and preserves `state`.
     fn placed(state: &'s std::path::Path, refusal: Option<i32>) -> io::Result<Self> {
         let held = crate::scratch::own_dir(state.parent().unwrap(), "held", 0o700);
         let exchange = match refusal {
