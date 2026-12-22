@@ -80,7 +80,7 @@ Two rows added behind the fixed list:
   `Resume` lets the installed id restart the shard again and the color reads `Done`; in row 21 the abandoned
   action is the canary, the release admits nothing behind it, and only another release id goes on.
 
-Five cases hold the roads out of rows 6, 12 and 18:
+Six cases hold the roads out of rows 6, 12, 18 and 21b:
 
 - `a_digest_the_list_lacks_passes_the_start_under_a_stale_report_and_halts_the_wave_once_fresh` and
   `a_listed_set_that_fails_the_comparison_passes_the_start_under_a_stale_report_and_halts_once_fresh`: seven ways
@@ -89,6 +89,11 @@ Five cases hold the roads out of rows 6, 12 and 18:
   `Resume` alone reads `Accepted` and the pair stays. A `Resume` with the corrected installed id in one batch
   reads `Refused(Authorization)` for the `Start`. A `Resume` with a `Start` of another id in one batch, and that
   release sent as a `Rollback`, each read `Accepted` and the tick admits.
+- `a_resume_beside_a_refused_start_of_another_id_leaves_the_build_halt_latched`: behind row 21b's halt, a
+  `Resume` with a `Start` of another id in one batch leaves `Halted/digest` where that `Start` is refused: with
+  `Refused(Digest)` where the other id lacks the digest too, and with `Refused(Busy)` while the installed id's
+  canary stands unreleased. With an `Abandon` of that canary ahead of the two in the batch, all three read
+  `Accepted` and the tick admits.
 - `a_rollback_from_a_digest_halt_ahead_of_any_restart_restarts_each_shard_onto_its_present_build`: from row 6's
   halt, a `Rollback` of another id toward the build every host runs restarts 3 shards of A and 2 of B.
 - `an_order_without_a_zone_color_reads_done_and_reaches_that_color_under_another_id_alone`: the five ways to
@@ -146,3 +151,35 @@ For each value: the place the runbooks name, a program of this tree that prints 
 A build's own set is 21 rows of a read range and a write range, 84 numbers, from 30 constants in 16 modules of
 that build's source. `FormatSet::new` takes the rows by position, and 17 of this build's 21 rows equal another
 row of the set.
+
+## The runbooks against the key
+
+Read at the base: RB-wave's header rows and its steps 1 and 2 whole, RB-activation step 11 whole, RB-rollback
+step 2's target proof and deviation, RB-emergency-stop step 2. The rest by search for each label.
+
+**The 16 rows the gate refuses.** Each has a sentence that names the cause under its reason, and the corrected
+command reads `Accepted` in its case. Three notes:
+
+- Rows 4 and 5: the text's act is "stop" (RB-wave step 2, Deviation). The decision names no set, so finding the
+  set at fault rests on the read of the listed sets, which the text marks blocked.
+- Rows 22 to 24: RB-wave's Deviation names the cause, "the release id is bound to another target or descriptor",
+  and says "correct the named input". The correction, another release id sent for the first color of its order,
+  stands in RB-rollback step 2 alone.
+- Row 27: the text's road is a `Resume`, then the `Start`. For a halt `digest` or `incompatible` whose cause is
+  the installed release's own list, the gate refuses that road at each step (the cases of rows 6 and 21b).
+
+**The 12 rows the gate accepts.** The check of the text that would catch each ahead of the send:
+
+| Rows | The check | Can it be made today |
+| --- | --- | --- |
+| 6 | RB-activation step 11: a set for each digest a host may still report, "fresh, stale or none yet". RB-wave step 1 asks for each digest a fresh host reports | marked blocked: the read of a host's launch record |
+| 8 | RB-activation step 11: each listed set equals its artifact's declaration | marked blocked: no command prints a set |
+| 21 | RB-activation step 11 and RB-wave step 2: the build each supervisor would start | marked blocked |
+| 25 | RB-rollback step 2's target proof states the cost of a new id. RB-wave has no such sentence | yes, by reading |
+| 26 | RB-rollback step 2's target proof: a `Rollback` names the earlier artifact's digest, under two persons | yes, by reading |
+| 7, 20, 23 | none. Row 7 holds on its first tick. Row 20 restarts what the sender asked for. Row 23's fields are read by nothing | |
+| 12, 13 | none: no step compares the color order with the colors of the zone's hosts | |
+| 18, 19 | none: no step and no parameter bounds the life of an authorization | |
+
+So 2 of the 12 meet a check that can be made today, 3 a check under a blocked mark, and 7 none. Of the 7, four
+cost something the sender did not ask for: rows 12 and 13, and rows 18 and 19.

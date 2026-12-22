@@ -913,3 +913,49 @@ fn a_start_of_the_installed_release_under_a_nearer_end_ends_a_far_authorization(
     );
     assert_eq!(renewed.restarts(), [(1, 5)]);
 }
+
+#[test]
+fn a_resume_beside_a_refused_start_of_another_id_leaves_the_build_halt_latched() {
+    let current = FormatSet::current();
+    let whole = vec![(OLD, current), (NEW, current), (THIRD, current)];
+    let (mut gate, mut world) = (gate(), World::new());
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        2,
+        onto_third,
+    );
+    assert_eq!(shown.last(), (State::Halted, Some(Reason::Digest)));
+    let canary = shown.actions[0].id;
+    let rows = [
+        (
+            "the other id lacks the digest too",
+            vec![Command::Resume, start(A, release(2, NEW))],
+            vec![Decision::Accepted, Decision::Refused(Reason::Digest)],
+            (State::Halted, Some(Reason::Digest)),
+        ),
+        (
+            "the canary of the installed id stands unreleased",
+            vec![Command::Resume, start(A, listed(2, NEW, whole.clone()))],
+            vec![Decision::Accepted, Decision::Refused(Reason::Busy)],
+            (State::Halted, Some(Reason::Digest)),
+        ),
+        (
+            "the canary is abandoned in the same batch",
+            vec![
+                Command::Abandon { id: canary },
+                Command::Resume,
+                start(A, listed(2, NEW, whole.clone())),
+            ],
+            vec![Decision::Accepted, Decision::Accepted, Decision::Accepted],
+            (State::Admitting, None),
+        ),
+    ];
+    for (row, commands, decisions, pair) in rows {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let shown = run(&mut gate, &mut world, commands, 1, World::complete);
+        assert_eq!(shown.decisions, decisions, "{row}");
+        assert_eq!(shown.last(), pair, "{row}");
+    }
+}
