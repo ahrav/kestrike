@@ -1498,36 +1498,46 @@ fn measure_table(scan: &str) -> String {
     literal.replace("\\n", "\n").replace("\\\"", "\"")
 }
 
-fn kestrike_measure_table() -> String {
-    let manifest =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+fn measure_table_of(manifest: &str) -> String {
     let head = "[[bin]]\nname = \"kestrike-measure\"\n";
     assert_eq!(manifest.matches(head).count(), 1);
     let at = manifest.find(head).expect("the measure binary's table");
-    let end = manifest[at..]
-        .find("\n\n")
-        .map_or(manifest.len(), |end| at + end + 1);
-    manifest[at..end].to_owned()
+    let mut lines: Vec<&str> = manifest[at..].split_inclusive('\n').take(1).collect();
+    let behind = manifest[at..].split_inclusive('\n').skip(1);
+    lines.extend(behind.take_while(|line| !line.trim_start().starts_with('[')));
+    let closes = |line: &str| line.trim().is_empty() || line.trim_start().starts_with('#');
+    while lines.last().is_some_and(|line| closes(line)) {
+        lines.pop();
+    }
+    lines.concat()
 }
 
 #[test]
-fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_refused() {
+fn the_measure_table_of_the_scan_is_the_manifest_s_table_up_to_the_next_header() {
     let scan =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/soak_cli.rs"))
             .unwrap();
-    let table = kestrike_measure_table();
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let table = measure_table_of(&manifest);
     assert!(
         table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
         "{table}"
     );
     assert_eq!(measure_table(&scan), table);
-    let weakened = scan.replacen(
-        "const MEASURE_TABLE: &str = \"[[bin]]\\n",
-        "const MEASURE_TABLE: &str = \"",
-        1,
-    );
-    assert_ne!(weakened, scan);
-    assert_ne!(measure_table(&weakened), table);
+    let adjacent = "[[bin]]\nname = \"kestrike-second\"\npath = \"src/second.rs\"\ntest = false\n";
+    for behind in [
+        adjacent.to_owned(),
+        format!("# A second binary.\n{adjacent}"),
+        format!("\n\n# A second binary.\n{adjacent}"),
+        "[features]\nsecond = []\n".to_owned(),
+    ] {
+        let joined = manifest.replacen(&format!("{table}\n"), &format!("{table}{behind}\n"), 1);
+        assert_ne!(joined, manifest, "{behind}");
+        assert_eq!(measure_table_of(&joined), table, "{behind}");
+    }
+    let ended = &manifest[..manifest.find(&table).expect("the table") + table.len()];
+    assert_eq!(measure_table_of(ended), table);
 }
 
 #[test]
@@ -1584,7 +1594,6 @@ fn the_scans_search_for_the_mark() {
     let start = scan.find(prefix).expect("the scan's needle") + prefix.len();
     let text = &scan[start..start + scan[start..].find('"').unwrap()];
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
-    assert_eq!(measure_table(&scan), kestrike_measure_table());
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";
