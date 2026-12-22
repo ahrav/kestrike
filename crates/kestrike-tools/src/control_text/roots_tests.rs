@@ -10,9 +10,10 @@ use std::path::Path;
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
+#[cfg(target_os = "linux")]
+use super::roots::sibling_with;
 use super::roots::{
-    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text,
-    sibling_with, source_text,
+    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text, source_text,
 };
 
 /// The library root of `package` as [`placed_root`] reads it, by its name and its text.
@@ -878,4 +879,75 @@ fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declarat
         assert!(words.contains("feature = \"wide\""), "{id}: {words}");
     }
     assert!(declares("known::t").unwrap());
+}
+
+/// A rename behind the hold changes the package path. In a case-folding directory, the caller's
+/// spelling can differ from the stored entry name.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_spliced() {
+    let scratch = Scratch::new("sibling-respelled");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let inside = source.join("inside");
+    fs::write(&inside, "body").unwrap();
+    let moved = scratch.0.join("moved");
+    let respelled = || fs::rename(&package, &moved).unwrap();
+    assert_eq!(
+        sibling_with(&inside, &package, respelled).as_deref(),
+        Some("body")
+    );
+}
+
+/// The held package is the directory the caller's path named at the hold, so an include is judged
+/// against it where another directory holds that path at the check.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is_left_as_written() {
+    let scratch = Scratch::new("sibling-replaced");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let other = scratch.0.join("other");
+    fs::create_dir_all(other.join("src")).unwrap();
+    fs::write(other.join("src/outside"), "body").unwrap();
+    let part = source.join("part");
+    symlink(other.join("src/outside"), &part).unwrap();
+    assert_eq!(sibling_with(&part, &package, || {}), None);
+    let replaced = || {
+        fs::rename(&package, scratch.0.join("kept")).unwrap();
+        fs::rename(&other, &package).unwrap();
+    };
+    assert_eq!(sibling_with(&part, &package, replaced), None);
+    assert_eq!(
+        sibling_with(&package.join("src/outside"), &package, || {}).as_deref(),
+        Some("body")
+    );
+}
+
+/// The kernel writes ` (deleted)` behind the path of a held directory whose name is removed, so
+/// that text is the path of a directory `sample (deleted)` beside a removed package `sample`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_left_as_written() {
+    let scratch = Scratch::new("package-removed");
+    let package = scratch.0.join("sample");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let named = scratch.0.join("sample (deleted)");
+    fs::create_dir(&named).unwrap();
+    fs::write(named.join("outside"), "body").unwrap();
+    let part = source.join("part");
+    symlink(named.join("outside"), &part).unwrap();
+    let removed = || {
+        fs::remove_file(&part).unwrap();
+        fs::remove_dir(&source).unwrap();
+        fs::remove_dir(&package).unwrap();
+    };
+    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(
+        sibling_with(&named.join("outside"), &named, || {}).as_deref(),
+        Some("body")
+    );
 }

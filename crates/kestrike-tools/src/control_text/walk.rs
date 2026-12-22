@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner
 #[cfg(doc)]
 use super::generated::spliced;
 use super::roots::{
-    Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
+    LIMIT, Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
 };
 
 /// Where a lookup starts in the packages it reads.
@@ -203,6 +203,9 @@ pub(crate) enum Input {
 /// enqueues more than 65,536 states, its start among them, returns `InvalidData` with the file
 /// of the scope whose declaration passes the bound; a walk within the bound gives its scopes
 /// in the same order and number as before.
+/// One root's walk counts the text of each module file it reads, once for each declaration that
+/// names the file, and returns `FileTooLarge` with the file whose text takes the count past
+/// 8 MiB.
 /// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
 /// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
@@ -487,6 +490,29 @@ impl Declared {
     }
 }
 
+/// `total` measures the module text one walk has read. A walk reads a target once for each
+/// declaration that names it, so each read counts toward the walk's byte limit.
+///
+/// # Errors
+///
+/// `module_text` returns the fault of [`spliced_text`], and `FileTooLarge` with `target` for the
+/// text that takes `total` past [`LIMIT`].
+fn module_text(
+    file: File,
+    target: &Path,
+    walk: Walk,
+    total: &mut u64,
+) -> Result<String, PathError> {
+    let text = spliced_text(file, target, walk)?;
+    *total = total.saturating_add(text.len() as u64);
+    if *total > LIMIT {
+        let words = format!("the walk's module files hold more than {LIMIT} bytes");
+        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+        return Err(PathError::new(target, error));
+    }
+    Ok(text)
+}
+
 /// The scope texts the module path `names` reaches from `first` over a package's roots, with
 /// no step observed: the walk's own cases.
 #[cfg(test)]
@@ -600,6 +626,7 @@ fn walked(
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
+    let mut read = 0;
     while let Some((input, names, own, opens_file)) = pending.pop() {
         let mut inserted = Vec::new();
         let mut rooted = own;
@@ -619,7 +646,7 @@ fn walked(
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = spliced_text(file, &target, walk)?;
+                let text = module_text(file, &target, walk, &mut read)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -643,7 +670,7 @@ fn walked(
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = spliced_text(file, &target, walk)?;
+                let text = module_text(file, &target, walk, &mut read)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }

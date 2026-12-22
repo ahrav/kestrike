@@ -951,3 +951,46 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
     let read = walk(first(), &["nested"], &mut Declared::default());
     assert_eq!(read.unwrap(), [other]);
 }
+
+/// Each declaration of a name is one read of its target, and a file on the way to the selected
+/// scope counts as the selected files do.
+#[test]
+fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_names_the_file() {
+    let scratch = Scratch::new("walk-sum");
+    let limit: usize = 8 << 20;
+    let part = scratch.0.join("part.rs");
+    let declared = "#[path = \"part.rs\"]\nmod named;\n";
+    let root = |count: usize| {
+        let source = scratch.0.join("lib.rs");
+        Input::Body(declared.repeat(count), scratch.0.clone(), source)
+    };
+    let lengths = |first: Input, names: &[&str]| {
+        walk(first, names, &mut Declared::default())
+            .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+    };
+    let refused = |first: Input, names: &[&str], path: &Path| {
+        let error = lengths(first, names).unwrap_err();
+        assert_eq!(error.path(), path);
+        assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+    };
+
+    fs::write(&part, "a".repeat(limit / 8)).unwrap();
+    assert_eq!(lengths(root(8), &["named"]).unwrap(), [limit / 8; 8]);
+    refused(root(9), &["named"], &part);
+    fs::write(&part, "a".repeat(limit / 8 + 1)).unwrap();
+    refused(root(8), &["named"], &part);
+
+    let outer = scratch.0.join("outer.rs");
+    let half = format!("{}{}", declared.repeat(4), "a".repeat(limit / 2));
+    fs::write(&outer, &half[..limit / 2]).unwrap();
+    let above = || {
+        let source = scratch.0.join("lib.rs");
+        Input::Body("mod outer;".to_owned(), scratch.0.clone(), source)
+    };
+    fs::write(&part, "a".repeat(limit / 8)).unwrap();
+    let names = ["outer", "named"];
+    assert_eq!(lengths(above(), &names).unwrap(), [limit / 8; 4]);
+    fs::write(&part, "a".repeat(limit / 8 + 1)).unwrap();
+    refused(above(), &names, &part);
+    assert_eq!(lengths(above(), &["outer"]).unwrap(), [limit / 2]);
+}

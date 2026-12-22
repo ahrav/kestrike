@@ -68,21 +68,33 @@ fn readable(held: File, _: &Metadata) -> io::Result<File> {
     Ok(held)
 }
 
+/// `spelled` accepts the kernel's path for `held` only if its device and inode numbers match
+/// `entry`, the status of `held`: the kernel writes ` (deleted)` behind the path of a held entry
+/// whose name is removed.
+#[cfg(target_os = "linux")]
+fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
+    let link = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
+    let spelled = std::fs::read_link(link).ok()?;
+    let named = std::fs::symlink_metadata(&spelled).ok()?;
+    ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
+}
+
+/// The package's descriptor anchors the containment check to the directory opened at `under`, and
+/// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
+/// in a case-folding directory, therefore contains its includes. If another directory replaces
+/// the held package at `under`, `included` rejects includes from the replacement.
 #[cfg(target_os = "linux")]
 fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
+    let package = held(under).ok()?;
     let held = held(path).ok()?;
     step();
     let entry = held.metadata().ok()?;
     if !entry.is_file() || entry.nlink() == 0 {
         return None;
     }
-    let resolved = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
-    let resolved = std::fs::read_link(resolved).ok()?;
-    if !resolved.starts_with(under.canonicalize().ok()?) {
-        return None;
-    }
-    let named = std::fs::symlink_metadata(&resolved).ok()?;
-    if (named.dev(), named.ino()) != (entry.dev(), entry.ino()) {
+    let resolved = spelled(&held, &entry)?;
+    let package = spelled(&package, &package.metadata().ok()?)?;
+    if !resolved.starts_with(package) {
         return None;
     }
     readable(held, &entry).ok()
