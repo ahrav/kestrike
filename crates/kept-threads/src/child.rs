@@ -379,7 +379,8 @@ pub struct ExactChild {
 
 impl ExactChild {
     /// Starts the current test executable on test `id` alone, with the
-    /// marker naming it and `env` added to the child's command.
+    /// marker naming it and `env` added to the child's command. The selected
+    /// ID takes precedence over a marker entry in `env`.
     ///
     /// # Errors
     ///
@@ -440,10 +441,10 @@ impl ExactChild {
         id: &str,
         env: &[(&str, &OsStr)],
     ) -> io::Result<Self> {
-        launch.env(MARKER, id);
         for (key, value) in env {
             launch.env(key, value);
         }
+        launch.env(MARKER, id);
         reap_unreaped(None);
         let mut launched = start(&mut launch)?;
         let pid = launched.id();

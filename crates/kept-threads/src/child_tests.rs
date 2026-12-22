@@ -229,6 +229,20 @@ fn a_child_that_passes_its_one_test_is_credited_with_its_reports() {
     assert_eq!(reports, [entered(CONTROL), "passing".to_owned()]);
 }
 
+#[test]
+fn the_selected_child_is_credited_even_with_a_conflicting_marker_entry() {
+    let outcome = ExactChild::spawn(
+        CONTROL,
+        &[
+            (SCENARIO, OsStr::new("pass")),
+            ("EXACT_CHILD", OsStr::new("")),
+        ],
+    )
+    .unwrap()
+    .finish(Instant::now() + DEADLINE);
+    assert!(credited(CONTROL, &outcome), "{outcome:?}");
+}
+
 /// A child whose one test fails is not credited, although it entered the
 /// body: libtest exits 101, and the outcome carries the child's output.
 #[test]
