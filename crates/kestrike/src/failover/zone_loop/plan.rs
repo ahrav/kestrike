@@ -2739,8 +2739,19 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }),
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
+                // UNITS: a refused `Step::End` for the same shard and host suppresses the slot claim and turns an
+                // in-flight `Step::Attach` for that host into `Work::Idle`.
+                let barred = |host| {
+                    let shard = records.record.shard;
+                    zone.refused.contains(&Step::End { shard, host })
+                };
                 let claim = zone.holds_slot(records);
+                let claim = claim.filter(|(slot, _)| !barred(slot.host));
                 let (mut plan, work) = zone.assess(records, &ends);
+                let work = match work {
+                    Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
+                    work => work,
+                };
                 // HOLD-UNDER-NAMED-SHARD: `reserve`, the attach step and `designate` refuse a volume whose record
                 // names another shard. The shard keeps the state `assess` reads and takes no work, so `admit`
                 // gives it no census place, unit, headroom or write, and its step joins the refused lines.

@@ -13,7 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, plan};
+use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, Unit, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
@@ -2511,6 +2511,56 @@ fn an_end_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_wr
         "{outcomes:?}"
     );
     assert_eq!(cell.volume(1), before);
+}
+
+#[test]
+fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the_end_is_admitted() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    config.enroll_inflight_max = 1;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    cell.run_until(100, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    rebind(&cell, candidate, None);
+    let own = contradict(&mut cell, candidate);
+    cell.restart();
+    let restarted = cell.now_us;
+    let before = cell.volume(1);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    let attaching = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == candidate);
+    let unit = |survey: &Survey| {
+        let mut rows = survey.plan().shards.iter();
+        rows.find(|row| row.shard == shard(1)).unwrap().unit
+    };
+    while cell.now_us - restarted < stuck_us + 300 * S {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let plan = survey.plan();
+        assert!(plan.inflight <= 1, "{at}: {:?}", plan.shards);
+        if at - restarted >= stuck_us {
+            assert_eq!(plan.refused, [end], "{at}");
+            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
+            assert!(!plan.steps.iter().any(attaching), "{at}: {:?}", plan.steps);
+            let ran = outcomes.iter().find(|outcome| outcome.step == end);
+            let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
+            assert_eq!(ran, REFUSED, "{at}");
+        }
+    }
+    assert!(cell.shard(2).standby.is_some());
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+
+    cell.fixture.world.detach(volume(1), own);
+    let (survey, outcomes) = cell.tick();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
+    let ran = outcomes.iter().find(|outcome| outcome.step == end);
+    let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
 }
 
 /// A stuck entry whose end is refused leaves the capacity end of its shard planned. In the scene of
