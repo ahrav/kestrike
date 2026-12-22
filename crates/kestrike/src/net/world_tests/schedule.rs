@@ -79,7 +79,9 @@ pub(crate) struct Budget {
 
 impl Budget {
     /// The runs cover the original's fresh-process check, the conversion
-    /// run, and one run and one check for each candidate.
+    /// run, and one run and one check for each candidate. The turn edits'
+    /// own conversion run takes one of them, so a search that kept every
+    /// one of its candidates would stop bounded ahead of its last check.
     pub(crate) const DEFAULT: Self = Self {
         candidates: 512,
         passes: 8,
