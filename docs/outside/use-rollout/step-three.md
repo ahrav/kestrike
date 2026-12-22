@@ -60,14 +60,12 @@ of a move have no occasion yet.
 
 | Ground | Sentences | Words |
 | --- | --- | --- |
-| a case, existing or added here | 70 | 3,734 |
-| a case for one part and a reading of the code for another | 4 | 276 |
-| a reading of the code alone | 21 | 1,001 |
+| a case, existing or added here | 71 | 3,769 |
+| a case for one part and a reading of the code for another | 5 | 319 |
+| a reading of the code alone | 19 | 923 |
 | the code contradicts the sentence | 0 | 0 |
 
-The table cites 60 existing cases and 3 added ones. The 60 pass at the base. 33 of them were read whole, among
-them each of the 28 that sentences 005 to 083 cite, and the
-others are cited by their name and their own text. Two sentences,
+The table cites 59 existing cases and 3 added ones. The 59 pass at the base, and each was read whole. Two sentences,
 128 and 129, differ from another part of the same runbook and are set out below.
 
 ## Two sentences that contradict step 2
@@ -211,8 +209,7 @@ above, and the others are read in the code:
 ## What this reading did not reach
 
 - No controller ran, since the tree ships none. The 84 sentences of class `R` have no code behind them.
-- 21 of the 95 sentences that state what the code does rest on a reading of the code alone.
-- 27 of the 60 cited existing cases were not read whole. Sentences 084 to 173 cite each of them.
+- 19 of the 95 sentences that state what the code does rest on a reading of the code alone.
 - The step's fields outside the Action, 1,375 words, were read and not split.
 - The loop's clock (077) and the owner's answer `LowSequence` (085) were read in earlier work on this
   directory's other files and not again.
@@ -310,7 +307,7 @@ above, and the others are read in the code:
 | 087 | `R` | g | case | zone_loop deploy::the_zone_status_carries_no_gate_until_the_phase_opens |
 | 088 | `R` | g | case | zone_loop deploy::a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebuilt; deploy::a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_survey_ahead_of_it |
 | 089 | `X` | B |  | a blocked read |
-| 090 | `G` |  | case+read | Gate::new holds no halt; zone_loop deploy::a_successor_that_rebuilds_from_a_log_without_the_last_admission_finds_no_request_of_it_delivered |
+| 090 | `G` |  | case+read | Gate::new holds no halt; a rebuilt row is sent again: zone_loop deploy::a_replayed_command_sends_one_request_and_a_reopened_phase_sends_above_the_earlier_sequence |
 | 091 | `G` |  | case | zone_loop deploy::a_survey_publishes_the_halt_ahead_of_the_phase_that_decides_a_resume_and_the_next_publishes_the_resumed_gate; deploy::a_failed_volume_record_lookup_publishes_a_store_hold_over_the_last_phase_s_state; deploy::the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate |
 | 092 | `G` |  | read | follows from 091 |
 | 093 | `P` |  |  | the approver agrees, record, escalate |
@@ -340,7 +337,7 @@ above, and the others are read in the code:
 | 117 | `G` |  | case | rollout baseline::a_rollback_of_the_carried_release_id_under_another_descriptor_is_refused_on_the_gate_of_a_reopen |
 | 118 | `G` |  | case | rollout baseline::a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_rebuild_of_a_reopen; baseline::a_record_of_the_carried_release_under_another_target_refuses_the_first_rebuild_of_a_reopen; baseline::a_record_of_the_carried_release_with_a_member_outside_its_colors_refuses_the_first_rebuild_of_a_reopen |
 | 119 | `G` |  | read | the Errors text of Gate::rebuild |
-| 120 | `G` |  | read | Gate::start refuses busy; the Errors text of Gate::rebuild |
+| 120 | `G` |  | case | rollout baseline::a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_rebuild_of_a_reopen; baseline::a_record_of_the_carried_release_with_a_member_outside_its_colors_refuses_the_first_rebuild_of_a_reopen |
 | 121 | `G` |  | case | rollout complete::a_reopened_gate_takes_the_installed_wave_s_owed_members; handed::a_gate_hands_on_the_canary_it_verified_from_its_log_ahead_of_a_start |
 | 122 | `R` | g | case | zone_loop deploy::a_survey_publishes_the_halt_ahead_of_the_phase_that_decides_a_resume_and_the_next_publishes_the_resumed_gate |
 | 123 | `G` |  | case | zone_loop deploy::an_unread_tick_publishes_no_decisions_and_a_long_outage_raises_the_hold_alarm; new deploy::the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displaced |
@@ -359,7 +356,7 @@ above, and the others are read in the code:
 | 136 | `R` | E |  | the replay's limit |
 | 137 | `R` |  |  | one replay |
 | 138 | `G` |  | case | rollout host_move::a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once; zone_loop deploy::a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_survey_ahead_of_it |
-| 139 | `G` |  | read | Gate::stage reads the gate's own rows, moves and records; a Resume in the wait is read in Gate::command |
+| 139 | `G` |  | case+read | a Resume in the wait: rollout baseline::a_logged_restart_of_the_carried_release_toward_another_digest_refuses_the_rebuild_of_a_reopen; the same refusal while its cause stands: read in Gate::stage |
 | 140 | `R` | g | read | a rebuilt gate ticks whatever the record holds |
 | 141 | `R` | E |  | no third rebuild, no command, no move |
 | 142 | `R` | g | case | the approver's branch; zone_loop deploy::a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bound_is_refused |
