@@ -1,8 +1,6 @@
 //! `WcManifest::read` refuses a path whose final component is a symbolic link.
 //!
-//! The manifest at `path` is read and parsed through one descriptor opened with `O_NOFOLLOW`, so the bytes
-//! parsed are the bytes of the file whose owner and mode were checked. A path whose final component is a
-//! symbolic link is therefore refused as `Manifest("file")`, whatever the link names.
+//! `read` returns `WcError::Manifest("file")` when the final component of `path` is a symbolic link.
 //!
 //! Each test writes the well-formed manifest of a fixture host to a regular file, gives the file a
 //! mode, and names it three ways: by its own path, by a symbolic link with an absolute target and by a
@@ -238,5 +236,50 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
         "((the stand-in's answer for a regular file, the manifest's mode), premise (the set-up stands, the \
          manifest with no stand-in answers by its owner or mode, the regular files whose type was read), \
          the answers under the stand-in for [the manifest's own path, an absolute link, a relative link])"
+    );
+}
+
+/// A blocking open of a FIFO waits for a writer, so the read must refuse a FIFO from its type before any data
+/// open.
+#[test]
+fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_without_a_wait() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new(4096);
+    fixture.file("etc/wc/manifest", "");
+    let fifo = fixture.root.join("etc/wc/fifo");
+    super::fixture::make_fifo(&fifo);
+    let directory = fixture.root.join("etc/wc/directory");
+    fs::create_dir(&directory).expect("a directory in the fixture's tree");
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = fifo.clone();
+    let reading = std::thread::spawn(move || {
+        let _ = sent.send(WcManifest::read(&reader));
+    });
+    let from_fifo = received.recv_timeout(Duration::from_secs(10)).ok();
+    let released = Instant::now();
+    while !reading.is_finished() && released.elapsed() < Duration::from_secs(10) {
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo),
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let returned = reading.is_finished() && reading.join().is_ok();
+    let from_directory = WcManifest::read(&directory);
+    let from_device = WcManifest::read(std::path::Path::new("/dev/null"));
+    drop(fixture);
+    assert_eq!(
+        (from_fifo, from_directory, from_device, returned),
+        (
+            Some(refused_as_a_link()),
+            refused_as_a_link(),
+            refused_as_a_link(),
+            true
+        ),
+        "(the answer for a FIFO with no writer within ten seconds, for a directory, for `/dev/null`, the \
+         reader's thread returned within ten seconds of a writer's first open of the FIFO)"
     );
 }

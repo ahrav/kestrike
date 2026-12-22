@@ -31,7 +31,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -199,9 +199,7 @@ impl WcManifest {
         })
     }
 
-    /// Reads and parses the manifest at `path` through one descriptor opened
-    /// with `O_NOFOLLOW`, so the bytes parsed are the bytes of the file whose
-    /// owner and mode were checked.
+    /// `read` requires `path` to name a regular file.
     ///
     /// # Errors
     ///
@@ -215,10 +213,7 @@ impl WcManifest {
     /// or `local_fs::local` rejects the type.
     pub fn read(path: &Path) -> Result<Self, WcError> {
         use std::os::fd::AsFd;
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
+        let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
             .map_err(|_| WcError::Manifest("file"))?;
         if !super::binder::file_system_type(file.as_fd()).is_ok_and(super::local_fs::local) {
             return Err(WcError::Manifest("file system"));
