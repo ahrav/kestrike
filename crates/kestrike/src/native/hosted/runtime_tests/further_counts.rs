@@ -1,6 +1,6 @@
 //! What the hosted client's counters tell of a failed poll and of a recovery of the client's port: the four members behind the port's seven.
 //!
-//! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run of a port or of a stepped thread shows in sequence.
+//! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run shows, in sequence where the case names its turns.
 //!
 //! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it.
 
@@ -218,9 +218,9 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
 /// - The port announces a reset, which the third turn's service recovers with the link left up. That look's snapshot reads the instant of the port's read absent, as the seven are, and one recovery begun and one that left the link up: the write that ends the seven counts the recovery that ended them. The fourth turn's look writes nothing.
 /// - A second reset is recovered in the fifth turn: the two read two and two, by a write of the two alone.
 /// - A third reset meets a stop that is not proven, in the sixth turn: three begun and two that left the link up, one less, and no failed poll yet, since that turn's poll ran ahead of its service. A fourth reset is announced on the lost link: the seventh turn begins no recovery, its poll fails on the closed transport with no number, and the port's two stay.
-/// - Behind the body's end the handle reads the four as the seventh turn left them.
+/// - Behind the body's end the handle reads the four as the seventh turn left them, and the port's report reads that it took a frame of the client and handed in none: no owner answered.
 ///
-/// The case rejects a shell that takes the port's two from another copy of the transport's report than the look's that judges the seven, or writes them a turn behind the seven: the third turn's snapshot then reads that instant absent beside no recovery begun. It rejects a look that hands the two on only where it writes the seven, whose fifth turn reads one and one; a count of recoveries that left the link up taken from the link's state, whose sixth turn reads none; a board that writes ahead of the first turn; and a look that writes in every turn, whose writes pass the four the case counts.
+/// The case rejects a shell that takes the port's two from another copy of the transport's report than the look's that judges the seven, or that writes them a turn behind the seven once a first write stands: the third turn's snapshot then reads the instant of the port's read absent beside no recovery begun. It rejects a look that hands the two on only where it writes the seven, whose fifth turn reads one and one; a count of recoveries that left the link up taken from the link's state, whose sixth turn reads none; a board that writes ahead of the first turn; and a look that writes in every turn, which makes more writes than the case counts.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -263,8 +263,8 @@ fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_wr
         "the premise: three recoveries, of which the last lost the link"
     );
     assert!(
-        report.sent > 0,
-        "the premise: the port took a frame of the client, which no owner answered"
+        report.sent > 0 && report.received == 0,
+        "the premise: the port took a frame of the client and handed in none, so no owner answered"
     );
     let after = last.expect("seven turns finished").counters();
     assert_eq!(four(&after), (Some(1), Some(None), Some(3), Some(2)));

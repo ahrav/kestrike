@@ -205,7 +205,7 @@ pub unsafe fn counters(
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. A ruling on the contract's row of the counters keeps out of the record the members that the pattern names and does not map: the client port's seven and the four behind them.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. Rulings on the contract's row of the counters keep out of the record the members that the pattern names and does not map: the client port's seven and the four behind them.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
