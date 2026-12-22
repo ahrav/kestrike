@@ -23,7 +23,7 @@
 A rollback is a forward wave whose target is a retained earlier artifact (`Command::Rollback` in
 `failover/rollout/gate.rs`). It clears a latched halt when the gate installs it (`Gate::start`). Two rollbacks read
 `Accepted` and change nothing, a latched halt included: a repeat of the installed release under the installed
-authorization, and a rollback of an earlier color of the installed release. The gate installs a rollback only when
+authorization, and a rollback of an earlier color of the installed release. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. The gate installs a rollback only when
 each build reads every format version the other writes over each build's `FormatSet` (`rollout::compatible` in
 `failover/rollout/formats.rs`), checked against the target and every digest a fresh zone host reports. An
 incompatible set is refused before any restart toward it is admitted: the command's decision reads

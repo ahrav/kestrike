@@ -392,7 +392,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   moved canary is abandoned first (step 7). For a resumed action whose record moved, `moved` holds until an
   `Abandon` of that action. `Halted` latches until `Resume` or a `Rollback` the gate installs (`Gate::start`; a
   repeat of the installed release under its authorization, and a rollback of an earlier color of it, read
-  `Accepted` and keep the halt), and the tick latches it again when its cause still stands after the `Resume`. An
+  `Accepted` and keep the halt), and the tick latches it again when its cause still stands after the `Resume`. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. An
   `Abandon` releases an unreleased action only: it does not end the halt of a restart that already read basic
   evidence, which ends by a `Resume` once the fault has cleared or the restart reads full evidence, or once
   another release id is installed. An action whose owner resumes in place again on its one retry halts
