@@ -2373,9 +2373,11 @@ fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
 }
 
 /// The page is the recorded body with two step headings behind it, and the entry is the verified
-/// one of a recorded row that passes, whose paths name neither step. A rule that holds every
-/// verified status to the steps refuses the entry with limitations, and one that reads the first
-/// step alone passes the entry whose paths name it.
+/// one of a recorded row that passes, whose paths name neither step. Where `fresh` holds, the
+/// entry records the digest of the page as written, as a rehearsal of that page does. A rule that
+/// holds every verified status to the steps refuses the entry with limitations, one that reads
+/// the first step alone passes the entry whose paths name it, and one that runs ahead of the
+/// digest refuses the last row, whose step was added after its digest was recorded.
 #[test]
 fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     let planted = planted();
@@ -2388,23 +2390,21 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
         panic!("{}: the entries are a list", row.name);
     };
     let texts = |texts: &[&str]| {
-        Value::Array(
-            texts
-                .iter()
-                .map(|text| Value::String(Text::from(*text)))
-                .collect(),
-        )
+        let texts = texts.iter().map(|text| Value::String(Text::from(*text)));
+        Value::Array(texts.collect())
     };
-    let stepped = |status: &str, limitations: &[&str], more: &[&str], steps: &str| {
+    let stepped = |status: &str, limited: &[&str], more: &[&str], steps: &str, fresh: bool| {
         laid(&planted.root, row);
         let mut entry = object(entries.first(), row.name).clone();
         entry.insert("status", Value::String(Text::from(status)));
-        entry.insert("limitations", texts(limitations));
-        entry.insert(
-            "paths",
-            texts(&[&["rb-hold-device", "rb-hold-store"], more].concat()),
-        );
+        entry.insert("limitations", texts(limited));
+        let paths = [&["rb-hold-device", "rb-hold-store"], more].concat();
+        entry.insert("paths", texts(&paths));
         let page = format!("{}{steps}", word(tree().get("body"), "the body"));
+        if fresh {
+            let digest = crate::python::hexdigest(page.as_bytes());
+            entry.insert("verified_sha256", Value::String(Text::from(digest)));
+        }
         let file = word(entry.get("file"), row.name);
         fs::write(planted.root.join(file), page).expect("the page is written");
         let mut sources = built(&planted.root, &planted.tools);
@@ -2427,23 +2427,15 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
              leaves a step unexercised records VERIFIED WITH LIMITATIONS"
         ))))
     };
-    assert_eq!(stepped("VERIFIED", &[], &[], ""), Ok(false));
-    assert_eq!(
-        stepped("VERIFIED", &[], &[], steps),
-        left("['step-1-read', 'step-2-act']")
-    );
-    assert_eq!(
-        stepped("VERIFIED", &[], &["step-1-read"], steps),
-        left("['step-2-act']")
-    );
-    let stale = Ok(true);
-    assert_eq!(
-        stepped("VERIFIED", &[], &["step-1-read", "step-2-act"], steps),
-        stale
-    );
+    let (plain, both) = ("VERIFIED", ["step-1-read", "step-2-act"]);
+    assert_eq!(stepped(plain, &[], &[], "", false), Ok(false));
+    let neither = left("['step-1-read', 'step-2-act']");
+    assert_eq!(stepped(plain, &[], &[], steps, true), neither);
+    let second = left("['step-2-act']");
+    assert_eq!(stepped(plain, &[], &["step-1-read"], steps, true), second);
+    assert_eq!(stepped(plain, &[], &both, steps, true), Ok(false));
     let limited = ["the release path is unrehearsed"];
-    assert_eq!(
-        stepped("VERIFIED WITH LIMITATIONS", &limited, &[], steps),
-        stale
-    );
+    let partial = stepped("VERIFIED WITH LIMITATIONS", &limited, &[], steps, true);
+    assert_eq!(partial, Ok(false));
+    assert_eq!(stepped(plain, &[], &[], steps, false), Ok(true));
 }

@@ -233,8 +233,10 @@ mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
 in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
 `paths` leave out the anchor of a `### Step` heading of its file. An entry
 with limitations lists the paths its rehearsal exercised, so a runbook whose
-branches one rehearsal cannot all reach stays recordable. The rule reads the
-recorder's list of paths and shows no execution.
+branches one rehearsal cannot all reach stays recordable. The rule runs on an
+entry whose recorded digests still cover its files: a step added after the
+rehearsal reads the entry `STALE`. The rule reads the recorder's list of paths
+and shows no execution.
 
 The rungs differ in what the executor touches. At `tabletop` the executor
 walks each step against the runbook's text and the reports it names, says what

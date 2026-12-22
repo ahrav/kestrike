@@ -398,8 +398,9 @@ fn verified_status(
 /// its runbook's header states ([`stated_status`]) where that is another word of [`STATUSES`], its actions'
 /// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
-/// rows, its digest, its revision, its rungs, its paths and limitations, and, behind
-/// [`check_rehearsal`], the step headings a `VERIFIED` entry's paths leave out. It propagates each
+/// rows, its digest, its revision, its rungs, its paths and limitations, and, behind every other
+/// rule and for an entry with no stale reason alone, the step headings a `VERIFIED` entry's paths
+/// leave out. It propagates each
 /// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
 /// [`check_action`] for each action in the actions' order after their shape, [`cited_readings`] ahead of
 /// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
@@ -458,7 +459,6 @@ pub fn check_entry(
     alarmed(name, entry, linked)?;
     fields(name, entry)?;
     check_rehearsal(name, entry, &defined)?;
-    unexercised(name, entry, status, &content, path)?;
     if let Value::String(recorded) = member(entry, "verified_sha256")?
         && !recorded.is_empty()
     {
@@ -519,6 +519,9 @@ pub fn check_entry(
             }
         }
     }
+    if stale.is_empty() {
+        unexercised(name, entry, status, &content, path)?;
+    }
     let why = (!stale.is_empty()).then(|| Text::join("; ", &stale));
     Ok((why, content))
 }
@@ -528,6 +531,8 @@ pub fn check_entry(
 /// anchor opens with `step-`, as the README's step contract writes `### Step N: <name>`. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
+/// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
+/// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
 fn unexercised(
     name: &Text,
     entry: &Object,
