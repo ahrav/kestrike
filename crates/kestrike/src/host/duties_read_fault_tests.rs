@@ -543,7 +543,11 @@ fn live<'w>(
 fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     use crate::host::fallback::Fallback;
     use crate::host::incarnation::Fell;
-    let Shorted { unbrought, rounds } = shorted;
+    let Shorted {
+        unbrought,
+        rounds,
+        given,
+    } = shorted;
     let (outcome, warm) = match &unbrought.custody {
         Custody::Driver { .. } => (None, None),
         Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None),
@@ -561,6 +565,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         &HostGate::qualified(),
         unbrought,
         &mut client,
+        given,
         &mut recovery,
         (&link.status, NonZeroU32::MIN),
         (|| rounds.round(), 1_000_000),

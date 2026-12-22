@@ -222,9 +222,11 @@ pub(crate) fn unresolved(top: &Path, error: &io::Error) -> Refusal {
 
 /// `checkout_sources` returns the `Sources` whose root and build directory are `top` resolved by
 /// [`paths::resolve`], with the first variable of each name of `environ` in order and the defaults of
-/// [`Sources::new`]: `cargo`, `python3`, the 600-second limit and the blob limit. Each Cargo, lister
-/// and Python child of a check runs under that limit, and so does the `git ls-files` child of
-/// [`tracked`](super::tracked), which takes the limit of its `Sources`. The Git children of
+/// [`Sources::new`]: `cargo`, no Python command, the 600-second limit and the blob limit. Each Cargo
+/// and lister child of a check runs under that limit, and so does the `git ls-files` child of
+/// [`tracked`](super::tracked), which takes the limit of its `Sources`. The sources name no Python
+/// command, so a check of the built tool starts no interpreter and refuses an anchor whose path
+/// ends in `.py`. The Git children of
 /// [`prior_log`] and [`git_show`](super::git_show) run with no bound.
 ///
 /// # Errors
