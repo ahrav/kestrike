@@ -1032,6 +1032,8 @@ mod short_budget_service_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod short_budget_submit_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod size_gate;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod slot;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod slot_publication_tests;
@@ -1323,6 +1325,8 @@ pub use reserve::ReserveError;
 pub(crate) use shards::ShardImage;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use shards::ShardReport;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use size_gate::SizeGate;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
