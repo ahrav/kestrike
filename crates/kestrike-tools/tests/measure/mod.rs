@@ -1456,7 +1456,7 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
                     false
                 };
                 let root = before.is_none_or(|before| match entries[before].kind() {
-                    Kind::Ident { .. } => KEYWORDS.contains(&word(Some(before))),
+                    Kind::Ident { raw } => !raw && KEYWORDS.contains(&word(Some(before))),
                     Kind::Punct => word(Some(before)) != ">" || closes_parameters(before),
                     _ => true,
                 });
@@ -1709,6 +1709,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "fn f() {\n    #![cfg(test)]\n}",
         "fn f() -> impl Sized + use<> {}\nconst W: u8 = write(0);",
         "fn r#use() {}\nlet out = r#use();\nconst W: u8 = write(0);",
+        "type r#use = u8;\nconst MAX: u8 = r#use::MAX;",
+        "enum r#match { V }\nlet v = r#match::V;",
         "fn f() -> impl Sized + use<> {}\nuse std::io;\nlet out = io::stdout();",
     ] {
         assert_eq!(scanned(visible, TAPE), Ok(()), "{visible}");
@@ -1752,6 +1754,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("fn r#use() {}\ntype Hasher = sha2::Sha256;", "line 2 names sha2"),
         ("fn f() -> impl Sized + use<> {}\nuse regex::Regex;", "line 2 names regex"),
         ("fn r#use() {}\nuse crate::measure as vec;", "line 2 binds vec as an alias"),
+        ("let v = r#use::X;", "line 1 names use"),
     ]
     .into_iter()
     .filter(|(planted, refusal)| {
