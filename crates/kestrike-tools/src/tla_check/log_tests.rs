@@ -184,27 +184,36 @@ fn an_action_is_covered_by_its_last_coverage_line_with_a_generated_state() {
 }
 
 #[test]
-fn coverage_lines_that_share_one_closer_are_read_in_work_bounded_by_the_log_s_length() {
+fn line_starts_ahead_of_one_closer_share_one_search_of_the_log_for_it() {
     let log = format!("{}>: 1:7\n", "<Next line 3\n".repeat(20_000));
     assert_eq!(log.len(), 260_007);
-    let lines = format!("\n{log}");
-    let (generated, searched) = super::generated(&lines);
+    let (generated, searched) = super::generated(&log);
     assert_eq!(generated.get("Next"), Some(&"7"));
     assert_eq!(generated.len(), 1);
     assert_eq!(searched, log.len() - "<: 1:7\n".len());
     let case = super::Case::new("stray", "Stray", "Stray", "Stray", &["Next", "Other"]);
     assert_eq!(uncovered(&case, &log).ok(), Some(vec!["Other".to_owned()]));
-    let unclosed = format!("\n{}", "<Next line 3\n".repeat(20_000));
+    let unclosed = "<Next line 3\n".repeat(20_000);
     let (generated, searched) = super::generated(&unclosed);
     assert!(generated.is_empty());
-    assert_eq!(searched, unclosed.len() - 2);
-    let apart = format!("\n<Next line 3>: 1:0\n{log}<Other line 9\n<Last line 2>: 4:5\n");
+    assert_eq!(searched, unclosed.len() - 1);
+    let uncounted = format!(
+        "{}>: x\n<Last line 2>: 4:5\n",
+        "<Next line 3\n".repeat(1000)
+    );
+    let (generated, searched) = super::generated(&uncounted);
+    let read: Vec<_> = generated.iter().collect();
+    assert_eq!(read, [(&"Last", &"5")]);
+    assert_eq!(searched, 13_000 + "Last line 2>".len());
+    let apart = format!("<Next line 3>: 1:0\n{log}<Other line 9\n<Last line 2>: 4:5\n");
     let (generated, searched) = super::generated(&apart);
     let read: Vec<_> = ["Next", "Other", "Last"]
         .map(|action| generated.get(action).copied())
         .into();
     assert_eq!(read, [Some("7"), Some("5"), Some("5")]);
     assert!(searched <= apart.len(), "{searched}");
+    let indented = super::generated(" <Next line 3>: 1:7\n").0;
+    assert!(indented.is_empty());
 }
 
 #[test]

@@ -81,9 +81,8 @@ fn count(digits: &str) -> Result<Integer, Error> {
 /// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
 /// digits.
 pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
-    let lines = format!("\n{log}");
-    let (generated, searched) = generated(&lines);
-    debug_assert!(searched <= lines.len());
+    let (generated, searched) = generated(log);
+    debug_assert!(searched <= log.len());
     let zero = Integer::from(0u64);
     let mut missing = Vec::new();
     for action in &case.coverage {
@@ -101,8 +100,9 @@ fn generated(lines: &str) -> (HashMap<&str, &str>, usize) {
     let mut generated = HashMap::new();
     let mut searched = 0_usize;
     let mut closer: Option<(usize, Option<&str>)> = None;
-    for (at, _) in lines.match_indices("\n<") {
-        let start = at + 2;
+    let first = lines.starts_with('<').then_some(1);
+    let behind = lines.match_indices("\n<").map(|(at, _)| at + 2);
+    for start in first.into_iter().chain(behind) {
         let Some(opened) = OPENED.captures(&lines[start..]) else {
             continue;
         };
