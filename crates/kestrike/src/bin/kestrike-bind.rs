@@ -256,7 +256,7 @@ fn quoted(path: &Path) -> Option<String> {
     })
 }
 
-const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory under /run, which the tool creates with mode 0700";
+const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory, which the tool creates with mode 0700, outside /run and /var/run where a soak follows the volume";
 
 fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
     let refusal = StateDirRefusal::of(error)?;
@@ -1614,7 +1614,9 @@ mod tests {
             let first = format!("kestrike-bind: {error}");
             printed(first, state_dir_slip(Path::new(STATE), &error))
         };
-        let fresh = "name a --state-dir that root alone owns and can write";
+        let fresh = "name a --state-dir that root alone owns and can write, such as a new directory, \
+                     which the tool creates with mode 0700, outside /run and /var/run where a soak \
+                     follows the volume";
         let cases: [(PathFault, &[&str], &[&str]); 6] = [
             (
                 PathFault::Owner(1000),
@@ -1659,6 +1661,10 @@ mod tests {
         for (fault, cause, remedy) in cases {
             let lines = untrusted(fault);
             assert_slip(&lines, UNTRUSTED, cause, remedy);
+            assert!(
+                !lines[2].contains("directory under /run"),
+                "a soak refuses a state directory under /run: {lines:#?}"
+            );
             for act in ["chown", "chmod"] {
                 assert!(!lines[2].contains(act), "{act}: {lines:#?}");
             }

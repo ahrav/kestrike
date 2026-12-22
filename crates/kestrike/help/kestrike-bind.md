@@ -13,6 +13,16 @@ kestrike-bind --help
 <eni>     --eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...
 ```
 
+`--state-dir` names the state directory, `/run/kestrike` where the option
+is absent, which the tool creates with mode 0700 where it is missing. For
+a volume that a `kestrike-soak` run follows, `--state-dir` names a
+directory of mode 0700 that belongs to the user that runs the soak, under
+ancestors that only root or that user can write, outside `/run` and
+`/var/run`: a reboot empties those two, and the soak refuses a state
+directory under them. The bind admits a directory that root owns and
+alone can write, so one directory passes both where the soak runs as
+root. The default `/run/kestrike` serves a bind that no soak follows.
+
 The options stand in any order. A bind names a volume, an ENI with one
 `--peer` or more, or both; each `--peer` and each `--other-state-dir`
 takes one value and stands once for each. An ENI bind takes 1 to 65,535
