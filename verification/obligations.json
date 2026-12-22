@@ -8453,6 +8453,27 @@
       "reference": "the process's arguments as each child's launcher wrote them; the kernel's answer of a pipe at its capacity, filled through a second, non-blocking opening of its writing end and read back through a reading end that does not wait; the soak's bounded line writer and its own cases (soak::output_tests), which the rig reaches through one entry beside complain; the scripted register words and the tokens the schedule submitted; the stepped clock's readings at the scripted fence and at the loop's return, read outside the holder's steps; the status type's reading of a controller's event (ControllerEvent::of_status), which takes none from generic status 0x04, 0x05 or 0x06 and none from a status of another status code type, beside the two other reads of the status type that the rule rests on, its classification of a success (DeviceStatus::classify) and its deposes (DeviceStatus::deposes); and the ending signal and the two streams of the finish's child as the child helper returned them. Each planted history holds the issuer's word on its trial, which reads counted, and fails with its repair taken out: the first with the wait taken out of either leave of the holder's loop, the second with the event taken out of the trial's reading in Writer::apart. The cases on the bound volume (fence_premise::holder, issuer and restart) are evidence only once run on a cell"
     },
     {
+      "id": "fence-probe-recorder-writes-a-receipt-of-a-refusal-or-none",
+      "property": "FENCE-PROBE-RECORDED",
+      "transition": "one run of the tool probe-fence for a fence of a ledger: the removal of the fence's receipt under chaos/receipts/fences/, the start of the row's probe.identity and of its probe.command, and the write of the receipt",
+      "invariant": "over a tree whose ledger holds one fence with two stand-in commands, the tool exits 0 only behind a receipt at chaos/receipts/fences/<fence>.json on which the contract's validator, which states the fence's probe missing ahead of the run, states no finding: the validator holds the receipt's command and its identity's command to the row's two strings and reads a refusal from an exit status other than 0, refused, the time and the row's expected text in the recorded output, which the stand-in wrote on its standard error; the tool reads the refusal from the output the receipt keeps, the probe's standard output with its standard error behind it cut to 4,000 code points, so an expected text that ends on the 4,000th code point is recorded and passes the validator, and one that ends a code point later is a probe that was not refused; a probe that exits 0 with the expected text in its output ends the tool with status 1, and a fence the ledger does not hold, an identity or a probe string that names a missing program and an identity that exits other than 0 or prints no text end it with status 2, each with one line of cause on standard error behind the tool's name, nothing on standard output and no entry in the fences' receipt directory; and behind a probe that was not refused an earlier receipt of the fence is gone and the validator states the probe missing",
+      "job": "workspace",
+      "tests": [
+        "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
+        "probe_fence::a_probe_that_is_not_refused_leaves_no_earlier_receipt",
+        "probe_fence::an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt",
+        "probe_fence::a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt",
+        "probe_fence::a_refusal_is_read_from_the_output_a_receipt_keeps"
+      ],
+      "controls": [
+        {
+          "test": "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
+          "violation": "the probe receipt is for another command than the row's"
+        }
+      ],
+      "reference": "the contract's validator, run in the case's process over the tree the tool wrote into: Checker::probe of crates/kestrike-tools/src/chaos_contract/receipts.rs holds a fence's receipt to its row; the cases start the built tool over shell stand-ins that end at once, so they start no probe of a credential or of the harness, compare no receipt with a stored one of chaos/receipts/fences/ and do not reach the bound of 120 seconds on a command"
+    },
+    {
       "id": "fetch-close-leaves-no-fragment-in-the-slot-window",
       "property": "fetch-close-leaves-no-fragment-in-the-slot-window",
       "transition": "FetchCore::close of a completed four-fragment GET with one fragment taken and three untaken, on a core of one request slot; then a GET of another key and allocation on the same wire slot that receives DATA 0 and 2, then DATA 1",
