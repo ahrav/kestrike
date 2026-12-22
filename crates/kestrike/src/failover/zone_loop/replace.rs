@@ -714,7 +714,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match self.sighting(gate, tick, (shard, records), owed) {
             Ok(Some(witness)) => Some(self.bar(gate, tick, &witness, overdue)),
             Ok(None) => None,
-            Err(error) => Some(Err(self.failed(error))),
+            Err(error) => {
+                let verdict = self.failed(error);
+                Some(Err(stopped(overdue, verdict)))
+            }
         }
     }
 
@@ -1183,7 +1186,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Fenced::Mixed => {
                 // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
                 // must lose its condition. The foreign instance stops every detach of this listing.
-                if let Err(verdict) = self.bar(gate, tick, &witness, false) {
+                let overdue = self.fence_past(tick, shard);
+                if let Err(verdict) = self.bar(gate, tick, &witness, overdue) {
                     return (verdict, None);
                 }
                 return (Verdict::Alarm(Reason::Foreign), None);
