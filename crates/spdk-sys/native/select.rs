@@ -220,12 +220,14 @@ pub fn shared(root: &Path, wait: Duration) -> io::Result<fs::File> {
         let reason = std::format!("{} is no regular file", path.display());
         io::Error::new(io::ErrorKind::InvalidInput, reason)
     })?;
-    let limit = Instant::now() + wait;
+    let limit = Instant::now().checked_add(wait);
     loop {
         match file.try_lock_shared() {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::Error(error)) => return Err(error),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < limit => {
+            Err(fs::TryLockError::WouldBlock)
+                if limit.is_none_or(|limit| Instant::now() < limit) =>
+            {
                 thread::sleep(Duration::from_millis(10));
             }
             Err(fs::TryLockError::WouldBlock) => {

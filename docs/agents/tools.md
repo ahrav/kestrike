@@ -4201,7 +4201,10 @@ stops with
 so the header digest reads the headers of the install whose archives it measures. It writes the
 new record under a name
 `mktemp` makes in `src/generated/` and renames it over the record, so a second hard link of the
-record keeps the old bytes.
+record keeps the old bytes. It holds `src/generated/lock` exclusively around that rename and
+stops with
+`install.sh: RECORD changed while record ran, so it stays as it is; run install.sh record PREFIX again`
+where the record differs from the copy it read ahead of the lock.
 
 `build` starts the word `apply`, which copies the patches of `native/patches` into its scratch tree, applies that copy with
 `git apply` and prints the `Patches` digest of that copy. Behind `measure`, which reads the
@@ -4291,9 +4294,10 @@ names alone, and Bash holds no variable of a hyphenated name to unset. The scrip
 `GLOBIGNORE`, makes a relative `TMPDIR` absolute against its caller's working directory, holds
 each digest script's answer to its form (64 hexadecimal digits, 16 for
 the output's name) before it names a directory by one or writes one into a record, and writes
-the record under a fresh name beside the install records' directory and renames it. Its sweep
-reads every install record for each output and stops where one cannot be read, whichever record
-names the output. The header
+the record under a fresh name beside the install records' directory and renames it. It holds
+`src/generated/lock` exclusively from the copy of its output through its sweep. The sweep
+keeps each output that an install record names on its first `Output: ` line and stops with
+every output in place where a record cannot be read or names no output. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
