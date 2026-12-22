@@ -197,8 +197,8 @@ measure() (
   [ -n "$compilers" ] || die "the native archives name no compiler"
   rows=$(sed 's/^/Archive: /' <<<"$archives") || die "composing the archive rows of $libdir failed"
   # If native-archive-rows.txt is a symlink, the rename replaces the symlink and preserves the target's contents.
-  staged=$(mktemp -- "$dir/native-archive-rows.XXXXXX") || die "making a file for the archive rows in $dir failed"
-  { printf '%s\n' "$rows" > "$staged" && chmod -- "$(printf '%o' "$((0666 & ~$(umask)))")" "$staged" \
+  staged=$dir/native-archive-rows.txt.staged
+  { rm -f -- "$staged" && (set -o noclobber && printf '%s\n' "$rows" > "$staged") \
     && mv -T -- "$staged" "$dir/native-archive-rows.txt"; } \
     || { rm -f -- "$staged"; die "writing $dir/native-archive-rows.txt failed"; }
   printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure" "$rows"
