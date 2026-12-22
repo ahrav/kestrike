@@ -342,11 +342,23 @@ load and by the store client's reload, compares the mount ID of the opened
 file with the mount ID of the directory that holds it, both read by `statx`
 on open descriptors. A `watermark` that a mount covers, as a bind mount of
 another file at that name does, is refused ahead of every read, write and
-sync of the mounted file: `run` exits 4 with
+sync of the mounted file. Where the cover stands at `run`'s load, `run`
+exits 4 with
 `state directory: the file watermark stands on another mount than its directory`
-ahead of the store table's open. Unmount the entry
-(`umount <state>/watermark`) and start; the entry beneath the mount is the
-file the directory held before the mount. A state directory that is itself a
+ahead of the store table's open. Where a `watermark.tmp` that holds marks
+stands beside the covered file, the open of the directory exits 4 with the
+line that names that kept entry, and the line's cause holds the same text.
+A cover placed behind the load refuses at the store client's reload, once
+the table is open, with the same exit and line. A cover placed during a run
+fails the next raise that writes in place, since the path then names
+another file: the store client withdraws under `Log`, the run exits 3, and
+the next start exits 4 with the line above. Keep the unit stopped and follow
+step 3 of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
+The line alone does not show which file holds every raise: the entry
+beneath the mount holds them only where no run wrote the mounted file, and
+a build before this check read, wrote back and raised a mounted file in
+place. A state directory that is itself a
 mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with

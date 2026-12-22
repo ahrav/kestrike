@@ -612,7 +612,11 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
-    `Log`: first read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
+    `Log`: first read whether a mount covers the entry
+    (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
+    names another file than the one the service holds, a link count read by that path is the covering file's, and
+    the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
+    with no start. No line: read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
     refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
     `the watermark file has more than one hard link` applies. A count of 1: repair the disk under `{state_dir}`;
     start once only when the original table is unchanged and
@@ -637,12 +641,16 @@
     directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
     that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
   - 4 with `the file watermark stands on another mount than its directory`: a mount covers the entry
-    `{state_dir}/watermark`, as a bind mount of another file at that name does. The service refused the mounted
+    `{state_dir}/watermark`, as a bind mount of another file at that name does. A line that names a kept staging
+    entry and holds that text as its cause arrives here as well, ahead of any move of the staging entry. The
+    service refused the mounted
     file ahead of every read, write and sync of it
     ([the reconciler guide](../../agents/reconciler.md#state-directory)), so the mounted file and the entry
-    beneath the mount stand as they stood. Restore nothing and run no `init`. This step holds no unmount: read the
-    mount (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`), keep the unit stopped and escalate to
-    `{escalation_owner}` with that line.
+    beneath the mount stand as they stood. The line does not show which of the two holds every raise: an earlier
+    build wrote a mounted file in place. Restore nothing and run no `init`. This step holds no unmount: read the
+    mount (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`), which reads the mount table of the shell
+    that runs it and can print no line; keep the unit stopped whatever it prints and escalate to
+    `{escalation_owner}` with the journal's line and that reading.
   - 4 with `the kernel reports no mount ID for the file watermark or for its directory`: the service compares the
     watermark's mount with its directory's and needs a kernel that reports a mount ID, Linux 5.8 or later. Keep
     the unit stopped and escalate to `{escalation_owner}` with the kernel release (`uname -r`).
