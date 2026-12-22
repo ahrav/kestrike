@@ -1378,11 +1378,14 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
 /// four imports hold a repetition with no separator, with `::`, with a comma, and one that
 /// holds the rename itself. In the next three the name that is brought ends the repetition or
 /// stands ahead of one that may stand no time, and `as` stands behind the mark, with `::`,
-/// with no separator and with the mark `?`. The last holds a repetition inside a repetition.
-/// Each line is written by hand. With the values of the two constants
+/// with no separator and with the mark `?`. The eighth holds a repetition inside a repetition.
+/// In the ninth two repetitions that may stand no time stand one behind the other behind the
+/// name, and in the tenth one stands inside a repetition, behind the name: the name may end
+/// the path through both. Each line is written by hand. With the values of the two constants
 /// changed about, the new name is brought from the constant of `git` and the start draws no
-/// line. A reader that ends a `use` at the `(` of a repetition passes the eight starts, one
-/// that asks a word directly ahead of `as` passes the fifth to the seventh, and
+/// line. A reader that ends a `use` at the `(` of a repetition passes the ten starts, one
+/// that asks a word directly ahead of `as` passes the fifth to the seventh, the ninth and the
+/// tenth, one that keeps the name through one repetition alone passes the last two, and
 /// one that takes a name behind such a `use` for the interpreter's refuses the controls.
 #[test]
 fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
@@ -1395,6 +1398,8 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
         "use $($module::PROGRAM)+ as TOOL;",
         "use a::PROGRAM$(::$module)? as TOOL;",
         "use $($module::$($module::)*)*PROGRAM as TOOL;",
+        "use crate::PROGRAM$(::$a)?$(::$b)? as TOOL;",
+        "use $(a::PROGRAM$(::b)?)+ as TOOL;",
     ] {
         let source = |program: &str, other: &str| {
             format!(
@@ -1484,6 +1489,15 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     ] {
         assert_eq!(launched(&source(&apart)), [] as [&str; 0], "{apart}");
     }
+    // A repetition that stands once or more leaves the word ahead of it no place at the
+    // path's end, and here its own last word is a parameter. A reader that takes the word
+    // ahead of any repetition for one that may end the path refuses the source.
+    let mandatory = ruled("$($a:ident),+", "use crate::PROGRAM$(::$a)+ as TOOL;");
+    assert_eq!(
+        launched(&source(&mandatory)),
+        [] as [&str; 0],
+        "{mandatory}"
+    );
     for refused in [
         ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
         called("stringify!(use $(use PROGRAM as TOOL))"),
