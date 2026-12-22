@@ -490,13 +490,25 @@ impl Declared {
     }
 }
 
-/// `total` measures the module text one walk has read. A walk reads a target once for each
-/// declaration that names it, so each read counts toward the walk's byte limit.
+/// `total` tracks bytes beyond the walk's root text: module file bytes and net growth from
+/// inline module splices.
 ///
 /// # Errors
 ///
-/// `module_text` returns the fault of [`spliced_text`], and `FileTooLarge` with `target` for the
-/// text that takes `total` past [`LIMIT`].
+/// `counted` returns `FileTooLarge` with `path` when `total` exceeds [`LIMIT`].
+fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> {
+    *total = total.saturating_add(bytes as u64);
+    if *total <= LIMIT {
+        return Ok(());
+    }
+    let words =
+        format!("the walk's module files and spliced siblings hold more than {LIMIT} bytes in all");
+    let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+    Err(PathError::new(path, error))
+}
+
+/// Each successful read of `target` counts separately toward `total`, including repeated reads
+/// of the same path.
 fn module_text(
     file: File,
     target: &Path,
@@ -504,12 +516,7 @@ fn module_text(
     total: &mut u64,
 ) -> Result<String, PathError> {
     let text = spliced_text(file, target, walk)?;
-    *total = total.saturating_add(text.len() as u64);
-    if *total > LIMIT {
-        let words = format!("the walk's module files hold more than {LIMIT} bytes");
-        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-        return Err(PathError::new(target, error));
-    }
+    counted(total, text.len(), target)?;
     Ok(text)
 }
 
@@ -553,7 +560,8 @@ pub(super) fn listing_walk(
 /// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
 /// states, it returns `InvalidData` with the scope's file path, and with the file of the
 /// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
-/// checking or reading a module file reports its path.
+/// checking or reading a module file reports its path. The count of [`counted`] covers this
+/// walk's module files and its splices into inline modules.
 pub(crate) fn gated_listing_walk(
     first: Input,
     names: &[&str],
@@ -607,6 +615,9 @@ fn marked(
 /// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
 /// own text once those gates have selected the module, and no sooner: the sibling of a
 /// module the build leaves out, or that the id's way does not enter, is not opened.
+///
+/// The module files the walk reads and the bytes its splices add stay within [`LIMIT`] in
+/// all ([`counted`]).
 fn walked(
     first: Input,
     names: &[&str],
@@ -626,7 +637,7 @@ fn walked(
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
-    let mut read = 0;
+    let mut beyond = 0;
     while let Some((input, names, own, opens_file)) = pending.pop() {
         let mut inserted = Vec::new();
         let mut rooted = own;
@@ -646,7 +657,7 @@ fn walked(
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = module_text(file, &target, walk, &mut read)?;
+                let text = module_text(file, &target, walk, &mut beyond)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -670,7 +681,7 @@ fn walked(
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = module_text(file, &target, walk, &mut read)?;
+                let text = module_text(file, &target, walk, &mut beyond)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -703,6 +714,9 @@ fn walked(
             && let Some(siblings) = &mut siblings
             && let Some(spliced) = siblings.module_spliced(&body, &mut |_| {})?
         {
+            // Each splice copies the sibling's text, so each counts its growth.
+            let added = spliced.len().saturating_sub(body.len());
+            counted(&mut beyond, added, &source)?;
             body = spliced;
         }
         let Some((&name, rest)) = names.split_first() else {

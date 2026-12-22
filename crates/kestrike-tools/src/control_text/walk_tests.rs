@@ -15,6 +15,10 @@ use super::walk::{
 };
 use super::{Reader, Start, module_scopes};
 
+/// Expected error message when a walk's module files and splices exceed the limit.
+const TOTAL_WORDS: &str =
+    "the walk's module files and spliced siblings hold more than 8388608 bytes in all";
+
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
     let top = Scratch::new(name);
     for (file, text) in files {
@@ -972,6 +976,7 @@ fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_name
         let error = lengths(first, names).unwrap_err();
         assert_eq!(error.path(), path);
         assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+        assert_eq!(error.error().to_string(), TOTAL_WORDS);
     };
 
     fs::write(&part, "a".repeat(limit / 8)).unwrap();
@@ -993,4 +998,56 @@ fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_name
     fs::write(&part, "a".repeat(limit / 8 + 1)).unwrap();
     refused(above(), &names, &part);
     assert_eq!(lengths(above(), &["outer"]).unwrap(), [limit / 2]);
+}
+
+/// A walk counts bytes added by root splices and bytes read from module files toward the same
+/// `LIMIT`. A cumulative total equal to `LIMIT` passes. One byte more fails with the root's
+/// path at a splice.
+#[test]
+fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the_root() {
+    use super::roots::spliced_with;
+    use super::walk::Walk;
+
+    let scratch = Scratch::new("walk-spliced-sum");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let (root, part, file) = (
+        source.join("lib.rs"),
+        source.join("part.rs"),
+        source.join("file.rs"),
+    );
+    let limit: usize = 8 << 20;
+    let call = "include!(\"part.rs\");";
+    let held = format!("mod named {{\n{call}\n}}\n");
+    let pathed = "#[path = \"file.rs\"]\nmod named;\n";
+    let lengths = |text: String| {
+        let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {});
+        let first = Input::Root(read.unwrap(), source.clone(), root.clone());
+        listing_walk(first, &["named"], &mut Declared::default())
+            .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+    };
+    let refused = |text: String, path: &Path| {
+        let error = lengths(text).unwrap_err();
+        assert_eq!(error.path(), path);
+        assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+        assert_eq!(error.error().to_string(), TOTAL_WORDS);
+    };
+    let eighth = limit / 8;
+    let spliced = eighth + "\n\n".len();
+
+    fs::write(&part, "a".repeat(call.len() + eighth)).unwrap();
+    assert_eq!(lengths(held.repeat(8)).unwrap(), [call.len() + spliced; 8]);
+    refused(held.repeat(9), &root);
+    fs::write(&part, "a".repeat(call.len() + eighth + 1)).unwrap();
+    refused(held.repeat(8), &root);
+
+    fs::write(&part, "a".repeat(call.len() + eighth)).unwrap();
+    let mixed = format!("{}{}", held.repeat(4), pathed.repeat(4));
+    fs::write(&file, "a".repeat(eighth)).unwrap();
+    let found = lengths(mixed.clone()).unwrap();
+    assert_eq!(found[..4], [call.len() + spliced; 4]);
+    assert_eq!(found[4..], [eighth; 4]);
+    fs::write(&file, "a".repeat(eighth + 1)).unwrap();
+    refused(mixed, &file);
 }
