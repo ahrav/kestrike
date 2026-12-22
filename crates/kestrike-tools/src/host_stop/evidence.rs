@@ -29,6 +29,10 @@ impl Lock {
         let found = files.lstat(path)?;
         Ok((held.dev(), held.ino()) == (found.dev(), found.ino()))
     }
+
+    pub fn file_system(&self, files: &impl Files) -> io::Result<u32> {
+        files.file_system(&self.held)
+    }
 }
 
 /// `Open` carries the directory-open error; `Taken` carries the nonblocking `flock` error, whose

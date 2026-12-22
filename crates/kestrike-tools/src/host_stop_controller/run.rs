@@ -16,6 +16,7 @@
 //! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -178,10 +179,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         self.injection = Some(injection.clone());
         let mut held = None;
         let ended = caught(|| {
-            held = Some(
-                lock(self.cx.files, &injection)
-                    .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?,
-            );
+            let lock = lock(self.cx.files, &injection)
+                .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?;
+            let kind = lock.file_system(self.cx.files);
+            held = Some(lock);
+            if let Some(sentence) = memory_refusal(&injection, kind) {
+                return Err(Halt::Fault(Fault::Refusal(sentence)));
+            }
             self.inject(&root, &run, &roles)
         });
         self.cx.record.disarm();
@@ -319,25 +323,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let kind = files
             .open_directory(&root, Links::Refuse)
             .and_then(|directory| files.file_system(&directory));
-        match kind.map(in_memory) {
-            Ok(None) => {}
-            Ok(Some(name)) => {
-                return Err(Halt::refused(text!(
-                    Text::from_os(root.as_os_str()),
-                    " is on ",
-                    name,
-                    ", which keeps its files in memory, so a restart of the host would lose the \
-                     run's marks; keep the evidence directory on a disk file system",
-                )));
-            }
-            Err(error) => {
-                return Err(Halt::refused(text!(
-                    Text::from_os(root.as_os_str()),
-                    "'s file system cannot be read, so whether the run's marks would hold across \
-                     a restart of the host is unknown: ",
-                    &strerror(&error),
-                )));
-            }
+        if let Some(sentence) = memory_refusal(&root, kind) {
+            return Err(Halt::refused(sentence));
         }
         let copy = beside(&root, "package.json");
         if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {
@@ -814,6 +801,25 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
             " does not resolve, so no unnamed file in ",
             Text::from_os(root.as_os_str()),
             " can be linked to a mark's name",
+        )),
+    }
+}
+
+fn memory_refusal(directory: &Path, kind: io::Result<u32>) -> Option<Text> {
+    match kind.map(in_memory) {
+        Ok(None) => None,
+        Ok(Some(name)) => Some(text!(
+            Text::from_os(directory.as_os_str()),
+            " is on ",
+            name,
+            ", which keeps its files in memory, so a restart of the host would lose the run's \
+             marks; keep the evidence directory on a disk file system",
+        )),
+        Err(error) => Some(text!(
+            Text::from_os(directory.as_os_str()),
+            "'s file system cannot be read, so whether the run's marks would hold across a \
+             restart of the host is unknown: ",
+            &strerror(&error),
         )),
     }
 }

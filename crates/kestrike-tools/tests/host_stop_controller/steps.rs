@@ -43,7 +43,7 @@ pub(crate) enum Step<'p> {
     Exists(&'p Path),
     Mkdir(&'p Path),
     Rmdir,
-    FileSystem,
+    FileSystem(PathBuf),
 }
 
 pub(crate) type Plant = Box<dyn FnMut(&mut State, &Step<'_>) -> Option<io::Error>>;
@@ -234,7 +234,7 @@ impl Files for Steps {
     }
 
     fn file_system(&self, file: &File) -> io::Result<u32> {
-        self.enter(&Step::FileSystem)?;
+        self.enter(&Step::FileSystem(named(file)))?;
         match self.kind.get() {
             Some(kind) => Ok(kind),
             None => Disk.file_system(file),

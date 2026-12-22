@@ -1,10 +1,13 @@
 //! tmpfs and ramfs keep their files in memory, so `run` requires an evidence directory on another
 //! file system before it makes a call.
 
+use std::cell::RefCell;
 use std::fs;
+use std::rc::Rc;
 
 use super::outside::refused_with_no_call;
-use super::steps::Step;
+use super::plane::{CALLER, STATUS};
+use super::steps::{Step, errno};
 use super::{COPY, Case};
 
 const TMPFS: u32 = 0x0102_1994;
@@ -25,8 +28,18 @@ fn an_evidence_directory_on_tmpfs_or_ramfs_is_refused_with_no_call() {
     for (kind, name) in [(TMPFS, "tmpfs"), (RAMFS, "ramfs")] {
         let mut case = Case::new("in-memory");
         case.kind.set(Some(kind));
+        let read = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&read);
+        case.plant(Box::new(move |_, step| {
+            if let Step::FileSystem(path) = step {
+                seen.borrow_mut().push(path.clone());
+            }
+            None
+        }));
         let sentence = in_memory(&case, name);
         refused_with_no_call(&mut case, &sentence, "");
+        let evidence = fs::canonicalize(&case.evidence).expect("the directory resolves");
+        assert_eq!(*read.borrow(), [evidence], "{name}");
     }
 }
 
@@ -40,7 +53,7 @@ fn an_evidence_directory_whose_file_system_is_unread_is_refused_with_no_call() {
         )
     };
     let mut case = Case::new("statfs-fails");
-    case.fail_once(libc::EIO, |step| matches!(step, Step::FileSystem));
+    case.fail_once(libc::EIO, |step| matches!(step, Step::FileSystem(_)));
     let sentence = unread(&case, "Input/output error");
     refused_with_no_call(&mut case, &sentence, "");
 
@@ -48,6 +61,58 @@ fn an_evidence_directory_whose_file_system_is_unread_is_refused_with_no_call() {
     case.fail_once(libc::EACCES, |step| matches!(step, Step::OpenDirectory));
     let sentence = unread(&case, "Permission denied");
     refused_with_no_call(&mut case, &sentence, "");
+}
+
+#[test]
+fn the_locked_directory_is_read_again_ahead_of_the_roles_mark() {
+    let rows: [(Option<u32>, Option<i32>, &str); 3] = [
+        (
+            Some(TMPFS),
+            None,
+            " is on tmpfs, which keeps its files in memory",
+        ),
+        (
+            Some(RAMFS),
+            None,
+            " is on ramfs, which keeps its files in memory",
+        ),
+        (
+            None,
+            Some(libc::EIO),
+            "'s file system cannot be read, so whether the run's marks would hold across a \
+             restart of the host is unknown: Input/output error",
+        ),
+    ];
+    for (second, failure, reason) in rows {
+        let mut case = Case::new("second-read");
+        let kind = Rc::clone(&case.kind);
+        let read = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&read);
+        case.plant(Box::new(move |_, step| {
+            let Step::FileSystem(path) = step else {
+                return None;
+            };
+            seen.borrow_mut().push(path.clone());
+            if seen.borrow().len() < 2 {
+                return None;
+            }
+            kind.set(second);
+            failure.map(errno)
+        }));
+        let injection = case.evidence.join("injection");
+        let sentence = format!("refused: Refusal: {}{reason}", injection.display());
+        case.assert_refused(&[CALLER, STATUS], &sentence);
+        let removed = format!(
+            " before roles.json stood; {} is removed; nothing written\n",
+            injection.display()
+        );
+        assert!(case.stderr().ends_with(&removed), "{}", case.stderr());
+        let evidence = fs::canonicalize(&case.evidence).expect("the directory resolves");
+        assert_eq!(
+            *read.borrow(),
+            [evidence.clone(), evidence.join("injection")]
+        );
+    }
 }
 
 #[test]
@@ -94,7 +159,7 @@ fn restore_and_seal_read_no_file_system_type() {
     case.kind.set(Some(TMPFS));
     case.plant(Box::new(|_, step| {
         assert!(
-            !matches!(step, Step::FileSystem),
+            !matches!(step, Step::FileSystem(_)),
             "restore and seal read the file system's type"
         );
         None
