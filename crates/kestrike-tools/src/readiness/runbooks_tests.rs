@@ -377,7 +377,7 @@ pub(crate) fn ran(row: &Row, planted: Option<&Planted>) -> Result<Value, Refusal
         let planted = planted.expect("a row of the runbook check or the digest runs over a tree");
         laid(planted, row);
         let sources = built(&planted.root, &planted.tools);
-        assert_eq!(sources.python(), planted.tools.python.as_os_str());
+        assert_eq!(sources.python(), Some(planted.tools.python.as_os_str()));
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         (planted, sources)
     };

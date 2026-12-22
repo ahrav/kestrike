@@ -47,8 +47,10 @@
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
 //!   the unwind with its own payload.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
-//!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
-//!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
+//!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. [`incarnate`] hands
+//!   [`settle`] the checkpoint the tenure's warm source names, read ahead of the bring-up, and the fallback
+//!   clears that checkpoint alone. A bring-up whose setup unwinds ahead of its first turn ends with nothing
+//!   returned and reaches no fallback (ONE-EXIT).
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
 //!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
@@ -133,7 +135,9 @@ use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    Execution, Host, NamedCheckpoint, Reach, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
@@ -143,7 +147,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, Volume, contain,
+    Platform, QuiesceProgress, ServingClock, Volume, WarmSource, contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -809,7 +813,10 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// final status that is left unpublished over to `cell` in up to `tries` tries, and releases the custody down to
 /// its driver, an owner through [`teardown`] and a volume through its close, each bounded by `patience_us` on
 /// `now_us`: a drain ends on that bound only as the readings of `now_us` advance inside the call, so a clock that
-/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over. The
+/// stands still never ends one. `refused` is the caller's value, which the fallback takes as [`fall_back`]
+/// states: the checkpoint the bring-up's load was given, from a source other than the read the fallback's drop
+/// conditions on, and `None` for a load that was given none. A fallback that unwinds ends [`Rerun::Unwound`]
+/// and hands nothing over. The
 /// release's last driver call, the one that consumes a quiesced volume or shuts the owner down, runs inside an
 /// unwind boundary too: an unwind there ends [`Rerun::Unwound`] with [`Held::Unwound`], the custody dropped in
 /// the frame that unwound. A caller
@@ -824,6 +831,7 @@ pub fn settle<'s, 'a, 'm, P, D, T, S, L>(
     gate: &HostGate,
     mut unbrought: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
     client: &mut Client<S, L>,
+    refused: Option<NamedCheckpoint>,
     recovery: &mut RecoveryStatus,
     (cell, tries): (&StatusCell, NonZeroU32),
     (now_us, patience_us): (impl FnMut() -> u64, u64),
@@ -838,7 +846,7 @@ where
     // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
     // metadata reads at the unwind.
     let unwound = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound));
-    let fallen = contain(|| fall_back(gate, &mut unbrought, client, recovery));
+    let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
     if fallen.is_err() {
         unbrought.exit = Exit::Rerun(Rerun::Unwound);
         unbrought.unpublished = None;
@@ -1655,6 +1663,10 @@ where
             }
         };
         let accepted = Opening::accepted(&tenure, role);
+        // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
+        // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
+        // tenure's read, which the fallback's drop conditions on.
+        let given = tenure.warm().map(WarmSource::named);
         let handover = Handover {
             holder,
             shard,
@@ -1689,6 +1701,7 @@ where
                     gate,
                     unbrought,
                     &mut client,
+                    given,
                     recovery,
                     (cell, announce.tries),
                     bounded,

@@ -184,7 +184,11 @@ impl Twin {
         let root = self.root().to_path_buf();
         Sources::new(root.clone(), root, environ)
             .with_cargo(base.cargo().to_owned())
-            .with_python(base.python().to_owned())
+            .with_python(
+                base.python()
+                    .expect("the sources name a stand-in")
+                    .to_owned(),
+            )
     }
 
     /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
