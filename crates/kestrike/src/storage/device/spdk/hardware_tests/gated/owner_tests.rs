@@ -5070,12 +5070,8 @@ fn a_named_standby_whose_storage_the_sizing_refuses_ends_on_the_sizing_and_not_a
         record.owner = Host::new(2).unwrap();
     };
     seeded_for(&setup, named, true);
-    let idle = Shape {
-        concurrency: 1 << 20,
-        ..shape()
-    };
     let run = Run {
-        shape: idle,
+        shape: starved(),
         ..Run::of(1)
     };
     let refused = refused_with_no_driver(&setup, run, "sizing-storage");
