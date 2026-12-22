@@ -119,9 +119,11 @@ pub(crate) fn invoked() -> Option<ExitCode> {
 /// `lane-probe` states the form a second time, in the pattern of its reader: a case of the built tool holds
 /// this function, by its text, to that pattern, and the workspace lane's case of the lab line holds a
 /// started program's pair to it. The header of a driven run's samples file states a program's pair in this
-/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there, and the tool
-/// `measure-pair` reads a header's pair by it and refuses another, so a change of the form here finds those
-/// two as well. No case holds this function to them.
+/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there. The tool
+/// `measure-pair` reads a header's pair as a JSON object: it takes the two members in either order and with
+/// white space between tokens, and refuses another member, a missing one and a digest outside its form. A
+/// change of the spacing or of the members' order here alone is therefore not refused there, and no case
+/// holds this function to those two.
 pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
     let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
     format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")

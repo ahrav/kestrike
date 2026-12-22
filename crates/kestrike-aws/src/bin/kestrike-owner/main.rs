@@ -36,9 +36,9 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 /// The first line a build under the lab cfg prints, ahead of every other act of the process, up to the pair that
 /// ends it: the words that say the program is a lab build and name the cfg, one space and `patches=`. Behind
 /// them the line holds two digests of the native patch set, the one the linked install's build record states
-/// ahead of the one of the checkout the build read, as `lab::pair` writes them. `main` hands the line to
-/// standard error whole, its line feed with it, in one write: a second writer of that stream lands ahead of
-/// the line or behind it, and not between the words and the pair, where a reader cuts the line.
+/// ahead of the one of the checkout the build read, as `lab::pair` writes them. `main` hands the line over in
+/// one buffer, its line feed with it, and one `write_all`, so a stream that takes that write whole shows no
+/// other writer's bytes inside the line.
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 

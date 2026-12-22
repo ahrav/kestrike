@@ -19,8 +19,8 @@ const RUN: Duration = Duration::from_secs(60);
 
 /// `probed` runs the tool with `words` behind its name, from the checkout's top as a tool's top
 /// level, and returns its ending. The commands of these cases are `bash` programs, which take the
-/// tool's environment: the variables by which an environment gives a noninteractive `bash` a
-/// startup file or a trace are taken out of it, so each line on standard error is the program's.
+/// tool's environment: the helper takes out of it the variables by which an environment gives a
+/// noninteractive `bash` a startup file or a trace, and no other.
 fn probed(words: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
     command
