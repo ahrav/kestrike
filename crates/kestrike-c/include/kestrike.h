@@ -29,12 +29,23 @@
  * into stays writable until the call returns, and no other call and no other
  * thread uses it meanwhile: the library's lock guards its tokens, not a
  * caller's memory. The library writes to the process's error stream from its
- * polling thread (the environment's log) and from the thread of a call that
- * panics (the panic's report, ahead of the guard's return). Under the
- * default action of SIGPIPE a write to an error stream whose reader is gone
- * ends the process, so a host keeps that stream readable or sets the action
- * of SIGPIPE to ignore ahead of kestrike_start; the notice of a start that
- * holds is safe either way. The guide
+ * polling thread (the native log of the port driver's re-initialization, in
+ * a port's recovery; the log of the environment's initialization at the
+ * start is kept, and no line of it is written) and from the thread of a
+ * call that panics (the panic's report, ahead of the guard's return). Under
+ * the default action of SIGPIPE a write to an error stream whose reader is
+ * gone ends the process, so a host keeps that stream readable or sets the
+ * action of SIGPIPE to ignore ahead of kestrike_start; the notice of a start
+ * that holds is safe either way. A write to an error stream that is a
+ * regular file at the process's file size limit raises SIGXFSZ, whose
+ * default action ends the process, with the device as it stood. So a host
+ * gives the library an error stream that cannot reach that limit, or sets
+ * the action of SIGXFSZ to ignore ahead of kestrike_start. The two signals
+ * bind every write of the library to the error stream but the notice of a
+ * start that holds, whose thread blocks both. The polling thread writes
+ * under the C library's lock of the stream, and a stop waits for that
+ * thread: a host holds no lock of its error stream across a call of the
+ * library, and keeps that stream drained. The guide
  * `docs/agents/c-interface.md` states the rest of what a caller relies on.
  */
 
@@ -576,7 +587,8 @@ uint32_t kestrike_version(void);
  * `kestrike: the release of the client's dataplane held with its port's
  * stop unproven; custody stays held until the host is contained`. The
  * attempt is skipped where the thread cannot first block the two signals
- * such a write can raise, and a stream that does not take the line gets no
+ * such a write can raise whose default action would end the process there,
+ * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
  * second attempt. The device may still
  * reach the memory
  * that release kept, so the process is to stay alive until the host or the
@@ -603,8 +615,11 @@ int32_t kestrike_start(const kestrike_config *config,
  * shows it. The call returns behind the release, and the report says what
  * that return means, not the return. Admission is closed. The requests
  * that had no terminal were given the stop's outcome only where
- * `outcome_present` reads KESTRIKE_PRESENT. What the process still holds
- * follows `held_present` and `held`, whether or not a handle was asked. So
+ * `outcome_present` reads KESTRIKE_PRESENT. What the native release still
+ * holds follows `held_present` and `held`, whether or not a handle was
+ * asked. A handle that was asked keeps the runtime's completion table and
+ * its entries' buffers allocated until the process ends, whatever the
+ * report reads. So
  * on KESTRIKE_OK a caller reads both presence members ahead of letting the
  * process end. The call does not return where the hosted client holds the
  * polling thread behind an unproven stop of the port. A program ends
