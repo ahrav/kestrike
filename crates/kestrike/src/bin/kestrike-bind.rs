@@ -322,7 +322,9 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
     }
 }
 
-const LINES: &str = "write the manifest's lines as kestrike-bind --help lists them";
+fn lines_of(file: impl std::fmt::Display) -> String {
+    format!("write the lines of {file} as kestrike-bind --help lists them")
+}
 
 fn link_loop() -> io::ErrorKind {
     io::Error::from_raw_os_error(libc::ELOOP).kind()
@@ -351,7 +353,7 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
             Slip::of(format!("the {step} of {file} was denied permission"), named)
         }
         (ManifestStep::Read, io::ErrorKind::InvalidData) => {
-            Slip::of(format!("{file} holds bytes outside UTF-8"), LINES)
+            Slip::of(format!("{file} holds bytes outside UTF-8"), lines_of(&file))
         }
         _ => None,
     }
@@ -378,19 +380,20 @@ fn manifest_slip(path: &Path, error: &WcError) -> Option<Slip> {
         ),
         WcError::Manifest("line") => Slip::of(
             format!("a line of {file} that is not whitespace alone holds no ="),
-            LINES,
+            lines_of(&file),
         ),
         WcError::Manifest("key") => Slip::of(
             format!(
                 "a line of {file} holds a key other than the four the manifest takes: kernel, \
                  config_sha256, patch and module"
             ),
-            LINES,
+            lines_of(&file),
         ),
         WcError::Manifest(key @ ("kernel" | "config_sha256" | "patch")) => Slip::of(
             format!("the {key}= line of {file} is absent, stands twice, is empty or holds a ="),
             format!(
-                "write one {key}= line whose value holds no =, as kestrike-bind --help lists it"
+                "write one {key}= line in {file} whose value holds no =, as kestrike-bind --help \
+                 lists it"
             ),
         ),
         WcError::ManifestModule(ModuleLine::Form) => Slip::of(
@@ -399,15 +402,15 @@ fn manifest_slip(path: &Path, error: &WcError) -> Option<Slip> {
                  of ASCII letters, digits and _, an absolute file, and a digest and a srcversion \
                  that are not empty"
             ),
-            "write each module= line in that form",
+            format!("write each module= line of {file} in that form"),
         ),
         WcError::ManifestModule(ModuleLine::Equals) => Slip::of(
             format!("a module= line of {file} holds a = in its value"),
-            "take the = out of the line's file, digest or srcversion",
+            format!("take the = out of the file, digest or srcversion of that line of {file}"),
         ),
         WcError::ManifestModule(ModuleLine::Repeated(name)) => Slip::of(
             format!("the module {name} stands on two module= lines of {file}"),
-            format!("keep one module={name}: line, the approved module's"),
+            format!("keep one module={name}: line in {file}, the approved module's"),
         ),
         WcError::Manifest(_)
         | WcError::Kernel(_)
@@ -828,7 +831,8 @@ fn posture_slip(arguments: &Arguments) -> Option<Slip> {
              --allow-no-iommu; the host has a guest IOMMU and the parameter reads Y; the vfio-pci \
              driver is not loaded. The command {carried} --allow-no-iommu"
         ),
-        "load vfio-pci; on a host with a guest IOMMU, set the parameter to N; on a host without \
+        "load vfio-pci; on a host with a guest IOMMU, set \
+         /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host without \
          one, set it to Y and give --allow-no-iommu only where the host stands on the no-IOMMU \
          allowlist, and bind nothing on any other such host",
     )
@@ -837,6 +841,7 @@ fn posture_slip(arguments: &Arguments) -> Option<Slip> {
 fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
     let whose = arguments.whose();
     let release = matches!(arguments.action, Action::Release);
+    let record = arguments.record();
     let again = "and run the command again";
     match fault {
         KernelFault::ReleaseUnread { approved } => Slip::of(
@@ -846,7 +851,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                  with kernel={approved} of {whose}"
             ),
             format!(
-                "run kestrike-bind in the host's own mount namespace, with the host's /proc, {again}"
+                "run kestrike-bind in the host's own mount namespace, where \
+                 /proc/sys/kernel/osrelease reads the running release, {again}"
             ),
         ),
         KernelFault::Release { running, approved } => Slip::of(
@@ -854,10 +860,11 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                 "the running kernel's release {running} differs from kernel={approved} of {whose}"
             ),
             match release {
-                true => "a bind of this boot records the running kernel's release, so this \
-                         record holds another; escalate with this output to the owner of the \
-                         host's bindings, and leave the record in place"
-                    .to_owned(),
+                true => format!(
+                    "a bind of this boot records the running kernel's release, so this record \
+                     holds another; escalate with this output to the owner of the host's \
+                     bindings, and leave the record {record} in place"
+                ),
                 false => format!(
                     "boot the kernel {approved}, or give --wc-manifest the manifest the approving \
                      deployment wrote for {running}"
@@ -884,7 +891,7 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                 true => format!(
                     "restore /boot/config-{running} to the configuration the binding was made \
                      under, {again}; where it cannot be restored, escalate with this output to \
-                     the owner of the host's bindings, and leave the record in place"
+                     the owner of the host's bindings, and leave the record {record} in place"
                 ),
                 false => "give --wc-manifest the manifest the approving deployment wrote for this \
                           configuration, or boot a kernel built with the approved configuration"
@@ -1794,7 +1801,12 @@ mod tests {
         for (error, code, cause, remedy) in cases {
             let first =
                 format!("kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")");
-            assert_slip(&manifest_lines(&error), &first, cause, remedy);
+            let lines = manifest_lines(&error);
+            assert_slip(&lines, &first, cause, remedy);
+            assert!(
+                lines[2].contains(MANIFEST),
+                "the remedy names the manifest to correct: {lines:#?}"
+            );
         }
         let interrupted = file(ManifestStep::Read, io::ErrorKind::Interrupted);
         assert_eq!(
@@ -1907,7 +1919,10 @@ mod tests {
                     "/proc/sys/kernel/osrelease",
                     "kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
                 ],
-                &["host's own mount namespace"],
+                &[
+                    "host's own mount namespace",
+                    "where /proc/sys/kernel/osrelease reads the running release",
+                ],
             ),
             (
                 release_text.clone(),
@@ -1924,7 +1939,10 @@ mod tests {
                 release_text,
                 &release,
                 &["differs from kernel=6.1.0-wc of the manifest the record /run/kb/mappings holds"],
-                &["escalate with this output", "leave the record in place"],
+                &[
+                    "escalate with this output",
+                    "leave the record /run/kb/mappings in place",
+                ],
             ),
             (
                 KernelFault::ConfigUnread {
@@ -2136,7 +2154,7 @@ mod tests {
                 &set,
                 &[
                     "load vfio-pci",
-                    "set the parameter to N",
+                    "set /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],
             );
