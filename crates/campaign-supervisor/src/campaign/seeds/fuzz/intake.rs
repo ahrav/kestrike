@@ -599,23 +599,35 @@ struct Aside {
 
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
-        let gone = || held(io::ErrorKind::NotFound.into());
-        let mut opened = self.slot.opened(&self.name)?.ok_or_else(gone)?;
-        let bound = self.length.saturating_add(1);
-        let unchanged = opened.len() == self.length
-            && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
-        drop(opened);
-        let left = if unchanged {
-            self.slot.unlink(&self.name)
-        } else {
-            given(&self.slot, &self.name, &self.corpus, &self.entry, fresh)
-        };
-        left.and_then(|()| self.kept.rmdir(&self.entry))
-            .map_err(held)
+        if let Some(mut opened) = self.slot.opened(&self.name)? {
+            let bound = self.length.saturating_add(1);
+            let unchanged = opened.len() == self.length
+                && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
+            drop(opened);
+            let left = if unchanged {
+                self.slot.unlink(&self.name)
+            } else {
+                given(&self.slot, &self.name, &self.corpus, &self.entry, fresh)
+            };
+            left.map_err(held)?;
+        }
+        vacated(&self.kept, &self.entry, &self.slot)
     }
 }
 
+fn vacated(dir: &HeldDir, entry: &OsStr, slot: &HeldDir) -> Result<(), Error> {
+    if dir.holds(entry, slot).map_err(held)? {
+        return dir.rmdir(entry).map_err(held);
+    }
+    let entry = entry.to_string_lossy();
+    Err(Error::Held(format!(
+        "{ASIDE}/{entry} gives another entry than the directory intake made there"
+    )))
+}
+
 const VACANT: usize = 1 << 16;
+
+const COPIES: usize = 256;
 
 fn given(
     slot: &HeldDir,
@@ -717,6 +729,13 @@ impl<'a> Hold<'a> {
     }
 }
 
+pub(super) fn restored(base: &HeldDir) -> Result<(), Error> {
+    let Some(corpus) = directory(base, OsStr::new("corpus"))? else {
+        return Ok(());
+    };
+    Hold::under(base, 0, &mut Discards::default()).restored(&corpus)
+}
+
 fn returned(from: &HeldDir, name: &OsStr, corpus: &HeldDir) -> Result<(), Error> {
     match from.moved_to(name, corpus, name) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -805,11 +824,17 @@ fn taken(
     if !sized {
         return Ok(());
     }
+    if hold.discards.aside.len() >= COPIES {
+        return Err(Error::Held(format!(
+            "{ASIDE} holds {COPIES} corpus copies, the most a run holds at once; the next \
+             start files what this intake left"
+        )));
+    }
     let dir = hold.dir()?;
     let (entry, slot) = hold.slot(&dir)?;
     match corpus.moved_to(name, &slot, name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return dir.rmdir(&entry).map_err(held);
+            return vacated(&dir, &entry, &slot);
         }
         moving => moving.map_err(held)?,
     }
@@ -827,9 +852,11 @@ fn taken(
         return Ok(());
     }
     let vacant = || fresh(hold.session, &mut hold.discards.taken);
-    let back = given(&slot, name, corpus, &entry, vacant).and_then(|()| dir.rmdir(&entry));
+    let back = given(&slot, name, corpus, &entry, vacant)
+        .map_err(held)
+        .and_then(|()| vacated(&dir, &entry, &slot));
     match (compared, back) {
-        (Ok(_), back) => back.map_err(held),
+        (Ok(_), back) => back,
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(back)) => Err(Error::Held(format!(
             "{error}; the corpus entry stays in {ASIDE}, since its move back failed: {back}"
@@ -1391,6 +1418,7 @@ impl Session<'_> {
         let mut first = None;
         while failing(&failure.artifacts)? {
             let filed = self.intake(&self.base(), origin, failure, pen)?;
+            self.settled()?;
             let left = filed.key == OTHER && filed.rerun.is_none();
             first.get_or_insert(filed);
             if left {

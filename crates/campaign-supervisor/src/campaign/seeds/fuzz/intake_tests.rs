@@ -5270,3 +5270,97 @@ fn two_intakes_at_once_take_turns_at_the_corpus_discard() {
     assert_eq!(counts, (Some(1), Some(1)));
     assert_eq!(findings(&plan.root).len(), 2);
 }
+
+#[test]
+fn a_settle_removes_the_slot_it_holds_and_leaves_another_directory_at_its_name() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let slots = names(&held);
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    let (slot, moved) = (held.join(&slots[0]), held.join("moved"));
+    std::fs::rename(&slot, &moved).unwrap();
+    std::fs::create_dir(&slot).unwrap();
+    let settled = session.settled();
+    assert!(slot.is_dir(), "{settled:?}");
+    assert!(
+        matches!(&settled, Err(Error::Held(reason)) if reason.contains("gives another entry")),
+        "{settled:?}"
+    );
+    assert!(names(&moved).is_empty(), "{:?}", names(&moved));
+    std::fs::remove_dir(&slot).unwrap();
+    std::fs::rename(&moved, &slot).unwrap();
+    session.settled().unwrap();
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+}
+
+#[test]
+fn a_start_returns_what_a_killed_discard_left_ahead_of_its_corpus_count() {
+    use std::sync::atomic::Ordering;
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    left_at(&corpus, &[("kept", "a corpus entry")]);
+    left_at(
+        &held.join("intake-0-0"),
+        &[("left", "an entry a discard held")],
+    );
+    let session = opened(&plan, &worker, PEN, &locked).unwrap();
+    assert_eq!(names(&corpus), ["kept", "left"]);
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
+    assert_eq!(session.before.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_discard_holds_at_the_bound_of_held_copies_with_the_next_copy_in_the_corpus() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    for copy in 0..=COPIES {
+        std::fs::write(corpus.join(format!("copy-{copy:03}")), "the input").unwrap();
+    }
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let bounded = filed(&session, &artifacts);
+    assert_eq!(names(&corpus), [format!("copy-{COPIES:03}")], "{bounded:?}");
+    assert!(
+        matches!(&bounded, Err(Error::Held(reason)) if reason.contains("corpus copies")),
+        "{bounded:?}"
+    );
+    assert_eq!(names(&held).len(), COPIES);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    session.settled().unwrap();
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
+    assert_eq!(filed(&session, &artifacts).unwrap().rerun, None);
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
+fn a_drain_settles_each_held_copy_behind_its_filing() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    std::fs::write(corpus.join("x"), "a").unwrap();
+    std::fs::write(corpus.join("y"), "b").unwrap();
+    left(&session, "merge", &[("crash-1", "a"), ("crash-2", "b")]);
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
+    let first = session.drained(&session.origin(), &failure, None);
+    assert_eq!(first.unwrap().unwrap().key, "libfuzzer: crash");
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
+    assert!(session.discarding.lock().unwrap().aside.is_empty());
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(2));
+}

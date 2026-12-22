@@ -1580,10 +1580,16 @@ input open and write to it, so the copies stay in `corpus.intake/` until
 the run's workers have ended. The run then compares each again, removes
 one that still holds the failing input's bytes and moves one with other
 bytes back into the corpus, under the generated name of its directory
-where a newer file holds its name. A file that a killed run left in
+where a newer file holds its name. A run holds at most 256 such copies
+at once: an intake that meets a further file of the input's length ends
+the run with exit 4 with that file in the corpus and the worker's files
+kept, and the next start files them as a repeat. The intake of a merge's
+directory and of a killed run's directories runs with no worker, so it
+settles its copies behind each filing. A file that a killed run left in
 `corpus.intake/` goes back into the corpus under its own name at the
-next intake that removes a failing input. Where the corpus holds a file
-of that name, that intake ends the run with exit 4 and both files stay.
+next start, ahead of the corpus count, and at the next intake that
+removes a failing input. Where the corpus holds a file
+of that name, the start or that intake ends the run with exit 4 and both files stay.
 Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.

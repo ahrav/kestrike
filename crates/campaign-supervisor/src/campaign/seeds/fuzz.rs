@@ -1213,6 +1213,7 @@ fn opened<'a>(
 ) -> Result<Session<'a>, Error> {
     let root = claimed.dir();
     recovered(&plan.root).map_err(held)?;
+    intake::restored(root)?;
     let before = regular_files(&plan.root.join("corpus")).map_err(held)?;
     let bound = crate::scan_bound() as u64;
     if before > bound {
