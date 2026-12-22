@@ -119,7 +119,15 @@ the cache's own owner.
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
   instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
-  interruption, makes the reading stated below ahead of its bind.
+  interruption, makes the reading stated below ahead of its bind. Both run one build of the test executable:
+  a cycle ends with the build that seeded it. The cycle's first tenure seeds the volume record with the layout
+  it sized, and a later tenure whose own sizing needs another entry cap is refused `sizing-carried`, ahead of
+  recovery. An unchanged workload file can meet such a record, since the entry cap is the greater of twice the
+  shape's keys and the sum of those keys, the tenure's PUT cap, the slots for retired objects and one, and
+  the PUT cap is the workload's `rates.concurrency`, 2 at the least. With
+  `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
+  seeded 187 entries: the 64 keys of the shape, 2 PUTs, 120 slots for retired objects and one. A build of this
+  tree needs 193 at the file's concurrency of 8, so its second start of that cycle is refused.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
