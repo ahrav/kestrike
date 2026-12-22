@@ -14,7 +14,7 @@ use super::contract::{
 use super::register::Files;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
-use super::test_support::{ROOM, no_room, wide};
+use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
 use crate::heap::{limited, refusals};
@@ -1131,6 +1131,32 @@ fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_
         "Crash: unreadable register entry wide.json: {}",
         no_room(&row)
     );
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
+}
+
+/// The comparison passes on the fault of a register row that the read buffer finds no room
+/// for, also where no invariant changed, so that no row is asked for: the row is valid and
+/// stands padded to twice the thread's limit, and the buffer is refused the one reservation
+/// past that limit. The command's sink drops a refusal, so a scan that words the refused
+/// reservation as the row's own fault ends this comparison with no refusal and no fault. With
+/// the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_register_row_the_read_buffer_finds_no_room_for_is_a_crash_where_no_invariant_changed() {
+    let narrow = catalog(&[("kept", "one")]);
+    let scratch = repository("contract-buffer-no-room", &[(CATALOG, narrow.as_bytes())]);
+    let top = &scratch.0;
+    let base = commit(top, "narrow");
+    let row = padded(r#"{"id": "wide", "kind": "contract-change", "changed": "kept"}"#);
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
     assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
     assert_eq!(compare(), Ok(0));
 }

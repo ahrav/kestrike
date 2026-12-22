@@ -103,3 +103,15 @@ pub(super) fn no_room(document: &str) -> String {
     assert_eq!(room, format!("{one} more bytes do not fit in memory"));
     room
 }
+
+/// The read buffer's own sentence for the reservation it is refused under [`ROOM`] while it
+/// reads a [`padded`] file: the buffer takes the file in chunks of 8,192 bytes and doubles,
+/// so the first request above the limit is the room for one more chunk.
+pub(super) const BUFFER_NO_ROOM: &str = "8192 more bytes do not fit in memory";
+
+/// `padded` is `document` with spaces behind it up to twice [`ROOM`] bytes: a text that reads
+/// as `document` does and that a read buffer under the thread's limit [`ROOM`] cannot hold.
+pub(super) fn padded(document: &str) -> String {
+    let spaces = (2 * ROOM).saturating_sub(document.len());
+    format!("{document}{}", " ".repeat(spaces))
+}

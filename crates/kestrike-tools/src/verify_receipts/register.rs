@@ -2,7 +2,8 @@
 //! reads each `*.json` regular file once with a [`REGISTER_BYTES`] limit relative to the descriptor
 //! of the directory that listed it, and closes every descriptor it opened before it returns. Each
 //! refusal names its entry relative to the register and reaches the caller's sink in read order.
-//! A read whose parser finds no room refuses no entry: it ends the scan as a fault.
+//! A read whose buffer or whose parser finds no room refuses no entry: it ends the scan as a
+//! fault.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -18,7 +19,7 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::shared::{
-    Crash, NUMBER_BYTES, READ_DEPTH, bounded_read, depth, longest_number, spelled, system,
+    Crash, NUMBER_BYTES, READ_DEPTH, Unread, bounded_read, depth, longest_number, spelled, system,
 };
 use crate::json::{self, Object, StrictError, Text, Unfit, Unnumber, Value};
 use crate::python;
@@ -444,21 +445,26 @@ fn open_directory(
 ///
 /// # Errors
 ///
-/// The outer error is the parser's refused reservation, which says nothing of what the entry
+/// The outer error is a refused reservation, as `<n> more bytes do not fit in memory`: the
+/// read buffer's ([`Unread::NoRoom`]) or the parser's. Either says nothing of what the entry
 /// holds.
-fn object_of(directory: &File, name: &CStr) -> Result<Result<Option<Object>, String>, Unfit> {
-    let read = || {
-        let named = Path::new(OsStr::from_bytes(name.to_bytes()));
-        let file = open_at(Some(directory), name, libc::O_NONBLOCK)
-            .map_err(|error| Fault::system(named, &error).reason().to_string())?;
-        let bytes = bounded_read(file, REGISTER_BYTES).map_err(|unread| unread.to_string())?;
-        String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
+fn object_of(directory: &File, name: &CStr) -> Result<Result<Option<Object>, String>, String> {
+    let named = Path::new(OsStr::from_bytes(name.to_bytes()));
+    let file = match open_at(Some(directory), name, libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) => return Ok(Err(Fault::system(named, &error).reason().to_string())),
     };
-    let text = match read() {
+    let bytes = match bounded_read(file, REGISTER_BYTES) {
+        Ok(bytes) => bytes,
+        Err(Unread::NoRoom(room)) => return Err(room),
+        Err(unread) => return Ok(Err(unread.to_string())),
+    };
+    let text = match String::from_utf8(bytes) {
         Ok(text) => text,
-        Err(reason) => return Ok(Err(reason)),
+        Err(error) => return Ok(Err(error.utf8_error().to_string())),
     };
-    Ok(try_strict_json(&text)?.map(|value| match value {
+    let read = try_strict_json(&text).map_err(|unfit| unfit.to_string())?;
+    Ok(read.map(|value| match value {
         Value::Object(members) => Some(members),
         _ => None,
     }))
@@ -477,8 +483,8 @@ fn object_of(directory: &File, name: &CStr) -> Result<Result<Option<Object>, Str
 /// # Errors
 ///
 /// `read_register` returns the crash `unreadable register entry <prefix><name>: <n> more bytes
-/// do not fit in memory` for a file whose parse the allocator refuses a reservation, and reports
-/// no refusal for that file.
+/// do not fit in memory` for a file whose read buffer or whose parse the allocator refuses a
+/// reservation, and reports no refusal for that file.
 fn read_register(
     directory: &File,
     prefix: &str,
@@ -514,9 +520,9 @@ fn read_register(
             (libc::S_IFREG, Some(stem)) if !stem.is_empty() => {
                 let stem = Text::from_os(OsStr::from_bytes(stem));
                 let record = text!(prefix, stem);
-                let read = object_of(directory, &name).map_err(|unfit| {
+                let read = object_of(directory, &name).map_err(|room| {
                     let entry = text!("unreadable register entry ", prefix, entry);
-                    Crash::new(text!(entry, ": ", unfit.to_string()))
+                    Crash::new(text!(entry, ": ", room))
                 })?;
                 match read {
                     Ok(Some(file)) => found.keep(stem, file),
@@ -566,8 +572,8 @@ fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Re
 ///
 /// # Errors
 ///
-/// `register_rows` returns the fault of [`read_register`]: a file whose parse finds no room
-/// ends the scan, since such a read says nothing of what the file holds.
+/// `register_rows` returns the fault of [`read_register`]: a file whose read or whose parse
+/// finds no room ends the scan, since such a read says nothing of what the file holds.
 pub fn register_rows(directory: &Path, refuse: &mut Sink<'_>) -> Result<(Files, Files), Fault> {
     let Some(root) = open_directory(spelled(directory).as_os_str(), None, ".", refuse) else {
         return Ok((Files::default(), Files::default()));
