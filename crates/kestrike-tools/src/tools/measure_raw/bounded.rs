@@ -18,6 +18,10 @@ pub(super) struct Watch {
 }
 
 impl Watch {
+    pub(super) fn cutoff(&self) -> Instant {
+        self.cutoff
+    }
+
     pub(super) fn open(&self) -> io::Result<()> {
         if let Some(signal) = self.heard.and_then(Interrupt::recorded) {
             return Err(io::Error::other(format!(
