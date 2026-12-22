@@ -6755,3 +6755,106 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         "an unwind left through incarnate on {left:?}"
     );
 }
+
+/// The deploy gate reads no handled exit from the entry that a tenure reports under a transfer request it held
+/// pending when a no-holder hold withdrew it. The entry is the product's: the serving loop and the duties publish
+/// its status on the transfer harness's stage, the host's agent seals that status into a report, and the report
+/// reader decodes it under the owner's key alone. The control reads the entry: it holds the exit `waiting` under
+/// the operation the stage sealed its request with, beside the withdrawal `unheld`. A gate rebuilt with the one
+/// transfer of the shard under that operation, admitted on the target's report of that time, reads its first tick
+/// on the owner's report, over the record the request was sealed for. The owner then reports the shard no more,
+/// and a second tick past the window reads the record that a completed transfer leaves: the target at the count
+/// of its own bump, served behind a completed lineage recovery with a standby enrolled again. The gate keeps the
+/// action unreleased and halts nothing. Over the same report with the planned cause in the hold's place the
+/// second tick releases the action, so the entry's cause is the one reading that keeps the slot.
+#[test]
+fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_under_a_pending_transfer()
+ {
+    use crate::failover::report::{ExitStatus, Withdrawal as Reported};
+    use crate::failover::rollout::tests as fixture;
+    use crate::failover::rollout::{Action, ActionKind, Gate, Reason, State as Gated};
+    let (record, status) = crate::host::duties::transfer_tests::pending_at_a_no_holder_hold();
+    let (own, third) = (record.owner, host(21));
+    let target = record
+        .standby
+        .expect("the request's record names its standby");
+    // The operation the stage seals its one request under (`transfer_request`).
+    let sent = fixture::operation(1);
+    let (mut agent, placement) = agent_at(own);
+    let synced = Synced {
+        records: &[record],
+        placement: &placement,
+    };
+    let inputs = Turn {
+        statuses: &[status],
+        sync: Some(synced),
+        clock: clock(STATUS_US),
+        ..Turn::NONE
+    };
+    let sealed = agent.turn(STATUS_US, inputs).report;
+    let sealed = sealed.expect("the agent seals a report on its first turn");
+    let owner_key = |writer| reader_key(writer).filter(|_| writer == own);
+    let sealed = Reader::default().accept(&sealed, owner_key).unwrap();
+    let held = (sealed.entries.iter()).find(|entry| entry.shard == record.shard);
+    let held = held.expect("the report holds the shard's entry");
+    assert_eq!(
+        (held.exit, held.withdrawal),
+        (
+            fixture::exit(sent, ExitStatus::Waiting),
+            Some(Reported::Unheld)
+        ),
+        "the request's exit and the cause of the hold's entry"
+    );
+    let mut planned = sealed.clone();
+    for entry in &mut planned.entries {
+        entry.withdrawal = entry.withdrawal.map(|_| Reported::Planned);
+    }
+    let read = [&sealed, &planned].map(|report| {
+        let mut zone = fixture::World::new();
+        let hosted = zone.hosts[&host(1)].clone();
+        zone.hosts = [own, target, third]
+            .map(|host| (host, hosted.clone()))
+            .into();
+        zone.records.clear();
+        zone.states.clear();
+        zone.entries.clear();
+        zone.put(record);
+        let admission = zone.report(target);
+        let action = Action {
+            id: sent,
+            host: own,
+            shard: (record.shard, record.generation, record.attempts),
+            volume: record.active,
+            kind: ActionKind::Transfer { target },
+            seen: Some((admission.writer.boot, admission.sequence)),
+            admitted_us: zone.now_us,
+            retry: 0,
+        };
+        let mut gate = Gate::new(fixture::bounds());
+        gate.rebuild([action], [], [], None, zone.now_us).unwrap();
+        zone.later(1);
+        let mut view = zone.observation();
+        let owner = view.hosts.iter_mut().find(|fact| fact.host == own);
+        owner.expect("the view lists the owner's host").report = Some(report);
+        let first = gate.tick(&view, Vec::new());
+        assert_eq!(
+            (first.state, first.reason, gate.unreleased().count()),
+            (Gated::Verifying, None, 1),
+            "the tick that reads the owner's report"
+        );
+        zone.later(20);
+        zone.complete(&action);
+        zone.departed.clear();
+        zone.records.get_mut(&record.shard).unwrap().standby = Some(third);
+        let second = fixture::tick(&mut gate, &mut zone, Vec::new());
+        let unreleased = gate.unreleased().count();
+        (second.state, second.reason, unreleased, gate.halt())
+    });
+    let kept = (Gated::Verifying, None, 1, None);
+    let released = (Gated::Idle, Some(Reason::NoWave), 0, None);
+    assert_eq!(
+        read,
+        [kept, released],
+        "the report as sealed, then with the planned cause"
+    );
+}
