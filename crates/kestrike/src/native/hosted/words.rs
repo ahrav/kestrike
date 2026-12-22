@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
+//! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
 //! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give.
@@ -394,7 +394,7 @@ fn reply(passed: bool, fact: &str, pairs: Record) -> String {
     failed.line("failed")
 }
 
-/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order.
+/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length.
 #[derive(Default)]
 pub(crate) struct Service {
     facts: BTreeMap<&'static str, String>,
@@ -451,6 +451,10 @@ impl Service {
                 place,
                 limit,
             } => {
+                // ONE LINE EACH WAY: the kept puts alone fill a frame, so no status reads from here on, and a further put would only grow what the start keeps.
+                if (self.facts.get("put")).is_some_and(|kept| kept.len() >= FRAME) {
+                    return Answer::Reply(reply(false, "frame", Record::default()));
+                }
                 let (object, deadline_us) =
                     (Object::put(seed, cycle, place), deadline(handle, limit));
                 let ended = settled(handle, deadline_us, || {

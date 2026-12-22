@@ -442,16 +442,33 @@ fn first_sends(handle: &Handle) -> u64 {
     fetch.map_or(0, |fetch| fetch.first_sends.iter().sum())
 }
 
-/// A loaded stop over the link, turn by turn: the put ahead of the load is published, the load's put and its get are submitted, the polling thread is let through one turn at a time until the engine counted the get's first send, and the runtime is stopped with the owner's answers still on the link, so no reply settles a request of the load. Returns the load, behind the proven stop.
+/// A loaded stop over the link, turn by turn: the object the gets read is published, as [`Loaded::begin`] publishes it, the load's put and its get are submitted with no turn made between them, the polling thread is then let through one turn at a time until the engine counted the get's first send, and the runtime is stopped with the owner's answers still on the link, so no reply settles a request of the load. Returns the load, behind the proven stop.
 fn loaded() -> Loaded {
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
     let handle = runtime.handle();
     let before = first_sends(&handle);
     let _shut = gate.stall();
+    let [.., read, object] = Object::fill(SEED);
+    let deadline_us = deadline(&handle, LIMIT);
     let loaded = thread::scope(|scope| {
-        let load = scope.spawn(|| Loaded::begin(&handle, SEED, 1, LIMIT));
         let began = Instant::now();
+        let put = scope.spawn(|| {
+            outcome(&settled(&handle, deadline_us, || {
+                lend_put(&handle, read, deadline_us)
+            }))
+        });
+        while !put.is_finished() || handle.counters().entries_in_use > 0 {
+            assert!(began.elapsed() < PROMPT, "the gets' object is published");
+            gate.step();
+        }
+        let prepared = put.join().expect("the put ahead of the load ends");
+        let load = scope.spawn(|| Loaded::load(&handle, prepared, (object, read), 1, deadline_us));
+        // The table holds the load's put and its get once both are submitted. No turn runs until then, so the put cannot end ahead of the get's submit.
+        while handle.counters().entries_in_use < 2 {
+            assert!(began.elapsed() < PROMPT, "the load is submitted");
+            thread::yield_now();
+        }
         while first_sends(&handle) < before + 1 {
             assert!(began.elapsed() < PROMPT, "the load's get is sent");
             gate.step();
@@ -584,6 +601,8 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         listening(&held(&state)).is_err(),
         "a second service binds no socket there"
     );
+    // The case's own connection goes through the held directory, so its path fits a socket address whatever the scratch root's length.
+    let through = held(&state);
     let stopped = AtomicBool::new(false);
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
@@ -602,14 +621,19 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
             let reply = asked(&state, rule(), refused, LIMIT);
             assert_eq!(reply.as_deref(), Ok("failed code=check:words"), "{refused}");
         }
-        let mut cut = UnixStream::connect(state.join(SOCKET)).unwrap();
+        let mut cut = UnixStream::connect(through.anchored().join(SOCKET)).unwrap();
         cut.write_all(b"status").unwrap();
         cut.shutdown(std::net::Shutdown::Write).unwrap();
         let mut reply = Vec::new();
         cut.read_to_end(&mut reply).unwrap();
         assert!(reply.is_empty(), "a frame that was cut gets no reply");
         let stop = "loaded-stop --seed 7 --gets 1 --limit-ms 30000";
-        let asker = scope.spawn(|| asked(&state, rule(), stop, LIMIT));
+        // An asker that got no reply ends the service, so the case fails at the service's return and waits for no stop that never comes.
+        let asker = scope.spawn(|| {
+            let reply = asked(&state, rule(), stop, LIMIT);
+            stopped.fetch_or(reply.is_err(), Ordering::SeqCst);
+            reply
+        });
         let ended = service.join().expect("the service returns");
         let (loaded, stream) = ended.expect("the loaded stop ends the service");
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
@@ -743,13 +767,15 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
     let runtime = roomy(&gate);
     let handle = runtime.handle();
     let listener = listening(&held(&state)).expect("the socket binds");
+    // The askers connect through the held directory, so their path fits a socket address whatever the scratch root's length.
+    let through = held(&state);
     let stopped = AtomicBool::new(false);
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
         let puts: Vec<UnixStream> = (0..320)
             .map(|put| {
-                let mut asker = UnixStream::connect(state.join(SOCKET)).unwrap();
+                let mut asker = UnixStream::connect(through.anchored().join(SOCKET)).unwrap();
                 let place = put % 155;
                 let line = format!("put --seed 7 --cycle 3 --place {place} --limit-ms 1\n");
                 asker.write_all(line.as_bytes()).unwrap();
@@ -769,6 +795,52 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
     drop(runtime);
 }
 
+/// ONE LINE EACH WAY bounds what a start keeps: puts are answered until the fact that keeps them stands at the frame's length, and each put behind that is refused with `check:frame` ahead of its submit. The refused put, one the owner would publish, leaves the fact and the published objects at their size and its object out of the cache, and the status reads `check:frame`.
+///
+/// The case rejects a service that goes on taking puts behind a status that no longer reads, whose kept history then grows with every put an asker sends.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let put = |service: &mut Service, cycle: u32, place: u32, limit_ms: u32| {
+        let line = format!("put --seed 7 --cycle {cycle} --place {place} --limit-ms {limit_ms}");
+        step(service, &handle, &line)
+    };
+    let first = put(&mut service, 3, 0, 30_000);
+    assert!(first.starts_with("ok put=100.10:Published "), "{first}");
+    // Each put that is answered, published or ended at its limit, stands in the fact, so a bounded count of them fills the frame.
+    let refused = "failed code=check:frame";
+    let answered = (1..1_000).take_while(|sent| put(&mut service, 3, sent % 155, 1) != refused);
+    assert!(
+        answered.count() < 999,
+        "a put is refused once the fact fills the frame"
+    );
+    let kept = (service.facts["put"].len(), service.published.len());
+    assert!((FRAME..FRAME + 64).contains(&kept.0), "{kept:?}");
+    assert!((1..=kept.0 / 16).contains(&kept.1), "{kept:?}");
+    // An object of another cycle, which no put above named: refused, it is not in the cache.
+    assert_eq!(put(&mut service, 9, 0, 30_000), refused);
+    assert_eq!((service.facts["put"].len(), service.published.len()), kept);
+    let unput = Object::put(SEED, 9, 0);
+    let get = handle.get(unput.key(), handle.now_us(), handle.now_us() + 30_000_000);
+    let Taken::Done(get) = handle.wait(get.expect("the table takes the get").ticket) else {
+        panic!("the get ends");
+    };
+    assert_eq!(
+        get.outcome(),
+        Outcome::Missing,
+        "the refused put was not sent"
+    );
+    drop(get);
+    assert_eq!(framed(step(&mut service, &handle, "status")), refused);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// A step whose asker left is not run: a word's line that stands queued ahead of the service's first accept, from an asker that closed its end, is read and skipped, so the status behind it holds no fact of that step. The case rejects a service that runs the step of a word that has already ended at 1 for want of its reply.
 #[cfg_attr(
     miri,
@@ -782,7 +854,9 @@ fn a_step_whose_asker_left_is_not_run() {
     let runtime = roomy(&gate);
     let handle = runtime.handle();
     let listener = listening(&held(&state)).expect("the socket binds");
-    let mut gone = UnixStream::connect(state.join(SOCKET)).unwrap();
+    // The asker that leaves connects through the held directory, so its path fits a socket address whatever the scratch root's length.
+    let through = held(&state);
+    let mut gone = UnixStream::connect(through.anchored().join(SOCKET)).unwrap();
     gone.write_all(b"miss --seed 7 --limit-ms 30000\n").unwrap();
     drop(gone);
     let stopped = AtomicBool::new(false);

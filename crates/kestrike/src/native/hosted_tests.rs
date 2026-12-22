@@ -2201,6 +2201,8 @@ fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_
 /// The case rejects a start that unlinks whatever entry bears the name, an operator's own file among them.
 #[test]
 fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earlier_socket() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
     let client = Client::new("serve", true);
     let entry = client.state.join("requests");
     std::fs::write(&entry, b"an operator's own file").unwrap();
@@ -2246,6 +2248,8 @@ fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earl
 /// The case rejects a start that removes `requests.new/requests` by its path, which through a link unlinks an entry of another directory, and one that removes whatever directory bears the staging name.
 #[test]
 fn a_start_refuses_a_staging_entry_it_did_not_leave_and_removes_an_earlier_start_s() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
     let client = Client::new("serve", true);
     let staging = client.state.join("requests.new");
     let elsewhere = client.root.join("elsewhere");

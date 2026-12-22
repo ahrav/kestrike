@@ -1486,21 +1486,44 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
 mod words {
     use super::*;
 
-    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. Joined, it gives the lines it read.
+    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. It waits a minute at the most for a connection and for a line, and fails behind that, so a word that reached no service fails its case and leaves no thread waiting. Joined, it gives the lines it read.
     #[expect(
         clippy::disallowed_methods,
         reason = "the scripted service stands in for a served start of the built program, whose socket and whose thread are the host's and outside the simulation"
     )]
     fn service(state: &Path, replies: &[&str]) -> std::thread::JoinHandle<Vec<String>> {
         use std::io::{BufRead, Write};
-        let listener = std::os::unix::net::UnixListener::bind(state.join("requests")).unwrap();
+        use std::os::fd::AsRawFd;
+        // The bind goes through the open directory, so its path fits a socket address whatever the scratch root's length.
+        let held = fs::File::open(state).unwrap();
+        let through = Path::new("/proc/self/fd").join(held.as_raw_fd().to_string());
+        let listener = std::os::unix::net::UnixListener::bind(through.join("requests")).unwrap();
+        drop(held);
         // As a served start sets it: a word reaches no socket that its group or others can write.
         mode(&state.join("requests"), 0o600);
+        // A word that connects to nothing, or sends no whole line, fails its case here: the accept and the stream each wait a minute at the most.
+        listener.set_nonblocking(true).unwrap();
+        let accepted = move || {
+            for _ in 0..30_000 {
+                match listener.accept() {
+                    Ok((stream, _)) => return stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        pause(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("the scripted service's accept: {error}"),
+                }
+            }
+            panic!("no word connected to the scripted service");
+        };
         let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
         std::thread::spawn(move || {
             let mut lines = Vec::new();
             for reply in replies {
-                let (stream, _) = listener.accept().unwrap();
+                let stream = accepted();
+                let minute = Some(Duration::from_secs(60));
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(minute).unwrap();
+                stream.set_write_timeout(minute).unwrap();
                 let mut line = String::new();
                 std::io::BufReader::new(&stream)
                     .read_line(&mut line)
