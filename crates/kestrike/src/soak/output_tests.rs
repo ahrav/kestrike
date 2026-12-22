@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::acceptance_tests::{lingering, until};
-use super::output::{AHEAD, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
+use super::output::{AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
 use crate::storage::device::isolated;
 
 const BOUND: Duration = Duration::from_millis(100);
@@ -498,8 +498,8 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
 #[test]
 fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
-    AHEAD.set(Some(Box::new(move |prepared| {
-        if !prepared {
+    AHEAD.set(Some(Box::new(move |attempt| {
+        if attempt == Attempt::Kind {
             let _ = gate.recv_timeout(SETTLED);
         }
         Ok(())
