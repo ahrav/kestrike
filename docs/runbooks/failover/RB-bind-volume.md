@@ -512,7 +512,7 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Target proof:** the first two lines the read prints: the device numbers and the names it looks for are those of
   step 1's namespace, its partitions and the two character devices.
 - **Action:** as root, in the host's PID namespace, in a checkout of the revision `kestrike-bind` was built
-  from, run the command under these fields. `scripts/bind-holders.sh` is the read. It takes the controller's
+  from, run the command under these fields, `sh scripts/bind-holders.sh "$ctrl"`, from the checkout's top directory. `scripts/bind-holders.sh` is the read. It takes the controller's
   name, refuses a controller that does not list exactly one namespace, and prints two headings: the names and
   the device numbers it looks for. Behind its two headings it
   prints one line for each descriptor and each memory mapping that is open on one of those devices, by device
