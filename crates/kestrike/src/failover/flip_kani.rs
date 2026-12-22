@@ -240,7 +240,9 @@ mod verification {
             }
             Writer::LabelPending { shard, target, .. } => {
                 let stale = read.shard != shard
-                    || Target::of(read) != target
+                    || read.generation != target.generation
+                    || read.owner != target.owner
+                    || read.attempts != target.attempts
                     || read.attempts == 0
                     || read.reach == Reach::Shared
                     || read
@@ -250,7 +252,9 @@ mod verification {
             }
             Writer::LabelCommitted { shard, target, id } => {
                 let stale = read.shard != shard
-                    || Target::of(read) != target
+                    || read.generation != target.generation
+                    || read.owner != target.owner
+                    || read.attempts != target.attempts
                     || read.attempts == 0
                     || read.reach == Reach::Shared
                     || read.label
@@ -543,15 +547,11 @@ mod verification {
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)) && successor);
         let pending = matches!(writer, Writer::LabelPending { .. });
         let committing = matches!(writer, Writer::LabelCommitted { .. });
-        // Every label-write refusal cover requires `tenure`; the `eligible` covers also require a matching shard to
-        // isolate label checks.
-        let (labelled, written_id, tenure) = match writer {
+        let (labelled, written_id, matching_target) = match writer {
             Writer::LabelPending { shard, target, id }
-            | Writer::LabelCommitted { shard, target, id } => (
-                read.shard == shard,
-                Some(id),
-                Target::of(&read) == target && read.attempts > 0 && read.reach != Reach::Shared,
-            ),
+            | Writer::LabelCommitted { shard, target, id } => {
+                (read.shard == shard, Some(id), Target::of(&read) == target)
+            }
             Writer::Flip
             | Writer::Bump
             | Writer::Bound { .. }
@@ -561,24 +561,35 @@ mod verification {
             | Writer::Successor { .. }
             | Writer::Dropped { .. } => (false, None, false),
         };
+        let attempted = read.attempts > 0;
+        let single_reach = read.reach != Reach::Shared;
+        let tenure = matching_target && attempted && single_reach;
         let eligible = labelled && tenure;
-        let held_pending = |same: bool| {
-            read.label.is_some_and(|label| {
-                label.state == LabelState::Pending && (Some(label.id) == written_id) == same
-            })
-        };
-        let held_committed = read
-            .label
-            .is_some_and(|label| label.state == LabelState::Committed);
+        let held_state = read.label.map(|label| label.state);
+        let same_id = read.label.map(|label| label.id) == written_id;
+        let held_pending = held_state == Some(LabelState::Pending);
+        let held_committed = held_state == Some(LabelState::Committed);
+        let matching_pending = committing && held_pending && same_id;
         kani::cover!(next.is_ok() && pending && read.label.is_none());
-        kani::cover!(next.is_ok() && pending && held_pending(false));
+        kani::cover!(next.is_ok() && pending && held_pending && !same_id);
         kani::cover!(next == stale && pending && eligible && held_committed);
         kani::cover!(next.is_ok() && committing);
         kani::cover!(next == stale && committing && eligible && read.label.is_none());
-        kani::cover!(next == stale && committing && eligible && held_committed);
-        kani::cover!(next == stale && committing && eligible && held_pending(false));
+        kani::cover!(next == stale && committing && eligible && held_committed && same_id);
+        kani::cover!(next == stale && committing && eligible && held_pending && !same_id);
         kani::cover!(next == stale && pending && !labelled && tenure && !held_committed);
-        kani::cover!(next == stale && committing && !labelled && tenure && held_pending(true));
+        kani::cover!(next == stale && matching_pending && !labelled && tenure);
+
+        let wrong_tenure = labelled && !matching_target && attempted && single_reach;
+        let zero_attempts = labelled && matching_target && !attempted && single_reach;
+        let shared = labelled && matching_target && attempted && !single_reach;
+        kani::cover!(next == stale && pending && wrong_tenure && !held_committed);
+        kani::cover!(next == stale && pending && zero_attempts && read.label.is_none());
+        kani::cover!(next == stale && pending && shared && read.label.is_none());
+        // Symbolic records can hold a pending label at zero attempts or on Shared reach.
+        kani::cover!(next == stale && matching_pending && wrong_tenure);
+        kani::cover!(next == stale && matching_pending && zero_attempts);
+        kani::cover!(next == stale && matching_pending && shared);
         let dropping = matches!(writer, Writer::Dropped { .. });
         kani::cover!(next.is_ok() && dropping && populated);
         kani::cover!(next == stale && dropping && read.checkpoint.is_some());
