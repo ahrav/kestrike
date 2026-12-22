@@ -3048,11 +3048,26 @@ struct Grounds {
     fencer: fleet::owners::FencerClock,
 }
 
+thread_local! {
+    /// The maintenance buffers of each [`Grounds`] built on this thread: one, or the count a case set for its runs.
+    static MAINTENANCE: Cell<u32> = const { Cell::new(1) };
+    /// The most warm reads outstanding at once that a seeded cycle's recovery reported on this thread.
+    static WARM_READS_PEAK: Cell<u32> = const { Cell::new(0) };
+}
+
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
+        use crate::storage::volume_fixture::{BUFFER, pools_maintained};
+        let maintenance = (MAINTENANCE.get(), 4096);
         Self {
             storage,
-            buffers: crate::storage::gate_fixture::arena_with(16, 9),
+            buffers: pools_maintained(
+                TestPlatform::heap(4096),
+                (16, BUFFER),
+                (9, BUFFER),
+                maintenance,
+                2,
+            ),
             packets: [
                 super::packet::test_arena(32, 16384),
                 super::packet::test_arena(32, 16384),

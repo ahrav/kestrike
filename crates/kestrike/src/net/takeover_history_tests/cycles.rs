@@ -2244,7 +2244,9 @@ fn tenure(
         let rule = "a recovery changed the generation, the volume or the named checkpoint";
         fail(&mut run.containment, rule, at("the manifest"));
     }
-    let warm = serving.owner.recovery_report().warm;
+    let recovered = serving.owner.recovery_report();
+    super::WARM_READS_PEAK.with(|most| most.set(most.get().max(recovered.warm_reads_peak)));
+    let warm = recovered.warm;
     let failed_units = warm.failed_units;
     if failed_units as usize != run.damaged.intersection(&run.rows).count() {
         let rule = "the recovery's loss report differs from the injected row units";

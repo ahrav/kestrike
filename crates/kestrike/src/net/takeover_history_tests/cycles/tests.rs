@@ -55,6 +55,42 @@ fn planted(plant: Plant, cycles: u32) -> Report {
 /// [`conserved`](crate::net::observe::conserved) read its tables: a tenure's successful fills are its only new
 /// residents, one each.
 #[test]
+fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_warm_reads_outstanding()
+ {
+    use crate::net::takeover_history_tests::{MAINTENANCE, WARM_READS_PEAK};
+    // A run's report and the most warm reads a recovery of it held outstanding, over `buffers` maintenance buffers.
+    let run_over = |buffers: u32, seed: u64| {
+        MAINTENANCE.set(buffers);
+        WARM_READS_PEAK.set(0);
+        let report = run(&Config::discovery(seed, 6));
+        MAINTENANCE.set(1);
+        (report, WARM_READS_PEAK.get())
+    };
+    for seed in [1, 5] {
+        let (one, alone) = run_over(1, seed);
+        assert!(one.passed(), "seed {seed}: {}", one.lines().join("\n"));
+        assert_eq!(
+            alone, 1,
+            "seed {seed}: over one buffer each warm read lands before the next is submitted"
+        );
+        let (four, together) = run_over(4, seed);
+        assert!(four.passed(), "seed {seed}: {}", four.lines().join("\n"));
+        assert_eq!(four.oracle, [None, None], "seed {seed}");
+        assert_eq!(admitted(&four), Ok(()), "seed {seed}");
+        assert!(four.guarded.clean(), "seed {seed}: {:?}", four.guarded);
+        assert!(
+            together > 1,
+            "seed {seed}: a recovery over four buffers holds several warm reads outstanding: {together}"
+        );
+        assert_eq!(
+            four.lines(),
+            one.lines(),
+            "seed {seed}: the run over four buffers prints the lines of the run over one"
+        );
+    }
+}
+
+#[test]
 fn seeded_cycles_pass_four_verdicts_with_accounted_growth_conserved() {
     let mut recoveries = [0; 7];
     let (mut failed_units, mut interrupted) = (0, 0);
