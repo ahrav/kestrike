@@ -2363,6 +2363,7 @@
             "failover::zone_loop::tests::successor::a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound",
             "failover::zone_loop::tests::successor::a_silent_standby_s_successor_is_enrolled_behind_the_bound_and_the_standby_stays_named_until_then",
             "failover::zone_loop::tests::successor::a_standby_whose_entry_is_absent_for_less_than_the_bound_keeps_its_slot",
+            "failover::zone_loop::tests::successor::a_takeover_by_the_silent_standby_behind_the_moved_entry_commits_and_the_new_tenure_gets_a_standby",
             "failover::zone_loop::tests::successor::a_zone_with_no_other_host_reads_standby_silent_and_keeps_its_standby_named",
             "failover::zone_loop::tests::successor::an_owner_lost_inside_the_bound_or_behind_it_moves_no_slot_and_the_takeover_completes",
             "host::agent::tests::a_degraded_prober_still_relays_an_alive_reading",

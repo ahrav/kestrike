@@ -193,3 +193,35 @@ fn a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound(
     let (survey, ..) = tick(&mut cell);
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
 }
+
+#[test]
+fn a_takeover_by_the_silent_standby_behind_the_moved_entry_commits_and_the_new_tenure_gets_a_standby()
+ {
+    use crate::failover::records::ShardRecord;
+    use crate::failover::retire::Target;
+    use crate::storage::store::Key;
+    let mut cell = designated(6);
+    let silent = cell.shard(1).standby.unwrap();
+    cell.fixture.stopped.insert((silent.get(), 1));
+    for _ in 0..10 {
+        tick(&mut cell);
+    }
+    let (_, named, slot) = tick(&mut cell);
+    let successor = slot.unwrap();
+    assert!(successor != silent && named == Some(silent));
+    let mut client = super::actuate::owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let target = Target::of(read.value());
+    client.take_over(&read, target, silent).unwrap();
+    let taken = cell.shard(1);
+    assert_eq!((taken.owner, taken.standby), (silent, None));
+    let moved = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    assert_eq!(
+        moved.map(|slot| (slot.host, slot.target)),
+        Some((successor, target))
+    );
+    cell.run_until(20, Cell::designated);
+    let next = cell.shard(1);
+    assert_eq!(next.owner, silent);
+    assert!(next.standby.is_some_and(|standby| standby != silent));
+}
