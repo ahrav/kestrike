@@ -35,7 +35,7 @@ use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume::bootstrap_tests::submitted;
+use crate::storage::volume::bootstrap_tests::submitted_in;
 use crate::storage::volume::checkpoint::{UnitDone, UnitRefused};
 use crate::storage::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap, fenced};
 use crate::storage::{IO_UNIT, MetadataOutcome, ServingAuthority, Storage, WarmSource};
@@ -186,18 +186,22 @@ fn history<'s, 'a>(
     }
 }
 
-/// `prefix_units` returns the prefix unit indices for `operation` commands the device accepted since the last
-/// capture clear.
-fn prefix_units(dev: &Device<'_, '_>, operation: Operation) -> Vec<u64> {
+/// `prefix_units` returns the prefix unit indices of the commands the device accepted since the last capture
+/// clear, in `(writes, reads)` order, from one copy of the capture.
+fn prefix_units(dev: &Device<'_, '_>) -> (Vec<u64>, Vec<u64>) {
+    let capture = dev.control.capture();
     assert!(
-        !dev.control.capture().overflow,
+        !capture.overflow,
         "premise: the capture holds every device event"
     );
     let unit = IO_UNIT as u64;
-    submitted(&dev.control, operation)
-        .into_iter()
-        .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
-        .collect()
+    let units = |operation| {
+        submitted_in(&capture, operation)
+            .into_iter()
+            .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
+            .collect()
+    };
+    (units(Operation::Write), units(Operation::Read))
 }
 
 fn prefix_bytes(medium: &Media, units: std::ops::Range<u64>) -> Vec<u8> {
@@ -263,10 +267,7 @@ fn unit_command_on(
         tick(&mut dev.volume, &dev.control);
         dev.volume.take_unit()
     });
-    let accepted = (
-        prefix_units(dev, Operation::Write),
-        prefix_units(dev, Operation::Read),
-    );
+    let accepted = prefix_units(dev);
     stage.abandon(&mut possible);
     Staged {
         staged,
@@ -431,7 +432,7 @@ fn drained_on(
     }
     Drained {
         outcome: dev.volume.metadata_outcome(),
-        written: prefix_units(dev, Operation::Write),
+        written: prefix_units(dev).0,
         pending: storage.with_suffix(|log| log.pending()) == Ok(true),
         slots_kept: prefix_bytes(medium, slots) == before,
         prefix_kept: prefix(dev) == durable,

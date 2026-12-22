@@ -70,7 +70,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
+use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
@@ -1047,8 +1047,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let region = delta_blocks(possible.layout());
-    if own_last(&read).is_some_and(|own| own.end > own.start.saturating_add(region)) {
+    if own_last(&read).is_some_and(|own| own.end > region_end(&own, possible.layout())) {
         return Err(WriteRefused::Manifest);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
