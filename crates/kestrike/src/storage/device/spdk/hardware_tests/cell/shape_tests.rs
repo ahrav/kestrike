@@ -1108,19 +1108,35 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
     }
 }
 
-#[test]
-fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
-    // Matching `binding.rs` and `binding_start.rs` contents identify the start configuration; the `ebs` budget check
-    // applies only to the head configuration.
+/// The start and head configurations use the same `ebs` shape for the budget check.
+fn ebs_shape() -> Shape {
+    let classes = [(48, 8192), (48, 15_743), (48, 241_011), (0, 8076)];
+    let stated = Shape {
+        bytes: 64 << 30,
+        keys: 600_000,
+        classes: classes
+            .map(|(metadata, body)| super::ops::Class { metadata, body })
+            .to_vec(),
+        concurrency: 8,
+        record: None,
+        cpus: None,
+    };
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
+        return stated;
     }
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../verification/measurement/targets/workload-ebs.json"
     );
     let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
-    let shape = workload.plan("ebs", workload.volume_bytes(), 1).shape;
+    let planned = workload.plan("ebs", workload.volume_bytes(), 1).shape;
+    assert_eq!(planned, stated, "the workload file plans the stated shape");
+    planned
+}
+
+#[test]
+fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
+    let shape = ebs_shape();
     let layout = shape.admitted().unwrap();
     let population = shape.keys;
     let units = crate::failover::records::slot_units(population);
@@ -1131,6 +1147,13 @@ fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budg
         charge <= ENGINE_BUDGET,
         "{charge} bytes charged for {population} objects"
     );
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        assert_eq!(
+            charge, 249_382_188,
+            "the start commit's charge for {population} objects"
+        );
+        return;
+    }
     // Charges from `main` at `ebe317850439` set the regression ceiling for each tested population on the default shape.
     let shape = with(&shape, DEFAULT);
     let base = [
@@ -1153,18 +1176,26 @@ fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budg
 
 #[test]
 fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figure() {
+    let shape = with(&ebs_shape(), DEFAULT);
+    let named: Vec<Option<u32>> = (3..=10).map(Some).collect();
+    let charges = charges_of(&shape, &named);
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        let start = [
+            179_574_136,
+            179_578_746,
+            179_583_996,
+            179_588_607,
+            179_593_217,
+            179_597_827,
+            179_603_077,
+            179_607_688,
+        ];
+        assert_eq!(
+            charges, start,
+            "the start commit's charges for 3 to 10 named units"
+        );
         return;
     }
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../verification/measurement/targets/workload-ebs.json"
-    );
-    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
-    let shape = with(
-        &workload.plan("ebs", workload.volume_bytes(), 1).shape,
-        DEFAULT,
-    );
     let main = [
         179_575_888,
         179_580_498,
@@ -1175,8 +1206,7 @@ fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figu
         179_604_829,
         179_609_440,
     ];
-    let named: Vec<Option<u32>> = (3..=10).map(Some).collect();
-    for ((units, main), charge) in (3..).zip(main).zip(charges_of(&shape, &named)) {
+    for ((units, main), charge) in (3..).zip(main).zip(charges) {
         assert!(
             charge <= main,
             "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"
