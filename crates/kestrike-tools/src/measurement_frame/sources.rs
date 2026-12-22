@@ -71,10 +71,10 @@ impl Anchor {
 /// or an enum variant and whose cited path's bytes end in `.py`, a path that is `.py` alone among
 /// them, is invalid, with the problem `source <path> is a Python file, and this check reads Rust
 /// sources alone`, whatever the file holds and whether or not it exists, and so is one whose
-/// resolved path's last name is longer than `.py` and ends in it: `resolve` judges the cited path
-/// by its text, ahead of a target and of any look at the file system, and the resolved one ahead of
-/// the root check and of any read of the file, and starts no interpreter. With `producer` set,
-/// `resolve` rejects test files and
+/// resolved path's last name ends in `.py`, a name that is `.py` alone among them: `resolve` judges
+/// the cited path by its text, ahead of a target and of any look at the file system, and the
+/// resolved one ahead of the root check and of any read of the file, and starts no interpreter.
+/// With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `spelled_gates` finds every line that declares its module gated out of a build without
 /// `test`. `resolve` prefixes a refusal of the lister or `spelled_gates` with
@@ -147,12 +147,6 @@ pub fn classed(
             " is no declaration or enum variant"
         )));
     }
-    let suffixed = |text: &Text, suffix: &str| {
-        components(text).last().is_some_and(|name| {
-            let name = name.as_bytes();
-            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
-        })
-    };
     let python = || {
         Anchor::Refused(text!(
             "source ",
@@ -162,7 +156,7 @@ pub fn classed(
     };
     // A cited path whose bytes end in `.py` is refused by its own text, a path that is `.py` alone
     // among them, ahead of a target and of any look at the file system. The resolved path is
-    // judged below, by its last name.
+    // judged below, by the same test of its last name.
     if path.as_bytes().ends_with(b".py") {
         return Ok(python());
     }
@@ -173,17 +167,18 @@ pub fn classed(
             Err(problem) => return Ok(Anchor::Refused(problem)),
         },
     };
-    if suffixed(&spelled, ".py") {
+    let names: Vec<Text> = components(&spelled).collect();
+    let last = names.last().map_or(&[][..], |name| name.as_bytes());
+    if last.ends_with(b".py") {
         return Ok(python());
     }
-    if !suffixed(&spelled, ".rs") {
+    if !(last.len() > ".rs".len() && last.ends_with(b".rs")) {
         return Ok(Anchor::Refused(text!(
             "source ",
             path,
             " is neither Rust nor Python, the sources this check reads"
         )));
     }
-    let names: Vec<Text> = components(&spelled).collect();
     let root = Text::from_os(sources.root().as_os_str());
     let above: Vec<Text> = components(&root).collect();
     let rooted = |text: &Text| paths::root(text.as_bytes());

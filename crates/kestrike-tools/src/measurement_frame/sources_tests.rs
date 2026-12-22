@@ -834,3 +834,50 @@ fn a_producer_s_python_path_is_refused_ahead_of_the_target_its_caller_gives() {
     );
     assert_eq!(found.expect("the Rust path resolves"), None);
 }
+
+/// A path that ends in `.rs` and resolves through a link to a file whose name ends in `.py` gets
+/// the Python file's sentence, which names the link as cited, for a target named `tool.py` and for
+/// one named `.py` alone, and no lister starts. Each target holds a Rust declaration of the symbol.
+/// The cited text ends in `.rs`, so the test of the cited path passes both links, and the test of
+/// the resolved path's last name alone can give that sentence. A check that asked for a resolved
+/// name longer than `.py` would call the target `.py` a source that is neither kind, a check with
+/// no test of the resolved name would say so of both targets, and one that took the kind from the
+/// cited path's ending would start the lister on the target's bytes and call the anchor valid.
+#[test]
+fn an_rs_link_to_a_file_named_for_python_is_refused_as_a_python_file() {
+    let (planted, mut sources) = given();
+    for (link, target, sentence) in [
+        (
+            "alias.rs",
+            "tool.py",
+            "source alias.rs is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "dot.rs",
+            ".py",
+            "source dot.rs is a Python file, and this check reads Rust sources alone",
+        ),
+    ] {
+        fs::write(planted.root.join(target), "pub fn real() {}\n").expect("the target is written");
+        symlink(target, planted.root.join(link)).expect("the link is made");
+        for producer in [false, true] {
+            let found = resolve(
+                &mut sources,
+                &anchor(link, "pub fn real"),
+                producer,
+                None,
+                None,
+            );
+            assert_eq!(
+                found.expect("the refusal is no fault"),
+                Some(Text::from(sentence)),
+                "{link} producer {producer}"
+            );
+        }
+        assert_eq!(
+            starts(&planted.stand_ins.rust_log),
+            Vec::<String>::new(),
+            "{link}"
+        );
+    }
+}
