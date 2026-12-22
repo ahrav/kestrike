@@ -583,14 +583,18 @@ fn read_seeing(
     (outcome, bytes, statuses)
 }
 
+/// What one GET of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed: the outcome,
+/// the status of each ERROR frame the owner sent toward the client on the way, the count of bytes handed out and
+/// the entry's `served` behind the GET, in that order.
+type Got = (Option<super::fetch::Outcome>, Vec<u16>, usize, Option<u64>);
+
 /// What one scene of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed over three
 /// GETs behind a complete one: the plain GET, of a key that reaches no record, and the first and the second
 /// foreign GET, which reach the first extent that names another key; and over the refill behind them.
 #[derive(Debug, Clone, PartialEq)]
 struct Missed {
-    /// The outcome, the status of each ERROR frame the owner sent toward the client on the way, the count of bytes
-    /// handed out and the entry's `served` behind each GET, in that order.
-    gets: [(Option<super::fetch::Outcome>, Vec<u16>, usize, Option<u64>); 3],
+    /// What each GET showed.
+    gets: [Got; 3],
     /// `read_defects` of the fresh entry, which stands behind the complete GET, and of the entry behind each GET.
     defects: [Option<u64>; 4],
     /// Behind the second foreign GET: the volume's header, first-extent key and chunk mismatches.
