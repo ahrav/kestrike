@@ -934,11 +934,14 @@ fn each_refusal_s_line_states_the_rule_its_file_failed_in_the_file_s_keys() {
         (FileError::Read, "read failed"),
     ];
     let refused = (rows.iter()).map(|(text, phrases)| (parse(text).unwrap_err(), *phrases));
+    // A second `format` line whose value is no text is refused by its key, as a value that is not the format's.
+    let untexted = Config::parse(b"format=1\nformat=\xff\n").unwrap_err();
+    let untexted: [(ConfigError, &[&str]); 1] = [(untexted, &["the value of `format` is not `1`"])];
     let files = files.iter().map(|(refusal, phrase)| {
         let phrase: &[&str] = std::slice::from_ref(phrase);
         (ConfigError::File(refusal.clone()), phrase)
     });
-    for (refusal, phrases) in refused.chain(files) {
+    for (refusal, phrases) in refused.chain(untexted).chain(files) {
         let line = refusal.to_string();
         for phrase in phrases {
             assert!(

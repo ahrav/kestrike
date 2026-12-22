@@ -295,6 +295,8 @@ impl fmt::Display for Takes {
             )
         };
         match self.0 {
+            // A later `format` line reaches its type only with a value that is no text.
+            Key::Field("format") => write!(f, "`{FORMAT}`"),
             Key::Client(_) => write!(
                 f,
                 "`<principal>@<IPv4 address>:<port>` with a principal of at most {} and a port of at most {}",
