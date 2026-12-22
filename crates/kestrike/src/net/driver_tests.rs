@@ -42,6 +42,7 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod invalidates;
+mod occupied;
 mod owners;
 mod session_limits;
 mod sessions;
@@ -1885,8 +1886,11 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
     });
 }
 
-/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
-fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -> u64 {
+/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and the versions `pending`; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
+fn an_invalidated_of_another_acknowledges_nothing(
+    pending: (u64, u64),
+    other: ([u8; 32], u64, u64),
+) -> u64 {
     let _planted = plant(Plant::OldestAcknowledged);
     let mut read = 0;
     scene(0x1A8, |mut scene| {
@@ -1895,7 +1899,8 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let deadline_us = scene.now() + 20_000;
-        let lost = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        let (low, high) = pending;
+        let lost = scene.submit(key(1), Request::Invalidate { low, high }, &[], 20_000);
         let (name, low, high) = other;
         let answered = scene.submit(name, Request::Invalidate { low, high }, &[], 20_000);
         let ended = [lost, answered].map(|id| {
@@ -1915,16 +1920,20 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) -
     read
 }
 
-/// An acknowledgment names its invalidate's key and its whole interval beside the request field: an INVALIDATED of another high bound, below and above the invalidate's own, of another low bound and of another key each acknowledge nothing, and each invalidate stays pending to its deadline.
+/// An acknowledgment names its invalidate's key and its whole interval beside the request field. Beside a pending invalidate of key 1 and versions 0 to 15, an INVALIDATED of a lower high bound, 7, of a higher one, 28, of another low bound, 14, and of another key, 2, each acknowledges nothing, and each invalidate stays pending to its deadline. Each of the four files in the pending invalidate's chain of the driver's index, which has eight buckets in these scenes' table of six entries, so the match reads the pending invalidate's record and compares its key and both bounds; the scene's one deferral test holds that premise, by the one record it reads. A match that takes an INVALIDATED of a lower high bound for the invalidate's own acknowledges the first of the four.
 #[test]
 fn an_invalidated_of_another_key_or_interval_acknowledges_nothing() {
     for other in [
-        (key(1), 0, 5),
-        (key(1), 0, 10),
-        (key(1), 1, 9),
-        (key(2), 0, 9),
+        (key(1), 0, 7),
+        (key(1), 0, 28),
+        (key(1), 14, 15),
+        (key(2), 0, 15),
     ] {
-        an_invalidated_of_another_acknowledges_nothing(other);
+        let read = an_invalidated_of_another_acknowledges_nothing((0, 15), other);
+        assert_eq!(
+            read, 1,
+            "the premise: {other:?} files in the chain of key 1 under versions 0 to 15"
+        );
     }
 }
 
