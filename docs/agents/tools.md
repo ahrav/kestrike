@@ -2030,11 +2030,16 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
   any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
   the last part of a path, or a constant or static of the same file whose value is such a literal,
-  named alone or by a path; `<Command>::new` and a generic list behind `new` or in
-  the constant's path are read as the plain form. The second is the value of a constant or
+  named alone or by a path, which may open with `::`, with a type in angle brackets, as
+  `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list behind
+  any word; `<Command>::new` and a generic list behind `new` are read as the plain form.
+  The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
-  the word behind an `exec`, which ends at white space and at a shell operator, is such an absolute path. The name is `python`, alone or followed by
+  the word behind an `exec` is such an absolute path. The word ends at white space and at a shell
+  operator or, where it opens with a quote mark, at the mark that closes it, which in double quotes
+  is no mark that a backslash takes, and the word behind each `exec` is read, the one behind the
+  label of a case arm among them. The name is `python`, alone or followed by
   digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
   `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
   do not. A comment and a char literal hold no form. No row of the port list passes such a line.
@@ -2139,7 +2144,13 @@ fault `the commit adds a shell file`. A shell file is an entry whose path ends i
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
 ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
-commit with no parent is read by its tree alone. A
+commit with no parent is read by its tree alone. A first parent that the range does not hold is
+read for that comparison alone: its port list, and at each path that is a shell file in the commit
+whether the parent holds a shell file. Git is asked for the port list and for the files at those
+paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
+source of such a parent is scanned, no line check runs on it and no file of it but the port list is
+held whole, so a file of such a parent that the comparison does not read keeps no commit of the
+range from its verdict. A
 commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
@@ -2181,14 +2192,17 @@ list, for a file the rule selects by its path, a Rust source among them, and for
 first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
 at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
-each with its path and its line, and a tree whose findings take more has no verdict. The pieces
-that the rule cuts one Rust source into are held to 134,217,728 bytes. The bytes counted are the
-room the reader asks for the pieces ahead of each growth, not the bytes the pieces fill, so a
-source whose pieces would fit in less can pass the limit; a source whose request passes it, and
-one for whose pieces the memory is refused, has no verdict in one line that names it. A fault
-shows its line within 4,096 bytes, counted as the fault writes them. The bound counts neither the
-path and the sentence ahead of the line nor the count behind a cut, which gives the bytes of the
-line itself that the fault leaves out.
+each with its path and its line, and a tree whose findings take more has no verdict. The fault
+lines of one run, of every tree it reads, are charged against 134,217,728 bytes too, each with its
+bytes as written and the words that name its tree, and a run whose lines take more has no verdict.
+The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
+held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
+of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
+pass the limit; a source whose request passes it, and one for which the memory is refused, has no
+verdict in one line that names it. A fault shows its path and its line within 4,096 bytes each,
+counted as the fault writes them, and a gained row of the range check shows its path and its line
+the same way. The bound counts neither the sentence nor the count behind a cut, which gives the
+bytes of the path or of the line that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
 `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
@@ -2222,7 +2236,7 @@ index is outside every entry until `git add` stages it.
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -2238,7 +2252,12 @@ fields and the repository's id length, the reads to the bound on one file, and e
 its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
 that stood in the tools crate before the class, each as it was written, to the two forms of a name
 looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
-start nothing, and hold its reader to sources worked by hand.
+start nothing, and hold its reader to sources worked by hand. They hold the lookup of a constant to
+a name of the source, whatever path names it, with the remedy of a rename, to a name that a `use`
+renames, to a whole qualified path and to a name spelled above byte 127, and hold the reader's
+lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. The cases
+`no_python::entries` hold a gained row's line to its bound and the range check to a first parent
+whose Rust source passes a limit of the reader.
 
 ## The readiness word tables
 
