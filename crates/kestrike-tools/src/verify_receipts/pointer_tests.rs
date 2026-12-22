@@ -1507,6 +1507,77 @@ fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() 
     }
 }
 
+/// The rule reads the cases that the lane withholds from a credited row through no link, as it
+/// reads a held property's expected outcomes. A verification ledger's row reads `credited` over
+/// the Quint record `m`. With the expected-outcome file in its place the judgment passes the row
+/// where the file's `blocked` mapping is empty and refuses it where the mapping names the
+/// record's case. With the file moved aside and a link to it in its place, both judgments end
+/// in the rule's own crash. A rule that took the `blocked` mapping from the file's ordinary
+/// pathname would refuse the row through the second link for its blocked case; through the
+/// first it would end in the same crash, at its read of the case's pinned outcome.
+#[test]
+fn a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::{case, listing};
+    const CATALOG: &str =
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["twice"], "controls": []}]}"#;
+    let catalog = json::parse(CATALOG).unwrap();
+    let listed = Scratch::new("pointer-row-link-runner");
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let quint = listing(&listed, &format!("[{checked}]"));
+    let row = format!(
+        r#"{{"rows": [{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job quint --record m"}}]}}"#
+    );
+    let withheld = format!(
+        r#"ledger-link: {LINE}: row r: its record m holds a blocked case, which the lane withholds from credit: "twice" of 1 such cases"#
+    );
+    let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+    for (gate, direct) in [
+        ("{}", Vec::new()),
+        (r#"{"twice": "a gate"}"#, vec![withheld]),
+    ] {
+        let scratch = Scratch::new("pointer-row-link");
+        let top = scratch.0.as_path();
+        let file = top.join("verification/quint/expected.json");
+        let declared = format!(
+            r#"{{"tests": ["twice"], "cases": {{"twice": {{"outcome": "ok Inv", "distinct": 1}}}}, "blocked": {gate}}}"#
+        );
+        let written = [
+            (file.clone(), declared.as_str()),
+            (top.join(LINE), row.as_str()),
+            (
+                top.join("verification/e/project.yaml"),
+                "frozen_paths:\n  - a\n",
+            ),
+        ];
+        for (place, text) in written {
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        }
+        let judged = || {
+            let named = [OsString::from(LINE)];
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match judgment(
+                top,
+                &environ(),
+                &catalog,
+                &Value::Null,
+                &quint,
+                &named,
+                None,
+            ) {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        assert_eq!(judged(), Ok(direct), "{gate}, the file");
+        fs::rename(&file, file.with_file_name("aside")).unwrap();
+        symlink("aside", &file).unwrap();
+        assert_eq!(judged(), Err(crash.to_owned()), "{gate}, a link");
+    }
+}
+
 /// The read of a held property's files at the commit its check names stands under each
 /// variable that sets Git's pathspec mode: the judgment is the one without the variable, a
 /// pass where the files stand as at that commit and the refusal that names the file where one

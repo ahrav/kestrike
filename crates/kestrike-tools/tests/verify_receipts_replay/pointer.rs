@@ -2557,10 +2557,12 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
 /// for over the fixture's Quint record, ends the run in the crash of an unreadable declaration
 /// that names the link: with no credit, beside a held status, and beside a held status and a
 /// credited row whose record a gate of the linked file would block. The rule's own refusal of
-/// the link stands behind that crash at the command line; the library's case
-/// `a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash` holds it. An
-/// outcome that both sides lack would compare equal, so a credit that names a case with no
-/// outcome in the working tree's file is a crash of the rule.
+/// the link stands behind that crash at the command line; two cases of the library hold it,
+/// `a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash` for a held
+/// property and `a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash` for a
+/// credited row. An outcome that both sides lack would compare equal, so a credit whose
+/// judgment reaches the outcome of a case that the working tree's file lacks is a crash of the
+/// rule; a gate that withholds the case ends that judgment in its refusal first.
 #[test]
 fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
     const GATE: Edit = Set(EXPECTED, BLOCKED, r#""an external gate""#);
