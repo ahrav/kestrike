@@ -386,21 +386,20 @@ A case that starts a child puts a stand-in in the place of each program the tool
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
-host's PATH, or because the case names the stand-in to the tool by its whole path; one case of
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs` links `/usr/bin/cat` as a stand-in
-that is no script. The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
+host's PATH, or because the case names the stand-in to the tool by its whole path.
+The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-Where a tool sends Python text of its own to python3
-(`crates/kestrike-tools/src/measurement_frame/declarations.rs`, and no other without
-a ruling), no case runs that text under an interpreter, and the built tool sends it to none: the
-sources it makes name no Python command, so it refuses an anchor whose path ends in `.py`. Each command that a case of its test file,
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, starts in the place of `python3` is
-a POSIX `sh` stand-in or the link to `/usr/bin/cat` named above, and one case holds the text to the
-digest that its recorded replies name. Of the cases of the test files that follow, none
+No tool of the crate sends Python text to an interpreter, and none starts one. The tool
+`measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
+anchor whose path ends in `.py` with
+`source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
+One case of `crates/kestrike-tools/src/measurement_frame/sources_tests.rs` puts a stand-in named
+`python3` ahead of the `PATH` it gives the tool and holds by the stand-in's log that the tool does not
+start it. Of the cases of the test files that follow, none
 needs the host's Python, the three ignored cases named next among them; and a case that starts the
-interpreter is added to no other file without a ruling.
+interpreter is added to no file.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
 over the checkout's own registry files. They put a stand-in named `python3`, which logs its start and
@@ -566,7 +565,9 @@ The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner select
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
-null `module`, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
+null `module`, and gives each case the member `stepped`, whose fields
+[the Quint guide](../../quint/README.md) states, and `cases --case NAME`, with one pair for each case,
+prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
@@ -2054,40 +2055,33 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a constant of another file that no constant of this file shares
-  its name with, a program that a function looks up on
+  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+  `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
+  this file shares its name with, a program that a function looks up on
   the `PATH`, a start behind another program or through a function other than `Command::new`, an
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
   a start through an alias of `Command`. Two texts are refused though they may start nothing: an
-  `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
-  place. A start by a constant is refused where a constant of any scope of the source under that
-  name holds the interpreter's name, unless a path of module words places the constant and the
-  module it reaches tells the name another program's: only a placed path lets a start pass, and
-  a name that matches by its spelling alone can only add a finding. The path opens with `self`,
-  with `super` words or with a module's name, goes on by modules' names and holds no generic
-  list. A word names a module where the module it is looked up in holds one `mod` block of that
-  name at its own depth, a plain item whose block does not open with `#`; no `use` there brings
-  the word or every name; the word holds no byte above 127; and the source spells the word
-  nowhere but behind `mod` or beside `::`, two colons and no third behind it. An item is plain
-  where the source's start or a `;`, a `{` or a `}` stands ahead of it, behind a `pub` where one
-  stands, so an attribute or a `pub(..)` ahead of it leaves it out. A `use` brings the last word
-  of each of its paths, every name by a `*`, by braces that no word stands ahead of and by a
-  `self` behind `::`, and by a `self` in braces the word ahead of them; a `mod` with no block
-  counts as bringing its name. The module reached tells the name where no `use` there brings it
-  and each constant of the name there is a plain `const` at the module's own depth whose type
-  holds no `!` and whose value is one string literal with no backslash that is not the
-  interpreter's. A source that holds `r#mod` or `macro_rules` places nothing, and the reader
-  reads no macro: a start inside a macro's call, and a module, a constant or an import that a
-  macro's call or an attribute writes, are read as the pieces the source holds. So a bare name,
-  `Self`, `crate` and a type's word are refused where any constant of the source under that
-  name holds the interpreter's name; a source that meets that renames one of the two. The tool `measurement-frame` holds one such start: `python_declarations` of
-  `crates/kestrike-tools/src/measurement_frame/declarations.rs` starts the path a lookup gives for the
-  name `Sources` holds, for an anchor whose path ends in `.py`. The built tool ends that start at
-  once: the `Sources` it makes name no Python command, and it refuses such an anchor with
-  `source <path> is a Python file, and this check reads Rust sources alone`. Only a case that plants
-  a stand-in with `with_python` reaches the walker;
+  `exec` of such a path in a comment of a script's text, and a start by a constant where another
+  constant of the source under the same name holds the interpreter's name. A start by a
+  constant, named alone or by a path, is refused where any constant or static of the source
+  under that name holds the interpreter's name, whatever path names it: module paths do not tell
+  two constants apart. A name that a `use` renames with `as` counts as the name it was brought
+  from, so a start by the new name is refused where a constant of the source under the old name
+  holds the interpreter's name. A name spelled with a byte above 127 counts as any name, since
+  the compiler compares names in their composed form and the reader holds no table of it. So a
+  path to another module's constant of the same name,
+  `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
+  it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
+  rename one of the two constants and its uses or, where a trait fixes the name, to move one
+  into another source. A harmless constant that stores the interpreter's bare name as data is
+  no fault of a source: the remedy is for the collision of two names alone. A start inside a
+  macro's call is read as the pieces the source holds, and the reader expands no macro.
+  The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
+  path ends in `.py` with
+  `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
+  to read one;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and

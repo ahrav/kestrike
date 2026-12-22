@@ -294,7 +294,7 @@ pub(super) struct Successor {
 /// client 1 with none. The read-response buffers are counted for a volume
 /// that reads no command ahead ([`read_buffers`]): a successor whose
 /// storage reads ahead fits only while its owner's need,
-/// `BUFFERS_PER_READ + read_ahead` buffers a request slot, stays within
+/// `BUFFERS_PER_READ + read_ahead` buffers a request slot past its PUT cap, stays within
 /// that count, and its owner refuses to start over fewer. A successor's
 /// arenas reach `body` scoped
 /// ([`Scoped`]), as the first scene's do, so each device `body` attaches
@@ -351,7 +351,7 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs over a volume that reads no command ahead, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers `read_buffers` gives the first scene's configuration, two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead and whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
         .iter()
         .map(|successor| {
@@ -709,7 +709,7 @@ fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
 }
 
-/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` a request slot and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
+/// The read-response buffers a scene's owner under `config` takes over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` for each request slot past its PUT cap and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
 fn read_buffers(config: &OwnerConfig) -> u32 {
     (super::BUFFERS_PER_READ * config.request_slots).max(16)
 }
@@ -741,7 +741,7 @@ impl Arenas {
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
         Self {
-            // The read-response buffers the owner needs over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 read_buffers(config),
                 staged.max(attach_floor(storage)).max(4),
@@ -4225,6 +4225,64 @@ fn cancel_after_both_fragments(writes_ended: bool) {
     });
 }
 
+/// When two peers share a write command, `put_peer_commands` counts each peer's in-flight member, and `write_ends` counts completions per member.
+#[test]
+fn a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member() {
+    let storage =
+        crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let objects = [41, 42].map(|seed| payload(1000, seed));
+        let uploads = [(7, 0), (8, 1)].map(|(name, peer)| {
+            (
+                name,
+                ready_upload_from(&mut scene, peer, at, name, &objects[peer]),
+            )
+        });
+        let (before, ends) = (scene.owner.volume_report(), scene.owner.write_ends());
+        for (peer, (name, serial)) in uploads.into_iter().enumerate() {
+            let (header, body) = scene.fragment_from(peer, at, serial, name, &objects[peer], 0);
+            scene.inject_edited(peer, &header, &body, |_| {});
+        }
+        scene.polls(3);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.write_members - before.write_members
+            ),
+            (1, 2),
+            "the two segments ride one command"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [1, 1],
+            "each peer counts its own member in flight"
+        );
+        assert_eq!(
+            scene.owner.write_ends(),
+            ends,
+            "premise: the command is in flight"
+        );
+        scene.turns(20);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            scene.owner.write_ends() - ends,
+            report.write_members - before.write_members,
+            "one end a member"
+        );
+        assert!(
+            report.writes_submitted - before.writes_submitted
+                < report.write_members - before.write_members,
+            "{report:?}"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [0, 0]
+        );
+    });
+}
+
 /// A peer's upload spends its PUT share while it is active and, once
 /// cancelled, while it drains its writes. With the owner-wide cap free, the
 /// peer's fresh BEGIN is each time refused `RequestPressure`, counted once
@@ -7179,6 +7237,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// The first turn that submitted a payload command's member while its fills were charged no write command. Each member is charged in the turn its fill issues it, so that member joined its run in an earlier turn and this turn's flush submitted the carried run.
+    carried: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7186,6 +7246,7 @@ struct Bound {
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     let writes = scene.owner.put_report().write_commands;
     let submitted = scene.owner.volume_report().writes_submitted;
+    let members = scene.owner.volume_report().write_members;
     let verified = scene.owner.volume_report().validated_bytes;
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
@@ -7193,6 +7254,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
     let submits = (scene.owner.volume_report().writes_submitted - submitted) as usize;
+    let members = scene.owner.volume_report().write_members - members;
     let copied = scene.owner.put_turn_copy_bytes();
     let (maintained, stopped) = scene.owner.maintain_spent();
     let calls =
@@ -7220,6 +7282,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.maintain, stopped);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
+    first(&mut bound.carried, commands == 0 && members > 0);
 }
 
 /// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
@@ -7228,8 +7291,12 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
-fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
-    let storage = storage(8);
+/// `carried` states whether some turn of the burst flushes a run carried from an earlier turn: the turns at a nonzero `write_join` do, and at `write_join` 0 every member goes out in the turn that charges it.
+fn allowances_over_a_burst(
+    storage: Storage<TestPlatform>,
+    lower: impl FnOnce(Allowances) -> Allowances,
+    carried: bool,
+) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -7376,42 +7443,72 @@ fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
         );
+        assert_eq!(
+            bound.carried.is_some(),
+            carried,
+            "whether a turn submitted a member that an earlier turn's fill joined to a run: {bound:?}"
+        );
     });
 }
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(|configured| configured);
+    allowances_over_a_burst(storage(8), |configured| configured, false);
+}
+
+/// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
+#[test]
+fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+    allowances_over_a_burst(storage, |configured| configured, true);
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        commands: configured.commands - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            commands: configured.commands - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for wake visits: one visit below the configured allowance fails the same check in the first turn whose pass makes every visit it may.
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        wake: configured.wake - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            wake: configured.wake - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        copy_bytes: configured.copy_bytes - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            copy_bytes: configured.copy_bytes - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 const RUN_WAIT_SHAPE: crate::storage::owner_fixture::Shape = crate::storage::owner_fixture::Shape {
@@ -13018,9 +13115,12 @@ fn successor_beside(
     );
 }
 
-/// A successor's owner starts under the first scene's configuration where
-/// that asks for more read-response buffers than sixteen: nine request
-/// slots need eighteen, and an owner refuses to start over fewer.
+/// A successor's read-response buffers are provisioned for the first
+/// scene's request slots where those ask for more than the floor of
+/// sixteen: nine request slots are given eighteen, two a slot, which the
+/// count below holds. The owner's start needs fourteen of them, two for
+/// each of the seven slots past its PUT cap of two, so it starts over the
+/// eighteen and would start over the floor as well.
 #[test]
 fn a_successor_starts_under_the_first_scenes_request_slots() {
     use crate::storage::owner_fixture::storage_filling;
@@ -13045,11 +13145,12 @@ fn a_successor_starts_under_the_first_scenes_request_slots() {
 }
 
 /// A successor's read-response buffers are counted for a volume that reads
-/// no command ahead, as the doc of [`scene_relaunching`] states. Under
-/// [`OWNER`]'s four request slots the floor of sixteen still serves a
-/// successor whose storage reads two commands ahead, which needs sixteen,
-/// and a successor whose storage reads three ahead needs twenty, which its
-/// owner refuses to start over.
+/// no command ahead, as the doc of [`scene_relaunching`] states. [`OWNER`]'s
+/// four request slots leave two past its PUT cap of two, each of which needs
+/// a read's buffers: the floor of sixteen still serves a successor whose
+/// storage reads six commands ahead, which needs sixteen, and a successor
+/// whose storage reads seven ahead needs eighteen, which its owner refuses
+/// to start over.
 #[test]
 fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
     use crate::storage::owner_fixture::storage_reading_ahead_by;
@@ -13070,12 +13171,13 @@ fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
             });
         })
     };
-    assert_eq!(OWNER.request_slots * (super::BUFFERS_PER_READ + 2), 16);
+    let backed = OWNER.request_slots - OWNER.put.puts;
+    assert_eq!(backed * (super::BUFFERS_PER_READ + 6), 16);
     assert!(
-        starts(2).is_ok(),
+        starts(6).is_ok(),
         "a need of sixteen read-response buffers fits the floor"
     );
-    let refused = starts(3).expect_err("a need of twenty read-response buffers passes the floor");
+    let refused = starts(7).expect_err("a need of eighteen read-response buffers passes the floor");
     assert_eq!(
         refused.downcast_ref::<&str>(),
         Some(&"an incarnation's owner starts"),
@@ -13520,4 +13622,133 @@ fn a_control_kept_past_its_builder_still_scripts_a_driver_call_unwind() {
         }
         assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
     }
+}
+
+/// At a two-unit join a fully received upload's one segment waits in a run, and the turn's flush ends the run unwritten: refused `Closed` behind a storage withdrawal, or failed by the device loss that the run's refused submit records.
+/// The PUT ERROR names the cause the flush saved, as a refused receive names it: `Closed` for the withdrawal and `OwnerUnavailable` for the loss.
+#[test]
+fn an_upload_whose_run_the_flush_ends_unwritten_answers_the_cause_the_flush_saved() {
+    for lost in [false, true] {
+        let storage =
+            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(1000, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            if lost {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            } else {
+                let _ = scene.storage.withdraw();
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(4);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.write_members - before.write_members,
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused
+                ),
+                (0, 0, u64::from(lost)),
+                "premise: the upload's segment joined a run that the flush ended unwritten, lost {lost}"
+            );
+            let errors: Vec<_> = (scene.replies(1).iter())
+                .filter(|reply| reply.request == at)
+                .filter_map(error)
+                .collect();
+            assert_eq!(
+                errors,
+                [if lost {
+                    Status::OwnerUnavailable
+                } else {
+                    Status::Closed
+                }],
+                "lost {lost}"
+            );
+        });
+    }
+}
+
+/// At `put.commands` 1 and a join of the segment's size, a caller offers a local fill's next segment before every poll, and each segment it stages opens a run that reserves the next turn's one command. A remote PUT whose fragment arrives meanwhile is a peer below its share that finds no command, so the owner refuses the local fill `TableFull` until the PUT took one: the PUT's write command is counted within two turns of its fragment, while the local fill still has segments to stage.
+#[test]
+fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(44_000, 43);
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        let (mut taken, mut refused) = (0, 0);
+        // One command a call: each admitted call stages at most one segment, which fills a run of its own.
+        macro_rules! offer {
+            () => {{
+                let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+                match (scene.owner).receive_fill(&mut local, &body[taken..], &mut one) {
+                    Ok(count) => taken += count,
+                    Err(crate::storage::ReceiveError::TableFull) => refused += 1,
+                    Err(crate::storage::ReceiveError::Budget(_)) => {}
+                    Err(error) => panic!("the local fill: {error:?}"),
+                }
+            }};
+        }
+        let before = scene.owner.put_report().write_commands;
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
+        let mut served = None;
+        for turn in 1..=6u32 {
+            offer!();
+            scene.turns(1);
+            if served.is_none() && scene.owner.put_report().write_commands > before {
+                served = Some((turn, scene.owner.fill_progress(&local)));
+            }
+        }
+        let (turn, staged) = served.expect("the PUT took its command");
+        assert!(
+            turn <= 2,
+            "the PUT's command is counted in the turn behind the one its fragment arrives in: turn {turn}, the local fill {staged:?}, refused {refused}"
+        );
+        assert!(
+            staged.submitted_units > 0 && staged.submitted_units < staged.len_units,
+            "premise: the local fill staged a run ahead of the PUT and has segments left to stage: {staged:?}"
+        );
+        assert!(
+            refused > 0,
+            "the owner held the local fill back while the PUT waited"
+        );
+        scene.turns(20);
+        let errors: Vec<_> = (scene.replies(1).iter())
+            .filter(|reply| reply.request == at)
+            .filter_map(error)
+            .collect();
+        assert_eq!(errors, [], "the upload meets no error");
+        assert!(scene.visible(7), "the PUT's object publishes");
+        local.abort();
+    });
 }
