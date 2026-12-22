@@ -80,6 +80,9 @@ use crate::storage::{
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
 
+#[path = "incarnation_outside_envelope_tests.rs"]
+mod outside_envelope;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -309,6 +312,8 @@ struct Drive<'d> {
     refused: Option<SpdkAttachError>,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
+    /// The incarnation uses `budget` to initialize its `EngineBudget`.
+    budget: usize,
     /// Issues the storage's facade ahead of the incarnation, so a tenure's start-up is refused ahead of the
     /// volume's attach, with the driver in its custody.
     issued: bool,
@@ -425,6 +430,7 @@ impl Drive<'_> {
             closing: Box::new(|| {}),
             refused: None,
             closed: false,
+            budget: 1 << 26,
             issued: false,
             crowded: false,
             patience_us: u64::MAX,
@@ -682,6 +688,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut closing,
         refused,
         closed,
+        budget,
         issued,
         crowded,
         patience_us,
@@ -736,7 +743,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
