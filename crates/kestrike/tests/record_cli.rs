@@ -1015,6 +1015,12 @@ const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 const VALID: &str =
     "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
+/// The shell text that the stand-in `aws` evaluates to print an item whose version is `ver`: that version, the
+/// base64 of the record that [`example_dir`] wrote and a write ID of 16 bytes.
+fn versioned(ver: &str) -> String {
+    format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
+}
+
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
 
@@ -1102,7 +1108,6 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let record = shard_record().encode();
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
-    let row = |ver: &str| format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'");
     let wid = |wid: &str| format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
     let unreadable = |reply: &str| {
         (
@@ -1128,8 +1133,8 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let mut cases = vec![
         ("", "shard#7", VALID.to_owned(), 0, decoded("5")),
         ("set -e", "shard#7", VALID.to_owned(), 0, decoded("5")),
-        ("", "shard#7", row(top), 0, decoded(top)),
-        ("", "shard#7", row(nineteen), 0, decoded(nineteen)),
+        ("", "shard#7", versioned(top), 0, decoded(top)),
+        ("", "shard#7", versioned(nineteen), 0, decoded(nineteen)),
         (
             "",
             "shard#7",
@@ -1290,12 +1295,14 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
 /// reference the shell holds under the example's names. No request is made where the key line did not read whole,
 /// where a name of the example is read-only, or where the decoder refuses the key as entered. Each case names the
 /// count of decoder runs: 2 for a decoded reply, 1 for a key the decoder's check refused and 0 for a key that was
-/// not read.
+/// not read. Each reply carries the version `u64::MAX`, which bash holds as -1 in a variable with the integer
+/// attribute, so a decoded reply shows that the example's `ver` carries none.
 #[test]
 fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not_read() {
     let dir = example_dir("entered");
     let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
-    let decoded = format!("pk: shard#7\nver: 5\n{fields}");
+    let ver = "18446744073709551615";
+    let decoded = format!("pk: shard#7\nver: {ver}\n{fields}");
     let aliased = "declare -n pk=other; readonly other='shard#9'";
     for (prefix, entered, runs) in [
         ("readonly pk='shard#9'", "shard#7\n", 0),
@@ -1315,7 +1322,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
         ("", "shard#7\nshard#9\n", 2),
     ] {
-        let output = run_entered(&dir, prefix, entered.as_bytes(), VALID);
+        let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
         let case = format!("{prefix} {entered:?}");
         let stderr = text(&output.stderr);
         let (status, printed, read) = match runs {
