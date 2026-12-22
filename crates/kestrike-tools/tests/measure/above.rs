@@ -389,6 +389,8 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
+/// `listed` propagates errors from `lexed`.
+///
 /// Each `mod` in `text` must belong to a top-level declaration `#[path = "..."] pub mod <name>;`
 /// that opens the text or follows a `;`. `unescaped` must decode the `path` literal's content to
 /// `Some`. `listed` reports the line of the first `mod` that violates this rule.
