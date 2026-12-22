@@ -46,7 +46,7 @@ use super::super::dataplane::DataplaneError;
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
-use super::config::{Charged, Config, ConfigError};
+use super::config::{Charged, Config, ConfigError, MappingsKind, MappingsRefusal};
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
@@ -436,7 +436,7 @@ impl Observer for () {}
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. Each refusal names the kind of the one state it found: the rule's two functions that take a host name theirs, and every other step names its own here. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -447,16 +447,23 @@ where
     S: Stages<P>,
     P: Platform,
 {
-    let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
+    let refused = |kind: MappingsKind, sentence: String| {
+        StartError::Config(ConfigError::Mappings(MappingsRefusal { kind, sentence }))
+    };
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
     let host = Host::system();
-    let trusted = trust().map_err(refused)?;
+    let trusted = trust().map_err(|cause| refused(MappingsKind::Host, cause))?;
     let parent = private(&host, directory, trusted)
-        .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
-    outside_proc(&host, &parent.join(MAPPINGS_NAME)).map_err(refused)?;
-    let guard = OwnerLock::acquire(directory)
-        .map_err(|error| refused(format!("the lock of {directory:?}: {error}")))?;
+        .map_err(|cause| refused(cause.kind, format!("the mappings' directory: {cause}")))?;
+    outside_proc(&host, &parent.join(MAPPINGS_NAME))
+        .map_err(|cause| refused(cause.kind, cause.sentence))?;
+    let guard = OwnerLock::acquire(directory).map_err(|error| {
+        refused(
+            MappingsKind::Lock,
+            format!("the lock of {directory:?}: {error}"),
+        )
+    })?;
     let mut ruled = true;
     let mappings = guard.mappings_where(|entry| {
         ruled = owned(entry, trusted);
@@ -465,13 +472,20 @@ where
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";
-        return Err(refused(format!("{:?} {rule}", config.mappings)));
+        let sentence = format!("{:?} {rule}", config.mappings);
+        return Err(refused(MappingsKind::File, sentence));
     }
-    let mappings = mappings
-        .map_err(|error| refused(format!("{:?}: {error}; {BIND_WRITES}", config.mappings)))?;
+    let mappings = mappings.map_err(|error| {
+        let sentence = format!("{:?}: {error}; {BIND_WRITES}", config.mappings);
+        refused(unread(&error), sentence)
+    })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
-    client_inventory(&mappings)
-        .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
+    client_inventory(&mappings).map_err(|cause| {
+        refused(
+            MappingsKind::Role,
+            format!("{:?}: {cause}", config.mappings),
+        )
+    })?;
     Ok(Rig {
         stages,
         platform,
@@ -611,15 +625,34 @@ where
 const BIND_WRITES: &str =
     "`kestrike-bind` writes this file when it binds this host's network device";
 
-/// The bring-up's refusal of an inventory as the text behind the file's path. Its check of the running host names one of three states. The file was written on another instance, or during another boot: each reads as the mappings' own sentence of it, with the sentence on the program that writes the file. Or the running host's own instance ID or boot ID cannot be read, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. Any other refusal keeps the bring-up's own form.
-fn unheld(error: &DataplaneError) -> String {
+/// The kind of a file the read under the lock gave no inventory of, by the mappings' own error: a file that cannot be read, or one that reads and is no inventory of this build's format. That read holds no file to a host or a boot, so it returns neither of the two errors of a file written elsewhere; each of them reads as its own kind all the same.
+fn unread(error: &MappingsError) -> MappingsKind {
     match error {
-        DataplaneError::Inventory("instance") => {
-            format!("{}; {BIND_WRITES}", MappingsError::Instance)
-        }
-        DataplaneError::Inventory("boot") => format!("{}; {BIND_WRITES}", MappingsError::Boot),
-        DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot".to_owned(),
-        other => format!("the bring-up refused the inventory: {other:?}"),
+        MappingsError::Io(_) => MappingsKind::Unread,
+        MappingsError::Format(_) | MappingsError::Version => MappingsKind::Format,
+        MappingsError::Instance | MappingsError::Boot => MappingsKind::Stale,
+    }
+}
+
+/// The bring-up's refusal of an inventory as its kind and the text behind the file's path. Its check of the running host names one of three states. The file was written on another instance, or during another boot: each reads as the mappings' own sentence of it, with the sentence on the program that writes the file, and both are one kind, an inventory that is not this host's from this boot. Or the running host's own instance ID or boot ID cannot be read, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone and the state has a kind of its own. Any other refusal keeps the bring-up's own form under the kind of the two files: the check holds an inventory to this host and this boot and to nothing else.
+fn unheld(error: &DataplaneError) -> (MappingsKind, String) {
+    match error {
+        DataplaneError::Inventory("instance") => (
+            MappingsKind::Stale,
+            format!("{}; {BIND_WRITES}", MappingsError::Instance),
+        ),
+        DataplaneError::Inventory("boot") => (
+            MappingsKind::Stale,
+            format!("{}; {BIND_WRITES}", MappingsError::Boot),
+        ),
+        DataplaneError::Inventory("host") => (
+            MappingsKind::Identity,
+            "the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot".to_owned(),
+        ),
+        other => (
+            MappingsKind::Stale,
+            format!("the bring-up refused the inventory: {other:?}"),
+        ),
     }
 }
 
@@ -747,7 +780,9 @@ where
         // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
             let path = &charged.config.mappings;
-            let refusal = format!("{path:?}: {}", unheld(&error));
+            let (kind, cause) = unheld(&error);
+            let sentence = format!("{path:?}: {cause}");
+            let refusal = MappingsRefusal { kind, sentence };
             tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
             None
         }

@@ -273,7 +273,9 @@ mod worded;
 #[cfg(all(test, not(loom)))]
 mod worded_tests;
 
-pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
+pub use config::{
+    Config, ConfigError, Dataplane, MappingsKind, MappingsRefusal, PrincipalKey, Slot,
+};
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
 };
@@ -1733,7 +1735,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 /// with the rule of trust it was admitted by.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    private(&Host::system(), state, trusted)?;
+    private(&Host::system(), state, trusted).map_err(|refused| refused.sentence)?;
     let held = HeldDirectory::open(state).map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
@@ -2067,7 +2069,10 @@ pub(crate) fn check(
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
+        .and_then(|trusted| {
+            let admitted = private(&Host::system(), state, trusted);
+            admitted.map(|_| trusted).map_err(|refused| refused.sentence)
+        })
         .map_err(|refused| (refused, "check:state"))
         .and_then(|trusted| {
             let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
