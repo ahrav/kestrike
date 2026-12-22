@@ -1783,10 +1783,11 @@ What the read does not see:
     - `kestrike-bind: Request`, with the cause that the command gives more than 65535 `--peer` addresses: give the
       peers as the operator file gives them; where those number more than 65535, drop no peer, and escalate to
       `{escalation_owner}` with the output.
-    - `kestrike-bind: Mappings(Io(...))` whose words hold `kind: NotFound`, with the cause that an
-      `--other-state-dir` names no directory, and `kestrike-bind: Mappings(Format("state directory"))`, with the
-      cause that one names an entry that is no directory or was replaced during the check: give each
-      `--other-state-dir` as the operator file names `{other_state_dir}`.
+    - `kestrike-bind: Mappings(Io(...))` whose error is of kind `NotFound`, printed as `Kind(NotFound)` or with
+      `kind: NotFound` among its words, with the cause that an `--other-state-dir` names no directory, and
+      `kestrike-bind: Mappings(Format("state directory"))`, with the cause that one names an entry that is no
+      directory or was replaced during the check: give each `--other-state-dir` as the operator file names
+      `{other_state_dir}`.
     - `kestrike-bind: identity: not-found`: no controller carries the serial of `--volume`. Where `--volume` named
       another ID than `{volume_id}`, give `{volume_id}`, the ID step 1's block named a controller for. Where it
       named `{volume_id}`, the controller step 1 named no longer carries that serial: run step 1 again from its
@@ -1799,8 +1800,9 @@ What the read does not see:
       model or a PCI pair of no `ebs` row, a device of a kind this runbook does not bind (Applies to). Where
       `--volume` named another ID than `{volume_id}`, give `{volume_id}`; where it named `{volume_id}`, stop, and
       escalate to `{escalation_owner}` with the output.
-    - `kestrike-bind: identity: serial-stated` and `kestrike-bind: identity: serial-missing`: they answer `--serial`
-      or `--kind`, which this step's command carries neither of. Give the command as the Action writes it.
+    - `kestrike-bind: identity: serial-stated kind=<kind>` and
+      `kestrike-bind: identity: serial-missing kind=<kind>`: they answer `--serial` or `--kind`, which this step's
+      command carries neither of. Give the command as the Action writes it.
     - `kestrike-bind: Eni(NotFound)`: the instance metadata lists no interface of `--eni`, or no network device of
       the host carries its MAC. `kestrike-bind: Eni(Primary)`: `--eni` names the instance's primary interface.
       `kestrike-bind: Eni(NextHop(<address>))`: the next hop toward the `--peer` addresses stayed unresolved through
