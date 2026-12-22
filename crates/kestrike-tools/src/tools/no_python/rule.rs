@@ -868,7 +868,7 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
 /// a range, the rows of its first parent's list and the count made of them.
 pub const LISTED: usize = 1 << 27;
 
-/// `counted` returns each key of `keys` once, in the keys' order, with the count of the times it
+/// `counted` returns each key of `keys` once, the keys ascending, with the count of the times it
 /// stands among them. The list grows through [`kept`], which charges its slots to `spare` ahead
 /// of each growth, and is sorted in place: a spent room or a refused reserve gives `None`.
 pub fn counted<K: Ord>(
