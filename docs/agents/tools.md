@@ -2032,14 +2032,16 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   the last part of a path, or a constant or static of the same file whose value is such a literal,
   named alone or by a path, which may open with `::`, with a type in angle brackets, as
   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list behind
-  any word; `<Command>::new` and a generic list behind `new` are read as the plain form.
+  any word; `<Command>::new` is read as the plain form, and so is a generic list behind `new` in
+  which each `<` opens a list and each `>` closes one.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
   the word behind an `exec` is such an absolute path. The word ends at white space and at a shell
-  operator or, where it opens with a quote mark, at the mark that closes it, which in double quotes
-  is no mark that a backslash takes, and the word behind each `exec` is read, the one behind the
-  label of a case arm among them. The name is `python`, alone or followed by
+  operator and counts with the quote marks at its ends aside; where it opens with a quote mark it
+  counts as the bytes up to the mark that closes it as well, which in double quotes is no mark that
+  a backslash takes, and either reading is a finding. The word behind each `exec` is read, the one
+  behind the label of a case arm among them. The name is `python`, alone or followed by
   digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
   `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
   do not. A comment and a char literal hold no form. No row of the port list passes such a line.
@@ -2194,7 +2196,8 @@ at most 134,217,728 bytes of one file: a larger file that the rule reads whole, 
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
 each with its path and its line, and a tree whose findings take more has no verdict. The fault
 lines of one run, of every tree it reads, are charged against 134,217,728 bytes too, each with its
-bytes as written and the words that name its tree, and a run whose lines take more has no verdict.
+bytes as written and a fixed charge for its record, and in the tool's run with the words that name
+its tree, and a run whose charges take more has no verdict.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
 held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
 of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
