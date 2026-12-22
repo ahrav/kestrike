@@ -2,7 +2,7 @@
 //! effect before SPDK's constructor ran.
 //!
 //! The crate links SPDK's `sigbus_handler.o` whole, so the constructor of that object installs
-//! SPDK's SIGBUS handler in every process that links the crate. Each case runs this test binary
+//! SPDK's SIGBUS handler in every process that links the crate. A Rust case runs this test binary
 //! as a child that takes a SIGBUS outside every mapped BAR: a read of a mapped page behind its
 //! file's end, or a signal that the child sends itself. The child must end by SIGBUS under
 //! the default action, and in the program's own handler where the program set one ahead of the
@@ -90,6 +90,9 @@ const EARLY: &CStr = c"SPDK_SYS_SIGBUS_EARLY";
 const TAKEN: &str = "the program's SIGBUS handler took the fault\n";
 const TAKEN_STATUS: c_int = 86;
 const BOUND: Duration = Duration::from_secs(10);
+/// `PROBE_MODE` names the environment variable that selects the probe's case.
+const PROBE_MODE: &str = "SPDK_SYS_SIGBUS_PROBE";
+const PROBE_REPAIRED: &str = "read 0: the error handler repaired 1\n";
 
 static OUTSIDE: AtomicUsize = AtomicUsize::new(0);
 static INSIDE: AtomicUsize = AtomicUsize::new(0);
@@ -324,26 +327,11 @@ fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<V
     })
 }
 
-fn faulted(case: &str, child: &str, early: Option<&str>, queued: Option<&str>) -> Ended {
-    let dir = crate::generators_tests::scratch(case);
-    let mapped = dir.join("mapped");
-    File::create_new(&mapped).unwrap();
-    let name = OsStr::new(EARLY.to_str().unwrap());
-    let mut command = Command::new(std::env::current_exe().unwrap());
+fn waited(command: &mut Command) -> (Option<ExitStatus>, String, String) {
     command
-        .args(["--exact", child, "--test-threads=1", "--nocapture"])
-        .env(MAPPED, &mapped)
-        .env_remove(name)
-        .env_remove(QUEUED)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(early) = early {
-        command.env(name, early);
-    }
-    if let Some(queued) = queued {
-        command.env(QUEUED, queued);
-    }
     let mut child = command.spawn().unwrap();
     let out = drained(child.stdout.take().unwrap());
     let err = drained(child.stderr.take().unwrap());
@@ -361,8 +349,11 @@ fn faulted(case: &str, child: &str, early: Option<&str>, queued: Option<&str>) -
     };
     let stdout = String::from_utf8_lossy(&out.join().unwrap()).into_owned();
     let stderr = String::from_utf8_lossy(&err.join().unwrap()).into_owned();
-    std::fs::remove_file(&mapped).unwrap();
-    std::fs::remove_dir(&dir).unwrap();
+    (status, stdout, stderr)
+}
+
+fn ended(case: &str, waited: (Option<ExitStatus>, String, String)) -> Ended {
+    let (status, stdout, stderr) = waited;
     let Some(status) = status else {
         std::panic!(
             "{case}: the child still ran at {BOUND:?}, so a SIGBUS handler returned to a \
@@ -374,6 +365,66 @@ fn faulted(case: &str, child: &str, early: Option<&str>, queued: Option<&str>) -
         stdout,
         stderr,
     }
+}
+
+fn faulted(case: &str, child: &str, early: Option<&str>, queued: Option<&str>) -> Ended {
+    let dir = crate::generators_tests::scratch(case);
+    let mapped = dir.join("mapped");
+    File::create_new(&mapped).unwrap();
+    let name = OsStr::new(EARLY.to_str().unwrap());
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child, "--test-threads=1", "--nocapture"])
+        .env(MAPPED, &mapped)
+        .env_remove(name)
+        .env_remove(QUEUED);
+    if let Some(early) = early {
+        command.env(name, early);
+    }
+    if let Some(queued) = queued {
+        command.env(QUEUED, queued);
+    }
+    let waited = waited(&mut command);
+    std::fs::remove_file(&mapped).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    ended(case, waited)
+}
+
+fn probed(case: &str, mode: Option<&str>) -> Ended {
+    let dir = crate::generators_tests::scratch(case);
+    let files = [
+        "sigbus_probe.c",
+        "sigbus_probe.o",
+        "sigbus_probe",
+        "sigbus_probe.rs",
+        "mapped",
+    ]
+    .map(|name| dir.join(name));
+    let [source, object, binary, _, mapped] = &files;
+    std::fs::write(source, PROBE).unwrap();
+    let compiled = Command::new("cc")
+        .args(["-c", "-fPIC", "-o"])
+        .args([object, source])
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "compiling the probe: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None);
+    File::create_new(mapped).unwrap();
+    let mut command = Command::new(binary);
+    command.arg(mapped).env_remove(PROBE_MODE);
+    if let Some(mode) = mode {
+        command.env(PROBE_MODE, mode);
+    }
+    let waited = waited(&mut command);
+    for file in &files {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(&dir).unwrap();
+    ended(case, waited)
 }
 
 #[test]
@@ -491,6 +542,292 @@ fn a_program_handler_that_returns_leaves_a_fault_inside_a_mapped_bar_to_spdk_s_h
     assert!(
         ended.stdout.contains(counted),
         "each handler took its own fault once:\n{}\n{}",
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+/// `PROBE` maps the page behind its file's end as a BAR, registers an error handler and reads the
+/// page. [`PROBE_MODE`] selects one change to that run. `unread` refuses each `rt_sigaction` call
+/// with a null action, from a constructor that runs before SPDK's. `refused` refuses every
+/// `rt_sigaction` call and reads the page outside the BAR ranges. `rollback` fails the allocation
+/// of the first map and maps the BAR again inside that map's unmap callback. `exit` reads the page
+/// from a destructor that runs after the default-priority destructors.
+const PROBE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+typedef void (*error_handler)(const void *address, void *context);
+int spdk_pci_device_map_bar(void *device, uint32_t bar, void **mapped, uint64_t *physical,
+			    uint64_t *size);
+int spdk_pci_register_error_handler(error_handler handler, void *context);
+void *__libc_calloc(size_t count, size_t size);
+void __libc_free(void *pointer);
+
+static void *device[15];
+static volatile char *page;
+static void *record;
+static volatile int repaired;
+static int refuse, registering, released, remap, remapped = -1;
+
+static void stop(const char *what)
+{
+	fprintf(stderr, "the probe stopped: %s\n", what);
+	_exit(99);
+}
+
+void *calloc(size_t count, size_t size)
+{
+	void *made;
+
+	if (refuse) {
+		refuse = 0;
+		errno = ENOMEM;
+		return NULL;
+	}
+	made = __libc_calloc(count, size);
+	if (registering) {
+		record = made;
+	}
+	return made;
+}
+
+void free(void *pointer)
+{
+	if (pointer != NULL && pointer == record) {
+		released = 1;
+		return;
+	}
+	__libc_free(pointer);
+}
+
+static int map_bar(void *dev, uint32_t bar, void **mapped, uint64_t *physical, uint64_t *size)
+{
+	(void)dev;
+	(void)bar;
+	*mapped = (void *)page;
+	*physical = 0;
+	*size = 4096;
+	return 0;
+}
+
+static int unmap_bar(void *dev, uint32_t bar, void *address)
+{
+	void *mapped;
+	uint64_t physical, size;
+
+	(void)address;
+	if (remap) {
+		remap = 0;
+		remapped = spdk_pci_device_map_bar(dev, bar, &mapped, &physical, &size);
+	}
+	return 0;
+}
+
+static void repair(const void *address, void *context)
+{
+	(void)context;
+	if (address == page) {
+		repaired++;
+		mmap((void *)page, 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0);
+	}
+}
+
+static int filtered(int reads_alone)
+{
+	struct sock_filter every[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_rt_sigaction, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_filter reads[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_rt_sigaction, 0, 5),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]) + 4),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog program = {
+		.len = reads_alone ? sizeof(reads) / sizeof(reads[0]) : sizeof(every) / sizeof(every[0]),
+		.filter = reads_alone ? reads : every,
+	};
+
+	return prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) == 0 &&
+	       prctl(PR_SET_SECCOMP, (long)SECCOMP_MODE_FILTER, &program) == 0;
+}
+
+static int mode(const char *name)
+{
+	const char *value = getenv("SPDK_SYS_SIGBUS_PROBE");
+
+	return value != NULL && strcmp(value, name) == 0;
+}
+
+static int read_refused(void)
+{
+	struct sigaction standing;
+
+	return sigaction(SIGBUS, NULL, &standing) != 0 && errno == EPERM;
+}
+
+__attribute__((constructor(101))) static void ahead_of_the_load(void)
+{
+	if (mode("unread") && !filtered(1)) {
+		stop("the filter ahead of the load");
+	}
+}
+
+__attribute__((destructor(101))) static void behind_the_destructors(void)
+{
+	int byte;
+
+	if (!mode("exit")) {
+		return;
+	}
+	if (released) {
+		stop("the library freed the error handler ahead of this destructor");
+	}
+	byte = page[0];
+	printf("read %d behind the destructors: the error handler repaired %d\n", byte, repaired);
+	fflush(stdout);
+	_exit(0);
+}
+
+int main(int argc, char **argv)
+{
+	void *mapped = NULL;
+	uint64_t physical, size;
+	int byte, fd, rc;
+
+	if (argc != 2 || prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0) {
+		stop("its file argument or the dumpable flag");
+	}
+	fd = open(argv[1], O_RDONLY);
+	page = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+	if (fd < 0 || page == MAP_FAILED) {
+		stop("the mapping of its file");
+	}
+	device[6] = (void *)map_bar;
+	device[7] = (void *)unmap_bar;
+	if (mode("refused")) {
+		if (!filtered(0) || !read_refused()) {
+			stop("the filter behind the load");
+		}
+		byte = page[0];
+		printf("read %d under the filter\n", byte);
+		return 0;
+	}
+	if (mode("unread") && !read_refused()) {
+		stop("a read of the action under the filter");
+	}
+	if (mode("rollback")) {
+		refuse = 1;
+		remap = 1;
+		rc = spdk_pci_device_map_bar(device, 0, &mapped, &physical, &size);
+		if (rc != -ENOMEM || refuse || remap || remapped != 0) {
+			stop("the refused map or the map inside its rollback");
+		}
+	} else if (spdk_pci_device_map_bar(device, 0, &mapped, &physical, &size) != 0 ||
+		   mapped != page) {
+		stop("the map of the bar");
+	}
+	registering = 1;
+	rc = spdk_pci_register_error_handler(repair, NULL);
+	registering = 0;
+	if (rc != 0 || record == NULL) {
+		stop("the registration of the error handler");
+	}
+	if (mode("exit")) {
+		return 0;
+	}
+	byte = page[0];
+	printf("read %d: the error handler repaired %d\n", byte, repaired);
+	return 0;
+}
+"#;
+
+#[test]
+fn the_probe_s_fault_inside_its_mapped_bar_reaches_the_error_handler() {
+    let ended = probed("sigbus-probe", None);
+    assert!(
+        ended.status.success() && ended.stdout == PROBE_REPAIRED,
+        "the probe ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_constructor_that_cannot_read_the_standing_action_installs_no_handler() {
+    let ended = probed("sigbus-unread", Some("unread"));
+    assert_eq!(
+        (
+            ended.status.signal(),
+            ended.status.code(),
+            ended.stdout.as_str()
+        ),
+        (Some(SIGBUS), None, ""),
+        "the probe ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_fault_that_can_set_no_default_action_exits_with_status_135() {
+    let ended = probed("sigbus-refused", Some("refused"));
+    assert_eq!(
+        (
+            ended.status.signal(),
+            ended.status.code(),
+            ended.stdout.as_str()
+        ),
+        (None, Some(128 + SIGBUS), ""),
+        "the probe ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_map_whose_range_is_not_recorded_keeps_the_range_of_a_map_made_inside_its_rollback() {
+    let ended = probed("sigbus-rollback", Some("rollback"));
+    assert!(
+        ended.status.success() && ended.stdout == PROBE_REPAIRED,
+        "the probe ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_fault_inside_a_mapped_bar_behind_the_destructors_reaches_the_error_handler() {
+    let ended = probed("sigbus-exit", Some("exit"));
+    let counted = "read 0 behind the destructors: the error handler repaired 1\n";
+    assert!(
+        ended.status.success() && ended.stdout == counted,
+        "the probe ended {:?}:\n{}\n{}",
+        ended.status,
         ended.stdout,
         ended.stderr
     );
