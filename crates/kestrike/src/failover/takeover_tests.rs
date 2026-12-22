@@ -197,7 +197,9 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         host: standby,
         instance: instance_of(standby),
     }];
-    let shown = [instance_of(standby).as_str().to_owned()];
+    let held = volume_now(store);
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     steps
         .end_deposed(&gate, &witness, lookup, &peers, &shown)
         .unwrap();
