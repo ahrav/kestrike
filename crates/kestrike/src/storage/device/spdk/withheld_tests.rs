@@ -2100,6 +2100,61 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
     assert!(super::disk::attached().remove("0000:b7:1e.0"));
 }
 
+/// The withheld attach returns the configuration error when the rollback's register reads show that the
+/// controller remains enabled through the admin timeout. The rollback disconnects once and leaves the
+/// controller attached, and the lease, the address and the device lock stay with the process.
+#[test]
+fn a_withheld_attach_whose_rollback_proves_no_disable_returns_with_its_lease_address_and_lock_kept()
+{
+    let bdf = "0000:b7:1a.1";
+    let rig = rig(bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        script.namespace_data = None;
+        script
+            .registers
+            .extend(std::iter::repeat_n(ready_masks(), 4096));
+    });
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let brief = super::disk::SpdkConfig {
+        timeout_admin_us: 1,
+        ..CONFIG
+    };
+    let refused = Pending::<Scripted>::attach(
+        rig.setup.host(),
+        &rig.setup.lock,
+        &mut registration,
+        brief,
+        &inventory,
+        (limits(), claim),
+    )
+    .err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    let count = |call| calls().iter().filter(|&&made| made == call).count();
+    assert_eq!(
+        (count(Call::Disconnect), count(Call::Detach)),
+        (1, 0),
+        "the rollback starts one disable and detaches nothing: {:?}",
+        calls()
+    );
+    assert!(
+        SCRIPT.with_borrow(|script| !script.registers.is_empty()),
+        "premise: every register read of the rollback read the controller enabled"
+    );
+    assert_eq!(registration.devices(), 1, "the lease stays counted");
+    assert!(attached().contains(bdf), "the address stays attached");
+    let entry = inventory.nvme.unwrap();
+    assert!(
+        matches!(
+            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the device lock stays held"
+    );
+    assert!(attached().remove(bdf));
+}
+
 /// The text of one source of the driver's directory.
 fn source(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

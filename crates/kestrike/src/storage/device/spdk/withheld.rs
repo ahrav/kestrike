@@ -78,11 +78,6 @@
 //!   handle itself: the handle of an unused connect is then still the stage's, for its stop.
 //!   A fencer takes the driver of a refused install and drops the refusal's reason, so the caller's connect
 //!   closure records the refusal before returning it.
-//!
-//! Limit: the controller keeps the identifier an install set until its reset, and SPDK sends none again behind a
-//! reset where the connect's options held none. The driver resets a controller at its stop alone (`Disk::quiesce`
-//! starts the one disable), and binds no reset or reconnect, so the confirmed identifier holds for every
-//! reservation command of the driver.
 
 use std::time::{Duration, Instant};
 

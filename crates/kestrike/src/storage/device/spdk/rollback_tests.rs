@@ -1,12 +1,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::attach_tests::CONFIG;
+use super::super::acceptance::assume_supplies;
+use super::attach_tests::{CONFIG, recorded_owner_attach};
+use super::connect::{
+    HELD, admit_fresh, connect_fresh, connect_restart, connect_single_fresh, connect_single_restart,
+};
+use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, ready_masks};
 use super::reach_tests::{KINDS, relocked};
 use super::stop_tests::unproven_registers;
-use crate::native::{Environment, RegistrationStep, Watchdog, registration_tests};
+use crate::bind::DeviceKind;
+use crate::bind::authority_tests::Placement;
+use crate::failover::records::Reach;
+use crate::failover::restart::LocalSource;
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
+};
 use crate::storage::ReservationLimits;
 use crate::storage::device::{Live, recorded_attach};
 
@@ -251,4 +262,144 @@ fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback()
     assert_eq!(left, Left::kept(unconfirmed, read, false));
     assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
     assert_eq!(owed(), 1, "the native layer still owes the callback");
+}
+
+fn limits() -> ReservationLimits {
+    crate::storage::gate_fixture::limits()
+}
+
+type Connect = fn(&str, &mut ArenaRegistration<'_>);
+
+fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+    let setup = bound(bdf);
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    let (host, lock) = (setup.host(), &setup.lock);
+    drop(connect_fresh::<Scripted>(
+        host,
+        lock,
+        &Placement,
+        registration,
+        brief(),
+        limits(),
+    ));
+}
+
+fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+    let setup = bound(bdf);
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    let (host, lock) = (setup.host(), &setup.lock);
+    let record = lock.local().unwrap();
+    drop(connect_restart::<Scripted>(
+        host,
+        lock,
+        registration,
+        brief(),
+        record,
+        limits(),
+    ));
+}
+
+fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+    let held = (
+        crate::failover::assignment_tests::record(),
+        Reach::Instance,
+        &entry,
+    );
+    let (host, lock) = (setup.host(), &setup.lock);
+    drop(connect_single_restart::<Scripted>(
+        host,
+        lock,
+        registration,
+        brief(),
+        held,
+        limits(),
+    ));
+}
+
+fn single_fresh(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+    let setup = recorded_owner_attach(3, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    let (host, lock) = (setup.host(), &setup.lock);
+    let admitted = admit_fresh(host, lock, &Placement, brief(), Reach::Attached).unwrap();
+    drop(connect_single_fresh::<Scripted>(
+        host,
+        lock,
+        &Placement,
+        registration,
+        admitted,
+        Reach::Attached,
+        limits(),
+    ));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Parked {
+        why: String,
+        disconnects: usize,
+        detaches: usize,
+    },
+    Returned,
+}
+
+#[test]
+fn each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it() {
+    isolated(
+        "storage::device::spdk::rollback_tests::each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it",
+        || {
+            let rows: [(&str, Connect); 4] = [
+                ("0000:5c:16.0", fresh),
+                ("0000:5c:16.1", restart),
+                ("0000:5c:16.2", single_restart),
+                ("0000:5c:16.3", single_fresh),
+            ];
+            let connects = rows.map(|(bdf, connect)| {
+                let (ending, ended) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let parking = ending.clone();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let count = |call| calls().iter().filter(|&&made| made == call).count();
+                        let parked = Ended::Parked {
+                            why: why.to_owned(),
+                            disconnects: count(Call::Disconnect),
+                            detaches: count(Call::Detach),
+                        };
+                        parking.send(parked).unwrap();
+                    })));
+                    let (env, arena) = (
+                        Environment::detached(),
+                        crate::storage::gate_fixture::arena(),
+                    );
+                    let mut registration = registration_tests::registered(&env, &arena);
+                    connect(bdf, &mut registration);
+                    ending.send(Ended::Returned).unwrap();
+                });
+                (bdf, ended)
+            });
+            let why = format!(
+                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
+                SpdkAttachError::Capture
+            );
+            for (bdf, ended) in connects {
+                let parked = Ended::Parked {
+                    why: why.clone(),
+                    disconnects: 1,
+                    detaches: 0,
+                };
+                assert_eq!(
+                    ended.recv_timeout(Duration::from_secs(30)),
+                    Ok(parked),
+                    "{bdf}"
+                );
+                assert!(attached().contains(bdf), "{bdf}");
+            }
+        },
+    );
 }
