@@ -1738,6 +1738,8 @@ fn each_open_owns_a_value_only_once_it_names_its_process() {
 /// The seccomp filter returns 0 for `fstatfs` and leaves the output buffer
 /// unchanged. The filter binds the case's thread, so the case runs alone in
 /// a child process.
+/// `black_box` discourages inlining of `in_proc`, so its
+/// `statfs` storage can reuse the stack words that `stained` wrote.
 #[test]
 fn a_statfs_answer_that_writes_nothing_is_refused() {
     let id = "child::tests::descriptor::a_statfs_answer_that_writes_nothing_is_refused";
