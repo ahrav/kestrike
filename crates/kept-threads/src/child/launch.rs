@@ -1762,8 +1762,8 @@ impl Launched {
     /// `released` makes one [`Self::try_wait`] and returns `true` where the
     /// child is reaped, by this wait or an earlier one, or where the wait
     /// answers `ECHILD`, as it does for a child the kernel has released. It
-    /// returns `false` for a child that still runs and for every other
-    /// wait error.
+    /// returns `false` for a child that still runs, for a traced child's stop
+    /// and for every other wait error.
     pub(super) fn released(&mut self) -> bool {
         match self.try_wait() {
             Ok(status) => status.is_some(),
