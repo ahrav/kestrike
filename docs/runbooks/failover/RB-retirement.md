@@ -115,9 +115,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   (`Refused::retirement` in `failover/fresh.rs`): a fresh acquisition's `bump` with store class `unknown`, and its
   `persist` of a retained refusal at `E = 0`. Every other request names its exact tenure.
 - **Action:** For a serving owner's request, read `entries.flip`, `entries.withdrawal`, `entries.role` and
-  `entries.phase` ([reading a host report](README.md#reading-a-host-report)). For a request before service, use the
-  request's `(g, owner, E)` from this incarnation's captured `Exit::Retire`. The command that shows an incarnation's
-  exit text reads `TBD - BLOCKS EXECUTION`
+  `entries.phase` ([reading a host report](README.md#reading-a-host-report)). Treat a captured `Exit::Retire` or
+  parked status labelled `retire` as unread unless its source ties it to this owner, boot, volume and incarnation. For
+  a request before service, use the request's `(g, owner, E)` from this incarnation's captured `Exit::Retire`. The
+  command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`
   ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)). Without that text, use a separate entry
   in hand only if it names this request's target. The command that shows an incarnation's `open` line reads
   `TBD - BLOCKS EXECUTION`. Use a kept `open volume=<id> incarnation=<n> refused <cause>` line only if the capture
@@ -130,14 +131,16 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   labelled `retire` with no entry. If the restart sequence itself parks on that exit, it publishes nothing after
   `Starting` unless the read at the end of recovery finds another shard's name on the volume the shard record still
   names active with this host as owner. In that case the park offers the same parked status. Read the shard record
-  ([reading a store record](README.md#reading-a-store-record)). Neither park supplies an owner entry for the active
-  volume; without such an entry in the report, neither `retirement-requested` nor `retirement-parked-fresh` reads this
-  request. The command to decode the shard record reads `TBD - BLOCKS EXECUTION`. If its fields are unread, take
-  neither exit, retain the volume and escalate to `{escalation_owner}` with the evidence in hand. If neither an entry
-  nor the incarnation's exit text gives the request's target, take the unconfirmed-request Deviation without waiting
-  for the parked status. No host report carries that status. Include the shard record if read, any entry for this
-  request, any separate capture of the parked status for this volume and incarnation, and any refused `open` line that
-  passes the line check above.
+  ([reading a store record](README.md#reading-a-store-record)). Treat the shard record as unread unless the evidence
+  in hand shows that it names the shard of its key and the store's namespace and that the loop's store client admitted
+  it on this read. Do the same for a record below the request's `(g, E)`. Neither park supplies an owner entry for the
+  active volume; without such an entry in the report, neither `retirement-requested` nor `retirement-parked-fresh`
+  reads this request. The command to decode the shard record reads `TBD - BLOCKS EXECUTION`. If its fields are unread,
+  take neither exit, retain the volume and escalate to `{escalation_owner}` with the evidence in hand. If neither an
+  entry nor the incarnation's exit text gives the request's target, take the unconfirmed-request Deviation without
+  waiting for the parked status. No host report carries that status. Include the shard record if read, any entry for
+  this request, any separate capture of the parked status for this volume and incarnation, and any refused `open` line
+  that passes the line check above.
 - **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
   request.
 - **Timeout:** none.
