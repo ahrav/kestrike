@@ -250,6 +250,22 @@ pub(super) fn proven(release: &Release<Infallible>) -> bool {
     }
 }
 
+/// The one line a start writes on the error stream ahead of holding its thread where [`held_in_reach`] says it must not return: the client program's start and a start through the C boundary pass the same text, so the one state reads as one line.
+pub(super) const HELD_IN_REACH: &str =
+    "the release of the client's dataplane held with its port's stop unproven";
+
+/// Whether a start with `release` behind it must not return: the release is held in the device's reach. The port's attach was attempted, the release is held, and it shows no proven stop of the port ([`proven`]), so the device may still reach the memory that release kept. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused, `refused`. This parks nothing: the client program's start and the C boundary's start each hold their own thread where it says so, and both ask this, so the rule has one copy.
+pub(super) fn held_in_reach(
+    refused: Option<Stage>,
+    times: &[(bringup::Stage, u64)],
+    release: &Release<Infallible>,
+) -> bool {
+    let attach = bringup::Stage::PortAttach;
+    let attempted = refused == Some(Stage::Dataplane(attach))
+        || times.iter().any(|(stage, _)| *stage == attach);
+    attempted && release.is_err() && !proven(release)
+}
+
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
 
