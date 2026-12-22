@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 use std::collections::BTreeMap;
 
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
-use crate::failover::records::{ERA, Host, MIN_ERA, ShardRecord};
+use crate::failover::records::{ERA, Host, MIN_ERA, ShardRecord, VolumeId};
 use crate::failover::report::tests::unavailable_headroom;
 use crate::failover::report::{
     BuildIdentity, Gauge, Headroom, Phase, Reader, RecordedRole, ReportKey, VolumeEntry, Writer,
@@ -20,6 +20,7 @@ use crate::host::agent::tests::{boot_of, keys};
 use crate::host::agent::{Agent, HostSample, Inputs};
 use crate::host::link::Status;
 use crate::host::link::tests::run;
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, census_of, owner, shard};
@@ -36,6 +37,11 @@ fn gauges(attached: u64, recovering: u64) -> Headroom {
         recovery: Gauge::known(recovering, UNITS),
         ..unavailable_headroom()
     }
+}
+
+fn tenure(cell: &Cell, number: u32) -> (Host, ShardGeneration, VolumeId) {
+    let record = cell.shard(number);
+    (record.owner, record.generation, record.active)
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +121,10 @@ struct Lab {
     turned: Option<usize>,
     roles: BTreeMap<u64, (Vec<u32>, Vec<u32>)>,
     agents: Option<BTreeMap<u64, Agent>>,
+    /// Each shard's owner, generation and active volume at the run's start.
+    origin: Vec<(Host, ShardGeneration, VolumeId)>,
+    /// The shards a named standby took over in `lose`.
+    moved: Vec<u32>,
     dead: Vec<u64>,
     figures: Figures,
     cursor: usize,
@@ -135,8 +145,10 @@ enum Turn {
 impl Lab {
     fn new(hosts: u64, shards: u32, wrong: u64) -> Self {
         let bounds = config_of(shards as usize).validate().unwrap();
+        let cell = Cell::with(hosts, shards, true, bounds);
+        let origin = (1..=shards).map(|number| tenure(&cell, number)).collect();
         Self {
-            cell: Cell::with(hosts, shards, true, bounds),
+            cell,
             wrong,
             told: None,
             full: false,
@@ -147,6 +159,8 @@ impl Lab {
             turned: None,
             roles: BTreeMap::new(),
             agents: None,
+            origin,
+            moved: Vec::new(),
             dead: Vec::new(),
             figures: Figures::default(),
             cursor: 0,
@@ -314,6 +328,7 @@ impl Lab {
             let record = self.cell.shard(number);
             if record.owner == host(lost) && record.standby.is_some() {
                 super::actuate::take_over(&self.cell, number);
+                self.moved.push(number);
             }
         }
     }
@@ -570,6 +585,10 @@ impl Lab {
         );
         let world = &self.cell.fixture.world;
         assert!(self.cell.breaks.is_empty() && world.breaks.is_empty());
+        for number in (1..=self.cell.fixture.shards).filter(|number| !self.moved.contains(number)) {
+            let kept = self.origin[number as usize - 1];
+            assert_eq!(tenure(&self.cell, number), kept, "shard {number}");
+        }
     }
 }
 
