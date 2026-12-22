@@ -1205,14 +1205,25 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted_start_under(config, latch, None, prepare)
+}
+
+/// [`hosted_start`] whose rig holds `supervisor`, where the case gives one, in the place of the process's recorder: for a case that reads what stands where a containment is asked.
+pub(super) fn hosted_start_under(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    supervisor: Option<Arc<dyn Supervisor>>,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
+        let recorder: Arc<dyn Supervisor> = process.supervisor;
         Ok(hosted::runtime::Rig {
             stages: process.stages,
             platform: TestPlatform::heap(4096),
-            supervisor: process.supervisor,
+            supervisor: supervisor.unwrap_or(recorder),
             mappings: process.inventory,
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.

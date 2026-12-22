@@ -6,18 +6,21 @@ use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
-use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
+use super::super::bringup_tests::{
+    self, hosted_public_start, hosted_start, hosted_start_under, process_latch,
+};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
+use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
@@ -1362,10 +1365,20 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
 impl Scripted {
     /// A start from `config` over the process's scripted stages whose release meets the bring-up's planted fault `fault`.
     fn faulted(&self, config: Config, fault: bringup_tests::Plant) -> Result<Runtime, StartError> {
+        self.faulted_under(config, fault, None)
+    }
+
+    /// [`faulted`](Self::faulted) whose rig holds `supervisor`, where the case gives one, in the place of the process's recorder.
+    fn faulted_under(
+        &self,
+        config: Config,
+        fault: bringup_tests::Plant,
+        supervisor: Option<Arc<dyn Supervisor>>,
+    ) -> Result<Runtime, StartError> {
         let gate = Arc::clone(&self.gate);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
-        hosted_start(config, self.latch, move |script| {
+        hosted_start_under(config, self.latch, supervisor, move |script| {
             script.sized.set(Some(sized));
             script.plant.set(Some(fault));
             Box::new(move |_| gate.pass())
@@ -1426,12 +1439,32 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     assert_eq!(read, Outcome::Stopped);
 }
 
-/// A stop of a runtime over the scripted stages whose release meets `fault`, with one loan taken ahead of it: the stage the release is held at, and the causes the handle then refuses a get, an invalidate, a lend and a put through that loan with.
-fn refused_behind(fault: bringup_tests::Plant) -> (ReleaseStage, [Option<Refusal>; 4]) {
+/// A supervisor that reads, where it is asked to contain, the cause a lend through its start's handle is refused with: what a caller on another thread reads while the product's supervisor holds the asking thread for good.
+#[derive(Default)]
+struct Asked {
+    handle: OnceLock<Handle>,
+    read: Mutex<Vec<Option<Refusal>>>,
+}
+
+impl Supervisor for Asked {
+    fn contain(&self) {
+        let handle = self.handle.get().expect("the case gave its handle");
+        let cause = handle.lend().err().map(|refused| refused.cause);
+        self.read.lock().unwrap().push(cause);
+    }
+}
+
+/// What a stop of a runtime over the scripted stages whose release meets `fault` left, with one loan taken ahead of it: the stage the release is held at, the causes the handle then refuses a get, an invalidate, a lend and a put through that loan with, and what the start's supervisor read each time it was asked to contain.
+type Behind = (ReleaseStage, [Option<Refusal>; 4], Vec<Option<Refusal>>);
+
+fn refused_behind(fault: bringup_tests::Plant) -> Behind {
     let scene = Scripted::new();
-    let runtime = scene.faulted(config(), fault);
+    let asked = Arc::new(Asked::default());
+    let supervisor: Arc<dyn Supervisor> = Arc::clone(&asked) as _;
+    let runtime = scene.faulted_under(config(), fault, Some(supervisor));
     let runtime = runtime.expect("the start comes up: the fault stands in its release");
     let handle = runtime.handle();
+    assert!(asked.handle.set(handle.clone()).is_ok());
     let lent = handle.lend().expect("an entry is free");
     let held = (runtime.stop().release).expect_err("the release is held");
     let far_us = handle.now_us() + FAR_US;
@@ -1442,12 +1475,13 @@ fn refused_behind(fault: bringup_tests::Plant) -> (ReleaseStage, [Option<Refusal
         handle.lend().err().map(cause),
         lent.put(KEY, 1, 0, 0, 60_000, 0, far_us).err().map(cause),
     ];
-    (held.stage, causes)
+    let read = asked.read.lock().unwrap().clone();
+    (held.stage, causes, read)
 }
 
-/// A CONTAINMENT IS MARKED AHEAD OF ITS HOLD, on the start's own path. Two stops are held at the port's close. In the first the teardown watchdog's deadline passes ahead of that stage, so the watchdog's worker asks the start's supervisor to contain: every later call of the handle is refused under the fourth cause, the number the contract keeps for a containment, ahead of the closed admission's `Stopped`. In the second the stage refuses and nothing asks for a containment: every call reads `Stopped`, as behind any stop.
+/// A CONTAINMENT IS MARKED AHEAD OF ITS HOLD, on the start's own path. Two stops are held at the port's close. In the first the teardown watchdog's deadline passes ahead of that stage, so the watchdog's worker asks the start's supervisor to contain, once: a lend made where that supervisor is asked is already refused under the fourth cause, the number the contract keeps for a containment, and so is every later call of the handle, ahead of the closed admission's `Stopped`. In the second the stage refuses and nothing asks for a containment: the supervisor reads nothing, and every call reads `Stopped`, as behind any stop.
 ///
-/// The case rejects a start that hands its bring-up the rig's supervisor with no mark, under which the first stop reads `Stopped` as the second does, and a mark that a held release sets with no containment asked.
+/// The case rejects a start that hands its bring-up the rig's supervisor with no mark, under which the first stop reads `Stopped` as the second does; a mark set behind the rig's supervisor, which the product's parking supervisor would never reach and under which the lend made where the supervisor is asked reads `Stopped`; and a mark that a held release sets with no containment asked.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1455,14 +1489,15 @@ fn refused_behind(fault: bringup_tests::Plant) -> (ReleaseStage, [Option<Refusal
 #[test]
 fn a_teardown_that_asks_for_containment_marks_the_handle_and_one_that_refuses_does_not() {
     let close = ReleaseStage::PortClose;
+    let contained = Some(Refusal::Contained);
     assert_eq!(
         refused_behind(bringup_tests::Plant::Expire(close)),
-        (close, [Some(Refusal::Contained); 4]),
-        "the watchdog asked the start's supervisor to contain"
+        (close, [contained; 4], vec![contained]),
+        "the watchdog asked the start's supervisor to contain, behind the mark"
     );
     assert_eq!(
         refused_behind(bringup_tests::Plant::Refuse(close)),
-        (close, [Some(Refusal::Stopped); 4]),
+        (close, [Some(Refusal::Stopped); 4], Vec::new()),
         "nothing asked for a containment"
     );
 }
