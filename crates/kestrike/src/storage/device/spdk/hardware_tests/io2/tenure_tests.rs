@@ -2908,32 +2908,27 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
     Ok(found)
 }
 
-/// `signature_tokens` uses proc-macro2's token spacing. Tokenization discards ordinary comments and translates doc comments into `doc` attributes. [`untrailed`] then drops each group's trailing comma.
+/// `signature_tokens` returns text with proc-macro2's token spacing. Tokenization discards ordinary comments and converts doc comments to `doc` attributes. The output preserves all comma tokens except the parameter list's trailing comma.
 ///
 /// # Errors
 ///
-/// `signature_tokens` returns `Err` when `text` does not tokenize.
+/// `signature_tokens` returns `Err` if `syn` rejects the signature or proc-macro2 rejects the text after trailing-comma removal.
 pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
+    let signature: syn::Signature =
+        syn::parse_str(text).map_err(|error| format!("the signature does not parse: {error}"))?;
+    let last = match &signature.variadic {
+        Some(variadic) => variadic.comma,
+        None => (signature.inputs.pairs().next_back())
+            .and_then(|pair| pair.punct().map(|comma| **comma)),
+    };
+    let mut text = text.to_owned();
+    if let Some(comma) = last {
+        text.replace_range(comma.spans[0].byte_range(), "");
+    }
     let tokens: proc_macro2::TokenStream = text
         .parse()
         .map_err(|error| format!("the signature does not tokenize: {error}"))?;
-    Ok(untrailed(tokens).to_string())
-}
-
-/// Signature comparisons ignore a trailing comma in each token group.
-fn untrailed(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-    use proc_macro2::{Group, TokenTree};
-    let mut trees: Vec<TokenTree> = tokens.into_iter().collect();
-    if matches!(trees.last(), Some(TokenTree::Punct(last)) if last.as_char() == ',') {
-        trees.pop();
-    }
-    let inner = |tree| match tree {
-        TokenTree::Group(group) => {
-            TokenTree::Group(Group::new(group.delimiter(), untrailed(group.stream())))
-        }
-        other => other,
-    };
-    trees.into_iter().map(inner).collect()
+    Ok(tokens.to_string())
 }
 
 /// The extracted text includes the outer attributes of the top-level function named `name`.
