@@ -4497,40 +4497,51 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 }
 
 /// The build script rejects an install when its header digest differs from the digest in its
-/// record.
+/// record. The header digest covers `spdk/keyring.h`, which `spdk/nvme.h` includes.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
     use std::io::Write;
     use std::time::Duration;
-    let warm = Warm::new("warm-headers");
-    let script = warm.built();
-    let stood = standing(&script);
-    let header = warm.headers.join("rte_build_config.h");
-    let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
-    opened
-        .write_all(b"#define KESTRIKE_STAND_IN_DEFINE 1\n")
-        .unwrap();
-    opened
-        .set_modified(script.started() + Duration::from_secs(1))
-        .unwrap();
-    drop(opened);
-    let refused = warm.cargo(&["build"], "measured", None);
-    assert!(
-        !refused.passed,
-        "a header with a further define builds:\n{}",
-        refused.stderr
-    );
-    assert!(
-        refused.stderr.contains("the installed headers (digest ")
-            && refused.stderr.contains(") differ from the ones "),
-        "{}",
-        refused.stderr
-    );
-    assert!(
-        resampled(&stood) == stood,
-        "the refused run wrote a checked copy or the link plan"
-    );
+    let included = "spdk/keyring.h";
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("native");
+    for source in ["bindings.h", "shim.h"] {
+        let text = std::fs::read_to_string(native.join(source)).unwrap();
+        assert!(!text.contains(included), "{source} names {included}");
+    }
+    for (case, changed) in [
+        ("warm-headers", "rte_build_config.h"),
+        ("warm-included", included),
+    ] {
+        let warm = Warm::new(case);
+        let script = warm.built();
+        let stood = standing(&script);
+        let header = warm.headers.join(changed);
+        let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
+        opened
+            .write_all(b"#define KESTRIKE_STAND_IN_DEFINE 1\n")
+            .unwrap();
+        opened
+            .set_modified(script.started() + Duration::from_secs(1))
+            .unwrap();
+        drop(opened);
+        let refused = warm.cargo(&["build"], "measured", None);
+        assert!(
+            !refused.passed,
+            "{changed} with a further define builds:\n{}",
+            refused.stderr
+        );
+        assert!(
+            refused.stderr.contains("the installed headers (digest ")
+                && refused.stderr.contains(") differ from the ones "),
+            "{changed}: {}",
+            refused.stderr
+        );
+        assert!(
+            resampled(&stood) == stood,
+            "{changed}: the refused run wrote a checked copy or the link plan"
+        );
+    }
 }
 
 #[cfg(not(spdk_sys_asan))]
