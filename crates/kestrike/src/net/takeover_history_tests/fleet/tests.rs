@@ -1457,6 +1457,11 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
     let versions = &cleared.evidence.histories[hosts::FAULTED].1;
     let last = *versions.last().expect("a version of the record");
     assert!(names(&last, behind.tenure));
+    let foreign = ShardRecord {
+        shard: cleared.evidence.histories[0].0,
+        ..last
+    };
+    assert_ne!(foreign.shard, recorded.shard);
     assert!((versions.iter()).all(|v| !names(v, behind.tenure) || v.checkpoint.is_none()));
     assert_eq!(cleared.verdicts.retained, Verdict::Pass);
     let exited = cleared.credit();
@@ -1499,6 +1504,23 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                 failed.clone(),
             ),
             (
+                "a cold sweep above a recorded drop that asked and served one object, beside a second history row of its shard",
+                &|report| {
+                    resweep(report, cold, Some((1, 1)));
+                    let again = report.evidence.histories[at].clone();
+                    report.evidence.histories.push(again);
+                },
+                failed.clone(),
+            ),
+            (
+                "a cold sweep above a recorded drop that asked and served one object, behind another shard's record in its shard's history",
+                &|report| {
+                    resweep(report, cold, Some((1, 1)));
+                    report.evidence.histories[at].1.insert(0, foreign);
+                },
+                failed.clone(),
+            ),
+            (
                 "a sweep above a recorded drop that asked and served one object, with an unserved object listed under its tenure",
                 &|report| {
                     resweep(report, cold, Some((1, 1)));
@@ -1517,6 +1539,31 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
             (
                 "a sweep above a recorded drop that asked no object and served one",
                 &|report| resweep(report, cold, Some((0, 1))),
+                passed.clone(),
+            ),
+            (
+                "a sweep above a recorded drop that asked no object and served one, beside an identical second history row of its shard",
+                &|report| {
+                    resweep(report, cold, Some((0, 1)));
+                    let again = report.evidence.histories[at].clone();
+                    report.evidence.histories.push(again);
+                },
+                failed.clone(),
+            ),
+            (
+                "a sweep above a recorded drop that asked no object and served one, with another shard's record appended to its shard's history",
+                &|report| {
+                    resweep(report, cold, Some((0, 1)));
+                    report.evidence.histories[at].1.push(foreign);
+                },
+                failed.clone(),
+            ),
+            (
+                "a second history row of a shard with no recorded drop",
+                &|report| {
+                    let again = report.evidence.histories[0].clone();
+                    report.evidence.histories.push(again);
+                },
                 passed.clone(),
             ),
             (
@@ -1582,9 +1629,16 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
         (2, 2)
     );
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let boot = hosted.shards[0].recoveries[0].tenure;
+    assert_eq!(hosted.shards[0].placement.shard.get(), 1);
+    assert!(hosted.duties.lines.contains(&(1, boot)));
     let without_the_boot_sweep: Edit<'_> = &|report| {
         report.shards[0].recoveries.remove(0);
         report.evidence.retention[0].sweeps.remove(0);
+    };
+    let counted_out: Edit<'_> = &|report| {
+        without_the_boot_sweep(report);
+        report.evidence.retention[0].activations = 1;
     };
     misread(
         &hosted,
@@ -1601,9 +1655,23 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
             ),
             (
                 "a boot recovery and its sweep left out of a row that counts one activation fewer",
+                counted_out,
+                unbacked(1),
+            ),
+            (
+                "a boot recovery and its sweep left out of a row that counts one activation fewer, beside a host log that lists the boot tenure as deposed before its session opened",
                 &|report| {
-                    without_the_boot_sweep(report);
-                    report.evidence.retention[0].activations = 1;
+                    counted_out(report);
+                    report.hosts.deposed_unopened.push((1, boot));
+                },
+                unbacked(1),
+            ),
+            (
+                "a boot recovery and its sweep left out of a row that counts one activation fewer, beside activations that leave the boot tenure's entry out",
+                &|report| {
+                    counted_out(report);
+                    let logged = &mut report.evidence.activations;
+                    logged.retain(|&(shard, tenure, _)| (shard.get(), tenure) != (1, boot));
                 },
                 unbacked(1),
             ),
@@ -1704,7 +1772,7 @@ fn misread_of_a_checkpoint_of_no_entry() -> Vec<(String, Judgment)> {
 
 #[test]
 fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit() {
-    let backing = "a retention row holds other sweeps than its shard's recoveries or counts fewer activations than its shard's served tenures, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
+    let backing = "a retention row holds other sweeps than its shard's recoveries or counts fewer activations than its shard's recoveries and the further tenures with a recovery line, or a recovery of its shard takes no activation of its own or a recovery line of its shard names none, or the shard's unserved objects do not account for a sweep, or the shard holds a recovery above a recorded drop and no one history row of its own records";
     assert_eq!(backing, oracles::RETENTION_BACKING);
     let unretained = "a shard row names a shard that no retention row names";
     assert_eq!(unretained, oracles::UNRETAINED_ROW);

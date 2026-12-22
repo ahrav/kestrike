@@ -2351,6 +2351,9 @@ fn judge(
             .filter(|(tenure, _)| !dropped.contains(tenure))
             .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
             .collect();
+        let lined = (duties.lines.iter())
+            .filter(|(of, _)| *of == row.shard.get())
+            .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
@@ -2364,13 +2367,17 @@ fn judge(
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
         let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
         let history = match (histories.next(), histories.next()) {
-            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => versions,
-            _ => &[][..],
+            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => {
+                Some(&versions[..])
+            }
+            _ => None,
         };
+        let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
+        let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
+        let sourced = history.is_some() || !behind;
         let cold_behind_a_drop = |tenure: Tenure| {
-            let loaded = first_naming(history, tenure);
-            dropped.iter().any(|drop| *drop < tenure)
-                && loaded.is_some_and(|version| version.checkpoint.is_none())
+            let loaded = first_naming(history.unwrap_or_default(), tenure);
+            behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
         };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
@@ -2386,7 +2393,8 @@ fn judge(
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        taken && counted && sweeps.eq(row.sweeps.iter().copied()) && accounted
+        let backed = sweeps.eq(row.sweeps.iter().copied());
+        lined && taken && counted && backed && sourced && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
