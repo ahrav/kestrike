@@ -740,7 +740,7 @@ impl<'e> EnaPort<'e> {
         (counts.iter().all(Option::is_some)).then(|| counts.map(Option::unwrap_or_default))
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number. The driver's read by ID reports no failed fetch of these counters: where the device fails that command, the call still counts each ID as read and gives numbers the driver did not get from the device, so the IDs found read as numbers.
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
         let ids = self
             .allowance_ids
