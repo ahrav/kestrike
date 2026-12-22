@@ -843,8 +843,13 @@ fn captured(root: &Path, install: &select::Install, out: &Path) -> PathBuf {
         let copied = select::regular(file).and_then(|opened| {
             let mut from =
                 opened.ok_or_else(|| io::Error::other("the entry is no regular file"))?;
+            let modified = from.metadata()?.modified()?;
             from.read_to_end(&mut bytes)?;
-            io::Write::write_all(&mut fs::File::create_new(staged.join(name))?, &bytes)
+            let mut made = fs::File::create_new(staged.join(name))?;
+            io::Write::write_all(&mut made, &bytes)?;
+            // Cargo reruns the build script when a path listed by `rerun-if-changed` has a
+            // modification time later than the script's last start.
+            made.set_modified(modified)
         });
         copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", file.display())));
         let _ = writeln!(lines, "{}  {name}", sha256::hex(&bytes));
