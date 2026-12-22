@@ -2846,9 +2846,12 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let escaped = macro_use_in(&dir);
     fs::remove_file(dir.join("src/escaped.rs")).expect("the file is removed");
-    made("src", "folded.RS", inner);
-    let folded = macro_use_in(&dir);
-    fs::remove_file(dir.join("src/folded.RS")).expect("the file is removed");
+    let folded = ["folded.RS", "folded.Rs", "folded.rS"].map(|name| {
+        made("src", name, inner);
+        let walked = macro_use_in(&dir);
+        fs::remove_file(dir.join("src").join(name)).expect("the file is removed");
+        (name, walked)
+    });
     planted(&dir.join("src/bytes.rs"), [0xff]);
     let bytes = macro_use_in(&dir);
     fs::remove_file(dir.join("src/bytes.rs")).expect("the file is removed");
@@ -2971,8 +2974,10 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert_eq!(beside, Err(refusal.to_owned()));
     let refusal = "crates/kestrike-tools/src/escaped.rs: line 1 holds macro_escape";
     assert_eq!(escaped, Err(refusal.to_owned()));
-    let refusal = "crates/kestrike-tools/src/folded.RS: line 1 holds macro_use";
-    assert_eq!(folded, Err(refusal.to_owned()));
+    for (name, walked) in folded {
+        let refusal = format!("crates/kestrike-tools/src/{name}: line 1 holds macro_use");
+        assert_eq!(walked, Err(refusal), "{name}");
+    }
     let refusal = "crates/kestrike-tools/src/bytes.rs: the file is no UTF-8 text";
     assert_eq!(bytes, Err(refusal.to_owned()));
     assert!(
@@ -3032,14 +3037,14 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
             "crates/kestrike-tools/{parent}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use"
         ))
     };
-    let folded = [
+    let through_parents = [
         "src/tools/mod.RS",
         "src/Tools/Mod.rs",
         "src/LIB.rs",
         "src/main.rs",
     ]
     .map(through);
-    assert_eq!(folded_parents, folded);
+    assert_eq!(folded_parents, through_parents);
     assert_eq!(twice, Ok(3), "a file that two attributes load counts once");
     assert_eq!(shared, Ok(4), "a file that both parents load counts once");
     assert_eq!(restored, Ok(2));
