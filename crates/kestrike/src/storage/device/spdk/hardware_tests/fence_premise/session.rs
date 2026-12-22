@@ -269,9 +269,8 @@ const OWN_KEY_LIMITS: [&str; 3] = [
      host had set up and not seen completed when it sent a Preempt-and-Abort of its own key over the attach that \
      carries them, with no controller disable ahead; a counted trial holds an identified earlier write of the \
      sender's own that the controller ended with the status of an abort by a preempt, status type 0 and code \
-     0x1b, in the place of a completion; it shows that the controller had not completed that write when the \
-     preempt acted, and shows neither that the service held no further attempt, nor that no byte of the aborted \
-     write reached the medium, nor a time at the device",
+     0x1b, in the place of a completion; it shows neither that the service held no further attempt, nor that no \
+     byte of the aborted write reached the medium, nor a time at the device",
     "the own key's form shows no restart and no host loss: no controller disable, detach, connect or death of a \
      process stands between its writes and its fence, so its trials are counted with none of the restart's form \
      and show nothing of a write outstanding at a disable, at a death or behind a successor's attach",

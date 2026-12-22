@@ -777,9 +777,8 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
     assert_eq!(limits.len(), 7);
     let counted = "a counted trial holds an identified earlier write of the sender's own that the controller \
                    ended with the status of an abort by a preempt, status type 0 and code 0x1b, in the place of \
-                   a completion; it shows that the controller had not completed that write when the preempt \
-                   acted, and shows neither that the service held no further attempt, nor that no byte of the \
-                   aborted write reached the medium, nor a time at the device";
+                   a completion; it shows neither that the service held no further attempt, nor that no byte \
+                   of the aborted write reached the medium, nor a time at the device";
     let apart = "so its trials are counted with none of the restart's form";
     let named = "is named in the trial's veto and stands in the meeting's count and in its census under success";
     let held = |at: usize, words: &str| {
