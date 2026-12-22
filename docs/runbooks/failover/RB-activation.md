@@ -485,8 +485,14 @@ file under such a name, as a staging name.
   (`failover/planned/request.rs`), `RequestSink::deliver` answers only `Delivered` or `Unknown`
   (`failover/zone_loop/sources.rs`), and no production sink exists. The bound ends one wait of the emergency
   stop procedure `RB-emergency-stop`, step 4: the wait for a copy of an abandoned action's request that reached
-  no owner, read from a report of the owner issued after the bound has passed that shows no mark of the
-  operation; a report issued earlier can precede the owner's taking of the copy. It ends no hold for an action whose owner's report shows the
+  no owner. That end is read from the owner's entry for the action's shard and volume at the action's tenure,
+  built from a status the owner published after the bound has passed, where the entry shows no mark of the
+  operation. A report sealed after the bound does not give that reading by itself: the host agent seals a
+  status for `STALE_US` after its arrival (`Received::fresh_at` of the host agent), so such a report can carry a status the owner
+  published ahead of the bound and ahead of its taking of the copy. A report with no entry for the shard at
+  that tenure, and an entry whose exit names another operation, show nothing of this one. The read that shows
+  the entry's status published after the bound is `TBD - BLOCKS EXECUTION`; until it exists, that step's three
+  proofs alone end the wait. It ends no hold for an action whose owner's report shows the
   request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
   its read of the write, stand past the bound. An `Abandon`

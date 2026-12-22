@@ -273,7 +273,12 @@ abandoned action is accounted for.
   production request transport exists on this tree; `RequestSink` in `failover/zone_loop/sources.rs`).
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound) keeps the production gate
   closed until one is stated. Once stated, that bound ends one wait alone: the wait for a copy that reached no
-  owner, read from a report of the owner issued after the bound has passed that shows no mark of the operation.
+  owner, read from the owner's entry for the action's shard and volume at the action's tenure, built from a
+  status the owner published after the bound has passed, that shows no mark of the operation. A report sealed
+  after the bound can carry a status published ahead of it, so the seal's time does not give that reading, and
+  the read that does is `TBD - BLOCKS EXECUTION`
+  ([RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound)): until it exists the three
+  proofs alone end the wait.
   An action whose owner's report shows the request taken, and an abandoned transfer whose write may be
   submitted, stay held to the three proofs and to the read of the write past the bound.
 - **Deviation:** an abandoned action shows none of the three, or an abandoned transfer shows proof 3 with no read
