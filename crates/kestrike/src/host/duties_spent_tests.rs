@@ -158,15 +158,33 @@ fn duties_on<'w>(
 
 fn spent_tenure(volume: (Shared, Media), capture: bool, early: bool) -> (Spent, (Shared, Media)) {
     let registry = crate::host::recover_tests::own_holds();
-    let (spent, volume, _) = spent_tenure_as(None, (volume, registry), (capture, early), None);
+    let world = (volume, registry);
+    let (spent, volume, _) = spent_tenure_as(None, world, (capture, early), None, &Probes::warm());
     (spent, volume)
 }
 
 /// [`spent_tenure`] with no capture policy and no early INVALIDATE, under `lapse` at its certification write.
 fn spent_tenure_lapsing(volume: (Shared, Media), lapse: Lapse) -> (Spent, (Shared, Media)) {
     let registry = crate::host::recover_tests::own_holds();
-    let tenure = spent_tenure_as(None, (volume, registry), (false, false), Some(lapse));
+    let world = (volume, registry);
+    let tenure = spent_tenure_as(None, world, (false, false), Some(lapse), &Probes::warm());
     (tenure.0, tenure.1)
+}
+
+struct Probes {
+    gets: Vec<u8>,
+    resident: u8,
+    absent: u8,
+}
+
+impl Probes {
+    fn warm() -> Self {
+        Self {
+            gets: vec![1, 2, 3, 9],
+            resident: 1,
+            absent: 9,
+        }
+    }
 }
 
 /// [`spent_tenure`] over the reservation table `registry`. With `successor`, the tenure is the restart of that host,
@@ -177,6 +195,7 @@ fn spent_tenure_as(
     (volume, registry): ((Shared, Media), crate::storage::gate_fixture::Control),
     (capture, early): (bool, bool),
     lapse: Option<Lapse>,
+    probes: &Probes,
 ) -> (
     Spent,
     (Shared, Media),
@@ -197,7 +216,8 @@ fn spent_tenure_as(
         }
         let (mut meanwhile, mut designated) = (None, false);
         let stopped = Cell::new(None::<(u64, usize)>);
-        let gets = RefCell::new(GetRun::new(&[1, 2, 3, 9]));
+        let gets = RefCell::new(GetRun::new(&probes.gets));
+        let (resident, gone) = (object_key(probes.resident), object_key(probes.absent));
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
         let (wired, acknowledged) = (Cell::new(None::<bool>), Cell::new(false));
         let mut filling: Filling<'_> = None;
@@ -211,7 +231,7 @@ fn spent_tenure_as(
                 let active = client.state() == crate::net::SessionState::Active;
                 if mutated.get() && active && wired.get().is_none() {
                     let (low, high) = ABSENT;
-                    wired.set(Some(client.invalidate(object_key(9), low, high).is_ok()));
+                    wired.set(Some(client.invalidate(gone, low, high).is_ok()));
                 }
                 drop(client);
                 if mutated.get() && !got.get() {
@@ -250,13 +270,9 @@ fn spent_tenure_as(
                 let goes_on = opens == 1 && !duties.writing && duties.open != Open::Stopped;
                 if goes_on && meanwhile.is_none() {
                     let mut budget = WorkBudget::new(1 << 20);
-                    let direct = owner.invalidate(&object_key(9), 4, &mut budget).map(drop);
-                    let interval = owner.invalidate_interval(
-                        &object_key(9),
-                        absent_interval(),
-                        4,
-                        &mut budget,
-                    );
+                    let direct = owner.invalidate(&gone, 4, &mut budget).map(drop);
+                    let interval =
+                        owner.invalidate_interval(&gone, absent_interval(), 4, &mut budget);
                     let (interval, history) = (interval.map(drop), Err(InvalidateError::History));
                     assert_eq!(
                         (direct, interval),
@@ -268,25 +284,21 @@ fn spent_tenure_as(
                 if duties.open == Open::Stopped && stopped.get().is_none() {
                     stopped.set(Some((now, commits(&store))));
                     let fencing = owner.coverage_mut().expect("the fencing");
-                    let refused = |n| !fencing.admits(&object_key(n), CacheVersion(4));
-                    covered = Some((refused(8), refused(9)));
+                    let refused = |key| !fencing.admits(key, CacheVersion(4));
+                    covered = Some((refused(&object_key(8)), refused(&gone)));
                 }
                 let Some((at, _)) = stopped.get() else {
                     return exit;
                 };
                 if fill.is_none() {
-                    fill = fill_step(owner, storage, &mut filling, 9);
+                    fill = fill_step(owner, storage, &mut filling, probes.absent);
                 } else if invalidate.is_none() {
                     let mut budget = WorkBudget::new(1 << 20);
-                    let refused = owner.invalidate(&object_key(1), 4, &mut budget);
+                    let refused = owner.invalidate(&resident, 4, &mut budget);
                     invalidate = Some(refused.map(drop));
-                    direct = Some(owner.invalidate(&object_key(9), 4, &mut budget).map(drop));
-                    let refused = owner.invalidate_interval(
-                        &object_key(9),
-                        absent_interval(),
-                        4,
-                        &mut budget,
-                    );
+                    direct = Some(owner.invalidate(&gone, 4, &mut budget).map(drop));
+                    let refused =
+                        owner.invalidate_interval(&gone, absent_interval(), 4, &mut budget);
                     absent = Some(refused.map(drop));
                     mutated.set(true);
                 }
@@ -333,6 +345,22 @@ fn assert_stopped_on_spent(spent: &Spent, attempts: u32, case: &str) {
 /// does: the open stopped and the entry reading `spent`, every mutation refused `History` with no write behind the
 /// stop, and the hits served from the warm load.
 fn assert_stopped(spent: &Spent, opens: &[Result<bool, WriteRefused>], attempts: u32, case: &str) {
+    assert_refuses_behind_the_stop(spent, opens, attempts, case);
+    let hits = [
+        (1, Fetched::Complete, replaced(1)),
+        (2, Fetched::Complete, replaced(2)),
+        (3, Fetched::Missing, Vec::new()),
+        (9, Fetched::Missing, Vec::new()),
+    ];
+    assert_eq!(spent.served, hits, "{case}: hits from the warm load");
+}
+
+fn assert_refuses_behind_the_stop(
+    spent: &Spent,
+    opens: &[Result<bool, WriteRefused>],
+    attempts: u32,
+    case: &str,
+) {
     assert_eq!(spent.opens, opens, "{case}: the opens");
     assert_eq!(
         (spent.open, spent.observed.spent),
@@ -354,12 +382,12 @@ fn assert_stopped(spent: &Spent, opens: &[Result<bool, WriteRefused>], attempts:
     assert_eq!(
         spent.absent,
         Some(Err(InvalidateError::History)),
-        "{case}: object 9"
+        "{case}: the absent key"
     );
     assert_eq!(
         spent.direct,
         Some(Err(InvalidateError::History)),
-        "{case}: object 9, direct"
+        "{case}: the absent key, direct"
     );
     assert_eq!(spent.fill, Some(Err(FillPublishError::History)), "{case}");
     assert_eq!(
@@ -367,13 +395,6 @@ fn assert_stopped(spent: &Spent, opens: &[Result<bool, WriteRefused>], attempts:
         Some(Err(InvalidateError::History)),
         "{case}"
     );
-    let hits = [
-        (1, Fetched::Complete, replaced(1)),
-        (2, Fetched::Complete, replaced(2)),
-        (3, Fetched::Missing, Vec::new()),
-        (9, Fetched::Missing, Vec::new()),
-    ];
-    assert_eq!(spent.served, hits, "{case}: hits from the warm load");
     let observed = &spent.observed;
     assert_eq!(
         (
@@ -564,6 +585,42 @@ fn restart_settled(
 fn last_ends(store: &Shared) -> Option<(u64, u64)> {
     let last = shard_record(store).ancestry.as_slice().last().copied();
     last.map(|suffix| (suffix.certified, suffix.end))
+}
+
+#[test]
+fn a_spent_open_behind_an_unwritten_last_block_certifies_to_the_block_its_load_read_and_a_restart_holds_the_same()
+ {
+    let (store, media, _) = warm_volume_at(LSN_LIMIT - 1, (0, 2), |replace, entries| {
+        let three = (entries.iter()).find(|entry| entry.key == object_key(3));
+        vec![
+            replace,
+            invalidation_of(three.expect("the checkpoint holds object 3")),
+        ]
+    });
+    assert_eq!(
+        last_ends(&store),
+        Some((LSN_LIMIT - 1, LSN_LIMIT + 1)),
+        "premise: the suffix reserves the last two LSNs and certifies none"
+    );
+    let at = block_unit(LSN_LIMIT) as usize * IO_UNIT;
+    assert!(
+        media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 0),
+        "premise: the block of the last LSN was never written"
+    );
+    let before = shard_record(&store).attempts;
+    let reserved = Some((LSN_LIMIT, LSN_LIMIT + 1));
+    let (first, volume) = spent_tenure((store, media), false, false);
+    assert_stopped_on_spent(&first, before + 1, "unwritten tail, first");
+    assert_eq!(
+        last_ends(&volume.0),
+        reserved,
+        "the open certified the one block its load read, and the last LSN stays reserved"
+    );
+    let (second, volume) = spent_tenure(volume, false, false);
+    assert_stopped_on_spent(&second, before + 2, "unwritten tail, restart");
+    assert_eq!(last_ends(&volume.0), reserved, "the restart's open");
 }
 
 /// A spent tenure over a record that certifies no block of the predecessor's suffix, under `lapse` at the open's
@@ -950,7 +1007,8 @@ fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_
         let before = shard_record(&volume.0);
         assert_eq!(before.standby, Some(c_host()), "premise: C is named");
         let registry = crate::host::recover_tests::own_holds();
-        let tenure = spent_tenure_as(None, (volume, registry), (capture, false), None);
+        let world = (volume, registry);
+        let tenure = spent_tenure_as(None, world, (capture, false), None, &Probes::warm());
         let (first, volume, registry) = tenure;
         let case = format!("capture {capture}");
         assert_stopped_on_spent(&first, before.attempts + 1, &format!("{case}, the owner"));
@@ -963,8 +1021,14 @@ fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_
             "{case}: the takeover changes the owner, E and the standby alone"
         );
         let standby = crate::host::recover_tests::Identity::standby();
-        let (second, volume, _) =
-            spent_tenure_as(Some(standby), (volume, registry), (capture, false), None);
+        let world = (volume, registry);
+        let (second, volume, _) = spent_tenure_as(
+            Some(standby),
+            world,
+            (capture, false),
+            None,
+            &Probes::warm(),
+        );
         assert_stopped_on_spent(
             &second,
             written.attempts + 1,
@@ -977,6 +1041,111 @@ fn a_takeover_behind_a_spent_stop_keeps_the_record_s_manifest_and_its_successor_
                 ..after
             },
             written,
+            "{case}: the successor's tenure changes E alone"
+        );
+    }
+}
+
+type Ended = (
+    Option<crate::failover::planned::ExitKind>,
+    super::step_tests::Held,
+    crate::failover::records::ShardRecord,
+    ((Shared, Media), crate::storage::gate_fixture::Control),
+);
+
+fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, seed: u64) -> Ended {
+    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
+    let (store, media, _) = warm_volume_at(LSN_LIMIT - left, (1, 1), |replace, _| vec![replace]);
+    let own = crate::failover::restart::tests::own();
+    let alone = crate::failover::fresh::tests::registrant(own, 1, true);
+    let registry = crate::host::fencer_tests::shared_table(vec![alone]);
+    let mut held = warm_objects();
+    let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
+    super::roll_tests::reset();
+    let cycled = crate::host::serve::tests::inline(|| {
+        run_cycle_as(
+            (
+                crate::host::recover_tests::Identity::owner(),
+                registry.clone(),
+            ),
+            (store, media),
+            (&mut held, &mut choices, &mut reached),
+            Some(trigger),
+        )
+    });
+    let (volume, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
+    let ended = shard_record(&volume.0);
+    let kind = super::roll_tests::started_kind();
+    (kind, held, ended, (volume, registry))
+}
+
+#[test]
+fn the_successor_of_a_tenure_that_used_the_last_lsn_and_rolled_or_transferred_serves_its_objects_and_stops_spent()
+ {
+    use super::roll_tests::Trigger;
+    use crate::failover::planned::ExitKind;
+    use crate::host::recover_tests::Identity;
+    let c = crate::failover::takeover::tests::c_host();
+    let end = LSN_LIMIT + 1;
+    let rows = [
+        (Trigger::Handoff, 4, 7, true),
+        (Trigger::Handoff, 5, 9, false),
+        (Trigger::Transfer, 4, 7, true),
+        (Trigger::Transfer, 5, 9, false),
+    ];
+    for (trigger, left, seed, cut_at_the_end) in rows {
+        let case = format!("{trigger:?} with {left} LSNs left, seed {seed}");
+        let (kind, held, ended, world) = ended_behind_the_last_lsn(trigger, left, seed);
+        let (started, successor) = match trigger {
+            Trigger::Transfer => (ExitKind::Transfer { target: c }, Identity::standby()),
+            _ => (ExitKind::Roll { publish: true }, Identity::owner()),
+        };
+        assert_eq!(kind, Some(started), "premise: {case}: the tenure's exit");
+        let last = ended.ancestry.as_slice().last().copied();
+        let last = last.map(|suffix| (suffix.certified, suffix.end));
+        let used = match cut_at_the_end {
+            true => (ended.cut, last) == (end, None),
+            false => ended.cut < end && last == Some((end, end)),
+        };
+        assert!(
+            used,
+            "premise: {case}: the tenure used the last LSN and left the cut {} and the last suffix {last:?}",
+            ended.cut
+        );
+        let keys: Vec<u8> = super::step_tests::KEYS.collect();
+        let absent = keys.iter().copied().find(|n| !held.contains_key(n));
+        let probes = Probes {
+            absent: absent.expect("premise: a key the tenure left absent"),
+            resident: *held
+                .keys()
+                .next()
+                .expect("premise: an object the tenure held"),
+            gets: keys,
+        };
+        let (spent, volume, _) =
+            spent_tenure_as(Some(successor), world, (false, false), None, &probes);
+        let opens = [Err(WriteRefused::Spent)];
+        assert_eq!(
+            spent.served.len(),
+            probes.gets.len(),
+            "{case}: every GET ended"
+        );
+        for got in spent.served.iter().cloned() {
+            let judged = super::step_tests::judged(&held, got);
+            assert_eq!(
+                judged,
+                Ok(()),
+                "{case}: the successor serves what the tenure held"
+            );
+        }
+        assert_refuses_behind_the_stop(&spent, &opens, ended.attempts + 1, &case);
+        let after = shard_record(&volume.0);
+        assert_eq!(
+            crate::failover::records::ShardRecord {
+                attempts: ended.attempts,
+                ..after
+            },
+            ended,
             "{case}: the successor's tenure changes E alone"
         );
     }

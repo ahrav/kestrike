@@ -1246,3 +1246,72 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
         );
     }
 }
+
+type Sealed = Vec<(bool, Vec<(Option<crate::failover::serving::State>, bool)>)>;
+
+fn sealed_beside(volume: (Shared, Media)) -> Sealed {
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let mut owner = Owner {
+            agent: agent_of(a_host(), &store),
+            link: Box::leak(Box::default()),
+        };
+        let mut duties = linked_duties(&stage, records(), owner.link);
+        let sealed = RefCell::new(Sealed::new());
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if sealed.borrow().len() >= 4 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                let exit = duties.turn(a, now);
+                let stopped = duties.observed().spent;
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                if let Some(bytes) = &out.report {
+                    let report = Reader::default().accept(bytes, reader_key);
+                    let report = report.expect("the reader accepts the sealed report");
+                    let own = (report.entries.iter())
+                        .filter(|entry| entry.shard == shard())
+                        .map(|entry| (entry.serving, entry.spent))
+                        .collect();
+                    sealed.borrow_mut().push((stopped, own));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        sealed.into_inner()
+    })
+}
+
+#[test]
+fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status() {
+    use crate::failover::serving::State;
+    let serving = |spent| vec![(Some(State::Serving), spent)];
+    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume());
+    assert!(
+        spent.len() >= 4 && spent.iter().all(|(stopped, _)| *stopped),
+        "premise: the open stopped ahead of each report the stage sealed: {spent:?}"
+    );
+    assert!(
+        spent.iter().all(|(_, own)| *own == serving(true)),
+        "each report sealed behind the stop holds the tenure's entry with the spent flag: {spent:?}"
+    );
+    let unspent = sealed_beside(warm_volume_certified(0));
+    assert!(
+        unspent.len() >= 4
+            && unspent
+                .iter()
+                .all(|sealed| *sealed == (false, serving(false))),
+        "a tenure whose record leaves LSNs seals the entry with no spent flag: {unspent:?}"
+    );
+}
