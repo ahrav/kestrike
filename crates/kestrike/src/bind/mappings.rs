@@ -983,6 +983,8 @@ impl Mappings {
     /// # Errors
     ///
     /// `read_bytes` propagates open errors, including `NotFound` for an absent file.
+    /// `read_bytes` reports a post-open `fstat` failure with `NotFound` as `Other`, retaining the operation,
+    /// path, and OS error as the cause.
     /// It returns
     /// `InvalidData` for directories, special files, metadata `accept` refuses, or files longer than `bound` bytes,
     /// checked against the opened file's length before the read and against the bytes read after it.
