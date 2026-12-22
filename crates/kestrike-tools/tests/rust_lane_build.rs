@@ -18,7 +18,7 @@ use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
-use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -1432,8 +1432,8 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
 }
 
 /// `owner_fixture` writes under `root` a package `kestrike-aws` with no dependency, a workspace of its own, and
-/// one binary, `kestrike-owner`, which prints `built by cargo with N variables` on standard error for the N
-/// variables of its environment and exits 2.
+/// one binary, `kestrike-owner`, which prints `built by cargo with N variables patches=` and [`PAIR`] on
+/// standard error for the N variables of its environment and exits 2.
 fn owner_fixture(root: &Path) {
     made(root);
     made(&root.join("src"));
@@ -1449,8 +1449,10 @@ fn owner_fixture(root: &Path) {
     );
     fresh(
         &root.join("src/main.rs"),
-        "fn main() {\n    eprintln!(\"built by cargo with {} variables\", std::env::vars_os().count());\n    \
-         std::process::exit(2);\n}\n",
+        &format!(
+            "fn main() {{\n    eprintln!(\"built by cargo with {{}} variables patches={{}}\", \
+             std::env::vars_os().count(), {PAIR:?});\n    std::process::exit(2);\n}}\n"
+        ),
     );
 }
 
@@ -1460,7 +1462,8 @@ fn owner_fixture(root: &Path) {
 /// stable's Cargo and a fixture package whose binary states the count of its environment's variables; the
 /// launcher is a stand-in that starts the tools' binary Cargo built for this test executable. With the
 /// host triple named as Cargo's build target, and with no target named, the probe passes on the built binary's
-/// line, which counts no variable, while a stand-in that prints another line and exits 2 stands at the host
+/// line, which counts no variable and ends with a pair of digests, while a stand-in that prints another line and
+/// exits 2 stands at the host
 /// path ahead of the start. Under the triple the stand-in keeps its bytes: Cargo wrote the binary elsewhere.
 #[test]
 fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_host_path() {
@@ -1473,7 +1476,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     };
     let script = lane_script();
     let start = first(
-        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
+        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe pair 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
         body(&script, "workspace"),
     )[1]
     .to_owned();
@@ -1481,7 +1484,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     let program = format!(
         "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\nrunner_variable\n\
          lab=(env CARGO_TARGET_DIR=\"$LAB\" CARGO_BUILD_BUILD_DIR=\"$LAB\" cargo \"+$STABLE\")\n\
-         lab_line='built by cargo with 0 variables'\nset -o noclobber\n{start}\n"
+         lab_line='built by cargo with 0 variables patches='\nset -o noclobber\n{start}\n"
     );
     let left = "#!/bin/sh\necho 'left at the host path' >&2\nexit 2\n";
     let rows = [
@@ -1536,7 +1539,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
         assert_eq!(ran.code, Some(0), "{row}: {shown}");
         assert_eq!(
             lane.read("evidence/lab-line.txt"),
-            "built by cargo with 0 variables\n",
+            format!("built by cargo with 0 variables patches={PAIR}\n"),
             "{row}: {shown}"
         );
         let kept = fs::read_to_string(&standing).unwrap_or_default() == left;
