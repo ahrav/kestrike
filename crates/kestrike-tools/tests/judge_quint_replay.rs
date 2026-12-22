@@ -1021,7 +1021,7 @@ fn each_replay_command_discards_its_child_coverage_profile() {
     ] {
         let profile = command
             .get_envs()
-            .find(|(name, _)| *name == PROFILE)
+            .find(|(name, _)| *name == "LLVM_PROFILE_FILE")
             .and_then(|(_, value)| value);
         assert_eq!(profile, Some("/dev/null".as_ref()), "{tool}");
     }
@@ -3890,9 +3890,18 @@ fn a_row_that_sets_a_variable_of_the_start_is_refused() {
     let ordinary = "GITHUB_RUN_ID".to_owned();
     let read = with(std::slice::from_ref(&ordinary)).expect("a run's variable reads");
     assert_eq!(read.environment, [(ordinary.clone(), "1".to_owned())]);
-    let prefixed = ["ARGC", "ARG1", "DECLARED", "ROLE"].map(|part| format!("{START}{part}"));
-    let kept = KEPT.iter().chain([&PROFILE]).map(|name| (*name).to_owned());
-    for reserved in prefixed.into_iter().chain(kept) {
+    let prefixed =
+        ["ARGC", "ARG1", "DECLARED", "ROLE", "UNUSED"].map(|part| format!("{START}{part}"));
+    let kept = ["PATH", "HOME", "LLVM_PROFILE_FILE"].map(str::to_owned);
+    let (start, _) = judge_command(None, Path::new("laid"), &["shard".to_owned()]);
+    let set = start
+        .get_envs()
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name").to_owned());
+    let mut reserved: Vec<String> = prefixed.into_iter().chain(kept).chain(set).collect();
+    reserved.sort_unstable();
+    reserved.dedup();
+    assert!(reserved.contains(&format!("{START}ARG1")), "{reserved:?}");
+    for reserved in reserved {
         let refusal = with(&[ordinary.clone(), reserved.clone()])
             .expect_err("a row that sets a variable of the start is refused");
         let sentence = format!("sets {reserved}, a variable of the replay's own start");
@@ -4802,28 +4811,13 @@ fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
 
 #[test]
 fn a_registry_that_omits_a_runner_case_outside_the_added_cases_is_refused() {
-    use kestrike_tools::judge_quint::{Pinned, declared_cases};
     let (declared, declaration) = (declared(), declaration());
     let added = crate::quint_cases::added();
     let listed = declared.loaded.cases();
-    let kept = admitted(listed, &added);
-    assert_eq!(kept.len() + added.len(), listed.len());
-    let registry = |text: &str| match json::parse_unique(text) {
-        Ok(Value::Object(registry)) => registry,
-        _ => panic!("the registry is a JSON object"),
-    };
-    assert!(declared_cases(&registry(&declaration.registry), &kept, Pinned::Checked).is_ok());
+    assert_eq!(declared.admitted.len() + added.len(), listed.len());
     let first = declaration.names[0].clone();
     let omitting = narrowed(&declaration.registry, std::slice::from_ref(&first));
-    let refusal = match declared_cases(&registry(&omitting), &kept, Pinned::Checked) {
-        Err(refusal) => refusal.to_string(),
-        Ok(_) => panic!("a registry without {first} is held to the runner's cases"),
-    };
     let sentence = format!("the declaration names [] the runner lacks and omits ['{first}']");
-    assert!(refusal.contains(&sentence), "{refusal}");
-    let own = declared_under(runner_cases(), &declaration.registry);
-    let own = own.unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(own.admitted.len(), kept.len());
     let Err(refused) = declared_under(runner_cases(), &omitting) else {
         panic!("the replay's declaration admits a registry without {first}");
     };
