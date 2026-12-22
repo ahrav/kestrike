@@ -1,14 +1,21 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, matched, scanned,
-    spread, starts,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults_within, launches, matched, scanned, spread,
+    starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
 /// cases, so a cause in the list's place fails the case that meets it.
 fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
     no_python::findings(path, held).expect("the rule holds the pieces of the source")
+}
+
+/// The fault lines of the tree whose entries gave `found`. The memory for the count of the
+/// rows of `left` is given in each of these cases, so a cause in the lines' place fails the
+/// case that meets it.
+fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
+    no_python::faults(found, left).expect("the memory for the count of the rows is given")
 }
 
 /// The rows of the port list's text `source`, read into a room that holds every list.

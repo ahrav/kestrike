@@ -4,9 +4,9 @@
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
 //! file's, one for each first line that names a Python interpreter, one for each line of a Rust
 //! source that names one as a program to start, and one for each difference
-//! between the lines that start one and the port list. A tree passes where [`faults`] returns no
-//! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
-//! paths, no count.
+//! between the lines that start one and the port list. A tree passes where [`faults`] returns an
+//! empty list, and has no verdict where it returns a cause. The rule reads the tree alone: no
+//! commit before it, no file of the tree that lists paths, no count.
 
 use std::borrow::Cow;
 use std::io::BufRead;
@@ -1019,10 +1019,11 @@ pub fn taken(bytes: usize, room: &mut u64) -> Result<(), Spent> {
 /// repository: a starting line passes where the list holds a row of its path and its bytes that
 /// no other line of the file has taken, and each row that no line takes is a fault. A fault shows
 /// its path and its line within [`SHOWN`] bytes each. `faults` charges the lines and the count of
-/// the list's rows to no room, so it has no cause to give.
-pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
+/// the list's rows to no room, and gives [`Spent::Listed`] where the memory for that count is
+/// refused: such a tree has no verdict, and no empty list stands for it.
+pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Result<Vec<String>, Spent> {
     let (mut spare, mut room) = (usize::MAX, u64::MAX);
-    faults_within(found, left, SHOWN, &mut spare, &mut room).unwrap_or_default()
+    faults_within(found, left, SHOWN, &mut spare, &mut room)
 }
 
 /// The most bytes that the lists read from port lists take for one tree the rule judges: the

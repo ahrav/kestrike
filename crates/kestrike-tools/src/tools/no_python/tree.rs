@@ -1206,4 +1206,22 @@ mod tests {
         assert_eq!(super::reported(&kept).as_deref(), Some("error: lost"));
         assert_eq!(kept.len(), 65_536 + 1 + 12);
     }
+
+    /// The count of a port list's rows is reserved with a refusal, so `faults`, which charges
+    /// it to no room, still has a cause to give. The tree here holds a Python file and a list
+    /// of one row, and the thread's allocator refuses the count's one reserve, 32 slots of five
+    /// words: `faults` gives the cause. A wrapper that takes the refusal for no line gives an
+    /// empty list, which reads as a tree that passes. With no limit the same call gives the
+    /// file's line and the line of the row that no line takes.
+    #[test]
+    fn a_refused_reserve_for_the_count_of_rows_gives_a_cause_and_no_empty_list() {
+        use super::super::rule::{Finding, Spent, faults};
+
+        let found = [Finding::Named(b"tools/new.py".to_vec())];
+        let left = [("a.sh", "python3 x")];
+        let limit = 32 * 5 * size_of::<usize>() - 1;
+        let refused = crate::heap::limited(limit, || faults(&found, &left));
+        assert_eq!(refused, Err(Spent::Listed));
+        assert_eq!(faults(&found, &left).map(|lines| lines.len()), Ok(2));
+    }
 }
