@@ -324,8 +324,10 @@ For the shard of each role, the named host:
    once the shard record shows the present owner, and count the host once a later report of the same
    `writer.boot` carries a `sequence` higher by two. The first of those two reports can be the one the loop
    reads late, and the second is then an advance behind it. That count is an estimate: the loop reads a
-   host's latest publication alone and can pass over the first of the two. The shard's census entry or the
-   shard record's standby naming the host proves that the planner counted it.
+   host's latest publication alone and can pass over the first of the two. The shard record's standby naming
+   the host proves that the planner counted it. A census entry naming the host shows it only where the entry
+   stands at the shard record's target and the shard row reads `Enrolling` with no blocker: the planner takes
+   no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
    A report that holds no entry
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
