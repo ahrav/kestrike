@@ -271,6 +271,14 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
     );
 }
 
+fn not_run(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    println!("not run: {reason}");
+}
+
 /// The namespace child returns `true` to run case `id`. If the probe exits with status 1, the parent returns
 /// `false`; if the probe succeeds, the parent starts the child under `unshare --user --map-root-user --mount`,
 /// requires its one case to pass and returns `false`.
@@ -291,9 +299,9 @@ fn in_a_mount_namespace(id: &str) -> bool {
     match probe.as_ref().map(|probe| probe.status.code()) {
         Ok(Some(0)) => {}
         Ok(Some(1)) => {
-            println!(
-                "not run: `unshare --user --map-root-user --mount` makes no namespace on this host: {probe:?}"
-            );
+            not_run(&format!(
+                "`unshare --user --map-root-user --mount` makes no namespace on this host: {probe:?}"
+            ));
             return false;
         }
         _ => panic!("the namespace probe broke: {probe:?}"),
@@ -305,12 +313,34 @@ fn in_a_mount_namespace(id: &str) -> bool {
         .env(MARK, id)
         .output()
         .expect("premise: the test executable starts in the namespace");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{output:?}"
     );
+    let ran = format!("body ran {id}");
+    match stdout.contains(&ran) {
+        true => println!("{ran}"),
+        false => {
+            let at = stdout.find("not run: ").unwrap_or(stdout.len());
+            let said = stdout[at..].lines().next().unwrap_or_default();
+            not_run(&format!("the case's child took a `not run` path: {said}"));
+        }
+    }
     false
+}
+
+fn bound(source: &Path, over: &Path) -> bool {
+    match bind(source, over) {
+        Ok(()) => true,
+        Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
+            not_run(&format!(
+                "this host refuses a mount in a user and mount namespace: {refused}"
+            ));
+            false
+        }
+        Err(failed) => panic!("premise: the source binds at the name: {failed}"),
+    }
 }
 
 fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
@@ -351,13 +381,8 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     let source = other.join(WATERMARK);
     let before = fs::read(&source).unwrap();
     let plain = opened(&state).reload();
-    match bind(&source, &state.join(WATERMARK)) {
-        Ok(()) => {}
-        Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
-            println!("not run: this host refuses a mount in a user and mount namespace: {refused}");
-            return;
-        }
-        Err(failed) => panic!("premise: the other watermark binds at the name: {failed}"),
+    if !bound(&source, &state.join(WATERMARK)) {
+        return;
     }
     let mut log = opened(&state);
     let seen = [log.load().map_err(text), log.reload().map_err(text)];
@@ -375,4 +400,5 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
         Ok(Watermark::default()),
         "control: the watermark reloads ahead of the mount"
     );
+    println!("body ran {ID}");
 }
