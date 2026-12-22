@@ -37,6 +37,8 @@ enum Act {
     Vacate,
     /// Renames a second file of its own over the record's name.
     Supplant,
+    /// Renames its own file over the record's displaced name.
+    Displace,
 }
 
 /// The seam a row sets ahead of the write: none, the errno of the next exchange, or the errno of the look or of
@@ -177,6 +179,7 @@ fn ran(row: &Row<'_>) -> Seen {
                 Act::Remove => fs::remove_file(&at).unwrap(),
                 Act::Vacate => fs::remove_file(&vacated).unwrap(),
                 Act::Supplant => fs::rename(&supplanting, &at).unwrap(),
+                Act::Displace => fs::rename(&from, &vacated).unwrap(),
             }
         }
     };
@@ -240,6 +243,9 @@ fn ran(row: &Row<'_>) -> Seen {
 /// other refusal leaves the write's file where it stood and the refusal as it is. No other row leaves an
 /// entry
 /// at the staging name.
+///
+/// The second file is displaced in the same way where it takes the record's name between the look at the
+/// displaced entry and the swap back.
 #[test]
 fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the_names_its_text_says()
  {
@@ -510,6 +516,87 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
                 "the record's name links no entry behind the write's publication",
             )),
             (nothing, nothing),
+            PUBLISHED,
+        ),
+        Row {
+            then: Some((Exchange, 1, Act::Supplant)),
+            ..row(
+                "a second file at the record's name ahead of the swap back",
+                Some((Exchange, 0, replace)),
+                Some((ErrorKind::NotFound, None, second_entry)),
+                (stood, Links::Second),
+                SWAPPED_BACK,
+            )
+        },
+    ];
+    let seen: Vec<_> = rows.iter().map(ran).collect();
+    let expected: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let refusal = row.refusal.map(|(kind, cause, _)| (kind, cause, true));
+            (
+                row.what,
+                refusal,
+                row.left,
+                row.staged,
+                row.steps.to_vec(),
+                false,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen, expected,
+        "each row: its name; its refusal's kind, its cause and whether its text holds the row's part; what \
+         the record's name and the displaced name link; whether an entry stands at the staging name; the \
+         steps behind the link; whether a seam was left untaken"
+    );
+}
+
+/// Another party's file renamed over the entry at the record's displaced name, at each step of the write that
+/// reads or changes that entry. Over the write's own file, ahead of the exchange, it is exchanged into the
+/// record's name: the write unlinks the file read, its look behind the publication finds the name linking
+/// another file than the one it wrote, and it refuses with `Installed`. Over the file read, ahead of the look,
+/// it is another file to the look: the write swaps the two names back, that file stands at the record's name,
+/// and the write refuses `Displaced`. Over the file read, between the look and the unlink, it is unlinked in
+/// the file read's place: the write returns its file, which the record's name links. In each row nothing
+/// stands at the displaced name or at the staging name behind the write.
+#[test]
+fn a_file_another_party_renames_over_the_displaced_entry_is_exchanged_swapped_back_or_unlinked_by_its_step()
+ {
+    use RecordStep::{Exchange, Probe, Unlink};
+    let row = |what, at, refusal, left, steps| Row {
+        what,
+        taken: false,
+        act: Some((at, 0, Act::Displace)),
+        then: None,
+        outcomes: &[],
+        seam: Seam::No,
+        refusal,
+        left,
+        staged: false,
+        steps,
+    };
+    let (stood, written, nothing) = (Links::Stood, Links::Written, Links::Nothing);
+    let rows = [
+        row(
+            "over the write's file, ahead of the exchange",
+            Exchange,
+            Some((ErrorKind::Other, Some(Unconfirmed::Installed), "")),
+            (stood, nothing),
+            PUBLISHED,
+        ),
+        row(
+            "over the file read, ahead of the look",
+            Probe,
+            Some((ErrorKind::NotFound, Some(Unconfirmed::Displaced), "")),
+            (stood, nothing),
+            SWAPPED_BACK,
+        ),
+        row(
+            "over the file read, ahead of its unlink",
+            Unlink,
+            None,
+            (written, nothing),
             PUBLISHED,
         ),
     ];
