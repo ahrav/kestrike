@@ -431,8 +431,10 @@ the held incarnation published behind its own. While the agent seals the entry, 
 volume uncounted unless the entry credits no owned role (`seal`): an entry of phase `Standby`, a final held
 entry, and the final entry of an incarnation that ended ahead of serving, which names no tenure under a phase
 other than `standby`, `parked` and `held`, credit none; and the shard's row reads the class of the
-owner's entry at the record's tenure (`class` in `failover/report/status/build.rs`), so both rows show the hold
-only once that entry has left.
+owner's entry at the record's tenure (`class` in `failover/report/status/build.rs`). So the producer's gauge
+shows the hold once an entry that credits the volume has left the reports, and the shard's row once the entry at
+the record's tenure has left them: an entry that credits no owned role masks nothing in the gauge, and one that
+names no tenure masks nothing in the row.
 
 Step S1's precondition then has no entry to read, and no report names the hold's class. One cause has a source
 outside the report, the read of the writer principal's denied calls, which is `TBD - BLOCKS EXECUTION`. It shows a
