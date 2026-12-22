@@ -2,6 +2,7 @@
 
 use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
+pub(super) const TARGET: &str = "LossFence.tla";
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Look", "Witness", "Ahead", "Bare", "Post", "Bar", "Listed", "Detach",
                       "Send", "Foreign", "Keep", "Flip", "Land", "Restart", "BRead", "BWrite", "BBack", "BSend",
@@ -33,7 +34,7 @@ pub(super) fn loss_fence(
             name,
             "LossFence.cfg",
             "LossFenceMC",
-            "LossFence.tla",
+            TARGET,
             coverage.unwrap_or(LOSS_FENCE_ACTIONS),
         )
     }

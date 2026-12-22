@@ -111,6 +111,12 @@ impl Case {
     }
 }
 
+/// Whether the runner and the judge credit `case` only behind TLC's back-to-state line
+/// ([`super::ends_in_lasso`]): the loss fence's temporal controls, each of whose counterexamples is a lasso.
+pub fn needs_lasso(case: &Case) -> bool {
+    case.target == loss_fence::TARGET && case.expected.starts_with("Error: Temporal property ")
+}
+
 static ACTION: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
 

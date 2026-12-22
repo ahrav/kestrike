@@ -85,7 +85,12 @@ trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose
 outcome is a temporal-property violation declares no `ends`: its
-counterexample is a lasso, and the runner refuses such a declaration. Re-run the
+counterexample is a lasso, and the runner refuses such a declaration. For the
+loss fence's temporal controls the runner and the judge also need TLC's
+back-to-state line as the last header candidate of the trace's block, naming
+a state of that trace: a trace that stutters, or one with no such line, gives
+no credit. The temporal controls of the other models take credit from the
+declared outcome and exit status alone. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the

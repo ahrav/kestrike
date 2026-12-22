@@ -16,8 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{
-    Case, Error, configuration, ends_with, exit_status, kill_basis, killing, outcomes, parsed,
-    state_counts, takes_step, uncovered,
+    Case, Error, configuration, ends_in_lasso, ends_with, exit_status, kill_basis, killing,
+    needs_lasso, outcomes, parsed, state_counts, takes_step, uncovered,
 };
 use crate::environ::Environ;
 use crate::fixtures::close;
@@ -890,6 +890,11 @@ fn checked_log<'a>(
             "the counterexample does not end with a step of {}",
             python::repr(&strings(case.ends.iter().map(String::as_str)))
         )));
+    }
+    if needs_lasso(case) && !ends_in_lasso(log) {
+        return Err(refuse(
+            "the temporal counterexample holds no back-to-state line".to_owned(),
+        ));
     }
     Ok(log)
 }

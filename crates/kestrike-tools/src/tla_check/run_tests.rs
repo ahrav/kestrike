@@ -870,6 +870,31 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             false,
             Some("the counterexample does not end with a step of ['Act']"),
         ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "Back to state 1: <Act line 1, col 1 to line 1, col 2 of module Small>\n",
+            false,
+            None,
+        ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "",
+            false,
+            Some("the temporal counterexample holds no back-to-state line"),
+        ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "Back to state 3: <Act line 1, col 1 to line 1, col 2 of module Small>\n",
+            false,
+            Some("the temporal counterexample holds no back-to-state line"),
+        ),
+        ("other-model", &["Act"], 13, "", false, None),
     ] {
         let scratch = Scratch::new("tlc-run-trace");
         let source = scratch.0.join("source");
@@ -889,15 +914,19 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
         };
         new_file(&source.join("Small.tla"), model.as_bytes()).unwrap();
         let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
-        case.expected = if mode == "ends" {
-            "Error: Action property Safe is violated.".into()
-        } else {
-            super::super::violation("Safe")
+        let temporal = matches!(mode, "temporal" | "other-model");
+        case.expected = match mode {
+            "ends" => "Error: Action property Safe is violated.".into(),
+            _ if temporal => "Error: Temporal property Live was violated.".into(),
+            _ => super::super::violation("Safe"),
         };
-        if mode != "ends" {
+        if mode == "temporal" {
+            case.target = "LossFence.tla".into();
+        }
+        if mode != "ends" && !temporal {
             case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
         }
-        if mode != "mutation" {
+        if mode != "mutation" && !temporal {
             case.ends = vec!["Act".into()];
         }
         let terminal = if mode == "wrong-property" {
