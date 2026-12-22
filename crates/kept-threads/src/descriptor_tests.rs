@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, report, run};
 use super::*;
 use crate::descriptor::{
-    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, adopted, bounded, check_proc, child_of, identifies,
-    in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
+    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, adopted, bounded, check_proc, child_of, failed,
+    identifies, in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
     open_descriptor, opened, parented, proc_numbers_caller, proc_root, record, regular, returned,
     seen,
 };
@@ -57,6 +57,59 @@ fn only_a_positive_result_reads_as_a_descriptor_number() {
     assert!(
         returned("openat2", past).is_err(),
         "{past} reads as a number"
+    );
+}
+
+#[test]
+fn only_minus_one_beside_a_kernel_error_number_reads_as_an_os_error() {
+    let read = |errno: libc::c_int, result: libc::c_long| {
+        // SAFETY: `__errno_location` returns the address of the calling
+        // thread's `errno`, which lives as long as the thread.
+        unsafe { *libc::__errno_location() = errno };
+        returned("pidfd_open", result).map_err(|error| (error.kind(), error.raw_os_error()))
+    };
+    let undecoded = Err((io::ErrorKind::InvalidData, None));
+    let numbered = |errno| Err((io::Error::from_raw_os_error(errno).kind(), Some(errno)));
+    let rows = [
+        (libc::ESRCH, -5000, undecoded),
+        (libc::ESRCH, -4096, undecoded),
+        (libc::ESRCH, -2, undecoded),
+        (0, -1, undecoded),
+        (4096, -1, undecoded),
+        (libc::ESRCH, -1, numbered(libc::ESRCH)),
+        (4095, -1, numbered(4095)),
+    ];
+    let given: Vec<_> = rows.iter().map(|row| read(row.0, row.1)).collect();
+    let wanted: Vec<_> = rows.iter().map(|row| row.2).collect();
+    assert_eq!(given, wanted, "by the rows (`errno`, result): {rows:?}");
+}
+
+#[test]
+fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
+    let read = |errno: libc::c_int, call: &str, result: libc::c_long| {
+        // SAFETY: `__errno_location` returns the address of the calling
+        // thread's `errno`, which lives as long as the thread.
+        unsafe { *libc::__errno_location() = errno };
+        let error = failed(call, result);
+        (error.kind(), error.raw_os_error(), error.to_string())
+    };
+    let invalid = |told: &str| (io::ErrorKind::InvalidData, None, told.to_owned());
+    assert_eq!(
+        read(libc::ESRCH, "waitid", -5000),
+        invalid("`waitid` returned -5000 beside no error number of the kernel's")
+    );
+    assert_eq!(
+        read(0, "read", -1),
+        invalid("`read` returned -1 beside no error number of the kernel's")
+    );
+    assert_eq!(
+        read(libc::ESRCH, "fstatfs", 5),
+        invalid("`fstatfs` returned 5, and its one success result is 0")
+    );
+    let numbered = io::Error::from_raw_os_error(libc::EBADF);
+    assert_eq!(
+        read(libc::EBADF, "fstat", -1),
+        (numbered.kind(), Some(libc::EBADF), numbered.to_string())
     );
 }
 

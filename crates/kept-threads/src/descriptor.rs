@@ -211,6 +211,41 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
+/// The kernel's highest error number. A call that fails returns the
+/// negated error number, a value in `-MAX_ERRNO..=-1`.
+pub(crate) const MAX_ERRNO: libc::c_int = 4095;
+
+/// [`decoded`] returns `Err(UNDECODED)` when `result < -1`, or when `result == -1` and the calling thread's `errno` falls outside `1..=MAX_ERRNO`.
+pub(crate) const UNDECODED: libc::c_int = -2;
+
+/// `result` follows the `syscall` and `clock_gettime` convention: -1
+/// signals failure, and `errno` identifies the error.
+/// `decoded` reads the calling thread's `errno`, so the caller passes the result of that thread's latest C library call.
+pub(crate) fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
+    if result >= 0 {
+        return Ok(result);
+    }
+    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if result == -1 && (1..=MAX_ERRNO).contains(&errno) {
+        Err(errno)
+    } else {
+        Err(UNDECODED)
+    }
+}
+
+/// For `result == -1`, `failed` uses the calling thread's `errno` if it lies in `1..=MAX_ERRNO`.
+/// Callers must preserve `errno` between the failed call and `failed`.
+pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
+    let told = match decoded(result) {
+        Err(UNDECODED) => {
+            format!("`{call}` returned {result} beside no error number of the kernel's")
+        }
+        Err(errno) => return io::Error::from_raw_os_error(errno),
+        Ok(other) => format!("`{call}` returned {other}, and its one success result is 0"),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, told)
+}
+
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
 /// that returns a descriptor number, and descriptor 0 can be one the
 /// process already holds, so `returned` rejects 0.
@@ -218,7 +253,7 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// `result` before any other call sets `errno`.
 pub(crate) fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
     if result < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed(call, result));
     }
     if result == 0 {
         return Err(io::Error::new(
@@ -358,7 +393,7 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     // returns `EBADF` for an unassigned descriptor number.
     let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
     if waited != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed("waitid", libc::c_long::from(waited)));
     }
     Ok(state.si_signo)
 }
@@ -527,7 +562,7 @@ pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Se
         )
     };
     if read < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed("statx", read));
     }
     let written = STATX_TYPE | STATX_INO;
     let kind = libc::mode_t::from(found.stx_mode) & libc::S_IFMT;
@@ -602,7 +637,7 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
     if flags < 0 {
-        let error = io::Error::last_os_error();
+        let error = failed("fcntl", flags);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("`{call}` returned {number}, which names no open descriptor: {error}"),
@@ -726,7 +761,7 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // descriptor number.
     let read = unsafe { libc::fstatfs(fd, &raw mut found) };
     if read != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed("fstatfs", libc::c_long::from(read)));
     }
     if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         return Err(io::Error::new(
@@ -753,7 +788,7 @@ fn status(fd: RawFd) -> io::Result<libc::stat> {
     // number.
     let read = unsafe { libc::fstat(fd, &raw mut found) };
     if read != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failed("fstat", libc::c_long::from(read)));
     }
     Ok(found)
 }
@@ -797,7 +832,7 @@ pub(crate) fn bounded(fd: BorrowedFd<'_>, limit: u64) -> io::Result<Vec<u8>> {
             )
         };
         let Ok(read) = usize::try_from(read) else {
-            let error = io::Error::last_os_error();
+            let error = failed("read", read);
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
