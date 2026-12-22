@@ -53,6 +53,7 @@ const EXCEPTIONS: &[&str] = &[
     "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/reading_tests.rs",
     "crates/kestrike/src/storage/marklog_replay_tests.rs",
     "crates/kestrike/src/worker.rs",
+    "crates/kestrike/tests/record_cli.rs",
     "crates/kestrike/tests/soak_cli.rs",
 ];
 

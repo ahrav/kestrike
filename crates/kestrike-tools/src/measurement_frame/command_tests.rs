@@ -354,9 +354,9 @@ fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) 
     found
 }
 
-/// `Starts` is the start log of a case's own wrappers: each of the Cargo and Python commands of a
-/// tree's `Sources` and the `git` first on its `PATH` appends its name to `log`, then runs the program
-/// it wraps by its whole path.
+/// `Starts` is the start log of a case's own wrappers: the Cargo command of a tree's `Sources` and
+/// the `git` first on its `PATH` each append their name to `log`, then run the program they wrap by
+/// its whole path.
 struct Starts {
     _scratch: Scratch,
     log: PathBuf,
@@ -401,10 +401,6 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", Path::new(plain.cargo()));
-    let python = wrapper(
-        "python3",
-        Path::new(plain.python().expect("the sources name a stand-in")),
-    );
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
@@ -415,8 +411,7 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         plain.build().to_path_buf(),
         environ,
     )
-    .with_cargo(cargo.into_os_string())
-    .with_python(python.into_os_string());
+    .with_cargo(cargo.into_os_string());
     (
         sources,
         Starts {
@@ -1022,7 +1017,6 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
     assert_eq!(sources.build(), resolved);
     assert_eq!(sources.environ(), &environ[..2]);
     assert_eq!(sources.cargo(), "cargo");
-    assert_eq!(sources.python(), None);
     assert_eq!(sources.limit(), Duration::from_secs(600));
     assert_eq!(sources.blob_limit(), READ_LIMIT);
     std::os::unix::fs::symlink("loop", scratch.0.join("loop")).expect("the loop is made");
