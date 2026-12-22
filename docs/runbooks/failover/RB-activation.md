@@ -898,7 +898,7 @@ file under such a name, as a staging name.
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
   beyond those the deployment evidence lists: a changed binding or a process beyond those takes this step again, also
   where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
-  signature. The build each zone's reconciler service runs is one of the recorded bindings: `{approver}` reads it
+  signature. A binding that moved to the target of the release the format comparison record names, with that release's wave, still holds: this Action admits that target for a process from the gate's acceptance on. The build each zone's reconciler service runs is one of the recorded bindings: `{approver}` reads it
   again at the signature, beside the launch records, a changed build takes this step again, and a build that
   cannot be read blocks the signature. The two records
   cover the first send and each resend of the release they name, by a `Start`
@@ -1308,7 +1308,7 @@ file under such a name, as a staging name.
   a read that fails or reads blocked, or a current reading that is untrusted, wider than the contract's maximum uncertainty or unread, blocks the signature. Those reads narrow the time in which a daemon can stop updating its segment, change its status or let a snapshot's void-after instant pass unseen; the warm stage's own reading at each load still decides. The reading
   of the daemon's writer in machine order stands from the record at the signature: it rests on the daemon executable whose digest the
   record names, and a change of that digest takes it again with the step. Step 11's recheck at the same
-  signature, which is made for every change but one that enters at step 12, confirms from current launch evidence
+  signature, whose first half is made for every change but one that enters at step 12 and whose second half for every change, confirms from current launch evidence
   that each process runs the build its record binds and that no process of the kind step 11 counts, beyond the
   record's, runs on a listed host; it reads no source revision and no commit of the reader's repair, which this
   reread reads for each owner process's executable. The record covers the daemon executable whose digest it names
@@ -1502,13 +1502,13 @@ file under such a name, as a staging name.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
   writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the record only where the two halves and the reread hold. The first half takes in the reconciler: the build each zone's reconciler service runs and the set of reconciler executables its deployment can start equal those step 11 recorded with their comparisons and their reads of the shard records; on a difference step 11 is taken again, and where that set cannot be read `{approver}` does not sign. For a change that enters at step 12, `{approver}` makes
-  step 12's reread alone and signs where it holds: this step's clauses on step 11's recheck apply to every other
+  step 12's reread and the second half of step 11's recheck, against the deployment evidence of step 11's last take, and signs where both hold: this step's clauses on the first half of step 11's recheck apply to every other
   change.
   For a change whose step 12 Precondition reads false, step 12's reread reads against step 12's record of the
   last signature that holds one; where no signature holds one, the reread is not made and the record says so.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
-  step 12's reread holds.
+  step 12's reread and the second half of step 11's recheck hold.
   For a change whose step 12 Precondition reads false, that reread holds against step 12's record of the last
   signature that holds one, or the record says that no signature holds one.
 - **Timeout:** none.
@@ -1516,11 +1516,11 @@ file under such a name, as a staging name.
   those step 11's deployment evidence lists: `{approver}` does not sign, and step 11 is taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
   an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
   is taken again; a value of that reread that cannot be read: `{approver}` does not sign. For a change that
-  enters at step 12 the cases on a binding and on a process beyond that evidence's do not arise, since step 11's
-  recheck is not made for it, and the cases on step 12's reread hold as they stand.
+  enters at step 12 the cases on a binding do not arise, since the first half of step 11's
+  recheck is not made for it; the case on a process beyond that evidence's and the cases on step 12's reread hold as they stand.
   For a change whose step 12 Precondition reads false, a difference in the reread against the last signature's
   record is a change of an input behind that signature: `{approver}` does not sign, and step 12 is taken again
-  as for such a change.
+  as for such a change. A binding that moved to the target of the release step 11's format comparison record names, with that release's wave, still holds, as step 11's Action states.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
@@ -1531,6 +1531,6 @@ file under such a name, as a staging name.
 - **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, as read at the signature; `{approver}`'s
   recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those step 11's
   deployment evidence lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
-  at step 12, the signed record, the current launch evidence that step 12's reread reads, and that reread.
+  at step 12, the signed record, the current launch evidence that step 12's reread reads, that reread, and `{approver}`'s recorded finding on a process beyond those step 11's deployment evidence lists.
   For a change whose step 12 Precondition reads false, the signature whose record of step 12 the reread read
   against, or the words that no signature holds one.
