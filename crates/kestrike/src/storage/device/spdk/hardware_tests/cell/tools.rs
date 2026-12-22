@@ -230,6 +230,7 @@ impl Tools {
     }
 
     /// The sealed image: the one descriptor of this process that names it.
+    #[cfg(test)]
     pub(crate) fn image(&self) -> &File {
         &self.image
     }

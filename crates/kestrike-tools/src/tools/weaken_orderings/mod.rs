@@ -35,6 +35,8 @@ mod runner;
 
 #[cfg(target_os = "linux")]
 pub use command::run;
+#[cfg(target_os = "linux")]
+pub(crate) use pins::{TERM, scalars};
 
 /// `run` refuses the run with exit 2 on a host other than Linux, whose process and file controls the run
 /// needs.

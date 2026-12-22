@@ -107,6 +107,8 @@ const DEPENDENCIES: &[(&str, &[&str])] = &[
             "libc",
             "memchr",
             "polyval",
+            "serde",
+            "serde_json",
             "sha2",
             "spdk-sys",
             "subtle",

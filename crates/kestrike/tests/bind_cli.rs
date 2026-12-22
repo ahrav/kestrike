@@ -69,14 +69,20 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
         "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
         "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
-        "identity: unverifiable what=processes",
+        "identity: unverifiable what=<label>",
         "identity: unverifiable what=canary",
     ];
     let rules = [
         "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
+        "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
+        "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it: the volume is not attached, or its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
+        "a record of another format than this build writes (`Mappings(Version)`), at a release and, for the record of an `--other-state-dir`, at a bind as well; a record of another instance or of another boot at a release (`Mappings(Instance)`, `Mappings(Boot)`);",
+        "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, a bind in that directory refuses with `AlreadyBound`, and a release of it refuses with `Mappings(Boot)` before any driver write and keeps the record.",
+        "the release holds the link-type field of that index's line to the recorded MAC",
+        "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
         "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
-        "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and can leave a partial `mappings.tmp` in the state directory, which the next bind removes ahead of its own write; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
+        "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -196,7 +202,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 4] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -456,6 +462,115 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A write to the returned pipe end fails with `EPIPE`: its read end is
+/// closed.
+fn closed_pipe() -> fs::File {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "premise: a pipe");
+    // SAFETY: `pipe2` succeeded, so each entry is a descriptor this function owns.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    drop(reader);
+    fs::File::from(writer)
+}
+
+fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
+    use std::io::Write;
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let sinks = [
+        ("/dev/full", full.unwrap(), libc::ENOSPC),
+        ("a closed pipe", closed_pipe(), libc::EPIPE),
+    ];
+    sinks.map(|(what, mut sink, errno)| {
+        let refused = sink.write(b"x").unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {what}");
+        let mut command = command(args);
+        match output {
+            true => command.stdout(sink),
+            false => command.stderr(sink),
+        };
+        (what, command.output().unwrap())
+    })
+}
+
+#[test]
+fn help_exits_0_with_its_whole_text_over_a_standard_error_that_refuses_every_write() {
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    for (what, run) in refusing(&["--help".as_ref()], false) {
+        assert_eq!(run.status.code(), Some(0), "{what}: {:?}", run.status);
+        assert_eq!(first_difference(&run.stdout, &text), None, "{what}");
+    }
+}
+
+#[test]
+fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
+    let dir = scratch("refusing-streams");
+    let state = dir.join("state");
+    let absent = dir.join("absent.manifest");
+    let bind: [&OsStr; 6] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        absent.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    for output in [true, false] {
+        for (what, run) in refusing(&bind, output) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "a bind with an absent manifest, {what} as standard output: {output}: {:?}: {stderr}",
+                run.status
+            );
+            assert!(run.stdout.is_empty(), "{what}");
+            assert_eq!(
+                stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
+                output,
+                "{what} as standard output: {output}: {stderr}"
+            );
+        }
+    }
+    for (what, run) in refusing(&["--help".as_ref()], true) {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{what}: {:?}", run.status);
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
+    for output in [true, false] {
+        for (what, run) in refusing(&["--bogus".as_ref()], output) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(2),
+                "{what} as standard output: {output}: {:?}: {stderr}",
+                run.status
+            );
+            assert!(run.stdout.is_empty(), "{what}");
+            assert_eq!(
+                stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
+                output,
+                "{what} as standard output: {output}: {stderr}"
+            );
+        }
+    }
+}
+
 /// `--release` accepts `--other-state-dir`: the request passes argument
 /// validation and stops at a later check, the privilege check or the state
 /// directory's trust check, with status 1 rather than usage status 2.
@@ -629,6 +744,11 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             "{case:?}: {stderr}"
         );
         assert_usage_lines(&stderr);
+        let usage = stderr.lines().next().unwrap_or_default();
+        assert!(
+            usage.ends_with("; --help prints the usage and requirements"),
+            "{case:?}: the usage line names --help: {usage}"
+        );
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);

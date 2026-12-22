@@ -94,7 +94,7 @@ fn libc_getrandom(bytes: &mut [u8; 16], flags: u32) -> isize {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod syscall_tests;
+pub(crate) mod syscall_tests;
 
 /// A nonce filled by `fill`, refused when all zero.
 pub(crate) fn nonce_from(

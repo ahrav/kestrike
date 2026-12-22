@@ -32,8 +32,11 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
-serial, or by the `vol` form of the volume ID where none is stated, and
-refuses with `identity: not-found` where no controller reports it. Of a
+serial, or by the `vol` form of the volume ID where none is stated, among
+the controllers on the kernel's `nvme` driver, and refuses with
+`identity: not-found` where none of them reports it: the volume is not
+attached, or its controller is bound to another driver, as a bind under
+another state directory leaves it on `vfio-pci`. Of a
 controller it found whose model and PCI pair match a row of the kind, a
 controller of an EBS volume (kind `ebs`, or
 `hdd` on an EBS volume) reports the volume ID as its serial, and the bind
@@ -80,7 +83,10 @@ line, with a value that is not empty and holds no `=`. A bind records
 carries it on its `wc` line, and the deployment that approves the modules
 names it; the host checks read `kernel`, `config_sha256` and the `module=`
 lines, and a manifest that differs in `patch` alone gets the same answer
-from each of them. One `module=` line stands for each approved module:
+from each of them. The tool gives `patch` no meaning: it takes any text
+of that form and compares it with nothing on the host, so a deployment
+whose kernel carries no patch revision still writes the line, with a
+label of its own. One `module=` line stands for each approved module:
 its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
 its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
@@ -164,17 +170,18 @@ hold:
 - The bind tool runs in the network namespace whose devices its `/sys`
   shows. A release finds the returned ENI and its interface index
   under `/sys` and names it to `ip` by that index. In another network
-  namespace than the one its `/sys` shows, the release holds the link
-  line of that index to the recorded MAC, as the item on the ENI's
-  interface index below
+  namespace than the one its `/sys` shows, the release holds the
+  link-type field of that index's line to the recorded MAC, as the item
+  on the ENI's interface index below
   states, in the listing ahead of its first command and in its route
   read behind the address commands: where no line or two lines lead
-  with the index there, or the line names another MAC, the replay
+  with the index there, or the line's link-type field is not
+  `link/ether` with the recorded MAC as its next word, the replay
   fails before its first command or before its first route command,
   and the release fails at its `network` step with the mappings file
-  kept. A device there that holds the index and shows the recorded MAC
-  passes the index and MAC checks of both reads: where every other check
-  passes, the release sets the MTU, the link state, the
+  kept. An Ethernet device there that holds the index and the recorded
+  MAC passes the index and MAC checks of both reads: where every other
+  check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
 - The host's `ip` is iproute2 5.5 or newer: from that release its link
@@ -195,10 +202,11 @@ hold:
   command the ENI stays registered in its network namespace, so the
   index stays the ENI's. A rename keeps the index and fails no
   command. Where the ENI leaves and another device takes the freed
-  index, the release holds the link line of that index to the recorded
-  MAC in the listing ahead of its first command and in its route read,
-  and fails at its `network` step where the line holds another; a
-  device that takes the index behind the route read, or holds the
+  index, the release holds the link-type field of that index's line to
+  the recorded MAC in the listing ahead of its first command and in its
+  route read, and fails at its `network` step where the field names
+  another link type or another MAC; a device that takes the index
+  behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
 - No address of the ENI, no policy rule and no link of the host holds
@@ -277,15 +285,52 @@ establishes none of them.
 
 A bind of a volume checks the volume twice, and each check reads the
 process table three times: once for open descriptors and, before and
-after that, for files registered with io_uring instances. The first
-check, which refuses early, ends each of its readings with its listing
-rounds. The second, immediately before the controller leaves its kernel
-driver, ends each of its three readings only once the kernel's count of
-entered tasks stood unchanged through one further listing of the
-process table and the 100 ms behind it. On a host that keeps starting
-processes or threads, either check can refuse with
-`identity: unverifiable what=processes` before any driver write; run
-the bind again once the starts have stopped.
+after that, for files registered with io_uring instances. Each of the
+second check's three readings answers only behind a quiet window: one
+further pass over the process table and the 100 ms behind it, through
+which the host has started no process or thread. A reading waits for
+such a window through 300 windows, so it can wait 30 seconds, with the
+time of its 300 passes on top, and the three readings together three
+times that: a bind of a volume on a host that keeps starting tasks can
+run more than 90 seconds before it answers, and it holds its owner
+lock, its device locks and its record that long. A check also reads
+the host's count of device events ahead of its three readings and
+behind them and refuses the bind as `loops` where that count moved, so
+a check that waits longer leaves such an event more time to fall
+inside it.
+A reading that has no answer refuses the bind before any driver write,
+and the tool prints `identity: unverifiable what=<label>` with the
+label of the reading's cause. The list of labels is closed, and of a
+check's three readings the first that has no answer names the label.
+Ahead of the first
+reading each check tests the tool's capability and user namespace,
+and a tool without them prints the capability's label, whatever a
+reading would meet. The
+reading of open descriptors: `processes-moving`, the host started a
+task in every window; `processes-listing`, every listing of the process
+table the reading allows found a new process or followed a fall of the
+last task ID; `processes-threads` and `processes-descriptors`, a
+process's threads or a table's descriptors changed through every
+listing the reading allows of them; `processes-capability`, the tool
+lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
+`/proc` does not show which; `processes-walker`, a thread of the
+reading failed to start or panicked; `processes-unread`, any other read
+failed, or the host refused the tool the wait behind a pass or
+interrupted it eight times in a row with no fall of the span left. A
+reading of the rings: `rings-moving`, as for the
+descriptors; `rings-listing`, every listing of the process table the
+reading allows found a new process; `rings-threads`, no two listings
+of a process's threads agreed within the reading's bound;
+`rings-reads`, a ring showed no whole listing of its registered files
+at every read; `rings-passes`, a task's descriptors showed a sign of a
+moved ring in every pass, a number that vanished, rings at other
+numbers, or a ring whose `fdinfo` entry was missing while its
+descriptor stood; `rings-unread`, any other failed or malformed read,
+or a wait behind a pass that failed as for the descriptors.
+Either reading: `processes-covered`, a mount covers an entry of `/proc`
+that the readings judge, or the tool cannot tell where `/proc` stands
+among the mounts. Under a `moving`, `listing` or `threads`
+label, run the bind again once the starts have stopped.
 
 Behind the second check the kernel counts the open files of the
 namespace's block device and of its partitions. The bind sets the
@@ -443,9 +488,9 @@ that fails, a line of
 either route listing that release cannot read, a line behind the first
 link line that no index opens, as a link whose alias holds a newline
 prints one, a line that an index opens with no device name closed by a
-colon, a second link line at the ENI's index, or a link line at
-the ENI's index with another MAC than
-the recorded one, fails the
+colon, a second link line at the ENI's index, or a line at
+the ENI's index whose link-type field is not `link/ether` with
+the recorded MAC, fails the
 release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
@@ -501,8 +546,9 @@ before its first driver write and keeps it once the bind completes. A
 bind run under a file size limit below its mappings record's size, with
 `SIGXFSZ` at its default action and unblocked on the thread that runs
 the bind, ends by that signal at its `mappings` step, before any driver
-write, and can leave a partial `mappings.tmp` in the state directory,
-which the next bind removes ahead of its own write; with the signal
+write, and leaves no `mappings.tmp` in the state directory: the record's
+bytes go to a file with no name, which takes that name only once they
+are whole and synced; with the signal
 blocked or ignored, the write fails and the bind exits 1 at that step.
 
 A refusal's first line on standard error names its code, as
@@ -525,7 +571,11 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); the identity codes
+no directory (`Mappings(Format("state directory"))`); a record of another
+format than this build writes (`Mappings(Version)`), at a release and,
+for the record of an `--other-state-dir`, at a bind as well; a record of
+another instance or of another boot at a release (`Mappings(Instance)`,
+`Mappings(Boot)`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
@@ -533,14 +583,129 @@ refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
-`--state-dir`, or a file the approving deployment installs again.
+`--state-dir`, a file the approving deployment installs again, the
+release by the build that made a binding, or the escalation that leaves
+the record in place.
+
+Each line on standard error opens with `kestrike-bind: `. Ahead of a bind
+or a release the tool prints these lines:
+
+- `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2.
+  `<slip>` is `unknown argument <text>`, `<option> needs a value`,
+  `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
+  `<option> given twice`, `choose one action`,
+  `--kind and --serial need --volume`,
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
+  or `--wc-manifest is required`.
+- `the help text: <error>`: standard output refused the help text.
+- `must run as root`: the effective user is another than root.
+- `must run in the host's PID namespace`, and
+  `cannot identify the PID namespace: <error>` where `/proc/self/ns/pid`
+  cannot be read: the bind's check of the processes lists every holder of
+  a device only in the host's PID namespace.
+- `<path> must be root's or the owner's, writable by them alone, on a local file system type`:
+  the state directory, or an entry on the way to it, failed its check. A
+  state directory the tool could not create prints the error of its
+  creation.
+- `write-combining manifest <file>: Manifest("<what>")`: the manifest
+  could not be opened or read (`file`), grants its group or other users
+  write permission (`mode`), has another owner than root (`owner`), holds
+  a line with no `=` (`line`) or a key other than the four (`key`), holds
+  a `kernel`, `config_sha256` or `patch` line that is absent, repeated,
+  empty or holds a `=`, or holds a `module=` line the parser refuses
+  (`module`).
+- `<file> must be root-owned and writable by root only`: a module file
+  the manifest lists is absent or unreadable, has another owner than
+  root, or grants its group or other users write permission.
+- `instance metadata: <error>`: a bind of an ENI could not open its
+  session with the instance metadata service.
+- `owner lock: <report>`, once for each staging entry the state
+  directory's lock kept, as
+  `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
+  and for a failure of its sweep. The lines stand ahead of a refusal's
+  line, and RB-bind-volume step 3 routes them.
+
+The first line of a bind or a release that refused or failed names one of
+these codes:
+
+- `Lock(<error>)`: the state directory's lock or a device's lock was not
+  taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
+  that holds it; another error stands for a lock file or a lock directory
+  that failed its owner or mode check.
+- `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
+  `--other-state-dir` records the device at that address.
+- `RecordChanged { state_dir: .. }`: a lookup of that
+  `--other-state-dir`'s record found an entry, and its read found none.
+- `AlreadyBound: a mappings record exists in <state-dir>; the requested bind of volume <volume> was not performed`,
+  with no volume where the bind names an ENI alone.
+- `Request`: the bind names no device, or an ENI with no peer or with
+  more than 65,535.
+- `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
+  `Wc(Loaded("<name>"))`: a check of the kernel, its configuration or the
+  approved modules, as stated above.
+- `identity: <code>`, with what the check read. `not-found`, `duplicate`,
+  `kind-model`, `kind-pci`, `serial-stated` and `serial-missing` are
+  stated above. `namespaces count=<n>`: the controller holds no namespace
+  or more than one. `attribute name=<name>`: the controller's `device`,
+  `namespace`, `nsid`, `serial` or `size` is missing or malformed.
+  `in-use device=<name>`: the namespace or a partition of it is mounted,
+  swapped on, held or open. `unverifiable what=<label>`: a check of the
+  volume's identity or use had no answer, and `<label>` names the
+  reading. `substituted namespace=<name>`: the device
+  the bind's claim opened is another than the namespace's sysfs entry
+  names. A kernel count of an open file prints
+  `Identity(OpenFile("<namespace>"))` with its words.
+- `Eni(<code>)`. `NotFound`, `Primary`, `Management` and `NextHop(<ip>)`
+  are stated above. `Metadata("<path>")`: the instance metadata service
+  gave no answer for that path. `Duplicate`: more than one interface of
+  the metadata, or more than one network device, matches the ENI.
+  `Attribute("<name>")`: an attribute of the metadata or of the device is
+  missing or malformed, or the device's MAC is not its permanent one.
+  `NotEna`: the device is off the `ena` driver, or its PCI ID is none the
+  driver supports. `Unverifiable("<what>")`: the ENI's network state
+  could not be read or lies outside what a release restores; `<what>`
+  names the part, as `routes`, `rules`, `text` and `tables` do above.
+  `Neighbor(<ip>)`: the kernel's neighbor entry for that next hop is one
+  the bind refuses and leaves in place. `Limit("<what>")`: the metadata
+  lists more interfaces than the bind reads (`listing`), or its requests
+  ended past their bound (`deadline`).
+- `Changed`: the device is off its kernel driver, or its identity, driver
+  or override changed between the bind's two checks; at a release, the
+  device sits on a driver that a release does not unbind.
+- `Posture` and `Group`: stated above.
+- `Host`: the host's instance ID or boot ID could not be read.
+- `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
+  directory or record, could not be read. `Format("<field>")`: a field of
+  a record is missing, repeated, unknown or malformed, or a record names
+  no device. `Version`, `Instance` and `Boot`: a record of another
+  format, instance or boot.
+- `NotRecorded(<device>)`: at a release, the device at a recorded address
+  has other PCI IDs than the record's, or sits on a driver other than
+  `vfio-pci` and the recorded one.
+- `Network(<device>)`: the ENI's device did not return under its MAC
+  behind a release, so its network state was not restored.
+- `Unrestored((<first>, <second>))`: a bind failed with the first code,
+  and the restore of the devices it had moved failed with the second; the
+  record stays for a release.
+- `VfioInUse`: the kernel refuses the VFIO group file of a recorded device
+  with `EBUSY`, as it does while a process holds that file or a device of
+  the group.
+- `VfioGroup("<step>")`: the guard on a recorded device's VFIO group
+  could not be verified, at its `group`, `node` or `status` step.
+- `<step> failed: <error>; device now <device>` and
+  `<step> did not take effect; device now <device>`: a driver or record
+  step failed, of `override`, `unbind`, `bind`, `mappings` and `network`.
+  `<device>` is the device's address, driver and override as the tool
+  read them behind the step.
 
 A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor
-the boot that wrote it. A reboot empties a state directory under `/run` or
-`/var/run`, whose contents the host discards at each boot; a state
-directory elsewhere keeps the record of the earlier boot through a reboot,
-and a release of that record refuses as `Mappings(Boot)`.
+the boot that wrote it. A state directory on a file system that a reboot
+clears, as a tmpfs is, loses its record with the reboot. A state
+directory on persistent storage keeps the record through a reboot: the
+record then names a bind of an earlier boot, a bind in that directory
+refuses with `AlreadyBound`, and a release of it refuses with
+`Mappings(Boot)` before any driver write and keeps the record.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release applies the running

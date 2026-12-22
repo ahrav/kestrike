@@ -3,23 +3,30 @@
 //! items, the option reader's abbreviations with the option `--ledger` in its table, and the
 //! rule's reads of a commit through a stand-in for Git.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::arguments::parse;
+use super::arguments::{KEYED, parse};
 use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
-use super::pointer_items::{Item, Items, Registered, differing, record_items, rest_items};
-use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
+use super::pointer_items::{
+    Item, Items, LINKED, Registered, differing, property_items, record_items, rest_items, row_items,
+};
+use super::pointer_links::{
+    JUDGE_FORM, Selection, assumed, check, judge, judge_of, linked, names_catalog,
+};
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
+use super::test_support::{ROOM, wide};
 use crate::args::Parsed;
+use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
@@ -33,31 +40,126 @@ fn object(text: &str) -> Object {
     }
 }
 
-/// A judge names its ledger, row, job and record in the one form of words, one space apart: a
-/// form without the ledger, a further word, another order, an empty word, a word with a tab or
-/// a control character, a word the command's reader takes as an option and a value that is no
-/// text name nothing. The form a refusal states is the form the reader takes. An operand is a
-/// value where the command's own reader takes it as one: `-` and a negative number are values,
-/// and an option, a prefix of one, an unknown option and `--` are none.
+/// A judge names its ledger, row, job and selection in the one form of words, one space apart:
+/// a form without the ledger, a further word, another order, an empty word, a word with a tab
+/// or a control character, a word the command's reader takes as an option and a value that is
+/// no text name nothing. The form a refusal states is a form the reader takes, for a job that
+/// no module keys and, with the module's word, for each keyed job it names, which are the jobs
+/// of the options' check. A judge names a module in one place, behind its job, and gives it
+/// back there in its words: a module ahead of the job or behind the selection, a second
+/// module, a module with no value and one that the command's reader takes as an option name
+/// nothing. The reader takes a module behind any job,
+/// and the rule beside it says which fits. The literal words of three standing judges, a
+/// record's and exact tests' of the `workspace` lane and a record's of the `quint` lane, are
+/// the words the reader gives back, which a receipt holds as its `command`. Each value is a
+/// word of `[A-Za-z0-9_./:-]`, so a value that holds a character a shell reads names nothing.
+/// An operand is a value where the command's own reader takes it as one: `-` and a negative
+/// number are values, and an option, a prefix of one, an unknown option and `--` are none. A
+/// selection is one record or, behind a package and a target, exact tests of
+/// `[A-Za-z0-9_:]+`, each once; a project file stands behind the ledger alone.
 #[test]
-fn a_judge_is_read_in_its_one_form_alone() {
+fn a_judge_is_read_in_its_forms_alone() {
     let form =
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m";
     let read = |text: &str| {
         let row = object(&format!(r#"{{"judge": "{text}"}}"#));
         let named = judge(&row)?;
-        Some([named.ledger, named.row, named.job, named.record].join(" "))
+        assert_eq!(
+            named.words().join(" "),
+            text,
+            "a judge's words are its text"
+        );
+        let selection = match &named.selection {
+            Selection::Record(record) => format!("record {record}"),
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => format!("{package} {target} {}", tests.join(",")),
+        };
+        assert_eq!(named.record().is_some(), selection.starts_with("record "));
+        let parts = [
+            named.ledger,
+            named.project.unwrap_or("-"),
+            named.row,
+            named.job,
+            &selection,
+            &named.subject(),
+        ];
+        Some(parts.join(" "))
     };
-    assert_eq!(read(form).as_deref(), Some("a/l.json r quint m"));
-    let stated = JUDGE_FORM
-        .replace("<ledger path>", "a/l.json")
-        .replace("<row id>", "r")
-        .replace("<lane>", "quint")
-        .replace("<record id>", "m");
-    assert_eq!(stated, form);
+    assert_eq!(read(form).as_deref(), Some("a/l.json - r quint record m m"));
+    for standing in [
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-units-pass --job workspace --package replay --target lib --test unit::two --test unit::one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/models.yaml --row e-release-restores-the-network --job quint --record binder-unlink-only-after-restores-model",
+    ] {
+        let words: Vec<&str> = standing.split(' ').collect();
+        let read = judge_of(standing).map(|named| named.words());
+        assert_eq!(read, Some(words), "{standing}");
+    }
+    let opening = "scripts/tool.sh verify-receipts row --ledger a/l.json";
+    let tests = format!(
+        "{opening} --project a/p.yaml --row r --job workspace --package p --target lib --test a::b --test c_1"
+    );
+    assert_eq!(
+        read(&tests).as_deref(),
+        Some("a/l.json a/p.yaml r workspace p lib a::b,c_1 p lib")
+    );
+    let stated: Vec<&str> = JUDGE_FORM.split('`').collect();
+    let opening = stated[1].replace(" [--project <project path>]", "");
+    let filled = |words: String, lane: &str| {
+        words
+            .replace("<ledger path>", "a/l.json")
+            .replace("<row id>", "r")
+            .replace("<lane>", lane)
+            .replace("<module>", "a_model")
+            .replace("<record id>", "m")
+    };
+    let (module, record) = (stated[3], stated[13]);
+    assert_eq!(
+        filled(format!("{opening} {record}"), "quint"),
+        form,
+        "the form a refusal states is a form the reader takes"
+    );
+    let keyed = [stated[5], stated[7], stated[9], stated[11]];
+    assert_eq!(keyed, KEYED, "the form names the jobs a module keys");
+    for job in keyed {
+        let stated = filled(format!("{opening} {module} {record}"), job);
+        let named = judge_of(&stated).expect("the stated form of a keyed job reads");
+        assert_eq!((named.job, named.module), (job, Some("a_model")));
+        assert_eq!(
+            named.words().join(" "),
+            stated,
+            "a keyed judge's round trip"
+        );
+        assert_eq!(named.unfit("its judge names"), None, "{job}");
+        let bare = filled(format!("{opening} {record}"), job);
+        let bare = judge_of(&bare).expect("a judge with no module reads");
+        assert!(
+            bare.unfit("its judge names").is_some(),
+            "{job} with no module"
+        );
+    }
+    let spare = filled(format!("{opening} {module} {record}"), "quint");
+    let spare = judge_of(&spare).expect("a judge with a module reads behind any job");
+    assert!(
+        spare.unfit("its judge names").is_some(),
+        "quint with a module"
+    );
+    let fits = judge_of(form).and_then(|named| named.unfit("its judge names"));
+    assert_eq!(fits, None);
+    let exact = "scripts/tool.sh verify-receipts row --ledger a/l.json --project a/p.yaml --row r --job kani --module pr --package p --target lib --test a::b";
+    let named = judge_of(exact).expect("a keyed judge of exact tests reads");
+    assert_eq!(named.words().join(" "), exact);
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record --mutant",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m;id",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row $(id) --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json>x --row r --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package -p --target lib --test a",
         "scripts/tool.sh verify-receipts row --row r --ledger a/l.json --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record  m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record ",
@@ -69,13 +171,33 @@ fn a_judge_is_read_in_its_one_form_alone() {
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\tx --job quint --record m",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m\u0001",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\u00a0x --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --project a/p.yaml --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a-b",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --record m --package p --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --module a_model --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --module a_model --row r --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --record m --module a_model",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --package p --target lib --module a_model --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module a_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module b_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --mutant --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module  --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a;id --record m",
     ] {
         assert_eq!(read(other), None, "{other}");
     }
     assert_eq!(judge(&object(r#"{"judge": 7}"#)), None);
     let named = |row: &str| form.replace("--row r", &format!("--row {row}"));
     for value in ["-1", "-", "-0.5", "r-1"] {
-        let expected = format!("a/l.json {value} quint m");
+        let expected = format!("a/l.json - {value} quint record m m");
         assert_eq!(read(&named(value)), Some(expected), "{value}");
     }
     for option in ["--", "--base", "--ledger", "--l", "--unknown", "-x", "-h"] {
@@ -83,17 +205,22 @@ fn a_judge_is_read_in_its_one_form_alone() {
     }
 }
 
-/// A judge text of many spaces is cut into no more words than a judge holds and one, so its
-/// reading costs what a judge's does, and it names nothing.
+/// A judge text of many spaces names nothing, at its first word and behind a judge's words: the
+/// reader stops at the first word that is none of the form's. An option at the text's end
+/// with no value is none of the form's, behind a record as behind a test.
 #[test]
-fn a_text_of_many_spaces_is_cut_into_a_judge_s_count_of_words() {
+fn a_text_of_many_spaces_or_with_an_option_left_open_names_nothing() {
     let spaces = " ".repeat(1 << 16);
-    assert_eq!(words(&spaces).len(), 12);
+    assert_eq!(judge_of(&spaces), None);
     let form = "scripts/tool.sh verify-receipts row --ledger l --row r --job j --record m";
-    assert_eq!(words(form).len(), 11);
-    let long = format!("{form}{spaces}");
-    assert_eq!(words(&long).len(), 12);
-    assert_eq!(judge(&object(&format!(r#"{{"judge": "{long}"}}"#))), None);
+    assert!(judge_of(form).is_some());
+    assert_eq!(judge_of(&format!("{form}{spaces}")), None);
+    assert_eq!(judge_of(&format!("{form} --record")), None);
+    let exact = "scripts/tool.sh verify-receipts row --ledger l --row r --job j --package p --target lib --test a";
+    assert!(judge_of(exact).is_some());
+    for open in [" --test", " --test b --test", " --package", " "] {
+        assert_eq!(judge_of(&format!("{exact}{open}")), None, "{open:?}");
+    }
 }
 
 /// A check names its job, record and commit in the lane form alone: a commit of 39, 41 or 64
@@ -153,6 +280,253 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         assert_eq!(linked_by(other), None, "{other}");
     }
     assert_eq!(linked(&object(r#"{"intent": "a text"}"#)), None);
+}
+
+/// A row names a record it assumes among its `assumptions` by the words that open a property's
+/// `intent.ref`. Each such assumption gives the id behind those words, in the member's order
+/// and as it is written; an assumption in other words names none; a row with no such member
+/// assumes none; and a member that is no list of texts is read as no list, never as a row that
+/// assumes none. Each assumed record is an item of the row's links under its own name, behind
+/// the record the judge names, and one the catalog lacks is an item with no bytes.
+#[test]
+fn a_row_s_assumed_records_are_read_in_one_form_and_compared_under_their_own_names() {
+    let read = |assumptions: &str| {
+        let row = object(&format!(r#"{{"assumptions": {assumptions}}}"#));
+        assumed(&row).map(|ids| ids.join("|"))
+    };
+    assert_eq!(assumed(&object("{}")), Some(Vec::new()));
+    for (assumptions, ids) in [
+        ("[]", Some("")),
+        (r#"["one caller"]"#, Some("")),
+        (
+            r#"["verification/obligations.json, record a", "one caller",
+ "verification/obligations.json, record b c"]"#,
+            Some("a|b c"),
+        ),
+        (
+            r#"["see verification/obligations.json, record a"]"#,
+            Some(""),
+        ),
+        (r#""verification/obligations.json, record a""#, None),
+        (r#"["verification/obligations.json, record a", 1]"#, None),
+        ("null", None),
+    ] {
+        assert_eq!(read(assumptions).as_deref(), ids, "{assumptions}");
+    }
+    let scratch = Scratch::new("pointer-assumed");
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(&scratch.0, &environ).side, &catalog);
+    let row = object(
+        r#"{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r",
+ "assumptions": ["verification/obligations.json, record a", "one caller",
+  "verification/obligations.json, record gone"]}"#,
+    );
+    let items = row_items(&side, &row).unwrap();
+    let held = |id: &str| Item::Bytes(Some(format!(r#"{{"id": "{id}", "job": "miri"}}"#).into()));
+    let named: Vec<&str> = items.iter().map(|(name, _)| name.as_str()).collect();
+    let names = [
+        LINKED,
+        r#"the assumed record "a""#,
+        r#"the assumed record "gone""#,
+    ];
+    assert_eq!(named, names);
+    assert_eq!(items[1].1, held("a"));
+    assert_eq!(items[2].1, Item::Bytes(None));
+    let formless = object(r#"{"assumptions": "verification/obligations.json, record a"}"#);
+    let items = row_items(&side, &formless).unwrap();
+    assert_eq!(items, vec![(LINKED.to_owned(), Item::Bytes(None))]);
+}
+
+/// The judge of a row that names the workspace record `r`, and the assumption that names the
+/// record `id`.
+const JUDGE_R: &str =
+    "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r";
+fn assumption(id: &str) -> String {
+    format!(r#""verification/obligations.json, record {id}""#)
+}
+
+/// The block of a case of a record that a row assumes is read from the `blocked` mapping as the
+/// lane validates it on the working tree's side: a mapping that is no object, or that names a
+/// case the declaration lacks, is the lane's own fault there and never a mapping that holds no
+/// block of the case, and a mapping the lane validates gives the case's gate.
+#[test]
+fn a_working_tree_s_blocked_mapping_that_the_lane_refuses_is_the_lane_s_fault_of_a_block() {
+    let scratch = Scratch::new("pointer-assumed-block");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let read = |blocked: &str| {
+        let declared = format!(
+            r#"{{"tests": ["good"], "cases": {{"good": {{"outcome": "ok"}}}}, "blocked": {blocked}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row)
+    };
+    let block = |items: Items| items.into_iter().next_back().map(|(_, block)| block);
+    let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
+    assert_eq!(read(r#"{"good": "a gate"}"#).map(block), Ok(Some(gate)));
+    assert_eq!(read("{}").map(block), Ok(Some(Item::Bytes(None))));
+    let refused = "the blocked mapping names an undeclared case or empty gate";
+    for blocked in ["[]", "null", r#""good""#, r#"{"other": "a gate"}"#] {
+        let fault = read(blocked).unwrap_err();
+        let said = (fault.class(), fault.reason().to_string());
+        assert_eq!(said, ("Crash", refused.to_owned()), "{blocked}");
+    }
+}
+
+/// `names` is the name of each item of `items`, in their order.
+fn names(items: &Items) -> Vec<&str> {
+    items.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A record that a row's assumptions name more than once is expanded once on a side, at its
+/// first place: its own item and, for a Quint record, the expected outcome and the block of
+/// each of its cases stand once, so a row's items grow with the records it assumes and not
+/// with the length of the member. The member is compared whole among the row's own members,
+/// so a row that names a record once and one that names it again still differ.
+#[test]
+fn a_record_that_a_row_assumes_more_than_once_is_expanded_once_a_side() {
+    let scratch = Scratch::new("pointer-assumed-again");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let declared = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}},
+ "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, declared).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+    let row = |assumptions: &[String]| {
+        let assumptions = assumptions.join(", ");
+        object(&format!(
+            r#"{{"judge": "{JUDGE_R}", "assumptions": [{assumptions}]}}"#
+        ))
+    };
+    let (q, a, caller) = (
+        assumption("q"),
+        assumption("a"),
+        r#""one caller""#.to_owned(),
+    );
+    let once = row(&[q.clone(), a.clone()]);
+    let again = row(&[q.clone(), a.clone(), caller, q.clone(), a, q]);
+    let items = row_items(&side, &again).unwrap();
+    let stated = [
+        LINKED,
+        r#"the assumed record "q""#,
+        "the expected outcome of the case good",
+        "the block of the case good",
+        r#"the assumed record "a""#,
+    ];
+    assert_eq!(names(&items), stated);
+    assert_eq!(row_items(&side, &once).unwrap(), items);
+    let (once, again) = (rest_items(&once), rest_items(&again));
+    assert_eq!(unread(&once, &again), Some("its assumptions"));
+}
+
+/// The expected outcome and the block of a case stand once among the items of a row's links on
+/// a side, at the first record that cites the case: the record the row's judge names, or the
+/// first record its assumptions name that does. Each record's own item stays, and it holds
+/// every place the record names the case at, so a change of either record, of the shared
+/// outcome or of the shared block is still the item that differs. A held property's items are
+/// counted apart from a row's: the cases of its record stand among them whatever a row of
+/// the same side held.
+#[test]
+fn a_case_that_several_records_of_a_row_cite_is_expanded_once_for_the_row_and_a_side() {
+    let scratch = Scratch::new("pointer-shared-case");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let environ = environ();
+    let sampled = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "strength": "sampled", "assumptions": [{}, {}]}}"#,
+        assumption("p"),
+        assumption("s")
+    ));
+    let direct = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job quint --record p",
+ "strength": "sampled", "assumptions": [{}]}}"#,
+        assumption("s")
+    ));
+    // The items of `row` on a side of its own, whose declaration gates the shared case by
+    // `gate`, pins `outcome` for it and whose catalog holds `more` in each Quint record.
+    let read = |row: &Object, gate: &str, outcome: &str, more: [&str; 2]| {
+        let declared = format!(
+            r#"{{"tests": ["shared", "first", "second"], "blocked": {{"shared": "{gate}"}},
+ "cases": {{"shared": {{"outcome": "{outcome}"}}, "first": {{"outcome": "ok"}},
+  "second": {{"outcome": "ok"}}}}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let catalog = format!(
+            r#"{{"records": [{{"id": "r", "job": "workspace"}},
+ {{"id": "p", "job": "quint", "tests": ["shared", "first"], "controls": []{}}},
+ {{"id": "s", "job": "quint", "tests": ["second"], "controls": [{{"test": "shared"}}]{}}}]}}"#,
+            more[0], more[1]
+        );
+        let catalog = json::parse(&catalog).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let items = row_items(&side, row).unwrap();
+        let property = object(
+            r#"{"intent": {"ref": "verification/obligations.json, record s"}, "target": "t"}"#,
+        );
+        let held = property_items(&side, &Value::Null, &property).unwrap();
+        let cited = |(name, _): &&(String, Item)| name.ends_with(" of the case shared");
+        assert_eq!(held.iter().filter(cited).count(), 2, "{held:?}");
+        items
+    };
+    let was = read(&sampled, "a gate", "ok", ["", ""]);
+    let cases = [
+        "the expected outcome of the case shared",
+        "the block of the case shared",
+        "the expected outcome of the case first",
+        "the block of the case first",
+    ];
+    let behind = [
+        r#"the assumed record "s""#,
+        "the expected outcome of the case second",
+        "the block of the case second",
+    ];
+    let stated = [
+        &[LINKED, r#"the assumed record "p""#],
+        &cases[..],
+        &behind[..],
+    ]
+    .concat();
+    assert_eq!(names(&was), stated);
+    let stated = [&[LINKED], &cases[..], &behind[..]].concat();
+    assert_eq!(names(&read(&direct, "a gate", "ok", ["", ""])), stated);
+    for (gate, outcome, more, named) in [
+        ("a gate", "ok", ["", ""], None),
+        ("another gate", "ok", ["", ""], Some(cases[1])),
+        ("a gate", "violation", ["", ""], Some(cases[0])),
+        (
+            "a gate",
+            "ok",
+            [r#", "reference": "a""#, ""],
+            Some(r#"the assumed record "p""#),
+        ),
+        (
+            "a gate",
+            "ok",
+            ["", r#", "reference": "a""#],
+            Some(behind[0]),
+        ),
+    ] {
+        let is = read(&sampled, gate, outcome, more);
+        assert_eq!(unread(&was, &is), named, "{gate} {outcome} {more:?}");
+    }
 }
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
@@ -276,7 +650,10 @@ fn a_refusal_shows_a_long_path_cut() {
 
 /// With `--ledger` in the option table, `--l` names two options and is refused, where it named
 /// `--lanes` before; every longer abbreviation reads as it did, and `--le` reads the new option,
-/// which keeps each of its values in order and belongs to `admit` alone.
+/// which keeps each of its values in order and belongs to `admit` and `row` alone. The options
+/// of `row` change two more abbreviations on every command: `--rec`, which named `--receipt`,
+/// and `--m`, which named `--module`, each name two options and are refused. An option of
+/// `row` alone is refused on each other command, and `row` refuses an option of another.
 #[test]
 fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
     let parsed = |words: &[&str]| {
@@ -311,6 +688,38 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
         (
             &["admit", "--ledger"],
             "argument --ledger: expected one argument",
+        ),
+        (
+            &["gate", "--rec", "x"],
+            "ambiguous option: --rec could match --receipt, --record",
+        ),
+        (
+            &["gate", "--m", "x"],
+            "ambiguous option: --m could match --module, --mutant",
+        ),
+        (&["admit", "--row", "x"], "--row is an option of row alone"),
+        (
+            &[
+                "credit",
+                "--job",
+                "workspace",
+                "--evidence",
+                "e",
+                "--mutant",
+            ],
+            "--mutant is an option of row alone",
+        ),
+        (
+            &["row", "--ledger", "a", "--evidence", "e"],
+            "--evidence is no option of row; the variable EVIDENCE names a stored lane run",
+        ),
+        (
+            &["row", "--ledger", "a", "--base", "main"],
+            "--base names the commit admit compares the catalog with",
+        ),
+        (
+            &["row", "--ledger", "a", "--read-only"],
+            "--read-only is no option of row",
         ),
     ] {
         let Parsed::Refused { code: 2, text } = parsed(line) else {
@@ -411,7 +820,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let top = &scratch.0;
     let expected = top.join("verification/quint/expected.json");
     fs::create_dir_all(expected.parent().unwrap()).unwrap();
-    let cases = r#"{"cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
+    let cases = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
  "blocked": {"good": "a gate"}}"#;
     fs::write(&expected, cases).unwrap();
     let catalog = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "\ud800"],
@@ -421,7 +830,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let tree = Tree::new(top, &environ);
     let side = Registered::tree(tree.side, &catalog);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     let held = |name: &str| {
         items
             .iter()
@@ -443,7 +852,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let again = json::parse(again).unwrap();
     let side = Registered::tree(tree.side, &again);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
     // The working tree's side crashes on a case with no expected outcome whichever way it was
     // made: a side with no commit is the working tree's, with or without a catalog lent to it.
@@ -455,7 +864,14 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let unlent = Registered::at(tree.side);
     let lacked = r#"{"cases": {}}"#;
     fs::write(&expected, lacked).unwrap();
-    assert!(record_items(&unlent, Some("r"), &mut Vec::new()).is_err());
+    let lacking = record_items(
+        &unlent,
+        Some("r"),
+        LINKED,
+        &mut HashSet::new(),
+        &mut Vec::new(),
+    );
+    assert!(lacking.is_err());
 }
 
 /// The cases the lane withholds from credit are read from the rule's own copy of the
@@ -600,6 +1016,142 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     }
 }
 
+/// Each item of the list stands at the first item's indentation. A dash line that stands
+/// deeper than the item above it is a part of that item's text to a YAML reader and an item of
+/// its own to the chaos contract's reader, and one that stands less deep is no entry of the
+/// same sequence, so the list is refused by the sentence that names the line. A blank line and
+/// a comment are held to no indentation, and the items of another key are none of the list.
+/// The two project files of the tree read as the lists the chaos contract's reader gives.
+#[test]
+fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
+    for (text, line) in [
+        ("frozen_paths:\n  - a\n    - b\n", "    - b"),
+        ("frozen_paths:\n    - a\n  - b\n", "  - b"),
+        (
+            "frozen_paths:\n  - a\n\n      # deeper\n  - b\n   - c\n  - d\n",
+            "   - c",
+        ),
+    ] {
+        let stated = format!(
+            "its item line {line:?} stands at another indentation than the list's first item, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let parted = "scope:\n - x\nfrozen_paths:\n    - a\n\n# c\n        # deeper\n \n    - b\ntools:\n  - t\n";
+    assert_eq!(
+        frozen_paths(parted),
+        Ok(vec!["a".to_owned(), "b".to_owned()])
+    );
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
+/// A line of the list holds no white space but spaces, and no item is a dash alone. A YAML
+/// reader takes a space alone as indentation and as the blank behind an item's dash, so a
+/// line that opens with a space and a no-break space is a text to it and no item, and an
+/// item that ends in a no-break space names another file than the one the chaos contract's
+/// reader gives, which strips it; a tab is refused with it, ahead of the dash, behind it and
+/// at the line's end, and so is such a character in a comment's line or in a line that reads
+/// blank. An item that is a dash alone is a list inside the list to a YAML reader and the
+/// path `-` to the chaos contract's. Each is refused by the sentence that names the line or
+/// the item. A line outside the list that is white space throughout and holds such a
+/// character is a text to a YAML reader, which then finds no mapping with the list's key,
+/// and blank to the chaos contract's: it is refused as a line that opens with white space
+/// other than a space. Spaces at a line's end, a blank line of spaces and a path that opens with a dash
+/// stay, and the two project files of the tree read as the lists the chaos contract's reader
+/// gives.
+#[test]
+fn a_frozen_list_s_line_with_white_space_other_than_a_space_and_a_dash_alone_are_refused() {
+    let spaced = [
+        ("frozen_paths:\n \u{a0}- a\n \u{a0}- b\n", " \u{a0}- a"),
+        ("frozen_paths:\n \t- a\n \t- b\n", " \t- a"),
+        ("frozen_paths:\n  - a\n  -\u{a0}b\n", "  -\u{a0}b"),
+        ("frozen_paths:\n  - a\n  -\tb\n", "  -\tb"),
+        ("frozen_paths:\n  - a\u{a0}\n", "  - a\u{a0}"),
+        ("frozen_paths:\n  - a\t\n", "  - a\t"),
+        ("frozen_paths:\n  - a\u{2003}\n", "  - a\u{2003}"),
+        ("frozen_paths:\n \u{a0}# c\n  - a\n", " \u{a0}# c"),
+        ("frozen_paths:\n  - a\n \u{a0}\n  - b\n", " \u{a0}"),
+    ];
+    let dashes = ["frozen_paths:\n  - -\n", "frozen_paths:\n  - a\n  -  -  \n"];
+    let texts = spaced.iter().map(|(text, _)| *text).chain(dashes);
+    let read = |text: &str| Some(format!("{text:?} reads as {:?}", frozen_paths(text).ok()?));
+    let taken: Vec<String> = texts.filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for (text, line) in spaced {
+        let stated = format!(
+            "its list's line {line:?} holds white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    for text in dashes {
+        let stated = "its list holds an item that is a dash alone, which one of the list's two readers reads as a list inside the list";
+        assert_eq!(frozen_paths(text), Err(stated.to_owned()), "{text:?}");
+    }
+    for (text, line) in [
+        ("\u{a0}\nfrozen_paths:\n  - a\n", "\u{a0}"),
+        ("\u{1f}\nfrozen_paths:\n  - a\n", "\u{1f}"),
+        ("frozen_paths:\n  - a\nb: c\n\u{2003}\n", "\u{2003}"),
+        ("a: b\n  \u{a0} \nfrozen_paths:\n  - a\n", "  \u{a0} "),
+        ("\t\nfrozen_paths:\n  - a\n", "\t"),
+    ] {
+        let stated = format!(
+            "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let spaces = "  \na: b\n \nfrozen_paths:\n  - a\nb: c\n   \n";
+    assert_eq!(frozen_paths(spaces), Ok(vec!["a".to_owned()]));
+    let kept = "frozen_paths:\n  - a  \n    \n  # c\n  - -b\n  - c/\ntools:\n  - t\u{a0}\n";
+    let kept = frozen_paths(kept).expect("spaces alone stand in the list's lines");
+    assert_eq!(kept, ["a", "-b", "c/"]);
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
+/// The list's opening line holds nothing behind the key but spaces. A YAML reader takes a
+/// key's colon only with a blank or the line's end behind it, and reads a no-break space, a
+/// wider space or a control character there as a part of a text, so the line names no key
+/// to it, where the chaos contract's reader takes each as a blank and gives the list. A tab
+/// is refused with them, as in a line of the list. Spaces behind the key stay.
+#[test]
+fn a_frozen_list_s_opening_line_holds_nothing_behind_the_key_but_spaces() {
+    let behind = ["\u{a0}", "\u{1f}", "\t", " \u{a0} ", "\u{2003}"];
+    let text = |behind: &str| format!("frozen_paths:{behind}\n  - a\n");
+    let read = |behind: &&str| {
+        let read = frozen_paths(&text(behind)).ok()?;
+        Some(format!("{:?} reads as {read:?}", text(behind)))
+    };
+    let taken: Vec<String> = behind.iter().filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for behind in behind {
+        let line = format!("frozen_paths:{behind}");
+        let stated = format!(
+            "its line {line:?} holds text behind the key or spells it otherwise, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(&text(behind)), Err(stated), "{behind:?}");
+    }
+    assert_eq!(frozen_paths(&text("  ")), Ok(vec!["a".to_owned()]));
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
@@ -608,7 +1160,15 @@ const LINE: &str = "verification/e/ledger.json";
 fn said(top: &Path, environ: &Environ, named: &[&str], base: &str) -> Result<Vec<String>, Fault> {
     let quint = Runner::new(Starts::own(top));
     let named: Vec<OsString> = named.iter().map(OsString::from).collect();
-    let pointed = judgment(top, environ, &Value::Null, &quint, &named, Some(base))?;
+    let pointed = judgment(
+        top,
+        environ,
+        &Value::Null,
+        &Value::Null,
+        &quint,
+        &named,
+        Some(base),
+    )?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }
@@ -788,7 +1348,16 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
             fs::write(listed.0.join("supervisor.case.2"), second).unwrap();
         }
         let named = [OsString::from("formal/ledger.json")];
-        let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            None,
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -816,6 +1385,156 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
         r#"its record names the case "twice", whose inputs the Quint runner does not list"#;
     let refused = said(&[kept, twice], r#"{"name": "another", "inputs": {}}"#);
     assert_eq!(refused, [format!("{head}{reason}")]);
+}
+
+/// The rule asks the Quint runner for the inputs of a record's cases in one start and judges
+/// that start by its own end. A reply that is a listing of the cases whose parse finds no room
+/// ends the run as the crash of that read, on one refused request, where the same reply read
+/// with room passes the link. A start by which the runner refuses the listing, at exit 2 with
+/// no output and one line on its standard error, refuses the property's link with the runner's
+/// line. An end that is no such refusal is the start's crash: the listing's own status for a
+/// read of a model that found no room, an output
+/// beside the line, two lines, a line no line feed closes, no line, an empty line, a line that
+/// is no UTF-8. A listing that gave that read the refusal's status would refuse the link for
+/// it. A reading that takes an empty line as a sentence, or that reads the standard
+/// error with a replacement for what is no UTF-8, refuses the link for the last two. Each row
+/// makes one start with `--case` pairs behind the fields listing: no second start is asked
+/// which answer the first one gave. The fields listing holds the wide member of the reply and
+/// is read with room ahead of the rule, so the reply to the named start is the one read under
+/// the limit.
+#[test]
+fn the_named_listing_is_judged_by_the_end_of_its_one_start() {
+    use super::quint_cases_tests::{case, start, starts};
+    use super::test_support::no_room;
+    use crate::heap::{limited, refusals};
+    use crate::quint_check::listing::NO_ROOM;
+    const STAND_IN: &str = r#"echo "$*" >> "$0.starts"
+case "$*" in *--case*) . "$0.named" ;; *) cat "$0.cases" ;; esac
+"#;
+    const NAMED: &str = "--case kept --case twice";
+    let scratch = Scratch::new("pointer-named-start");
+    let top = scratch.0.as_path();
+    let files = [
+        (
+            "formal/ledger.json",
+            r#"{"targets": [{"id": "t", "backend": "quint", "artifact": "quint", "bounds": "b",
+              "paths": ["quint/a.qnt", "crates/kestrike-tools/src/quint_check/a.rs"]}],
+             "properties": [{"id": "p", "target": "t", "name": "P", "status": "unchecked",
+              "bounds": null, "check": null,
+              "intent": {"ref": "verification/obligations.json, record m"}}]}"#,
+        ),
+        ("quint/a.qnt", "module a {}\n"),
+        ("crates/kestrike-tools/src/quint_check/a.rs", "\n"),
+    ];
+    for (path, text) in files {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    }
+    let catalog = json::parse(
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["kept"],
+            "controls": [{"test": "twice"}]}]}"#,
+    )
+    .unwrap();
+    let sampled = format!(r#""samples": {}"#, wide("0", "0"));
+    let (kept, twice) = (case("kept", "a", &sampled), case("twice", "a", ""));
+    let fields = format!("[{kept}, {twice}]");
+    // What the rule says where the stand-in answers a start with `--case` pairs by `named`, a
+    // text of the shell, under `limit` where one is given, with the starts it made.
+    let judged = |named: &str, limit: Option<usize>| {
+        let listed = Scratch::new("pointer-named-start-runner");
+        let file = |name: &str| listed.0.join(format!("supervisor.{name}"));
+        fs::write(file("cases"), &fields).unwrap();
+        fs::write(file("named"), named).unwrap();
+        let quint = Runner::new(super::starts_tests::stand_in(&listed, STAND_IN));
+        assert!(quint.cases().is_ok(), "the fields listing reads with room");
+        let ledgers = [OsString::from("formal/ledger.json")];
+        let environ = Environ::new();
+        let said = || {
+            let pointed = judgment(
+                top,
+                &environ,
+                &catalog,
+                &Value::Null,
+                &quint,
+                &ledgers,
+                None,
+            );
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match pointed {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        let (said, refused) = match limit {
+            Some(limit) => refusals(|| limited(limit, said)),
+            None => (said(), 0),
+        };
+        (said, refused, starts(&listed))
+    };
+    let one_start = vec![start("--fields"), start(NAMED)];
+
+    // The reply to the named start is the listing the fields form holds.
+    let printed = "cat \"$0.cases\"\n";
+    let no_room = format!(
+        "Crash: quint-check cases {NAMED} printed an output whose read found no room: {}",
+        no_room(&fields)
+    );
+    assert_eq!(
+        judged(printed, Some(ROOM)),
+        (Err(no_room), 1, one_start.clone())
+    );
+    assert_eq!(
+        judged(printed, None),
+        (Ok(Vec::new()), 0, one_start.clone())
+    );
+
+    let head = "ledger-link: formal/ledger.json: property p: ";
+    let line = "quint-check: cannot read quint/gone.qnt";
+    let refusal = format!(
+        r#"{head}the Quint runner refuses to list the inputs of the cases its record names: "{line}""#
+    );
+    let refuses = format!("echo '{line}' >&2; exit 2\n");
+    assert_eq!(
+        judged(&refuses, None),
+        (Ok(vec![refusal]), 0, one_start.clone())
+    );
+
+    let ended = |code: u8, said: &str| {
+        format!("Crash: quint-check cases {NAMED} ended with exit {code} and standard error {said}")
+    };
+    let line_fed = format!(r"'{line}\n'");
+    let others = [
+        (
+            format!("echo '{line}' >&2; exit {NO_ROOM}\n"),
+            ended(NO_ROOM, &line_fed),
+        ),
+        (
+            format!("echo '[]'; echo '{line}' >&2; exit 2\n"),
+            ended(2, &line_fed),
+        ),
+        (
+            format!("echo '{line}' >&2; echo more >&2; exit 2\n"),
+            ended(2, &format!(r"'{line}\nmore\n'")),
+        ),
+        (
+            format!("printf '%s' '{line}' >&2; exit 2\n"),
+            ended(2, &format!("'{line}'")),
+        ),
+        ("exit 2\n".to_owned(), ended(2, "''")),
+        ("echo >&2; exit 2\n".to_owned(), ended(2, r"'\n'")),
+        (
+            "printf '\\377\\n' >&2; exit 2\n".to_owned(),
+            ended(2, "'\u{fffd}\\n'"),
+        ),
+    ];
+    for (named, crash) in others {
+        assert_eq!(
+            judged(&named, None),
+            (Err(crash), 0, one_start.clone()),
+            "{named}"
+        );
+    }
 }
 
 /// `held` makes a repository whose one commit holds a formal ledger with the property `p`,
@@ -863,7 +1582,7 @@ fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     pointed.refusals.iter().map(said).collect()
 }
@@ -899,6 +1618,33 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
         refused.len() == 1 && refused[0].starts_with(&unchecked),
         "{refused:?}"
     );
+}
+
+/// A held property whose one exhaustive test counts under a step earns no credit where the
+/// rule holds no file that states a step for the test's family: the fields listing states the
+/// search of the case whole, as a site of the family `a` would, and no file is held to the
+/// check's commit for that family, so nothing binds what the runner declared of the case when
+/// the check was made. The control is the same case with no step, which counts by its
+/// declaration alone. A rule that binds the files of the families it knows and passes every
+/// other family's stepped test credits this one.
+#[test]
+fn a_held_property_s_stepped_test_of_a_family_with_no_stating_file_earns_no_credit() {
+    use super::quint_cases_tests::case;
+    const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "step", "model_init": true, "reduced": false, "pinned": true}"#;
+    let (scratch, catalog, _) = held("pointer-held-stepped-family");
+    let environ = environ();
+    let said = |members: &str| {
+        held_said(
+            &scratch.0,
+            &catalog,
+            &environ,
+            &[case("twice", "a", members)],
+        )
+    };
+    assert_eq!(said(r#""invariant": "Inv""#), [""; 0]);
+    let stepped = format!(r#""invariant": "Inv", "step": "rooted", "stepped": {WHOLE}"#);
+    let unknown = r#"ledger-held: formal/ledger.json: property p: the rule knows no file of the Quint runner that states the step of the case "twice", of the family "a""#;
+    assert_eq!(said(&stepped), [unknown]);
 }
 
 /// The read of a held property's files at the commit its check names stands under each
@@ -957,7 +1703,16 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
         given.extend(mode.map(|mode| (mode.into(), "1".into())));
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1009,7 +1764,16 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
         let _ = fs::remove_file(&log);
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         let said: Vec<String> = pointed.refusals.iter().map(said).collect();
         let at_base = |line: &String, path: &String| line.ends_with(&format!("{base}:{path}"));
@@ -1032,15 +1796,6 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     assert_eq!(said(), (vec![differs], Vec::new()));
 }
 
-/// The count of the numbers in the member that makes a ledger of the case below wide: the
-/// reader keeps them in one array, which it grows by doubling up to this count of values.
-const WIDE: usize = 1 << 14;
-/// The thread's limit under which that reader finds no room: a quarter of the array's last
-/// reservation. A number takes two bytes of the ledger's text and one value of the array, so
-/// the file's bytes are read in requests below the limit, and the array's reservation is the
-/// first request of a read above it.
-const ROOM: usize = WIDE / 4 * size_of::<Value>();
-
 /// A read whose parser finds no room is a fault of the run and never a side with no document:
 /// a standing credit leaves the comparison only where its ledger is truly absent. The base
 /// holds a valid ledger with a credited row and a wide member, and the thread's limit refuses
@@ -1056,26 +1811,23 @@ const ROOM: usize = WIDE / 4 * size_of::<Value>();
 /// member and one that is strict JSON of neither kind read as no ledger under the limit and
 /// without it, on no refused request. One whose fault of form stands behind its wide member
 /// reads as no ledger without the limit and is a crash under it, where the read ended before
-/// it reached the fault. The two standing readers give a refused reservation the sentence
-/// they gave: the parser's error as it writes itself.
+/// it reached the fault.
 #[test]
 fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger() {
-    use super::contract::{held_json, try_held_json};
+    use super::contract::try_held_json;
     use super::pointer_ledgers::{Kind, shaped};
-    use super::register::strict_json;
     use crate::heap::{limited, refusals};
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NO_JSON: &str = "verification/e/no-json.json";
     const NO_KIND: &str = "verification/e/no-kind.json";
     const CUT: &str = "verification/e/cut.json";
-    let wide = |first: &str| format!("[{first}{}]", ",0".repeat(WIDE - 1));
     let row = format!(
         r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
     );
-    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0"));
-    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN"));
-    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0"));
+    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0", "0"));
+    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN", "0"));
+    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0", "0"));
     let files: [(&str, &[u8]); 6] = [
         (LINE, ledger.as_bytes()),
         (NO_JSON, no_json.as_bytes()),
@@ -1099,7 +1851,15 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     let said = || {
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &environ, &catalog, &quint, &named, Some(&base))?;
+        let pointed = judgment(
+            top,
+            &environ,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )?;
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         Ok::<_, Fault>(pointed.refusals.iter().map(said).collect::<Vec<_>>())
     };
@@ -1167,11 +1927,6 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
         let (judged, refused) = refusals(|| limited(ROOM, said));
         assert_eq!((judged, refused), (Err(crash(&at)), 1), "{gap}");
     }
-
-    // The standing readers' sentence for a refused reservation is the parser's error.
-    let sentence = Err(unfit.to_string());
-    assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
-    assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
 }
 
 /// A credited row's members are compared under their exact names. A refusal shows a name with
@@ -1260,4 +2015,155 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
     assert!(passed.is_empty(), "{}", passed.join("\n"));
     let plain = "frozen_paths:\n  - a\nkey-1.b_c: v\n'q \\x': v\n\"q: r\": v\n# c\n\n";
     assert_eq!(frozen_paths(plain), Ok(vec!["a".to_owned()]));
+}
+
+/// No row passes the admission with a module that misfits its job or is not its record's own.
+/// Behind the refusal of a record that is not of the judge's job, which stands first for a
+/// judge whose module misfits as well, the rule refuses a keyed job's judge with no module
+/// and another job's judge with one, for a record and for exact tests, and then a keyed
+/// job's judge whose module is another than its record's own or whose record states none: a
+/// `scheduled` profile over a `pr` record is another module for each profiled checker,
+/// though a run of it would credit the record, and a module that is only the opening of its
+/// record's own is another as well. Each is a link that does not resolve and names the
+/// module, a record's own
+/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
+/// a keyed job whose module is its record's own meets the standing refusal of a link the
+/// rule does not read, a Loom record's and a profiled checker's alike, as its selection of
+/// exact tests meets the standing one of the lane they are read for: the rule admits no row
+/// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
+/// path, which reads the judge's words and so the module's: a module that opens with `/` is
+/// no link, whatever its job and its record. The rule asks the module of a row whatever its
+/// status: each row is refused by the same line where it reads `credited`.
+#[test]
+fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []},
+        {"id": "bare", "job": "loom", "tests": [], "controls": []},
+        {"id": "torn", "job": "loom", "module": "credit\nmodel", "tests": [], "controls": []},
+        {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
+        {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const EXACT: &str = "--package p --target lib --test a";
+    let lacked = |job: &str| {
+        format!(
+            "the job {job} takes --module with a value, the module that keys its records, and its judge names none"
+        )
+    };
+    let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
+    let unread = "the rule reads no link of a row to a record of the job loom";
+    let tests = |job: &str| format!("--job {job} {EXACT}");
+    let linked = |id: &'static str, words: &str, reason: &str| {
+        (id, words.to_owned(), "ledger-link", reason.to_owned())
+    };
+    let rows = [
+        linked("none", "--job loom --record model", &lacked("loom")),
+        linked("none-of-tests", &tests("tlc"), &lacked("tlc")),
+        linked(
+            "another",
+            "--job loom --module grace_model --record model",
+            "its judge names the module \"grace_model\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "covering",
+            "--job kani --module scheduled --record proof",
+            "its judge names the module \"scheduled\", and its record proof states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-genmc",
+            "--job genmc --module scheduled --record weak",
+            "its judge names the module \"scheduled\", and its record weak states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-tlc",
+            "--job tlc --module scheduled --record trace",
+            "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+        ),
+        linked(
+            "opening",
+            "--job loom --module credit --record model",
+            "its judge names the module \"credit\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "torn",
+            "--job loom --module credit_model --record torn",
+            "its judge names the module \"credit_model\", and its record torn states the module \"credit\\nmodel\"",
+        ),
+        linked(
+            "stateless",
+            "--job loom --module credit_model --record bare",
+            "its judge names the module \"credit_model\", and its record bare states no module",
+        ),
+        linked(
+            "spare",
+            "--job workspace --module credit_model --record unit",
+            spare,
+        ),
+        linked(
+            "spare-of-tests",
+            &tests("workspace --module credit_model"),
+            spare,
+        ),
+        linked(
+            "own",
+            "--job loom --module credit_model --record model",
+            unread,
+        ),
+        linked(
+            "own-of-a-checker",
+            "--job kani --module pr --record proof",
+            "the rule reads no link of a row to a record of the job kani",
+        ),
+        linked(
+            "own-of-tests",
+            &tests("loom --module credit_model"),
+            "its judge selects exact tests, which the rule reads for the job workspace alone",
+        ),
+        linked(
+            "elsewhere",
+            "--job workspace --module credit_model --record model",
+            "verification/obligations.json holds no record model of the job workspace, which its judge names",
+        ),
+        linked(
+            "elsewhere-with-none",
+            "--job kani --record model",
+            "verification/obligations.json holds no record model of the job kani, which its judge names",
+        ),
+        (
+            "rooted",
+            "--job workspace --module /credit_model --record model".to_owned(),
+            "ledger-no-link",
+            "its judge holds an absolute path, /credit_model, which no receipt's key holds, so the command row gives no verdict on the row".to_owned(),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-module");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    write("verification/e/project.yaml", project);
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let environ = Environ::new();
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let expected = |(id, _, code, reason): &(&str, String, &str, String)| {
+        format!("{code}: {LINE}: row {id}: {reason}")
+    };
+    let expected: Vec<String> = rows.iter().map(expected).collect();
+    for status in ["open", "credited"] {
+        let row = |(id, words, ..): &(&str, String, &str, String)| {
+            format!(
+                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}"}}"#
+            )
+        };
+        let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+        write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+        let pointed = judgment(top, &environ, &catalog, &Value::Null, &quint, &named, None);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        assert_eq!(said, expected, "rows that read {status}");
+    }
 }

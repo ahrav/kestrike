@@ -354,15 +354,13 @@ fn watched(tree: &OneTree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", &tree.stand_ins.cargo);
-    let python = wrapper("python3", &tree.stand_ins.python);
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
             .expect("the search path joins");
     set(&mut environ, "PATH", searched);
     let sources = Sources::new(tree.root.clone(), tree.root.clone(), environ)
-        .with_cargo(cargo.into_os_string())
-        .with_python(python.into_os_string());
+        .with_cargo(cargo.into_os_string());
     (
         sources,
         Starts {

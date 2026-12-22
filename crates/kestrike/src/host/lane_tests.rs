@@ -250,6 +250,7 @@ fn started_on<R>(
 ) -> R {
     let storage: Storage<TestPlatform> = storage(1);
     storage.set_attached_pair((shard(), SESSION)).unwrap();
+    storage.set_attached_layout(layout()).unwrap();
     storage
         .set_block_write(crate::storage::device::BlockWrite::Atomic)
         .unwrap();
@@ -257,7 +258,7 @@ fn started_on<R>(
         let mut lane = Lane::start(
             &HostGate::qualified(),
             scope,
-            locked_client(store),
+            &mut Some(locked_client(store)),
             &storage,
             on,
         )
@@ -619,41 +620,45 @@ pub(super) fn refused_placement_sent() {
     }
 }
 
-/// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns the count of references to the
-/// store read inside the scope after `start` returned its error.
+/// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns whether the client stands in
+/// the place `start` was given, with the count of references to the store, both read inside the scope after
+/// `start` returned its error.
 ///
 /// # Panics
 ///
 /// As [`std::thread::scope`] does, when the lane thread unwound and no join of its handle took the unwind.
-fn refused_start(store: &Locked) -> usize {
+fn refused_start(store: &Locked) -> (bool, usize) {
     let storage: Storage<TestPlatform> = storage(1);
     std::thread::scope(|scope| {
+        let mut client = Some(locked_client(store));
         let refused = Lane::start(
             &HostGate::qualified(),
             scope,
-            locked_client(store),
+            &mut client,
             &storage,
             CpuSet::empty(),
         )
         .err();
         let error = refused.expect("an empty CPU set refuses the start");
         assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
-        Arc::strong_count(&store.store)
+        (client.is_some(), Arc::strong_count(&store.store))
     })
 }
 
-/// A CPU set the kernel refuses ends the start with its error, no store request runs, and when `start` returned the
-/// test holds the one reference to the store. `start` joins the lane thread: in the second start that thread unwinds
-/// after it sent the refusal, and a scope panics at its end for a thread that unwound unless a join of its handle
-/// took the unwind, whichever of the two threads ended first. The second scope returns, so `start` joined.
+/// A CPU set the kernel refuses ends the start with its error, no store request runs, and the client stays in the
+/// place the start was given: when `start` returned, that place holds the client, whose reference to the store is
+/// the one beside the test's. `start` joins the lane thread: in the second start that thread unwinds after it sent
+/// the refusal, and a scope panics at its end for a thread that unwound unless a join of its handle took the
+/// unwind, whichever of the two threads ended first. The second scope returns, so `start` joined, and the thread
+/// that unwound took no client with it.
 #[test]
 fn a_refused_placement_ends_the_start_with_no_request() {
     let store = seeded();
     let before = store.requests().len();
     assert_eq!(
         refused_start(&store),
-        1,
-        "start returned before the lane thread dropped its client"
+        (true, 2),
+        "the client left its place, or a reference to the store outlived the start"
     );
     let (reached, acknowledged) = mpsc::channel();
     *REFUSED_PLACEMENT.lock().unwrap() = Some(reached);
@@ -661,8 +666,8 @@ fn a_refused_placement_ends_the_start_with_no_request() {
     assert_eq!(acknowledged.try_recv(), Ok(()), "the lane thread unwound");
     assert_eq!(
         joined.ok(),
-        Some(1),
-        "start returned without joining the lane thread that unwound"
+        Some((true, 2)),
+        "start returned without joining the lane thread that unwound, or that thread held the client"
     );
     assert_eq!(store.requests().len(), before);
 }
@@ -681,7 +686,7 @@ fn closing_a_lane_drops_its_queued_jobs_unrun() {
             let mut lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 &storage,
                 cpus(),
             )
@@ -887,8 +892,14 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
     let started = client.outcomes();
     let storage: Storage<TestPlatform> = storage(1);
     std::thread::scope(|scope| {
-        let mut lane = Lane::start(&HostGate::qualified(), scope, client, &storage, cpus())
-            .expect("a started lane");
+        let mut lane = Lane::start(
+            &HostGate::qualified(),
+            scope,
+            &mut Some(client),
+            &storage,
+            cpus(),
+        )
+        .expect("a started lane");
         lane.submit(view()).unwrap();
         let Mode::Thread { waiting, .. } = &lane.mode else {
             panic!("a threaded lane");
@@ -1227,13 +1238,15 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
 }
 
 /// One [`Job::Transfer`] to C on a threaded lane over `shared` after an acknowledged bump, with `arm` scheduled for
-/// the lane's first request: the completion's result and the `(write, key)` of each request the lane issued.
+/// the lane's first request: the completion's result, the `(write, key)` of each request the lane issued, and the
+/// store the job ran over, a copy of `shared` taken behind the bump.
 fn transfer_on_lane(
     shared: &Shared,
     arm: Option<Arm>,
 ) -> (
     Result<crate::storage::store::Transferred, StoreError>,
     Vec<(bool, Key)>,
+    Locked,
 ) {
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::takeover::tests::c_host;
@@ -1263,7 +1276,7 @@ fn transfer_on_lane(
     let keys = (store.requests().into_iter())
         .map(|request| (request.write, request.key))
         .collect();
-    (transferred, keys)
+    (transferred, keys, store)
 }
 
 /// ENDED-GRANTS-NOTHING on the lane thread: a [`Job::Transfer`] whose volume read fails returns that read's error,
@@ -1291,12 +1304,110 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
         (elsewhere, None, StoreError::Stale(Stale::Target)),
     ];
     for (shared, arm, refused) in rows {
-        let (transferred, keys) = transfer_on_lane(&shared, arm);
+        let (transferred, keys, _) = transfer_on_lane(&shared, arm);
         assert_eq!(transferred.err(), Some(refused), "{refused:?}");
         assert_eq!(
             keys,
             [(false, Key::Volume(volume_id()))],
             "{refused:?}: one volume read and no shard write"
+        );
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at a planned transfer: a shard's step acts on no volume that another shard's record owns.
+/// Where another shard's name landed on the active volume's record behind C's enrollment, a [`Job::Transfer`] to C
+/// refuses `Stale(Target)` behind its one volume read and issues no shard write: the shard record the job ran over
+/// keeps the owner, the attempts and the standby of the record its read certified. C's role read over that store
+/// returns `Retired` all the same, in its volume read and its shard read with no write, so C runs no sequence and
+/// sends the volume no command. With no shard named on the record, or with the shard's own, the same transfer
+/// commits C owner at the next `E` with no standby, and C reads the restart role.
+#[test]
+fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_and_its_target_reads_retired()
+ {
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::host::{Role, role};
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let rows = [
+        (None, true, Role::Restart),
+        (Some(shard()), true, Role::Restart),
+        (Some(another), false, Role::Retired),
+    ];
+    for (named, commits, by_the_role_read) in rows {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        if named.is_some() {
+            let mut writer = client(&shared);
+            let held = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..held.value().clone()
+            };
+            writer.replace(&held, next).unwrap();
+        }
+        let stored = client(&shared)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        assert_eq!(stored.value().shard, named, "the name the record holds");
+        let (transferred, issued, store) = transfer_on_lane(&shared, None);
+        // The job ran over a copy of `shared` taken behind the owner's bump, so `shared` still holds the record the
+        // job's read certified: the owner that bumped, with C its standby.
+        let certified = shard_now(&shared);
+        assert_eq!(
+            (certified.standby, certified.attempts),
+            (Some(c_host()), shard_record().attempts + 1),
+            "naming {named:?}: the certified record"
+        );
+        let keys = |from: usize| -> Vec<(bool, Key)> {
+            (store.requests()[from..].iter())
+                .map(|request| (request.write, request.key))
+                .collect()
+        };
+        let volume_read = (false, Key::Volume(volume_id()));
+        let left = locked_client(&store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap()
+            .into_value();
+        match commits {
+            true => {
+                assert!(transferred.is_ok(), "naming {named:?}: {transferred:?}");
+                assert_eq!(
+                    issued,
+                    [volume_read, (true, Key::Shard(shard()))],
+                    "naming {named:?}: the transfer"
+                );
+                assert_eq!(
+                    (left.owner, left.standby, left.attempts, left.active),
+                    (c_host(), None, certified.attempts + 1, volume_id()),
+                    "naming {named:?}: C is committed owner at the next E"
+                );
+            }
+            false => {
+                assert_eq!(
+                    transferred.err(),
+                    Some(StoreError::Stale(Stale::Target)),
+                    "naming {named:?}"
+                );
+                assert_eq!(
+                    issued,
+                    [volume_read],
+                    "naming {named:?}: one volume read and no shard write"
+                );
+                assert_eq!(
+                    left, certified,
+                    "naming {named:?}: the record keeps its owner, its standby and its attempts"
+                );
+            }
+        }
+        let before = store.requests().len();
+        let read_role = role(&mut locked_client(&store), shard(), &holder_of(c_host()));
+        assert_eq!(read_role, Ok(by_the_role_read), "naming {named:?}");
+        assert_eq!(
+            keys(before),
+            [volume_read, (false, Key::Shard(shard()))],
+            "naming {named:?}: the role read"
         );
     }
 }

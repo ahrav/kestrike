@@ -209,6 +209,125 @@ fn each_manifest_step_prints_its_name() {
     assert_eq!(names, ["open", "fstat", "read"]);
 }
 
+/// A variant added to `WcError` fails the build at this match until the
+/// match covers that variant.
+const fn first_line_row(error: &WcError) -> usize {
+    match error {
+        WcError::Manifest(_) => 0,
+        WcError::ManifestFile { .. } => 1,
+        WcError::ManifestModule(_) => 2,
+        WcError::Kernel(_) => 3,
+        WcError::Interface(_) => 4,
+        WcError::Module(_) => 5,
+        WcError::Loaded(_) => 6,
+        WcError::Mapping => 7,
+        WcError::Unverifiable => 8,
+    }
+}
+
+/// `WcError` prints one line under `{:?}`, `{:#?}` and `{}` for each row
+/// of `cases`, whose rows hold every variant, and a `BindError` that
+/// holds the refusal prints `Wc(<that line>)` under `{:?}`.
+#[test]
+fn a_refusal_prints_its_first_line_under_debug_and_display_alike() {
+    let file = |step, kind| WcError::ManifestFile { step, kind };
+    let approved = || "6.1.0-wc".to_owned();
+    let cases: [(usize, WcError, &str); 18] = [
+        (0, WcError::Manifest("mode"), "Manifest(\"mode\")"),
+        (
+            1,
+            file(ManifestStep::Open, io::ErrorKind::NotFound),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Fstat, io::ErrorKind::PermissionDenied),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Read, io::ErrorKind::InvalidData),
+            "Manifest(\"file\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Form),
+            "Manifest(\"module\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Equals),
+            "Manifest(\"module\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Repeated("vfio".to_owned())),
+            "Manifest(\"module\")",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::ReleaseUnread {
+                approved: approved(),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::Release {
+                running: "6.1.0-other".to_owned(),
+                approved: approved(),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::ConfigUnread {
+                release: approved(),
+                approved: "00".repeat(32),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::Digest {
+                release: approved(),
+                computed: "11".repeat(32),
+                approved: "00".repeat(32),
+            }),
+            "Kernel",
+        ),
+        (4, WcError::Interface("iommu"), "Interface(\"iommu\")"),
+        (
+            4,
+            WcError::Interface("CONFIG_IOMMUFD"),
+            "Interface(\"CONFIG_IOMMUFD\")",
+        ),
+        (5, WcError::Module("vfio".to_owned()), "Module(\"vfio\")"),
+        (
+            6,
+            WcError::Loaded("vfio_pci".to_owned()),
+            "Loaded(\"vfio_pci\")",
+        ),
+        (6, WcError::Loaded("a\"b".to_owned()), "Loaded(\"a\\\"b\")"),
+        (7, WcError::Mapping, "Mapping"),
+        (8, WcError::Unverifiable, "Unverifiable"),
+    ];
+    let mut rows = std::collections::BTreeSet::new();
+    for (row, error, line) in cases {
+        assert_eq!(first_line_row(&error), row, "{line}");
+        rows.insert(row);
+        assert_eq!(format!("{error}"), line, "Display, row {row}");
+        assert_eq!(format!("{error:?}"), line, "Debug, row {row}");
+        assert_eq!(format!("{error:#?}"), line, "alternate Debug, row {row}");
+        let nested = super::BindError::Wc(error);
+        assert_eq!(format!("{nested:?}"), format!("Wc({line})"), "row {row}");
+    }
+    assert_eq!(
+        rows.into_iter().collect::<Vec<_>>(),
+        (0..9).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn digests_are_lowercase_hex_sha256() {
     assert_eq!(

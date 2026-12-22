@@ -13,7 +13,8 @@ use super::super::{
     PoolSpec, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
 use super::disk::{CanaryError, SpdkDisk};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, limits};
+use super::limits::{Limits, NamespaceFacts};
 use crate::native::{DeviceStopped, Environment, registration_tests};
 
 const LEN: u32 = 4096;
@@ -951,18 +952,34 @@ pub(crate) fn scripted_silent(
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
 ) -> SpdkDisk<'static, Scripted> {
-    scripted_silent_at(address, registration, polls, 2)
+    scripted_silent_from(address, registration, polls, limits(2))
 }
 
-/// [`scripted_silent`] over a device of queue depth `depth`.
-pub(crate) fn scripted_silent_at(
+/// The namespace advertises `entries` as its maximum I/O queue size and `max_transfer` as its largest transfer, and
+/// the driver asks for `requested` commands.
+pub(crate) fn scripted_silent_over(
     address: &str,
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
-    depth: u32,
+    (requested, entries, max_transfer): (u32, u32, u32),
+) -> SpdkDisk<'static, Scripted> {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        max_transfer,
+        ..facts()
+    };
+    let limits = facts.limits(requested).expect("limits the driver accepts");
+    scripted_silent_from(address, registration, polls, limits)
+}
+
+fn scripted_silent_from(
+    address: &str,
+    registration: &mut crate::native::ArenaRegistration<'_>,
+    polls: usize,
+    limits: Limits,
 ) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
-    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(depth), registration);
+    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits, registration);
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), polls)));
     disk
 }
@@ -976,6 +993,17 @@ pub(crate) fn scripted_device_commanded() -> bool {
             Call::Submit | Call::Register | Call::Acquire | Call::Report
         )
     })
+}
+
+/// Scripts the next read of the scripted controller's registers: enabled and ready, with CSTS.CFS set where
+/// `fatal`. A read with nothing scripted reads a disabled controller.
+pub(crate) fn scripted_registers(fatal: bool) {
+    /// CSTS.CFS, the controller's fatal status.
+    const CSTS_CFS: u32 = 1 << 1;
+    let (en, rdy) = super::disk_tests::ready_masks();
+    assert_eq!(rdy & CSTS_CFS, 0, "the ready mask is another bit");
+    let csts = rdy | if fatal { CSTS_CFS } else { 0 };
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, csts)));
 }
 
 pub(crate) fn scripted_attached(address: &str) -> bool {

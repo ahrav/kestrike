@@ -13,9 +13,7 @@ use kestrike_tools::json::{self, Text, Value};
 
 use super::{Check, Stop, checks};
 use crate::fis_support::Input::Grace;
-use crate::fis_support::{
-    Inputs, Scratch, hardware_manifest, member_mut, operator, profile, value,
-};
+use crate::fis_support::{Folder, Inputs, hardware_manifest, member_mut, operator, profile, value};
 
 const OWNER: &str = "{'profile': 'fis-read', 'role': 'owner'}";
 
@@ -78,7 +76,7 @@ fn the_close_is_the_lane_roles_longest_grace_plus_the_stop_and_controller_window
     let checked_in = hardware_manifest();
     assert_eq!(close(&profile("fis-read-latency"), &checked_in), Ok(100.0));
     assert_eq!(close(&profile("fis-family-stop"), &checked_in), Ok(100.0));
-    let scratch = Scratch::new("close");
+    let scratch = Folder::new("close");
     let mixed = scratch.file(
         "mixed.json",
         &hardware_with(|cases| {
@@ -97,18 +95,21 @@ fn the_close_is_the_lane_roles_longest_grace_plus_the_stop_and_controller_window
 
 #[test]
 fn a_read_that_fails_names_the_system_error_and_the_path_in_its_pure_form() {
-    let scratch = Scratch::new("close-read");
+    let scratch = Folder::new("close-read");
     let read = profile("fis-read-latency");
-    let absent = scratch.0.join("absent").join("hardware-profiles.json");
+    let absent = scratch.path().join("absent").join("hardware-profiles.json");
     let shown = Text::from_os(absent.as_os_str()).repr();
     let expected = rejected(
         OWNER,
         &format!("[Errno 2] No such file or directory: {shown}"),
     );
     assert_eq!(close(&read, &absent), expected);
-    let spelled = format!("{}/./absent//hardware-profiles.json", scratch.0.display());
+    let spelled = format!(
+        "{}/./absent//hardware-profiles.json",
+        scratch.path().display()
+    );
     assert_eq!(close(&read, Path::new(&spelled)), expected);
-    let folder = scratch.0.join("folder");
+    let folder = scratch.path().join("folder");
     fs::create_dir(&folder).expect("the directory is made");
     let shown = Text::from_os(folder.as_os_str()).repr();
     assert_eq!(
@@ -119,7 +120,7 @@ fn a_read_that_fails_names_the_system_error_and_the_path_in_its_pure_form() {
 
 #[test]
 fn a_manifest_without_the_lane_role_or_its_graces_is_rejected_with_the_reason() {
-    let scratch = Scratch::new("close-role");
+    let scratch = Folder::new("close-role");
     let checked_in = hardware_manifest();
     let nobody = with_lane(Some(r#"{"profile": "fis-read", "role": "nobody"}"#));
     assert_eq!(
@@ -168,8 +169,8 @@ fn a_manifest_without_the_lane_role_or_its_graces_is_rejected_with_the_reason() 
 /// fails included; with the lane present, that read's failure is the reason.
 #[test]
 fn a_profile_without_a_lane_is_rejected_before_the_manifest_is_judged() {
-    let scratch = Scratch::new("close-lane");
-    let absent = scratch.0.join("absent.json");
+    let scratch = Folder::new("close-lane");
+    let absent = scratch.path().join("absent.json");
     let no_lane = with_lane(None);
     let expected = Err("a FIS profile holds no lane".to_owned());
     assert_eq!(close(&no_lane, &hardware_manifest()), expected);
@@ -188,7 +189,7 @@ fn a_profile_without_a_lane_is_rejected_before_the_manifest_is_judged() {
 /// replaced between two calls gives each call the grace the file held at that call.
 #[test]
 fn each_call_reads_the_manifest_anew() {
-    let scratch = Scratch::new("close-anew");
+    let scratch = Folder::new("close-anew");
     let read = profile("fis-read-latency");
     let path = scratch.file("hardware-profiles.json", &hardware_with(|_| {}));
     assert_eq!(close(&read, &path), Ok(100.0));
@@ -209,7 +210,7 @@ fn each_call_reads_the_manifest_anew() {
 /// string names no item of a list.
 #[test]
 fn a_lane_of_whole_numbers_names_items_of_the_manifests_lists() {
-    let scratch = Scratch::new("close-lists");
+    let scratch = Folder::new("close-lists");
     let lists = scratch.file(
         "lists.json",
         br#"{"profiles": [{"roles": [{"cases": [{"grace": 7}]}]}]}"#,
@@ -283,7 +284,7 @@ fn a_lane_of_whole_numbers_names_items_of_the_manifests_lists() {
 /// a later `nan` is passed over.
 #[test]
 fn a_nan_grace_stands_first_and_is_passed_over_later() {
-    let scratch = Scratch::new("close-nan");
+    let scratch = Folder::new("close-nan");
     let read = profile("fis-read-latency");
     let first = scratch.file(
         "nan-first.json",
@@ -337,7 +338,7 @@ fn a_nan_grace_stands_first_and_is_passed_over_later() {
 
 #[test]
 fn a_fractional_grace_above_a_whole_one_is_the_longest() {
-    let scratch = Scratch::new("close-fraction");
+    let scratch = Folder::new("close-fraction");
     let fraction = scratch.file(
         "fraction.json",
         &hardware_with(|cases| {
@@ -355,7 +356,7 @@ fn a_fractional_grace_above_a_whole_one_is_the_longest() {
 /// and close-out.
 #[test]
 fn a_changed_grace_reaches_the_bounds_and_the_kill_grace_check() {
-    let scratch = Scratch::new("close-bounds");
+    let scratch = Folder::new("close-bounds");
     let read = profile("fis-read-latency");
     let contract = check_operator(&operator("2")).expect("the contract is admitted");
     let path = scratch.file("hardware-profiles.json", &hardware_with(|_| {}));
@@ -390,7 +391,7 @@ fn a_changed_grace_reaches_the_bounds_and_the_kill_grace_check() {
 
 #[test]
 fn cases_that_are_no_list_are_rejected_and_a_grace_past_every_float_overflows() {
-    let scratch = Scratch::new("close-cases");
+    let scratch = Folder::new("close-cases");
     let read = profile("fis-read-latency");
     for (at, cases) in ["{}", r#"{"a": 1}"#, r#""x""#, "7"].into_iter().enumerate() {
         let path = scratch.file(
@@ -417,7 +418,7 @@ fn cases_that_are_no_list_are_rejected_and_a_grace_past_every_float_overflows() 
 
 #[test]
 fn a_whole_number_of_4301_digits_is_rejected_in_a_member_the_close_does_not_read() {
-    let scratch = Scratch::new("close-digits");
+    let scratch = Folder::new("close-digits");
     let read = profile("fis-read-latency");
     let wide = |digits: usize| {
         let text = String::from_utf8(hardware_with(|_| {})).expect("a dump is UTF-8");
@@ -441,7 +442,7 @@ fn a_whole_number_of_4301_digits_is_rejected_in_a_member_the_close_does_not_read
 
 #[test]
 fn a_manifest_behind_a_byte_order_mark_passes_the_checked_read_and_fails_the_close() {
-    let scratch = Scratch::new("close-bom");
+    let scratch = Folder::new("close-bom");
     let mut marked = b"\xef\xbb\xbf".to_vec();
     marked.extend(fs::read(hardware_manifest()).expect("the manifest reads"));
     let path = scratch.file("marked.json", &marked);

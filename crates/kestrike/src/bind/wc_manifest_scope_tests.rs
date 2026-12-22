@@ -127,3 +127,15 @@ fn manifests_that_differ_in_patch_alone_get_one_answer() {
         "a patch value changed an answer: {wrong:#?}"
     );
 }
+
+#[test]
+fn the_parser_takes_a_patch_of_any_text_that_is_not_empty_and_holds_no_equals_sign() {
+    for label in ["wc-1", "0", "x", "no patch revision", "ядро 6.1"] {
+        let text = format!("kernel=k\nconfig_sha256=c\npatch={label}\nmodule=vfio_pci:/m.ko:h:s\n");
+        assert_eq!(
+            WcManifest::parse(&text).map(|manifest| manifest.patch),
+            Ok(label.to_owned()),
+            "{label:?}"
+        );
+    }
+}
