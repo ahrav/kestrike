@@ -3560,17 +3560,13 @@ fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let (own, named) = (unit_name(&base, 1), unit_name(&base, 2));
-    let foreign = launched_at((STATE.0, STATE.1 + 1));
+    let (held, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
     let listings: [&[&String]; 4] = [&[&own, &named], &[&own], &[&own, &named], &[&named]];
     let launches = [
-        (&own, launched_at(STATE)),
-        (&named, UNSTATED.to_owned()),
-        (&named, foreign),
+        (&own, held.as_str()),
+        (&named, UNSTATED),
+        (&named, foreign.as_str()),
     ];
-    let launches: Vec<(&String, &str)> = launches
-        .iter()
-        .map(|(unit, environment)| (*unit, environment.as_str()))
-        .collect();
     let mut units = Scripted::of(&listings, &launches);
     let refused = format!(
         "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
