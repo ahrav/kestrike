@@ -36,9 +36,9 @@
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when [`assume_supplies`] or [`assume_label`] selects the kind in a
+//!   only when `assume_supplies` or `assume_label` selects the kind in a
 //!   crate test, or when a `kinds-*` subcommand of the `measure` build
-//!   selects it through [`assume_label`]. By default, S4 reads
+//!   selects it through `assume_label`. By default, S4 reads
 //!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
 //!   single-reach kind ends unsupplied before Get Features and the I/O
 //!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
