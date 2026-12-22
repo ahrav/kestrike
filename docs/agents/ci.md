@@ -1291,7 +1291,16 @@ when the step's test selection or the nightly pin changes.
   memory. It builds and runs no test of `cell_unit`: that target holds the
   cases of the measurement cell's rigs, the lane has no measured sanitized
   build of it, and `select-tests check` holds the lane's targets to the
-  crate's `unit_tests` less `cell_unit`. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
+  crate's `unit_tests` less `cell_unit`. The check also holds the modules of
+  an `asan` entry of `scripts/test-inventory.json` that names `cell_unit` to
+  the three trees of `CELL_UNIT`, `batch`, `cell` and `gated`: the listing
+  judge refuses a target that lists no runnable test of a required module, so
+  those three modules have the judge require a runnable test of each tree.
+  Two of them, or the module above the three, leave the third tree to the
+  controls an entry names among its `tests`. The check compares the list whole, so the
+  modules stand in the order of `CELL_UNIT`, as those of the target's
+  ordinary entry do; the order changes no judgment of the listing judge.
+  The lane sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
   leak detection is off and earns no credit, and the sanitizer's allocator
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
@@ -3338,6 +3347,294 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
 at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
 the committed census takes about 5 s.
+
+## Cases that read the host sources
+
+Read this section before an edit under `crates/kestrike/src/host/`. The rule
+stands in `AGENTS.md`, in the item that opens "After Rust changes", with the
+commands for a change under `host/`. It says that an edit under `host/` that
+changes text a case of another target asserts runs that case too,
+as `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
+owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
+`bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
+`sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
+attempt, of which its table of declined attempts names one in `host/link.rs` and one in
+`host/lane.rs`;
+each path here that opens with `host/` stands under `crates/kestrike/src/`,
+and the crate is `kestrike`.
+
+## The test inventory and the obligation catalog
+
+Read this section before you edit or repair the obligation catalog, and when
+`check` refuses another change. The rule stands in `AGENTS.md`, and `check`
+is `bash scripts/tool.sh select-tests check`.
+
+The obligation catalog,
+`verification/obligations.json`, stands in one form: its records in the byte
+order of their ids, each member and each item on a line of its own with two
+spaces a level, a record's members in the order the record holds them, each
+code point above U+007E as an escape, and one final line feed. It holds
+texts, lists, maps, `true`, `false` and `null`, and no number.
+
+`check` holds the order and the layout byte for byte:
+it names the first record out of order or the first line that differs, and
+its refusal prints one line of `jq`,
+`LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+Run that line only where the refusal of that same file prints it: write its
+output into a separate new file that takes the catalog's place once `jq` has
+exited 0, never onto its own input and with no option that sorts keys, and
+run `check` again behind the replacement. Where `check` refuses a value
+with no line (a member that a record holds twice, a number, or a lone
+surrogate), repair it by hand in the changed text and run no `jq` on it:
+`jq` keeps the last of two members of one name and exits 0. Beyond such a
+repair, lay no part of the file out by hand.
+
+That rule runs `check` as well for a list of further changes. In the next
+paragraph, "each such case" is a case `id` or a package's `case` of
+`scripts/hardware-profiles.json`, "the lane script" is
+`scripts/rust-lane.sh`, "the keyops driver" is
+`crates/kestrike-tools/src/quint_check/keyops.rs`, and "the other changes"
+are the changes of that list outside
+`crates/kestrike-tools/src/quint_check/`, a hardware-profile case among
+them.
+
+`check` holds each such case under `storage::` to the
+library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
+three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
+that define their own `unit_test!` to its lists of them, holds `host` to
+`failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
+that defines its own, judges a path of `storage` or of `host` that it reads,
+in a line of the lane script before the check's per-line comment cutoff and
+in a string of the keyops driver, by the package and the targets of the
+command it assigns to the path, so that it refuses such a path on a command
+of the kernel package where, by the check's rules, no target that the
+command selects builds it, passes one on a command of another package, and
+refuses one whose command it does not read, as the entry of 2026-12-21 on
+`select-tests check` in `docs/DECISIONS.md` illustrates with examples of the
+commands it reads, what it reads as no path, and its limits,
+and requires in
+the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
+each test of that target a `workspace` record cites; the pre-push hook
+starts it for a change at or under
+`crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
+and for none of the other changes.
+
+## Ledger admission
+
+Read this section before a change that the ledger rule of `AGENTS.md` names:
+adding a ledger, a change of the list of ledgers alone, a new entry of a
+listed ledger, an edit of a row's statement or mutant and a change of an
+entry's status are among them. Read it as well when the admission refuses a
+change. The rule stands in `AGENTS.md`, with what a run that names its
+ledgers reads and what a change that adds a ledger owes. The two kinds of
+ledger are a verification ledger, which holds rows, and a formal ledger,
+which holds targets and properties, as
+`bash scripts/tool.sh verify-receipts -h` states them. The list is the list
+of ledgers, `verification/ledgers.txt`; where a sentence ties a list to
+`frozen_paths` or to a project file, it is that file's list of frozen paths.
+The admission is
+`bash scripts/tool.sh verify-receipts admit --base origin/main`.
+With no
+`--ledger` it reads each ledger the list names, one path a line, and none
+while the list is empty; `--ledger <path>`, once for each, names the
+ledgers it reads in the list's place, as for a ledger the list lacks yet.
+
+A
+ledger whose path a later change adds to the list enters with that change,
+whatever file the base holds there: each of its rows reads `open` and each
+lane-backed property `unchecked`, or the change is refused.
+`bash scripts/tool.sh verify-receipts -h` states what the two kinds of
+ledger hold. The pointer rule refuses, by name, an entry whose link to a
+record of `verification/obligations.json` does not resolve, a held status
+of a lane-backed formal property without its target's bounds text, its
+record file, its check at a commit the head reaches and, among its record's
+tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
+mutation and no recipe, and with no step or with a step of which the
+listing's member `stepped` states no scripted turn, the model's whole
+`step`, the model's own `init`, unreduced inputs and a depth pinned at the
+bound plus one (the rule reads that declaration and no
+run of the lane), or over a case of its record that the lane withholds
+from credit, that the Quint runner does not list or
+whose expected outcome is not the entry the lane pins for it, a
+row that reads `credited` over such a case of a `quint` record, a held
+property one of whose
+compared items differs from that commit's, a held property that a case
+under a step alone earns where a file of the Quint runner that states
+that case's step, by the table the rule holds for the case's family, is
+no file at that commit or in the working tree or differs between the
+two, a ledger the base holds and the
+head lacks, and a line the base's list holds and the head's lacks. A
+commit the head reaches is one its history holds: a commit of the change's
+own branch is one, and stays one on `main` where the change lands as one
+merge commit, as the decision under "Landing" in `docs/DECISIONS.md` has
+it. A landing that makes the branch's commits again, a rebase or a squash,
+leaves the check's commit out of `main`'s history, and the same tree is
+then refused with `ledger-held`. Against
+the merge base it also refuses a change under a standing credit: a
+`credited` row of which a member other than its `status` or an item of its
+record differs, unless the head's row reads `open`; a row that comes to
+read `credited` where its record, or the expected outcome or the block of a
+case that record names, differs; a changed item under a `held-bounded`
+property
+that links its record, unless the head resets it to `unchecked` or brings a
+check at another commit; a row that reads `credited` where a file under the
+base's `frozen_paths` is not held as the base holds it (a tracked file that
+differs by Git's comparison, or by its bytes or its execute bit against
+the base's entry, whatever a filter or a conversion of line endings makes
+of them, a link to another target than the base's, a file or a link
+the base lists under a name the rule reads as no path (no UTF-8, a control
+character, a `.git` part, more than 4,096 bytes), a file Git
+does not track, a submodule's entry, a file the index
+marks as unchanged, skipped or unmerged), where the head's list lacks an
+entry of the base's as it is written, or where the base's `project.yaml`
+gives no list to compare, which a repair of the head's file does not lift;
+a ledger that comes to hold the other kind of entries over an
+entry under a credit; a row or a lane-backed property that enters above
+`open` or `unchecked`; and a status that rises beside another edit of an
+entry of a ledger the run reads. A property with no link is the formal
+validator's where its `intent.ref` does not name the catalog and its `check`
+has no lane's form; one that does either is refused. A verification ledger
+is read with the `project.yaml` beside
+it, whose `frozen_paths` both of the list's readers must give alike (a
+line of the list that holds white space other than a space, and an item
+that is a dash alone, are among the forms refused), and
+with each project file that a row's judge names with `--project`, whatever
+the row's status: a named file whose list the rule cannot read is refused
+as `ledger-project`, by the file's name. The
+comparison of frozen paths reads the `project.yaml` beside the ledger and
+each project file that the judge of a `credited` row names with
+`--project`. A row whose `assumptions` name a record the catalog lacks,
+name one on a row of another strength than `sampled`, or
+are no list of texts, is refused by name, and under a standing credit a
+`credited` row keeps each record its `assumptions` name as the base has
+it. A row whose judge holds an absolute path among its words, as the id
+of a record or of a row that opens with `/` or holds a `/` behind a `:`,
+is refused by name, and so is a row of exact tests of a `lib` for whose
+package `scripts/test-inventory.json` lists no target of its own:
+the command `row` gives no verdict on either. The rule holds no row to
+that command's checks of its statement and its mutant: a row with no
+statement path, or whose mutant lacks a member, holds an old or a new text
+of two lines or states its expected text as no text, passes the
+admission, and `row` ends on it at exit 2 with no receipt. The
+hosted admission step runs `admit` with a base and no
+`--ledger` on every pull request of this repository and every push to
+`main`, so it reads the listed ledgers.
+
+## The row judge
+
+Read this section before you write or edit a row of a verification ledger,
+start the row judge or cite a run's result, and when a run of it exits above
+0 or is killed. The row judge is
+`bash scripts/tool.sh verify-receipts row`.
+Its words
+are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
+--job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
+`kani` and `tlc`, whose records and receipts a module keys, and for no
+other job, and a selection, `--record <record id>` or, for the
+`workspace` lane, `--package <package> --target <target>` with
+`--test <test id>` once or more. The module's word amends the clause of
+the verification contract's specification by which a judge string keeps
+its form: the judge of a keyed job names its record's own module, and the
+judge of any other job names none. `row` refuses a keyed job with no
+module or an empty one, another job with a module and a second `--module`
+at exit 2 with no receipt, and hands the module to the read-only path of
+`credit`; `admit` refuses a row whose judge's module misfits its job or
+is not its record's own. No arm of `row` serves a keyed job, so `row`
+ends on a row of one at exit 2, and `admit` reads no link of a row to a
+record of one. `row` reads the lane run whose evidence
+directory `EVIDENCE` names, with the receipt the lane's receipt step saved
+there, through the read-only path of `credit`; with no `EVIDENCE` it runs
+the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
+lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+directory that the caller alone controls: one that another user owns or
+can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+lane run among them, stages the files of the admission's census under
+`TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
+Git directories or the evidence, or one at or under a directory that
+a user other than the caller and root owns, or that its group or others
+can write with no sticky bit, is exit 2. The recipe takes the
+lane's pins that are values from the judged commit's workflow, over what
+the caller's environment holds under their names: the toolchains `STABLE`
+and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
+`DPDK_COMMIT` of the native install; a workflow that states one of them in
+no form the reader takes is exit 2, and so is one whose top-level `env`
+block holds a line that is neither blank, a comment nor an entry at two
+spaces of a name and one value (bare with no `#`, in single quotes, or in
+double quotes with no backslash), one that states a value bare where YAML
+reads a number, a boolean, a null, a block, an alias, an anchor or a tag,
+and one in which a line behind `jobs:` names one of them, another
+toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
+`RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
+that are places of a host stay
+the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
+an incomplete run and 2 for a tool failure. Every run records a signal
+that reaches the command behind the admission and its reading of the
+project file: a run that a signal interrupts there is an incomplete one,
+but for a signal that
+ends a Git child of a scratch copy, which is exit 2; where its closing
+comparison of the checkout then
+fails, as under a signal that also ends that comparison's Git, it is exit
+3 still and writes no receipt. Ahead of that point a signal ends the
+command as it ends
+any process. `--receipt FILE` names the one
+file it writes, outside the tree and in a directory that the caller alone
+controls, by the rule of `TMPDIR`: a receipt in or below a directory that
+another user owns or can write is exit 2, and so is a receipt whose
+directory, at the run's end, no longer stands where the run checked it: a
+directory that was moved, with a link left at its old name, takes no
+receipt. `--mutant` first judges the same
+evidence live, then applies the row's
+one-line mutant in a scratch copy and reruns the selection's tests through
+`reproduce-test`: exit 1 is then the row's own check rejecting the mutant
+with the row's expected text, and exit 0 a surviving mutant. A rejection's
+detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
+the row's expected text as the ledger states it; the line of the failed
+test's output that holds the text stands in the run's report, as `said`, and
+on standard error, and in no receipt, so cite that line from the report. A rerun builds
+its target over the workspace's packages, as the lane's
+`cargo test --locked --workspace` does, so its test executable holds each
+package with the features that the workspace's members ask of it, and it
+runs the test executable of the test's own package and target: a build
+that names no one such executable is exit 2. A rerun holds
+`KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
+the host fails, so such a case gives no verdict. The head, the
+evidence and each scratch copy name one commit, the checkout holds no
+tracked change, and the ledger, the project file and the row's two files
+are read as that commit holds them. The judged commit holds the root
+manifest, the lock file, the census's declaration and the lane's declared
+inputs as regular files. The admission runs on the checkout and reads the
+sources of each package there, so a checkout that holds an entry Git does
+not track, an ignored one among them, under `crates/<name>/src`, or at
+that directory's name, at the package's or at `crates`, is exit 2: commit
+the entry or take it out of the checkout. An untracked entry elsewhere
+refuses nothing. A judged commit that lists a link whose target is
+absolute, passes above the top or names no regular file or directory of
+that commit is exit 2 as well: a copy holds a link by its text and not by
+what it leads to. An exact test is held to an `ok`
+outcome in the lane's receipt and under the judge's own target in the
+lane's run, which the command reads of the judged commit from Cargo's
+metadata: `lib` is the package's library, whatever its name, and every
+other word the package's target of that literal name. A name that passed
+in another target credits no row, and a target that the judged commit's
+package does not hold, or whose test executable's name a second tested
+target of the package bears, or a tested target of another package of the
+judged commit's workspace, or that `scripts/test-inventory.json` does
+not list for the package, or lists for another as well, is exit 2. A run
+of exact tests, stored or live, reads those targets in a scratch copy of
+`HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
+from a clean tree does. The mutant
+run takes a test by its package and target, the library as `lib` or an
+integration test of the package: a target of another kind, a binary's
+among them, is exit 2 ahead of the lane's judgment. A record's test is
+rerun in the one tested target of its package whose test executable bears
+the name that the inventory lists the test under, which the mutant run
+reads from Cargo's metadata as well: a name that no tested target of the
+package bears, or more than one, is exit 2 ahead of the lane's judgment.
+A run removes its
+scratch copies; a run the
+system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
+`git worktree remove --force --force <directory>/tree` and the directory's
+removal clear.
 
 ## Pre-push checks
 
