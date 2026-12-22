@@ -2390,18 +2390,18 @@ fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slo
 /// unreleased. The shard then flips to its spare on the same host: the record names host 1 the owner of the
 /// replacement volume at the next generation with `E = 0`, and host 1's fresh first acquisition of that volume
 /// refuses and reruns. The host's report then holds the final entry of that refusal for the record's active
-/// volume: the role `owner`, no tenure, the kind `fresh` and the outcome `refused`. That entry states nothing of
-/// the restart the gate admitted on the volume before it, so the action grades `Inconclusive`, as an action does
-/// whose record left its generation with nothing unhealthy read, and the gate latches no halt on it. The kind
-/// `fresh` alone is left out: the same refusal under the kind `lineage`, under the kind `takeover`, which is no
-/// takeover of this action's on a record of another generation, and under no kind grades `RestartRefused`, and so
-/// does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused restart, and the
-/// gate halts `RestartRefused` on it.
+/// volume: the role `owner`, no tenure, the phase `starting`, the kind `fresh` and the outcome `refused`. That entry
+/// states nothing of the restart the gate admitted on the volume before it, so the action grades `Inconclusive`, as
+/// an action does whose record left its generation with nothing unhealthy read, and the gate latches no halt on it.
+/// The kind `fresh` alone is left out: the same refusal under the kind `lineage`, under the kind `takeover`, which
+/// is no takeover of this action's on a record of another generation, and under no kind grades `RestartRefused`,
+/// and so does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused restart, and
+/// the gate halts `RestartRefused` on it.
 #[test]
 fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart() {
     use crate::failover::flip::flipped;
     use crate::failover::records::VolumeId;
-    use crate::failover::report::RecoveryKind;
+    use crate::failover::report::{Phase, RecoveryKind};
     let mut world = solo();
     let mut gate = super::gate();
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
@@ -2428,6 +2428,7 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
             outcome: Some(RecoveryOutcome::Refused),
             ..Recovery::UNAVAILABLE
         },
+        phase: Some(Phase::Starting),
         ..bare("vol-0b", RecordedRole::Owner)
     };
     world.entries.insert(shard(1), refused);
@@ -2479,6 +2480,73 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
     assert_eq!(
         (halted.state, halted.reason),
         (State::Halted, Some(Reason::RestartRefused))
+    );
+}
+
+/// An untenured entry of a fresh refusal is exempt in the phase `starting` alone. As in the case above, a restart of
+/// host 1 on shard 1 stands unreleased and the shard flips to its spare on the same host. Host 1's report holds the
+/// final entry of a fresh first acquisition of the replacement volume that refused and reruns: the role `owner`, no
+/// tenure, the phase `starting`, the label `rerun`, the kind `fresh`, the outcome `refused` and the next step
+/// `stop`. The action grades `Inconclusive` on it. Two other entries with no tenure, the kind `fresh` and the
+/// outcome `refused` grade `RestartRefused`, as every refused recovery but that final entry's does: the same entry
+/// in the phase `parked` with the label `retire` and the next step `flip`, the form the alarm catalog's control
+/// `retirement_parked_fresh` gives a fresh acquisition that refused with a request for the flip and parked, and
+/// the rerun's entry with its phase alone taken out.
+#[test]
+fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
+    use crate::failover::flip::flipped;
+    use crate::failover::records::VolumeId;
+    use crate::failover::report::{Ended, Phase, RecoveryKind, RecoveryNext};
+    let mut world = solo();
+    let mut gate = super::gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(1);
+    let spare = VolumeId::new("vol-0b").unwrap();
+    let read = ShardRecord {
+        spare: Some((spare, host(1))),
+        ..world.records[&shard(1)]
+    };
+    world.records.insert(shard(1), flipped(&read).unwrap());
+    let rerun = VolumeEntry {
+        volume: spare,
+        shard: shard(1),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Fresh),
+            outcome: Some(RecoveryOutcome::Refused),
+            next: Some(RecoveryNext::Stop),
+            ..Recovery::UNAVAILABLE
+        },
+        phase: Some(Phase::Starting),
+        ended: Some(Ended::Rerun),
+        ..bare("vol-0b", RecordedRole::Owner)
+    };
+    world.entries.insert(shard(1), rerun);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "the final entry of a fresh acquisition that refused and reruns"
+    );
+    let parked = VolumeEntry {
+        recovery: Recovery {
+            next: Some(RecoveryNext::Flip),
+            ..rerun.recovery
+        },
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Retire),
+        ..rerun
+    };
+    let unphased = VolumeEntry {
+        phase: None,
+        ..rerun
+    };
+    let grades = [parked, unphased].map(|entry| {
+        world.entries.insert(shard(1), entry);
+        grade(&restart, &world.observation(), &bounds())
+    });
+    assert_eq!(
+        grades,
+        [Grade::Unhealthy(Reason::RestartRefused); 2],
+        "the parked entry that asks to retire, then the rerun's entry with no phase"
     );
 }
 
