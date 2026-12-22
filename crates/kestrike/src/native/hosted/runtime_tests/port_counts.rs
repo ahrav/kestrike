@@ -12,7 +12,7 @@ use super::super::runtime::{OnLoan, PORT_READ_INTERVAL_US, Parts, serve};
 use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
-use crate::native::{Burst, Link, PortCounts, Role, Wire};
+use crate::native::{Burst, Link, PortCounts, RecoveryWatch, Role, Wire};
 use crate::net::driver::Outcome;
 use crate::net::driver_tests::heap_arena;
 use crate::net::{PacketPool, Releases};
@@ -25,7 +25,7 @@ pub(super) const SIX: PortCounts = PortCounts {
 };
 
 /// The six counts of `counts`, in the contract's order.
-fn six(counts: PortCounts) -> [Option<u64>; 6] {
+pub(super) fn six(counts: PortCounts) -> [Option<u64>; 6] {
     let [bw_in, bw_out, pps, conntrack, linklocal] = counts.allowances;
     [bw_in, bw_out, pps, conntrack, linklocal, counts.rx_missed]
 }
@@ -47,6 +47,16 @@ pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
 pub(super) fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
+    step: impl FnMut(&Counted, &Handle, u32) -> bool,
+) -> (Link, u64) {
+    over_watched_mock_port(counts, port, mock::watch(), step)
+}
+
+/// [`over_mock_port`] with `watch` as the watch each recovery of the burst runs under.
+pub(super) fn over_watched_mock_port(
+    counts: PortCounts,
+    port: impl FnOnce(&mut MockPort),
+    watch: RecoveryWatch,
     mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
 ) -> (Link, u64) {
     const RING: u32 = 8;
@@ -87,7 +97,7 @@ pub(super) fn over_mock_port(
     let wire = Wire::new(LOCAL, &PEERS, &mut unlimited).expect("the wire");
     let translation = &*Box::leak(Box::new(Forged(iova, || true)));
     let pools = [header.state, payload.state, receive.state];
-    let (watch, batch) = (mock::watch(), batch as usize);
+    let batch = batch as usize;
     let burst = Burst::new(
         mock_port,
         wire,

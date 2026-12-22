@@ -1163,7 +1163,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members hold numbers of their own, which no member of the record holds: the record maps none of them.
+/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1205,6 +1205,10 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         linklocal_allowance_exceeded: Some(WIDE + 28),
         rx_missed: Some(WIDE + 29),
         port_read_us: Some(WIDE + 30),
+        failed_polls: Some(WIDE + 31),
+        last_failure: Some(Some(32)),
+        port_resets: Some(WIDE + 33),
+        port_recoveries: Some(WIDE + 34),
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

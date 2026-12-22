@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters and the port's last read under the lock of the turn's report, the note a call of the counters leaves, and nothing else.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, the port's last read and its recoveries under the lock of the turn's report, the note a call of the counters leaves, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
@@ -25,6 +25,7 @@
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 //! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left and, where no read was made yet or [`PORT_READ_INTERVAL_US`] have passed since the last read began, asks a read; any other note is dropped, and no timer keeps it. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind the turn that took the note holds them. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
 //! - A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent, in one write, over the numbers a read gave, and from then on no look reads the port, for the runtime's life. The look stands directly behind the service that runs a recovery, so it sees the recovery of its own turn, and no device call for a read is made while the link is not up.
+//! - THE LOOK THAT JUDGES THE PORT COUNTS ITS RECOVERIES: each look takes one copy of the transport's report, judges the port by it, and hands the copy's two counts, the recoveries begun and the ones that left the link up, to the shell in the look's one write: with the seven where the look reads the port or ends its counts, and by themselves where they alone changed. The first look writes them, with no note and no read, and a look that finds them as the board last wrote them writes nothing and takes no lock. So the snapshot in which the seven first read absent counts the recovery that ended them, the two rise while the seven are absent, and no snapshot counts a recovery that has not returned.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -49,7 +50,7 @@ use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError};
 #[cfg(test)]
 use super::handle::LeftBehind;
-use super::handle::{Handle, PortRead, Shell};
+use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::Report;
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
@@ -690,7 +691,7 @@ pub(crate) struct OnLoan<'t, D> {
     owed: Cell<bool>,
     /// The transport's reclaim in its two halves, where it has them: the cleanup that returns what the device finished, which each poll's ask makes at once, and the service with the recovery, which the body makes behind the turn. A transport with none has its whole reclaim made behind the turn.
     halves: Option<Halves<D>>,
-    /// The loan's second word, on the transport's port: it tells the board whether the port stands valid, and reads the port's counts where the board asks. A transport with no port has no such word, and the runtime's body makes no board for it.
+    /// The loan's second word, on the transport's port: it tells the board whether the port's link is up and which recoveries the transport's report counts, and reads the port's counts where the board asks. A transport with no port has no such word, and the runtime's body makes no board for it.
     port: Option<fn(&D, &PortBoard<'_>)>,
 }
 
@@ -740,24 +741,29 @@ impl<'t, D> OnLoan<'t, D> {
 }
 
 impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
-    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn. Its second word reads the burst's port: the port stands valid while the burst's link is up and the burst began no recovery, and its counts are the port's own read of them.
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn. Its second word reads the burst's port: it takes one copy of the burst's report, whose two counts of recoveries the board judges the port by and hands on, the port stands valid while the burst's link is up and that copy counts no recovery begun, and its counts are the port's own read of them.
     pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
         let loan = Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst| {
             burst.service();
         });
         Self {
             port: Some(|burst, board| {
-                let valid = burst.link() == Link::Up && burst.report().resets == 0;
-                board.look(valid, || burst.port().counts());
+                let report = burst.report();
+                let recoveries = Recoveries {
+                    begun: report.resets,
+                    left_up: report.recoveries,
+                };
+                let up = burst.link() == Link::Up;
+                board.look(up, recoveries, || burst.port().counts());
             }),
             ..loan
         }
     }
 }
 
-/// What the polling side keeps of the lent transport's port: the read a turn's note asked, the end of the counts and the instant of the last read. The loan's second word is written here, and a look that writes hands the port's seven members to the shell. It stands in the frame of the runtime's body and never leaves the polling thread.
+/// What the polling side keeps of the lent transport's port: the read a turn's note asked, the end of the counts, the instant of the last read and the recoveries it last handed on. The loan's second word is written here, and a look that writes hands the shell the port's recoveries, with the port's seven members where it read the port or ended its counts. It stands in the frame of the runtime's body and never leaves the polling thread.
 pub(crate) struct PortBoard<'s> {
-    /// The shell, for the note a call of the counters leaves, for the runtime's clock and for the write of the port's seven members.
+    /// The shell, for the note a call of the counters leaves, for the runtime's clock and for the look's write.
     shell: &'s Shell,
     /// Whether a turn took a note that is due a read of the port, which no look has made yet.
     asked: Cell<bool>,
@@ -765,16 +771,19 @@ pub(crate) struct PortBoard<'s> {
     ended: Cell<bool>,
     /// The instant the last read began: absent until a first read, and behind the end of the counts.
     read_us: Cell<Option<u64>>,
+    /// The port's recoveries as the last look that wrote handed them to the shell: absent until the first look.
+    recoveries: Cell<Option<Recoveries>>,
 }
 
 impl<'s> PortBoard<'s> {
-    /// A board over `shell` on which no read was made yet.
+    /// A board over `shell` on which no read was made yet and no look.
     fn new(shell: &'s Shell) -> Self {
         Self {
             shell,
             asked: Cell::new(false),
             ended: Cell::new(false),
             read_us: Cell::new(None),
+            recoveries: Cell::new(None),
         }
     }
 
@@ -787,18 +796,21 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `valid` says whether the port's link is up and no recovery of it began, and `read` reads the port's counts. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's ahead of the read's first device call.
+    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `up` says whether the port's link is up, `recoveries` holds the port's recoveries as the look's one copy of the transport's report counts them, and `read` reads the port's counts. The port stands valid while its link is up and no recovery of it began. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's ahead of the read's first device call. THE LOOK THAT JUDGES THE PORT COUNTS ITS RECOVERIES: a look that writes the seven writes `recoveries` with them, and a look that writes no seven writes `recoveries` alone where they differ from the ones the board last wrote, as they do at the first look; any other look writes nothing.
     #[inline]
-    fn look(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
+    fn look(&self, up: bool, recoveries: Recoveries, read: impl FnOnce() -> PortCounts) {
+        let valid = up && recoveries.begun == 0;
         if !self.ended.get() && (!valid || self.asked.get()) {
-            self.write(valid, read);
+            self.write(valid, recoveries, read);
+        } else if self.recoveries.get() != Some(recoveries) {
+            self.hand(None, recoveries);
         }
     }
 
-    /// A look's write of the seven: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. The port is read with no lock held, and the seven then go to the shell in one write under the lock of the turn's report. `look` tests two flags and calls this only for a look that writes: at most one in [`PORT_READ_INTERVAL_US`], and the one that ends the counts. It is marked cold and never inlined, which asks the compiler to keep the clock read, the port's read and the shell's write out of `look`'s body.
+    /// A look's write of the seven, with `recoveries`: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. The port is read with no lock held, and what the look found then goes to the shell in one write under the lock of the turn's report. `look` tests two flags and calls this only for a look that writes the seven: at most one in [`PORT_READ_INTERVAL_US`], and the one that ends the counts. It is marked cold and never inlined, which asks the compiler to keep the clock read, the port's read and the shell's write out of `look`'s body.
     #[cold]
     #[inline(never)]
-    fn write(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
+    fn write(&self, valid: bool, recoveries: Recoveries, read: impl FnOnce() -> PortCounts) {
         let seen = if valid {
             self.asked.set(false);
             let read_us = Some(self.shell.lock.now_us());
@@ -809,7 +821,15 @@ impl<'s> PortBoard<'s> {
             PortRead::default()
         };
         self.read_us.set(seen.read_us);
-        self.shell.port(seen);
+        self.hand(Some(seen), recoveries);
+    }
+
+    /// Hands the shell what a look writes, in one write under the lock of the turn's report: `recoveries`, which the board keeps as the ones it last wrote, and with them `read`, the seven, where the look read the port or ended its counts. A look that writes no seven calls this where `recoveries` differ from the ones the board keeps: at the first look, and behind each recovery that a look which no longer writes the seven finds. It is marked cold and never inlined, as [`write`](Self::write) is.
+    #[cold]
+    #[inline(never)]
+    fn hand(&self, read: Option<PortRead>, recoveries: Recoveries) {
+        self.recoveries.set(Some(recoveries));
+        self.shell.port(read, recoveries);
     }
 }
 

@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
+use super::handle::{
+    Completion, Handle, Lent, Recoveries, Refusal, Shell, Submitted, Taken, Ticket,
+};
 use super::lock::Report;
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
@@ -742,6 +744,41 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
+}
+
+/// Each of the four members behind the port's seven is absent until the write that carries it, and no other write carries it. A shell no turn has reported to reads all four absent. The count of refused reports takes none of them: behind it all four are absent still. A turn's report carries the driver's two, its count of failed polls and its last failure, and leaves the port's two absent, as they stay over a transport with no port. A look's write carries the port's two and leaves the driver's two as the report wrote them.
+#[test]
+fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carries_it() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let four = || {
+        let counters = handle.counters();
+        (
+            (counters.failed_polls, counters.last_failure),
+            (counters.port_resets, counters.port_recoveries),
+        )
+    };
+    assert_eq!(four(), ((None, None), (None, None)), "no turn has finished");
+    shell.refused(2);
+    assert_eq!(four(), ((None, None), (None, None)), "a refused report");
+    let finished = driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: 0,
+        failed_polls: 3,
+        last_failure: Some(Some(libc::ESTALE)),
+        strangers: 0,
+    };
+    shell.report(finished, 0);
+    let failed = (Some(3), Some(Some(libc::ESTALE)));
+    assert_eq!(four(), (failed, (None, None)), "a turn's report");
+    let recoveries = Recoveries {
+        begun: 2,
+        left_up: 1,
+    };
+    shell.port(None, recoveries);
+    assert_eq!(four(), (failed, (Some(2), Some(1))), "a look's write");
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.

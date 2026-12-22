@@ -205,7 +205,7 @@ pub unsafe fn counters(
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. A ruling on the contract's row of the counters keeps these members out of the record, and the pattern names each and maps none: the client port's six counts with the instant of their read, and the four behind them, the request driver's count of failed polls with its last failure and the port's counts of recoveries begun and of recoveries that left the link up.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -221,6 +221,11 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         linklocal_allowance_exceeded: _,
         rx_missed: _,
         port_read_us: _,
+        // The request driver's failed polls with its last failure, and the client port's recoveries begun and those that left the link up: the record maps none of the four and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
+        failed_polls: _,
+        last_failure: _,
+        port_resets: _,
+        port_recoveries: _,
     } = *counters;
     let FetchReport {
         get_retries,

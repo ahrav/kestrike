@@ -44,6 +44,12 @@ pub(crate) fn watch() -> RecoveryWatch {
     RecoveryWatch::new(Duration::from_secs(60), Arc::new(NoContainment))
 }
 
+/// A recovery watch whose worker could not start: no episode arms it, so each recovery is refused ahead of its first stage and touches no device.
+pub(crate) fn unarmed_watch() -> RecoveryWatch {
+    let no_worker = |_, _| Err(std::io::Error::other("no watchdog thread"));
+    RecoveryWatch::with_start(Duration::from_secs(60), Arc::new(NoContainment), no_worker)
+}
+
 /// A leaked heap arena: read-response sources, packet receive buffers of 16 KiB and header buffers of 4 KiB.
 pub(crate) fn arena() -> &'static BufferArena<TestPlatform> {
     arena_sized([COUNT; 3])

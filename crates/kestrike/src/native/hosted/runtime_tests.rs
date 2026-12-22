@@ -108,6 +108,10 @@ struct Gate {
     one_header: AtomicBool,
     /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last.
     failing: AtomicBool,
+    /// The receives and the sends the driver's transport failed while it was failing.
+    failed: [AtomicUsize; 2],
+    /// The sends of which the driver's transport took fewer frames than it was offered and one at least, and the sends of which it took none while its one header buffer was out, each with no error.
+    partial: [AtomicUsize; 2],
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -190,6 +194,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed[0].fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::EIO);
             return Err(DatagramError::Failed { code });
         }
@@ -242,6 +247,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed[1].fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::ESTALE);
             return Err(DatagramError::Failed { code });
         }
@@ -253,8 +259,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
         if one && (self.spent || batch.is_empty()) {
+            self.gate.partial[1].fetch_add(batch.len().min(1), Ordering::SeqCst);
             return Ok(0);
         }
+        let offered = batch.len();
         let batch = if one { &batch[..1] } else { batch };
         let invalidates = |datagram: &Outgoing<'_, '_>| {
             let header = Message::decode(0, 0, 0, datagram.header).header;
@@ -276,6 +284,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
+        self.gate.partial[0].fetch_add(usize::from(0 < taken && taken < offered), Ordering::SeqCst);
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
