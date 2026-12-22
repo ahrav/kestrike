@@ -2533,7 +2533,9 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
 /// an order that sorting by address, by port or by next-hop MAC would
 /// change. The first is the fixture's peer behind the subnet's router and
 /// the second a peer of the subnet under a MAC of its own, as a record the
-/// mappings read admits holds two next-hop MACs.
+/// mappings read admits holds two next-hop MACs. The inventory records the
+/// two in the other order, so a start that paired the configured peers with
+/// the recorded MACs by position would address each peer to the other's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2544,7 +2546,7 @@ fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
     let inside = (Ipv4Addr::new(10, 0, 1, 9), 8400, [0x0a, 0, 0, 0, 1, 0]);
     let mut process = Process::new();
     let eni = process.inventory.eni.as_mut().expect("the fixture's ENI");
-    eni.next_hops.push((inside.0, inside.2));
+    eni.next_hops.insert(0, (inside.0, inside.2));
     let (ip, mac) = (eni.eni.ipv4, eni.eni.mac);
     let peers = [(routed.0, routed.1), (inside.0, inside.1)];
     let ordered = DataplaneConfig {
