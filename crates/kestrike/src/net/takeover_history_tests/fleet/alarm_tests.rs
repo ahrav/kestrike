@@ -851,7 +851,7 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]",
+        listed, "missing [\"fence-overdue\", \"volume-lost\"] extra [\"shard-silent\"]",
         "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
          Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
          owner past six statuses"
@@ -1972,7 +1972,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 42] = [
+const UNJUDGED: [&str; 41] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1999,7 +1999,6 @@ const UNJUDGED: [&str; 42] = [
     "sources-unread",
     "attach-failed",
     "fence-foreign",
-    "fence-overdue",
     "status-absent",
     "budget-attempts",
     "budget-generation",

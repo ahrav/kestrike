@@ -13321,7 +13321,7 @@ fn a_standby_attach_refuses_an_active_volume_whose_record_names_another_shard(ga
         .map(drop);
         let ready = reconciler(&store).standby_ready(sid(), active, standby);
         let (attach, written) = match passes {
-            true => (Ok(()), (before.0 + 1, before.1)),
+            true => (Ok(()), (before.0 + 1, before.1 + 1)),
             false => (Err(ReconcileError::Conflict), before),
         };
         assert_eq!(
@@ -13382,7 +13382,7 @@ fn a_standby_enrollment_refuses_an_active_volume_whose_record_names_another_shar
         );
         let requests = recorder.take();
         let (pair, written) = match passes {
-            true => (Ok(own), (before.0 + 1, before.1)),
+            true => (Ok(own), (before.0 + 1, before.1 + 1)),
             false => (Err(StandbyRefusal::Tenure), before),
         };
         assert_eq!(

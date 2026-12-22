@@ -318,6 +318,12 @@ const FENCED_FRESH: &[&str] = &[
     "shard-silent",
 ];
 const LOST: &[&str] = &["hold-device", "owner-attach-ended", "volume-lost"];
+const LOST_OVERDUE: &[&str] = &[
+    "fence-overdue",
+    "hold-device",
+    "owner-attach-ended",
+    "volume-lost",
+];
 const ZONE_LOST: &[&str] = &[
     "fresh-held-zone-host",
     "host-silent",
@@ -377,6 +383,9 @@ const ZONE_LOST: &[&str] = &[
 /// attached to an instance no host runs makes its owner read its listing foreign (`enumeration-foreign`) and
 /// withdraw with a flip request, and the shard blocked on it.
 ///
+/// A takeover write restarts the loss fence's settle time and preserves the fence's start, so the flip lands
+/// past the fence's bound (`fence-overdue`).
+///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
 ///
@@ -433,7 +442,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        LostAlone => LOST,
+        LostAlone => LOST_OVERDUE,
         Replace(cell)
             if matches!(
                 cell.boundary,
@@ -451,11 +460,24 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "volume-lost",
         ],
         Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => &[
+            "fence-overdue",
             "hold-device",
             "owner-attach-ended",
             "volume-lost",
             "volume-unnamed",
         ],
+        Replace(cell)
+            if matches!(cell.boundary, Boundary::AddSpare | Boundary::Flip)
+                || (cell.boundary == Boundary::RecordAttach && cell.ending != Ending::Lost) =>
+        {
+            &[
+                "fence-overdue",
+                "hold-device",
+                "owner-attach-ended",
+                "shard-silent",
+                "volume-lost",
+            ]
+        }
         Replace(_) => &[
             "hold-device",
             "owner-attach-ended",

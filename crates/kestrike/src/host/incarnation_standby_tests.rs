@@ -530,8 +530,11 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on
     let writes: Vec<_> = (left.calls.iter()).filter(|(write, _)| *write).collect();
     assert_eq!(
         writes,
-        [&(true, Key::Volume(volume_id()))],
-        "the one enrollment"
+        [
+            &(true, Key::Volume(volume_id())),
+            &(true, Key::Shard(shard()))
+        ],
+        "the one enrollment, then the shard record's write-back"
     );
     assert_eq!(
         volume_now(&records).enrolled(d_host()),
@@ -780,8 +783,11 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_calle
     let writes: Vec<_> = requests.iter().filter(|(write, _)| *write).collect();
     assert_eq!(
         writes,
-        [&(true, Key::Volume(volume_id()))],
-        "the one enrollment"
+        [
+            &(true, Key::Volume(volume_id())),
+            &(true, Key::Shard(shard()))
+        ],
+        "the one enrollment, then the shard record's write-back"
     );
     assert_eq!(ran.events, ["park", "park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
