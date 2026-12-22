@@ -1196,6 +1196,93 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
     }
 }
 
+/// The page bound is held ahead of the work it bounds, at the check and at a re-read's key index. A tenure fences
+/// both pages and writes one entry on page 0, so the page's index names that value. Another writer then puts two
+/// entries on the page under the tenure's own fence, and the tenure's next write fails its condition and re-reads.
+/// With the tenure's bound at the planted page's length (the first row) the check of the planted page passes and
+/// collects the page's keys, an allocation the counter sees; the re-read's reply carries the index rebuilt for the
+/// value read, and the reply rebases the tenure. With the bound one byte short (the second row) the check answers
+/// `Malformed` and allocates nothing; the reply carries the index as the request held it, and the reply withdraws
+/// the tenure as malformed.
+#[test]
+fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rereads_index() {
+    let malformed = Withdraw::Malformed { page: 0 };
+    for (row, cap, within) in [
+        ("at the bound", page_len(2), true),
+        ("above the bound", page_len(2) - 1, false),
+    ] {
+        let capped = ShardRecord {
+            page_cap: NonZeroU32::new(cap as u32).unwrap(),
+            ..record()
+        };
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = Fencing::new(&capped, &earlier(), INTERVALS).unwrap();
+        for at in 0..2 {
+            assert_eq!(fencing.fence(&mut client, at), Ok(Progress::Done), "{row}");
+        }
+        let first = entry(0, 1, 1);
+        let written = fencing.cover_page(&mut client, &[first]);
+        assert_eq!(written, Ok(Progress::Done), "{row}: the tenure's write");
+        let mut sibling = first;
+        sibling.0[31] ^= 1;
+        let planted = CoveragePage {
+            fence: earlier().get(),
+            saturated: false,
+            entries: super::encode_entries(&[first, sibling]),
+        };
+        assert_eq!(planted.encoded_len(), page_len(2), "{row}");
+        let write = Write::Exact {
+            expect: fencing.known(0).unwrap().version(),
+            value: planted.encode(),
+        };
+        let Outcome::Committed(version) = store.clone().write(&Key::Page(shard(), 0), &write)
+        else {
+            panic!("{row}: the planted page commits");
+        };
+
+        let read = process(&store, &MemLog::default())
+            .read::<CoveragePage>(Key::Page(shard(), 0))
+            .unwrap();
+        let before = crate::instrument::allocations();
+        let checked = fencing.checked(0, Ok(read)).map(|read| read.is_some());
+        let allocated = crate::instrument::allocations() - before;
+        assert_eq!(
+            checked,
+            if within { Ok(true) } else { Err(malformed) },
+            "{row}: the check of the planted page"
+        );
+        assert_eq!(
+            allocated > 0,
+            within,
+            "{row}: the check of the planted page made {allocated} allocations"
+        );
+
+        let request = fencing.cover_begin(&[first]).unwrap().unwrap();
+        let Ok(Cover::Next(reread)) = fencing.cover_end(request.run(&mut client)) else {
+            panic!("{row}: a failed condition asks a re-read");
+        };
+        let held = reread.index.of;
+        assert!(
+            held.is_some(),
+            "{row}: the request's index names the value the tenure wrote"
+        );
+        let reply = reread.run(&mut client);
+        assert_eq!(
+            reply.index.of,
+            if within { Some((version, 2)) } else { held },
+            "{row}: the index the re-read's reply carries"
+        );
+        assert_eq!(
+            fencing
+                .cover_end(reply)
+                .map(|cover| matches!(cover, Cover::Rebased)),
+            if within { Ok(true) } else { Err(malformed) },
+            "{row}: the re-read's reply"
+        );
+    }
+}
+
 /// REPLY-PAIRING: `cover_end` applies only the reply to the request its fencing awaits. An unsolicited re-read, the
 /// reply to a request a later `cover_begin` replaced, a reply another tenure's fencing awaits, and the committed reply
 /// of a second fencing of the same session over the same store at the same request count are each refused
