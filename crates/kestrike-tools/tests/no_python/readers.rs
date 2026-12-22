@@ -840,6 +840,32 @@ fn a_range_has_no_verdict_where_the_room_of_a_commit_s_lists_does_not_hold_its_f
     }
 }
 
+/// The fault lines of a range are charged to one room across its commits. Each of the two
+/// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
+/// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of
+/// two such charges holds the range's lines to the byte. With one byte less the room holds
+/// either commit's line and not both, and the range ends with the one refusal and the verdict
+/// of neither commit. A range that starts a new room at each commit gives both verdicts there.
+#[test]
+fn the_fault_lines_of_a_range_are_charged_to_one_room_across_its_commits() {
+    let repo = passing("no-python-range-lines");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let first = repo.commit(&[("a.py", "x = 1\n")]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |mut room: u64| {
+        let judged = ranged(&start, &tip, &base, usize::MAX, &mut room);
+        (judged, room)
+    };
+    let faults = vec!["a.py: the file's name is a Python file's".to_owned()];
+    let judged = vec![(first, faults.clone()), (tip.clone(), faults)];
+    let charge = (40 + 3 * size_of::<usize>() + 32) as u64;
+    assert_eq!(since(2 * charge), (Ok(judged), 0));
+    let full = "the faults of the trees read take more than the 134217728 bytes the rule holds";
+    assert_eq!(since(2 * charge - 1).0, Err(full.to_owned()));
+}
+
 /// The tool ends on the dense source of the rule's cases with no verdict in one line that
 /// names the source: its pieces fit the limit on one Rust source and its renamed names pass
 /// what the pieces leave. The line is written by hand. A reader that charges its lists to
