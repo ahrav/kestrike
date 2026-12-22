@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
 use super::register::kind_at;
-use super::shared::{bounded_read, spelled};
+use super::shared::{Unread, bounded_read, spelled};
 pub(super) use super::walk::Status;
 use super::walk::{self, Unopened};
 use crate::json::Text;
@@ -122,6 +122,30 @@ pub(super) fn read_once_with(
     let name = name.as_ref();
     let file = open(root, name, status).map_err(|unopened| fault(root, name, unopened))?;
     read_open(file, &spelled(&root.join(name)), limit)
+}
+
+/// `read_or_none` is [`read_once`] for a caller that takes a file it cannot read as a file it
+/// does not hold: `None` for every fault of the open and of the read but one.
+///
+/// # Errors
+///
+/// `read_or_none` returns the fault of [`read_open`] for a read buffer that finds no room
+/// ([`Unread::NoRoom`]). Such a read says nothing of the file, so no caller takes it as a
+/// file that is absent or changed.
+pub(super) fn read_or_none(
+    root: &Path,
+    name: impl AsRef<Path>,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, Fault> {
+    let name = name.as_ref();
+    let Ok(file) = open(root, name, kind_at) else {
+        return Ok(None);
+    };
+    match bounded_read(file, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(unread @ Unread::NoRoom(_)) => Err(Fault::unread(&spelled(&root.join(name)), &unread)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `read_committed` reads a file of the checkout at `path` once and follows symbolic links. It

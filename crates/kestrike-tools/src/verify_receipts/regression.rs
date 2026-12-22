@@ -55,7 +55,9 @@ impl Regressions {
     /// # Errors
     ///
     /// `regression_gap` returns the walk's `RecursionError` fault for an id of more names than
-    /// the walk follows, and a `ValueError` fault for a target file outside the checkout.
+    /// the walk follows, a `ValueError` fault for a target file outside the checkout, and the
+    /// walk's fault for a source whose read buffer finds no room, which is no unreadable
+    /// source.
     pub fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
         let shown = python::repr_3_9(test);
         let id = match test {

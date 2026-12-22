@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::evidence::read_once;
+use super::evidence::read_or_none;
 use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of};
 use super::values::{listed, members, said};
@@ -21,14 +21,15 @@ const MARGIN_MINUTES: u64 = 10;
 
 /// `bound_bytes` reads the evidence file `name` once and returns its bytes where their SHA-256, in
 /// lowercase hexadecimal, is the text `inputs` holds under `name`. It returns `None` for a `name`
-/// that [`paths::single`] refuses, for a file that `read_once` cannot read within [`READ_LIMIT`],
-/// for a name `inputs` lacks and for bytes of another digest. A caller judges the returned bytes,
-/// so the bytes judged are the bytes the receipt binds.
+/// that [`paths::single`] refuses, for a file that `read_or_none` cannot read within
+/// [`READ_LIMIT`], for a name `inputs` lacks and for bytes of another digest. A caller judges the
+/// returned bytes, so the bytes judged are the bytes the receipt binds.
 ///
 /// # Errors
 ///
 /// `bound_bytes` returns an `AttributeError` fault where the file was read and `inputs` is no
-/// object.
+/// object, and the fault of `read_or_none` for a read buffer that finds no room: such a read is
+/// no file the receipt fails to bind.
 pub fn bound_bytes(evidence: &Path, inputs: &Value, name: &str) -> Result<Option<Vec<u8>>, Fault> {
     bound_within(evidence, inputs, name, READ_LIMIT)
 }
@@ -42,7 +43,7 @@ pub(super) fn bound_within(
     if !paths::single(OsStr::new(name)) {
         return Ok(None);
     }
-    let Ok(data) = read_once(evidence, name, limit) else {
+    let Some(data) = read_or_none(evidence, name, limit)? else {
         return Ok(None);
     };
     let digest = python::hexdigest(&data);

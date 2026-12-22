@@ -878,3 +878,50 @@ fn credit_keys_by_a_module_the_jobs_whose_judge_names_one() {
         .collect();
     assert_eq!(held, BTreeSet::from(KEYED));
 }
+
+/// An evidence file whose read buffer finds no room is a fault of the judgment and no input
+/// that changed or is missing: the file stands with spaces behind it up to twice the thread's
+/// limit and the receipt binds its digest, so with room the credit takes it as bound. Under
+/// the limit the buffer is refused the one reservation that would take it past the limit,
+/// and the credit ends with the fault of a bounded read that found no room. The workspace's
+/// read of a bound evidence file goes through the same reader and ends with the same fault.
+/// A reader that takes every fault of the read as a file it does not hold refuses the input
+/// as `unbound-input` in the credit and returns no bytes to the workspace's rules.
+#[test]
+fn a_bound_input_whose_read_buffer_finds_no_room_is_a_fault_and_no_changed_input() {
+    use super::test_support::{BUFFER_NO_ROOM, ROOM, padded};
+    use super::workspace::bound_bytes;
+    use crate::heap::limited;
+
+    let world = World::new("credit-input-no-room");
+    let wide = padded("kept");
+    let file = world.evidence().join("extra.txt");
+    fs::write(&file, &wide).unwrap();
+    let digest = format!(r#""{}""#, python::hexdigest(wide.as_bytes()));
+    let edits: Edits<'_> = &[("inputs:extra.txt", &digest)];
+    assert_eq!(campaigns(&world, edits), []);
+    let inputs = parsed(&format!(r#"{{"extra.txt": {digest}}}"#));
+    let held = |read: Result<Option<Vec<u8>>, Fault>| {
+        let bytes = read.map(|bytes| bytes.map(|bytes| bytes.len()));
+        bytes.map_err(|fault| fault.to_string())
+    };
+    assert_eq!(
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt")),
+        Ok(Some(wide.len()))
+    );
+
+    let receipt = planted(honest("campaigns", "null", r#""qualified""#), edits);
+    let credited = limited(ROOM, || {
+        let judged = judge(&world, ("campaigns", None), &receipt, None, &Cell::new(0));
+        judged.map_err(|fault| fault.to_string())
+    });
+    let read = limited(ROOM, || {
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt"))
+    });
+    let room = format!("OSError: {}: {BUFFER_NO_ROOM}", file.display());
+    assert_eq!(
+        (credited, read),
+        (Err(room.clone()), Err(room)),
+        "the credit, then the workspace's read"
+    );
+}

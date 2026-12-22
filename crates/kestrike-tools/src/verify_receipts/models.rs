@@ -390,7 +390,7 @@ impl<'a> Models<'a> {
     /// <file>: <error>` for an error of the TLA runner and for a join case whose module
     /// `joins.qnt` does not declare, the faults of [`Runner::cases`] and [`Runner::passing`], and
     /// each other [`Fault`] of [`bounded_text`] and [`ownership::is_file`] outside the class
-    /// `Unreadable`.
+    /// `Unreadable`, the fault of a read buffer that finds no room among them.
     pub(super) fn gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
         let quoted = python::repr_3_9(model);
         let Value::String(path) = model else {
