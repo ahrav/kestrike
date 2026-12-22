@@ -1250,6 +1250,65 @@ fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
     assert_eq!(read, expected);
 }
 
+/// Where a refused completion meets a restart's writer in the stop's first poll, the meeting is that
+/// completion's and the disable takes no veto. A writer that was ready in an earlier round holds two kept
+/// writes, the trial's third and fourth, and the stop's first poll returns both, at the stop's own reading
+/// of the clock: the third with a data transfer error, generic code 0x04, and then the fourth with a
+/// reservation conflict. The conflict is the first refused completion, so it is where the fence meets the
+/// writer, and the third write ended beside the fence in the meeting's own poll: the meeting counts it as
+/// in flight, under `other`, with nothing under `none` or under `event`, and its row reads `in-flight` with
+/// its status. The fourth write's row reads `failed` with the conflict's status, since the device refused
+/// it. The veto is empty: the meeting already holds the write that a disable's veto would name. The stop
+/// returns its error of a refused completion ahead of the disable. A stop that took the first poll's marks
+/// as its veto here as well would name the third write, by its sequence number, 2, in the veto beside the
+/// meeting's count.
+#[test]
+fn a_refused_completion_in_the_restarts_stop_counts_its_polls_failure_and_leaves_the_veto_empty() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
+    let mut table = rig.table(holder, 2);
+    let (_, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
+    let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
+    let [failed, refused] = writer.tokens()[..] else {
+        panic!("two kept writes");
+    };
+    let (error, conflict) = (status(0x04), status(RESERVATION_CONFLICT));
+    let terminals = vec![
+        Terminal::Failed {
+            token: failed,
+            op: Operation::Write,
+            buffer: buffer(),
+            status: error,
+            failure: Failure::Device,
+        },
+        Terminal::Failed {
+            token: refused,
+            op: Operation::Write,
+            buffer: buffer(),
+            status: conflict,
+            failure: Failure::Deposed,
+        },
+    ];
+    let fault = writer.stopped(terminals, 50 * MS);
+    let met = writer.met.expect("the refused completion meets the writer");
+    let endings = writer.endings();
+    let held = (met.in_flight, endings.other, (endings.none, endings.event));
+    let row = |at: usize| {
+        let write = &writer.writes[at];
+        (write.class(), write.end.map(|(_, status)| status))
+    };
+    // The error of the stop, the veto, the meeting's count in flight with its endings under `other` and
+    // under `none` and `event`, and the class and the status of the third and of the fourth write's row.
+    let read = (fault, writer.veto.clone(), held, [row(2), row(3)]);
+    let refusal = "a refused completion met the writer ahead of its disable".to_owned();
+    let rows = [
+        (Class::InFlight, Some(error)),
+        (Class::Failed, Some(conflict)),
+    ];
+    assert_eq!(read, (Err(refusal), Vec::new(), (1, 1, (0, 0)), rows));
+}
+
 /// A controller's event of an earlier poll is not read into the meeting, also where that poll and the
 /// meeting's read the same time. Of three writes behind the side's `READY`, one ends with an abort request,
 /// generic code 0x07, in a poll of its own, and the round sets a write up in its place; with the clock not

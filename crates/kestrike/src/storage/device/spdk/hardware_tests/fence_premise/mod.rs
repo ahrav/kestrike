@@ -53,8 +53,8 @@
 //! A write that this poll returned with such a status ended ahead of the disable: its row reads `failed`
 //! with its status, the meeting's count and its endings do not hold it, and the member `veto` of the
 //! trial's writes names it by its sequence number. The veto is a fact apart from the meeting's census, and
-//! it takes the trial's credit as well: a trial with one reads `apart`, also where its disable holds a
-//! witness and no other ending.
+//! it takes the trial's credit as well: a trial with one reads `apart` where it holds no landing and no
+//! failure, also where its disable holds a witness and no other ending.
 //!
 //! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
 //! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
