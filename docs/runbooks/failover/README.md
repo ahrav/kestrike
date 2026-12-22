@@ -652,7 +652,10 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded
   at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
-  `status.json` prints no path. Where `{config}` changed since the start, or the
+  `status.json` prints no path. Read the `directory` of `{config}` first and the
+  file's two change times behind it, and take no earlier reading of them: a
+  change of `{config}` between a reading of the times and the read of the value
+  passes the comparison. Where `{config}` changed since the start, or the
   change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
@@ -673,8 +676,16 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   document. The document reads the same for a file that the loop could not
   read, and the journal's line for that tick names the cause: where it names a
   failed read, or cannot be read, keep the file as it is and escalate the same
-  way. Only where the journal names a check that this file failed, restore the
-  previous content at a version above both and stop.
+  way. The line prints the path that the loop read, as
+  `directory file <path>: ...` (`fn read_directory` in
+  `crates/kestrike-reconciler/src/run.rs`). It is a line of this file only
+  where its path is `{directory_file}` and it stands in the journal of the
+  invocation that runs
+  (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)"`).
+  Where the line names another path, or no such line can be read, change
+  nothing and escalate the same way, with the line. Only where such a line
+  names a check that this file failed, restore the previous content at a
+  version above both and stop.
 
 ## Production reach on this tree
 

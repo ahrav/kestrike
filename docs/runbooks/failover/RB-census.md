@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -307,8 +307,10 @@
   names and `{config}` has not changed since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded at its start
-  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Where
-  `{config}` changed since
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Read the
+  `directory` of `{config}` first and the file's two change times behind it, and take no earlier reading of
+  them: a change of `{config}` between a reading of the times and the read of the value passes the
+  comparison. Where `{config}` changed since
   the start, or the change cannot be read, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
@@ -383,10 +385,12 @@
   of its read of the file. Where such a document reads `directory_version` null, or a shard
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
-  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
-  the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
-  check that this file failed. The wait for a later document ends behind two ticks: then release
+  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
+  prints the path that the loop read, as `directory file <path>: ...`: where that path is not
+  `{directory_file}`, or the line does not stand in the journal of the invocation that runs, change nothing
+  and escalate to `{escalation_owner}` with the line. Follow the rule of
+  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where a line of
+  that path and of that journal names a check that this file failed. The wait for a later document ends behind two ticks: then release
   `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the

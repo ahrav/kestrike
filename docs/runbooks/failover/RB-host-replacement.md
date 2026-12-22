@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -500,7 +500,9 @@ For the shard of each role, the named host:
    that file has not changed
    since the unit's start, by the comparison that
    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-   makes. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   makes. Read the value first and the file's two change times behind it, and take no earlier reading of
+   them: a change of `{config}` between a reading of the times and the read of the value passes the
+   comparison, and a lower `debt_max_us` then ends the hold early. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
    deadline is

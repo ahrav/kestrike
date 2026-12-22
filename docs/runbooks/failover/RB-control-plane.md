@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -661,7 +661,10 @@
     either: the refusal gives the `Unobserved` rows that proof excludes, and the last admitted status can be
     older than the bad file. In its place `{approver}` checks the change against the journal's error and the last
     content the loop admitted, which is the previous file where an edit broke it (the rules' last line: restore
-    the previous content at a version above both). With no copy of an admitted content the repair has no
+    the previous content at a version above both). The journal's error counts only as those rules hold it: a
+    line of the invocation that runs whose path reads `{directory_file}`. On a line of another path, or with
+    no such line, repair nothing, leave the unit running and escalate to `{escalation_owner}` with the line.
+    With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
     document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
     `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
