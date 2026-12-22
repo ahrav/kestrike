@@ -1063,6 +1063,10 @@ fn fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent() {
 /// error answers for page 0, whose read passed its check and raised its mark, ahead of page 1's newer fence: the
 /// log's error is read from every page's result, where a fence that read it from the refused page alone would
 /// answer the newer fence (the sixth row).
+///
+/// With the bound at the pages' length and the successor's log failing, no check ends the reads: both pages are
+/// read, the log's error answers for page 0, whose mark the read raised, and no page is written, where a fence that
+/// read the log's error only behind a refusal would answer that the pages stay unresolved (the seventh row).
 #[test]
 fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
     let stored = page_len(2);
@@ -1125,6 +1129,15 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             stored,
             [lower, above],
             true,
+            true,
+            unlogged,
+            (2, 0),
+        ),
+        (
+            "at the bound, the log fails",
+            stored,
+            [lower; 2],
+            false,
             true,
             unlogged,
             (2, 0),
