@@ -8,11 +8,11 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use crate::fixture::{Scratch, held};
+use crate::fixture::{Scratch, held, started};
 
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
@@ -326,12 +326,19 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
 }
 
 /// Runs the case `case` of this test binary alone in the process that `command` starts, and fails the calling
-/// case with the child's output unless that one case passes there. `command` ends in the binary's path.
+/// case with the child's output unless that one case passes there. `command` ends in the binary's path. The
+/// process starts through [`started`], with no standard input and its output captured, and the wait for it
+/// holds no side of the guard.
 fn run_alone(command: &mut Command, case: &str) {
-    let output = command
-        .args([case, "--exact", "--nocapture", "--test-threads", "1"])
-        .output()
-        .unwrap();
+    let output = started(
+        command
+            .args([case, "--exact", "--nocapture", "--test-threads", "1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .and_then(Child::wait_with_output)
+    .unwrap();
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && printed.contains("test result: ok. 1 passed"),
@@ -551,9 +558,8 @@ fn a_cleanup_leaves_a_tree_that_was_moved_aside_while_the_mount_table_was_read()
     File::create_new(path.join("inside")).unwrap();
     let table = aside.path().join("table");
     assert!(
-        Command::new("mkfifo")
-            .arg(&table)
-            .status()
+        started(Command::new("mkfifo").arg(&table))
+            .and_then(|mut child| child.wait())
             .unwrap()
             .success()
     );

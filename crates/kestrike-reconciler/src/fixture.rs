@@ -25,16 +25,21 @@
 //! handle's entries cannot be read, it removes none of them, and the directory at the path only where it is
 //! empty.
 //!
+//! [`STARTS`] is the test process's one guard of its child starts: a child is forked through [`started`]
+//! alone.
+//!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{PoisonError, RwLock};
 
 use crate::scratch::own_dir;
 
@@ -44,6 +49,32 @@ pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key")
 
 /// The mount table of this process, which the drop reads.
 const MOUNTS: &str = "/proc/self/mountinfo";
+
+/// The guard of this test process's child starts. A child holds a copy of each descriptor of its parent from
+/// its fork until its exec, and a state directory's lock lasts until the last descriptor of its open file
+/// closes. So a child forked while a case holds such a lock keeps the lock taken until its exec, and the
+/// case's next take of that directory within that time is refused as busy.
+///
+/// A case that starts a child starts it through [`started`], which holds the excluding side for the fork and
+/// the exec alone.
+///
+/// The side takes the guard from a poisoned lock as from a whole one. The lock holds no value that a panic
+/// could leave half-changed, so a case that failed under the side fails no case behind it.
+static STARTS: RwLock<()> = RwLock::new(());
+
+/// Starts `command` under the excluding side of [`STARTS`] and returns its child with the side released.
+/// `Command::spawn` returns once the child has called `exec` or has failed ahead of it, so the side covers
+/// the fork and the exec, and the caller waits for the child without it.
+///
+/// # Errors
+///
+/// The error of `Command::spawn`.
+pub(crate) fn started(command: &mut Command) -> io::Result<Child> {
+    let excluding = STARTS.write().unwrap_or_else(PoisonError::into_inner);
+    let child = command.spawn();
+    drop(excluding);
+    child
+}
 
 /// A directory of this value's own under the system temporary directory, mode 0700, which the drop removes
 /// where [`Scratch::cleanup`] finds it at its path and free of mount points.

@@ -13,6 +13,10 @@
 //! own boot clock and writes to its own standard streams, and no case reaches a provider.
 
 #[path = "../src/fixture.rs"]
+#[allow(
+    dead_code,
+    reason = "this process takes no state directory's lock, so its child starts take no side of the fixture's guard"
+)]
 mod fixture;
 
 #[path = "../../kestrike/src/scratch.rs"]
