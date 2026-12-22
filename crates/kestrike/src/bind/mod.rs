@@ -328,6 +328,9 @@ mod reading_order_tests;
 mod record_create;
 #[cfg(test)]
 mod record_removal_tests;
+mod record_reads;
+#[cfg(test)]
+mod record_reads_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod release_record_states_tests;
@@ -358,6 +361,9 @@ mod rings_tests;
 mod round_trip_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
+mod starts;
+#[cfg(test)]
+mod starts_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -439,5 +445,7 @@ pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
+pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+pub use starts::{PERIOD, Series, Span, WINDOWS, series};
 pub(crate) use tool::{Word, raw};
 pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

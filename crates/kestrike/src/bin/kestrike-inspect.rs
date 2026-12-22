@@ -627,6 +627,156 @@ mod clock_probe {
     }
 }
 
+mod bind_words {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::time::{Duration, Instant};
+
+    use kestrike::bind::{Asked, Host, SysfsKernel, bounded, record_reads, series};
+
+    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
+    const RECORD: &str =
+        "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+
+    fn refused(word: &str, sentence: &str) -> ExitCode {
+        let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
+        ExitCode::from(2)
+    }
+
+    fn options<const N: usize>(
+        names: [&str; N],
+        mut args: impl Iterator<Item = OsString>,
+    ) -> Result<[Option<OsString>; N], String> {
+        let mut values = [const { None }; N];
+        while let Some(arg) = args.next() {
+            let named = arg
+                .to_str()
+                .and_then(|name| names.iter().position(|each| *each == name));
+            let Some(at) = named else {
+                return Err(format!("unknown argument {}", arg.display()));
+            };
+            let name = names[at];
+            let Some(value) = args.next() else {
+                return Err(format!("{name} needs a value"));
+            };
+            if values[at].replace(value).is_some() {
+                return Err(format!("{name} given twice"));
+            }
+        }
+        Ok(values)
+    }
+
+    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+        value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
+    }
+
+    fn digits(field: &str, most: usize) -> bool {
+        (1..=most).contains(&field.len()) && field.bytes().all(|each| each.is_ascii_digit())
+    }
+
+    pub(super) fn seconds(text: &str) -> Option<Duration> {
+        let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+        if !digits(whole, 6) || !digits(part, 3) {
+            return None;
+        }
+        let thousandths: u64 = format!("{part:0<3}").parse().ok()?;
+        let millis = whole
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1000)?
+            .checked_add(thousandths)?;
+        (millis > 0).then(|| Duration::from_millis(millis))
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the word reads the host's clock and pauses on its own thread"
+    )]
+    pub(super) fn starts(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("bind-starts", &sentence);
+        let [ran, span] = match options(["--ran", "--span"], args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {STARTS}")),
+        };
+        let Some(ran) = ran.as_ref().and_then(|ran| ran.to_str()).and_then(seconds) else {
+            return refused(format!(
+                "--ran needs seconds above 0 with at most three decimals, as 44.1; {STARTS}"
+            ));
+        };
+        let span = match span.as_ref().map(|span| {
+            span.to_str()
+                .filter(|span| digits(span, 4))
+                .and_then(|span| span.parse::<u64>().ok())
+                .filter(|span| *span > 0)
+        }) {
+            None => Duration::from_secs(20),
+            Some(Some(span)) => Duration::from_secs(span),
+            Some(None) => {
+                return refused(format!(
+                    "--span needs whole seconds from 1 to 9999; {STARTS}"
+                ));
+            }
+        };
+        let start = Instant::now();
+        let read = series(
+            &Host::system(),
+            span,
+            || start.elapsed(),
+            std::thread::sleep,
+        );
+        let Some(found) = read else {
+            return refused("the processes line of /proc/stat could not be read".to_owned());
+        };
+        let mut out = io::stdout();
+        match out
+            .write_all(found.report(ran).as_bytes())
+            .and_then(|()| out.flush())
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => refused(format!("writing the report: {error}")),
+        }
+    }
+
+    pub(super) fn record(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("bind-record", &sentence);
+        let names = ["--state-dir", "--volume", "--address", "--eni"];
+        let [dir, volume, address, eni] = match options(names, args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {RECORD}")),
+        };
+        let (Some(dir), Some(volume), Some(address)) = (dir, volume, address) else {
+            return refused(format!(
+                "--state-dir, --volume and --address are required; {RECORD}"
+            ));
+        };
+        let words = text("--volume", &volume).and_then(|volume| {
+            let address = text("--address", &address)?;
+            let eni = eni.as_ref().map(|eni| text("--eni", eni)).transpose()?;
+            Ok((volume, address, eni))
+        });
+        let asked = words.and_then(|(volume, address, eni)| {
+            Asked::new(PathBuf::from(dir), volume, address, eni).map_err(str::to_owned)
+        });
+        let asked = match asked {
+            Ok(asked) => asked,
+            Err(message) => return refused(format!("{message}; {RECORD}")),
+        };
+        let mut out = io::stdout();
+        let read = record_reads(
+            &Host::system(),
+            &asked,
+            |read| bounded(&SysfsKernel, read),
+            &mut out,
+        );
+        match read {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => refused(format!("writing the report: {error}")),
+        }
+    }
+}
+
 fn usage(message: &str) -> ExitCode {
     eprintln!(
         "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
@@ -638,6 +788,14 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     // The command words, one arm each; a first argument that is none of them belongs to the image scan.
     match args.peek().and_then(|word| word.to_str()) {
+        Some("bind-record") => {
+            args.next();
+            bind_words::record(args)
+        }
+        Some("bind-starts") => {
+            args.next();
+            bind_words::starts(args)
+        }
         Some("clock-probe") => {
             args.next();
             clock_probe::run(args)

@@ -346,23 +346,25 @@ statements, and what does not:
   ENI beside no controller address, beside two and beside one outside the address form; and the `record: refused:` line and no `ls`
   line for a relative `dir`. They ran 0 times as root, 0 times on a FUSE or network file system, and 0 times
   with a `find`, `head` or `ls` that passed its bound.
-- The script of the timeout's read, `scripts/bind-timeout-reads.sh`, which holds the reads that revision 17 wrote
-  into step 3's Timeout: its cases ran on one aarch64 host (Linux 6.12, GNU findutils 4.8, coreutils 8.32) as an
-  unprivileged user, under bash as `sh`, over scratch trees, with the owner tests set to that user's ID, the walk of
-  the directories ended at the scratch tree and the paths of the devices and of the boot's ID set to the tree's. For
-  a record of the tree's boot that names the volume and the address given, it printed the record, `boot now:` with
-  that ID, the controller's `driver` link and its `(null)` override, and `override lines asked: 1`; with the ENI of
-  the record as its fourth argument, the ENI's two lines as well, and `override lines asked: 2`; with no fourth
-  argument and with another ENI, its `not the ENI of the command as run` line and no read of that device. For
-  another address it printed its `not step 1's address` line, for another volume its
-  `record: names no one nvme.volume=` line and for another boot's ID its `record: of no boot or of another` line,
-  each with `override lines asked: 0` and no device's line. For a record in a directory its group can write and for
-  a FIFO at the record's path it printed the two lines of `ls` and opened neither, for a directory with no record
-  the error of `ls` that ends `No such file or directory`, and for a relative first argument its `record: refused:`
-  line. For an argument count of 2 and of 5, and for a volume, an address and an ENI outside their forms, it exited
-  2 with one line on standard error and printed nothing. It ran 0 times as root, 0 times under dash, 0 times beside
-  a running bind and 0 times for a device whose lock a driver write held, so no run shows an override line that is
-  absent above the count.
+- The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
+  Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
+  tool's own writer wrote. In those cases a record of the root's boot and instance that names the volume and the
+  address given gets the controller's `driver` and `override` lines, and a recorded ENI its two lines only for the
+  ENI given; a record of another volume, address, boot or instance, and a record of an ENI alone, get one line and
+  no read of a device; a record that lacks a field, one its group can write and an absent one get `record: unread:`
+  or `record: none:` and no further read; a state directory its group can write and a relative one get
+  `record: refused:`; and a device read that answers as passed its bound gets its
+  `no answer inside the read's bound` line, with the reads behind it made. The word ran 16 times on one aarch64 host
+  (Linux 6.12, GNU coreutils 8.32) as an unprivileged user, over scratch directories and a scratch record in the
+  writer's form that named that host's own NVMe controller. For that record it printed the `record:` line,
+  `boot now:`, `0000:00:04.0 driver: ../../../bus/pci/drivers/nvme` and `0000:00:04.0 override: (null)`, the two
+  device lines through the tool runner's `readlink` and `cat`, and exited 0; for another volume, another address and
+  another boot its one line and no device line; for a record of another format than the build writes,
+  `record: unread: Version`; for a record and for a state directory that the group can write, for a FIFO at the
+  record's path, which it did not open for its bytes, for a directory with no record and for a relative directory,
+  the `record:` line of each; and for a missing option, a volume, an address and an ENI outside their forms and a
+  bare word it exited 2 with one line on standard error. It ran 0 times as root, 0 times beside a running bind and 0
+  times for a device whose lock a driver write held, so no run shows a read that passed its bound on a host.
 - The series of starts and its rule (step 3's Deviation): the rule's rows are the crate's two readings,
   `Host::registered_through` and `Host::opened_through`, in a test build, called in the order of
   `Host::check_unused`, on one aarch64 host (Graviton4 with 32 vCPUs, Amazon Linux 2023, Linux 6.12), over a planted
@@ -374,17 +376,18 @@ statements, and what does not:
   rule decides 4 of its 12 rows. The share of readings 100 ms apart with no start sorted none of them: the three
   refused rows read 0.015, 0.175 and 0.185, and answered rows read 0.000, 0.035, 0.055 and 0.140; beside 10 starts
   at once each 200 ms the share read 0 of 200, and the check answered in 2.1 to 3.5 s, 3 rows of 3. One check moved
-  the host's count of starts by 388 to 490 on that table with no starter beside it. The script,
-  `scripts/bind-starts.sh`, ran 7 times on one aarch64 host (Linux 6.12, bash 5.2) as an unprivileged user, beside
-  that host's own starts. Over 5 seconds it took 453 readings in each of 5 runs, and over its 20 seconds 1,811 in 1
-  run. Alone, in 4 runs, it counted 85 to 431 starts in 5 seconds and 1,021 in 20, and printed longest spans of 651
-  to 994 ms and `span: at twice the window or above` against a window of 147 ms. Beside a shell loop that started a
-  task each 130 ms it printed 121 ms and `span: below the window`, 2 runs of 2, and beside one each 250 ms, 243 ms
-  and `span: between the window and twice the window`, 1 run. Its cases ran there over a scratch file in the place
-  of `/proc/stat`: for a file that stood unchanged it printed 0 starts and a span of the series' whole length, and
-  for a file whose count rose each 250 ms, a count of starts that is a multiple of each rise and a span under the
-  series' length. It ran 0 times as root, 0 times on a cache host and 0 times behind a refused bind: no row pairs
-  the script's span with a bind's answer, and the rule's rows used another sampler than the script.
+  the host's count of starts by 388 to 490 on that table with no starter beside it. The word,
+  `kestrike-inspect bind-starts`, ran 5 times on one aarch64 host (Linux 6.12) as an unprivileged user, beside that
+  host's own starts, each with `--ran 44.1 --span 5`. Each run took 497 readings over 5,009 ms. Alone, in 3 runs, it
+  counted 86 to 128 starts, and printed longest spans of 786 and 987 ms and `span: at twice the window or above`
+  against a window of 147 ms. Beside a shell loop that started a task each 130 ms it printed 120 ms and
+  `span: below the window`, and beside one each 250 ms, 241 ms and `span: between the window and twice the window`,
+  1 run each. With an argument outside its form, in 8 runs, it exited 2 with one line on standard error. Its cases
+  run the series over a planted `stat` with a scripted clock: an unchanged count gives a span of the series' whole
+  length, a count that moves at two readings gives the starts between them and the longest span up to the reading
+  ahead of each move, and a `stat` with no count ends the series with no result. It ran 0 times as root, 0 times on
+  a cache host, 0 times with its default span and 0 times behind a refused bind: no row pairs the word's span with a
+  bind's answer, and the rule's rows used another sampler than the word.
 - The metadata read (step 1): its command ran once on one aarch64 host (Linux 6.12, curl 8.21.0), an instance of the
   provider, as an unprivileged user in the host's own network namespace, and printed `200` and `exit 0`. Its second
   request, sent with another token than the service gave, ran once there and printed `401`. It ran 0 times as root,
@@ -671,14 +674,14 @@ statements, and what does not:
   since it kept no name and no address. For an ID that is empty, in braces or of another form, take `{volume_id}`
   from the planned bind and run this step again from its first read, since the provider's read named the same ID.
   Where no controller carries the serial, the volume is not attached to `{bind_host}`, or its controller has left
-  `nvme`, as it does in a bind. Read `{bind_state_dir}/mappings` by step 3's Timeout read, under that field's
-  digest, with `0000:00:00.0` as its address, since this step named none:
-  `sh {bind_checkout}/scripts/bind-timeout-reads.sh {bind_state_dir} {volume_id} 0000:00:00.0`. Where it prints a
-  record that holds `nvme.volume=` with `{volume_id}` in its `vol-` form, or the lines of `ls` for an entry at the
-  record's path, escalate to `{escalation_owner}` with that read's output. Where two or more carry it, the tool
-  refuses with `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In those
-  cases the tool refuses the volume as well. The second block: any other output than its Expected invariant: stop
-  ahead of step 2, make no bind, and escalate to `{escalation_owner}` with the block's output. The host's
+  `nvme`, as it does in a bind. Read `{bind_state_dir}/mappings` by step 3's Timeout read, with `0000:00:00.0` as
+  its address, since this step named none:
+  `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume {volume_id} --address 0000:00:00.0`. Where its
+  `record:` line holds `nvme.volume=` with `{volume_id}` in its `vol-` form, or where it prints `record: refused:`
+  or `record: unread:`, escalate to `{escalation_owner}` with that read's output. Where two or more carry it, the
+  tool refuses with `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In
+  those cases the tool refuses the volume as well. The second block: any other output than its Expected invariant:
+  stop ahead of step 2, make no bind, and escalate to `{escalation_owner}` with the block's output. The host's
   provisioning loads the approved modules and sets the posture, and no line of this runbook loads a module, sets the
   parameter or writes the manifest. Each such output shows a state the tool refuses ahead of every driver write, but
   for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount
@@ -1081,10 +1084,10 @@ What the read does not see:
   prints nothing while its readings wait, and it holds its owner lock, its device locks and its record that long. At
   `{bind_wait}` with no return, and where the tool or its session ended with no line: leave the process as it is,
   press no key in its terminal, signal nothing, run no release and no second bind, and open no node of the
-  namespace. From a second root shell, where `sha256sum {bind_checkout}/scripts/bind-timeout-reads.sh` prints
-  `5129410d7512c1d6555394023dff15b0c67f268e9a72f140a05be1a09e8d6820`, read the record and its devices:
-  `sh {bind_checkout}/scripts/bind-timeout-reads.sh {bind_state_dir} {volume_id} <step 1's address>`, with the
-  command's `--eni` value as a fourth argument where it gave one. Escalate to `{escalation_owner}` with that output,
+  namespace. From a second root shell, read the record and its devices with the inspector of the build that the bind
+  runs:
+  `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume {volume_id} --address <step 1's address>`,
+  with `--eni` and the command's `--eni` value where it gave one. Escalate to `{escalation_owner}` with that output,
   the tool's output and the time waited. The Deviation states what each line of the read shows.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   - the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a use, in its check
@@ -1128,23 +1131,23 @@ What the read does not see:
     and the time the refused command ran, divided by the 300 windows of the reading that refused, is an upper bound
     on a window's mean length. Note the time the refused command ran, in seconds. Then take a series of the host's
     starts, with no bind running and nothing else started on `{bind_host}` meanwhile, since a bind's own check
-    starts tasks, which a series taken beside it counts: where `sha256sum {bind_checkout}/scripts/bind-starts.sh`
-    prints `ce32c5cf611c3658a52dd7cad6859e9b3a05ca975535cfd59d7059a2a873a00c`, run
-    `bash {bind_checkout}/scripts/bind-starts.sh <seconds>` with that time, and where it prints another digest or an
-    error, run no script and escalate with the tool's output and that time. The script reads the `processes` line of
-    `/proc/stat` each 10 ms for 20 seconds, starts no task while it reads, and prints the longest span with no
-    start, the window, which is that time over 300, and one `span:` line that holds the two against each other.
-    `span: at twice the window or above`: a span of that length holds a whole window wherever the windows fall; run
-    step 2 and this step again. `span: below the window`: no span of the series holds a window, and the check cannot
-    answer while the host starts tasks so; run no bind again, and escalate to `{escalation_owner}` with the tool's
-    output, the time the refused command ran and the series' output. What can change it is a host that starts fewer
-    tasks or holds fewer processes and open descriptors, which shortens the window (What has been run), and that is
-    `{escalation_owner}`'s to order, by the procedure of the service that makes the starts or holds the descriptors.
-    `span: between the window and twice the window`: the check may answer; run step 2 and this step again, with a
-    wait for that run of at least the time the refused command ran, so that the wait holds a refusal, and where it
-    refuses again, escalate to `{escalation_owner}` with both outputs and the series' output. The rule is measured
-    on 12 rows, of which it decided 4 (What has been run), and the share of the series' readings with no start
-    bounds nothing: a host whose starts come in clusters passes, and a host with a start in every window never does.
+    starts tasks, which a series taken beside it counts: `kestrike-inspect bind-starts --ran <seconds>` with that
+    time, the inspector of the build that the bind runs. The word reads the `processes` line of `/proc/stat` each 10
+    ms for 20 seconds, or for the whole seconds `--span` gives, starts no task while it reads, and prints the
+    longest span with no start, the window, which is that time over 300, and one `span:` line that holds the two
+    against each other. Where it exits 2, it read nothing or lost the count, and its one line says which: escalate
+    with the tool's output and that time. `span: at twice the window or above`: a span of that length holds a whole
+    window wherever the windows fall; run step 2 and this step again. `span: below the window`: no span of the
+    series holds a window, and the check cannot answer while the host starts tasks so; run no bind again, and
+    escalate to `{escalation_owner}` with the tool's output, the time the refused command ran and the series'
+    output. What can change it is a host that starts fewer tasks or holds fewer processes and open descriptors,
+    which shortens the window (What has been run), and that is `{escalation_owner}`'s to order, by the procedure of
+    the service that makes the starts or holds the descriptors. `span: between the window and twice the window`: the
+    check may answer; run step 2 and this step again, with a wait for that run of at least the time the refused
+    command ran, so that the wait holds a refusal, and where it refuses again, escalate to `{escalation_owner}` with
+    both outputs and the series' output. The rule is measured on 12 rows, of which it decided 4 (What has been run),
+    and the share of the series' readings with no start bounds nothing: a host whose starts come in clusters passes,
+    and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
     allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
@@ -1230,39 +1233,40 @@ What the read does not see:
     run); with no other open file, the next open sets the size again, so no read shows what the tool left. Run no
     bind and no release on the record alone: take the Timeout's read, confirm that no `kestrike-bind` process of
     this owner runs, keep the services stopped and escalate to `{escalation_owner}` with both and the tool's output.
-  - The Timeout's read, `scripts/bind-timeout-reads.sh`, is made from a second root shell on `{bind_host}`, over a
-    connection of its own or in another window of the session, with no key sent to the tool's window. Its first
-    argument is the `--state-dir` of the command as run, `{bind_state_dir}` as the Action writes it and
-    `/run/kestrike` where the command named none; name another directory than `{bind_state_dir}` in the escalation.
-    Where `sha256sum` prints another digest than the Timeout names, or an error, run no script and escalate with the
-    tool's output and the time waited: the script is not the one this revision names. The read prints the record
-    only where it is a regular file root owns and alone can write, of no more bytes than the tool's bound for it
-    (`MAPPINGS_BYTES`, 3276766), in a directory that, with each directory above it, root owns and alone can write,
-    so that only root can replace the entry between the check and the read. For any other entry it prints the lines
-    of `ls -lnd` for the directory and the record, opens nothing and shows no device's state; for a first argument
-    that is no absolute path it prints its `record: refused:` line and lists nothing, since the second shell's
-    working directory can differ from the tool's. Where `ls` prints `No such file or directory` for the record, the
-    path held no record at that read: a bind refused behind its count removes its record, and a block size it set
-    can stand behind such a refusal (What the code does). Each `find`, the `head` and the `ls` stop at 10 seconds: a
-    read of the file that fails or passes them prints its `record: unread:` line, and a listing that passes them its
-    `record: listing:` line. Behind the record the read prints `boot now:` with the running boot's ID and then, for
-    the controller, one `driver` line and one `override` line, only where the record holds one `boot=` line of that
-    ID, one `nvme.volume=` line of the volume given, in its `vol-` form, and one `nvme.bdf=` line of the address
-    given. For any other record it prints one line that names what the record lacks,
-    `record: of no boot or of another`, `record: names no one nvme.volume=`, `nvme.bdf: none`, `not one PCI address`
-    or `not step 1's address`, and reads no device: the record is another bind's or another boot's, or the arguments
-    are not step 1's values; say so in the escalation. It reads the ENI's two lines only where the record names
-    `eni.bdf=` beside one `eni.id=` line of the fourth argument, and prints its `not the ENI of the command as run`
-    line otherwise, for a bind that takes no ENI as well: say so in the escalation as well. Each line is a read of
-    its own moment, and the tool can write between two of them: a driver line that ends in
-    `No such file or directory` shows no driver link at its read, the device on no driver or no device at that
-    address; one that ends in `/vfio-pci` or in the original driver shows the device there at its read, and an
-    override of `(null)` shows none written at its read. The kernel takes the device's lock to print an override, so
-    each override is read in a job of its own, and the read's last line, `override lines asked:`, counts those jobs
-    3 seconds behind the last: an override line that is absent above that count is a read that still waits, as it
-    does while a driver write in progress holds the lock, and no key ends it. A read that the kernel holds in an
-    uninterruptible wait outlasts its bound, since no signal ends it: where the script has not returned a minute
-    behind its start, leave that shell as it is and escalate from a third shell.
+  - The Timeout's read, `kestrike-inspect bind-record`, is made from a second root shell on `{bind_host}`, over a
+    connection of its own or in another window of the session, with no key sent to the tool's window. It is a word
+    of the inspector and no word of `kestrike-bind`: it changes nothing, takes no lock, and runs beside a bind that
+    waits. Its `--state-dir` is the `--state-dir` of the command as run, `{bind_state_dir}` as the Action writes it
+    and `/run/kestrike` where the command named none; name another directory than `{bind_state_dir}` in the
+    escalation. An argument that is missing or outside its form ends the word with exit 2 and one line that names
+    it, ahead of every read. Each other line is a read's, and the word exits 0 behind them. `record: refused:` with
+    a path: the state directory is no absolute path, or it or a directory above it fails the check the tool holds
+    its own state directory to, of owner, mode and file system; the word read no record, since the second shell's
+    working directory can differ from the tool's and another user could have written the entry. `record: none:`: the
+    directory held no record at that read, and the read shows no device's state: a bind refused behind its count
+    removes its record, and a block size it set can stand behind such a refusal (What the code does).
+    `record: unread:` with the reader's refusal: the word reads the record through the tool's own reader, and that
+    reader refused it, as it refuses an entry that is no regular file, one above the tool's bound for a record
+    (`MAPPINGS_BYTES`, 3276766), one that another user than root or the caller owns or that its group or others can
+    write, and a text the tool's parser refuses. The word then makes no further read. `record:` with `instance=`,
+    `boot=`, `nvme.volume=`, `nvme.bdf=`, `eni.id=` and `eni.bdf=`: the reader took the record, and the line holds
+    what it names, with `none` for a device it does not record. `boot now:` holds the running boot's ID. The word
+    then reads the controller's `driver` link and its `driver_override`, one line each, only where the record is of
+    the running instance and boot and names the volume and the address given. For any other record it prints one
+    line, `record: of another boot`, `record: of another instance`, `record: names no volume`,
+    `record: names volume` or `record: names address`, which ends `no read of a device`: the record is another
+    bind's or another boot's, or the arguments are not step 1's values; say so in the escalation. It reads the ENI's
+    two lines only where the record names the ENI that `--eni` gave, and prints `record: names ENI` with
+    `no read of its device` otherwise, for a bind that takes no ENI as well: say so in the escalation as well. Each
+    line is a read of its own moment, and the tool can write between two of them: a `driver` line that holds
+    `unread:` and ends in `No such file or directory` shows no driver link at its read, the device on no driver or
+    no device at that address; one that ends in `/vfio-pci` or in the original driver shows the device there at its
+    read, and an `override` line of `(null)` shows none written at its read. The kernel takes the device's lock to
+    print an override, and a device that is stuck can hold that lock, so each of the two reads of a device runs in a
+    process of its own inside the tool runner's bound of 30 seconds, with 5 more for its end: a line that holds
+    `no answer inside the read's bound` names a read that was asked and did not return, as while a driver write in
+    progress holds the lock, and the word goes on to its next line and ends. Where the word has not returned two
+    minutes behind its start, leave that shell as it is and escalate from a third shell.
   - Each confirmation this Deviation and the Rollback wait for within `{bind_wait}`, another owner's operator's word
     that its `kestrike-bind` command returned and the owner's operator's word behind a refused attach, is a wait of
     its own, on the same clock, from the print of the refusal it answers to that operator's word.
