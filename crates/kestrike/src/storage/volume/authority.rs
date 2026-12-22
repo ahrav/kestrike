@@ -15,7 +15,7 @@ use crate::failover::evidence::{
     Census, Holding, NotSole, Pair, Registrant, Report, ReservationType, find_from,
 };
 use crate::failover::poll::{self, Holder, Reads, Verdict};
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{StandbyGate, foreign};
 use crate::failover::records::{Layout, RecordedPair, Registration, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::{self, Cause, Event, Machine, Operation, Outcome, State, Token};
@@ -507,7 +507,6 @@ impl ServingAuthority {
     }
 
     /// The warm source a restart or takeover named, until the attach takes it.
-    #[cfg(test)]
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
         self.warm.as_deref()
     }
@@ -1445,6 +1444,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// Report with a conclusive count, submitted after the last Report the lapse judged and every later conclusive
     /// Report that listed a deferred pair, lists none of the pairs still deferred. A `report` submitted at or before
     /// the last clock fault's deadline sample reads as `NotSole::Unreadable`, as [`Self::poll_report`] reads it.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a volume record that names another shard than the serving
+    /// session's is no record of this tenure's volume to the admission refresh. The poll takes none of its pairs
+    /// into the recorded pairs, carries none of them and counts it as no record that admits a deferred pair;
+    /// [`poll::poll`] still judges it, and retires on it beside a shard read.
     pub fn owner_poll(
         &mut self,
         holder: &Holder,
@@ -1484,7 +1488,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Ok(report) if unverified && !fresh(report) => Err(NotSole::Unreadable),
             report => report,
         };
-        let volume = reads.volume.filter(|record| record.volume == holder.volume);
+        let shard = self.authority.session().shard();
+        let volume = (reads.volume)
+            .filter(|record| record.volume == holder.volume && !foreign(record, shard));
         if let Some(record) = volume {
             let a = &mut self.authority;
             a.pending

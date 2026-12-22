@@ -1,29 +1,39 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use super::HostGate;
+use crate::entropy::EntropyError;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::report::RecoveryStatus;
 use crate::host::Exit;
+use crate::host::cause::Cause;
 use crate::host::fencer::Fencer;
 use crate::host::fencer_tests::{Driving, commands, connected, shared_table};
 use crate::host::recover::{Role, Sources, Tenure, recover};
-use crate::host::recover_tests::{fresh_own, inputs, reached_over, tenure};
+use crate::host::recover_tests::{Watch, WatchedClock, fresh_own, inputs, reached_over, tenure};
 use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
-use crate::host::serve::{Attachment, Custody, Endpoint, Served, bring_up, serve, start_up};
-use crate::net::owner_tests::OWNER;
+use crate::host::serve::{
+    Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
+};
+use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
+use crate::net::{DatagramError, Datagrams, Outgoing, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
-use crate::storage::gate_fixture::{Control, Reserving, ZeroClock, reserving_as};
+use crate::storage::gate_fixture::{
+    Control, GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, Reserving, ZeroClock, reserving_as,
+};
+use crate::storage::owner_fixture::{floor_marks, largest_charge};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
-use crate::storage::warm_sim::storage_changed;
+use crate::storage::warm_sim::{storage_changed, storage_with_fills};
 use crate::storage::{
-    AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, Operation, Readiness,
-    ShapeMember, ShapeRefusal, Storage, TableError,
+    AttachError, AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, OpenReason,
+    Operation, Readiness, ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -43,16 +53,33 @@ fn device(registry: &Control, queue_depth: u32, max_transfer: u32) -> (Reserving
 }
 
 fn arena(read_len: u32, receive_len: u32) -> BufferArena<TestPlatform> {
+    arena_receiving(9, (read_len, receive_len))
+}
+
+/// [`arena`] with `receive` receive-write buffers, which an attach holds to one more than the storage's fill records.
+fn arena_receiving(receive: u32, (read_len, receive_len): (u32, u32)) -> BufferArena<TestPlatform> {
     let platform = TestPlatform::heap(4096);
-    pools_with(platform, (16, read_len), (9, receive_len), 4096, 2)
+    pools_with(platform, (16, read_len), (receive, receive_len), 4096, 2)
 }
 
 fn storage_of(shape: AttachShape) -> Storage<TestPlatform> {
-    storage_changed(|config| {
-        let volume = &mut config.volume;
-        (volume.read_ops, volume.read_commands) = (shape.read_ops, shape.read_commands);
-        (volume.read_ahead, volume.metadata_commands) = (shape.read_ahead, shape.metadata_commands);
-        volume.write_join = shape.write_join;
+    storage_changed(|config| shaped(config, shape))
+}
+
+fn shaped(config: &mut crate::storage::StorageConfig, shape: AttachShape) {
+    let volume = &mut config.volume;
+    (volume.read_ops, volume.read_commands) = (shape.read_ops, shape.read_commands);
+    (volume.read_ahead, volume.metadata_commands) = (shape.read_ahead, shape.metadata_commands);
+    volume.write_join = shape.write_join;
+}
+
+/// [`storage_of`] sized for an owner of `puts` PUTs, an even count: a fill record for each over its two index shards, the two lease credits each fill holds, and a low mark at the structural floor of `puts` promises.
+fn storage_admitting(shape: AttachShape, puts: u32) -> Storage<TestPlatform> {
+    storage_with_fills(puts as usize / 2, |config| {
+        shaped(config, shape);
+        config.lease_limit = 2 * puts as usize;
+        let largest = largest_charge(config);
+        config.volume.maintenance = Some(floor_marks(config, puts, largest));
     })
 }
 
@@ -71,6 +98,17 @@ fn acquired<'a>(
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Driving,
 ) -> Tenure<'a, TestPlatform, Reserving> {
+    acquired_on(gate, disk, arena, clock, Box::new(ZeroClock))
+}
+
+/// [`acquired`] whose tenure's authority holds `serving` as its serving clock.
+fn acquired_on<'a>(
+    gate: &HostGate,
+    disk: Reserving,
+    arena: &'a BufferArena<TestPlatform>,
+    clock: &'a Driving,
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> Tenure<'a, TestPlatform, Reserving> {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::records(&log);
@@ -88,7 +126,7 @@ fn acquired<'a>(
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (&mut attempts, 0),
     ))
 }
@@ -152,10 +190,10 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let storage = storage_of(EBS);
     let wire = Wire::new();
     let receive = wire.pool();
-    // Nine request slots exceed the eight read operations, so the owner's start refuses and returns the volume.
+    // Of eleven request slots the PUT cap of two leaves nine for reads to back, one more than the eight read operations, so the owner's start refuses and returns the volume.
     let refusing = Endpoint {
         config: crate::net::OwnerConfig {
-            request_slots: 9,
+            request_slots: 11,
             ..OWNER
         },
         ..endpoint(&wire, &receive)
@@ -169,13 +207,13 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
         None,
     );
     let Err(unbrought) = started else {
-        panic!("nine request slots started over eight read operations");
+        panic!("nine slots past the PUT cap started over eight read operations");
     };
     let Exit::Fault(text) = &unbrought.exit else {
         panic!("the start ended {:?}", unbrought.exit);
     };
     assert!(
-        text.starts_with("owner start: Capacity { slots: 9, read_ops: 8"),
+        text.starts_with("owner start: Capacity { slots: 11, puts: 2, read_ops: 8"),
         "{text}"
     );
     let Custody::Volume { volume, .. } = &unbrought.custody else {
@@ -196,6 +234,66 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
         "one read command spans a whole buffer"
     );
     drop(release(unbrought.custody, &control));
+}
+
+/// Under the shape's eight read operations an owner starts with a table of 40 request slots whose PUT cap is 32: a PUT's record holds no read operation record, so the eight slots the cap leaves are the ones a read backs, and the arena's 16 response buffers hold two for each. The three start checks that read the fixture hold with both sides stated: 32 PUTs of window 4 against the pool's 128 data packets, 32 PUTs against a fill capacity of 32, and the floor of 32 promises against the low mark.
+#[test]
+fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots()
+ {
+    let gate = HostGate::serving();
+    let registry = shared_table(Vec::new());
+    let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+    let arena = arena_receiving(33, (EBS.buffer_bytes, EBS.buffer_bytes));
+    let clock = Driving::new(&control, []);
+    let tenure = acquired(&gate, disk, &arena, &clock);
+
+    let storage = storage_admitting(EBS, WIDE_OWNER.put.puts);
+    let wire = Wire::holding(136);
+    let receive = wire.pool();
+    let put = WIDE_OWNER.put;
+    assert_eq!((put.puts * put.window, receive.data_cap()), (128, 128));
+    assert_eq!((put.puts, storage.fill_capacity()), (32, 32));
+    let terms = storage.floor_terms().expect("a live storage");
+    let low_units = terms.marks.expect("a watermarked volume").low_units;
+    assert_eq!((terms.floor(put.puts), low_units), (Ok(34), 34));
+
+    let mut budget = EngineBudget::new(1 << 26);
+    let wide = Endpoint {
+        config: WIDE_OWNER,
+        ..endpoint(&wire, &receive)
+    };
+    let owner = inline(|| {
+        bring_up(
+            &gate,
+            tenure,
+            attachment(&storage, EBS.table_depth),
+            wide,
+            &mut budget,
+            None,
+            turns(&control),
+            unread(&crate::host::link::Link::default()),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
+    assert_eq!(
+        (owner.readiness(), owner.volume_metadata_outcome()),
+        (Readiness::Live, MetadataOutcome::Open)
+    );
+
+    let stop = AtomicBool::new(true);
+    let served = serve(
+        &gate,
+        owner,
+        &stop,
+        turns(&control),
+        |_, _| None,
+        &mut std::io::sink(),
+        u64::MAX,
+    );
+    let Served::Ended { exit, .. } = served else {
+        panic!("the teardown kept the owner");
+    };
+    assert_eq!(exit, Exit::Stopped);
 }
 
 fn refused_before_the_attach((queue_depth, max_transfer): (u32, u32), refusal: ShapeRefusal) {
@@ -362,4 +460,373 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
             shape: 8,
         })
     );
+}
+
+/// The serving gate's shape check reads the driver's geometry, and that read is the driver's code. Where it
+/// unwinds, the start-up catches the unwind, drops what the tenure held beside its driver once inside an unwind
+/// boundary, and resumes the same payload: the caller of `bring_up` receives the geometry's own payload and no
+/// refusal of the shape. The tenure's authority holds the serving clock, so with a clock whose drop unwinds and
+/// with one that drops in quiet the clock drops once, while its thread is not panicking. Where the authority
+/// stands in the start-up's frame as the unwind passes it, the clock drops while its thread is panicking, which
+/// a clock whose drop always unwinds turns into a second panic. The recovery's ready step reads the geometry
+/// too, so the case sets the driver's plant behind the recovery: the shape's admission is the first read that
+/// meets it. The unwind leaves the storage as the start-up found it: behind the cleared fault a fresh tenure
+/// starts on the same storage, so neither its facade nor its attach slot was taken.
+#[test]
+fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_the_authority_s_drop()
+{
+    for unwinds in [true, false] {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let tenure = acquired_on(&gate, disk, &arena, &clock, serving);
+        assert_eq!(
+            *watch.borrow(),
+            [],
+            "{unwinds}: the authority holds the clock"
+        );
+
+        let storage = storage_of(EBS);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        GEOMETRY_UNWINDS.set(true);
+        let brought = catch_unwind(AssertUnwindSafe(|| {
+            inline(|| {
+                bring_up(
+                    &gate,
+                    tenure,
+                    attachment(&storage, EBS.table_depth),
+                    endpoint(&wire, &receive),
+                    &mut budget,
+                    None,
+                    turns(&control),
+                    unread(&crate::host::link::Link::default()),
+                )
+            })
+        }));
+        GEOMETRY_UNWINDS.set(false);
+        let Err(payload) = brought else {
+            panic!("{unwinds}: the bring-up returned");
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the driver's geometry unwound"),
+            "{unwinds}: the geometry's unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{unwinds}: the authority dropped once, outside the unwind"
+        );
+        assert!(!storage.is_issued(), "{unwinds}: no volume attached");
+
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage, EBS.table_depth),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let owner = started.unwrap_or_else(|unbrought| {
+            panic!(
+                "{unwinds}: a fresh tenure on the same storage ended {:?}",
+                unbrought.exit
+            )
+        });
+        drop(release(Custody::Owner(Box::new(owner)), &control));
+    }
+}
+
+/// The volume's attach reads the driver's reservation limits six times in its checks, ahead of its claim of the
+/// storage, and four times in its command table's build, behind the claim; the shape's admission reads none.
+/// A read that unwinds is no refusal: the caller of the start-up receives the read's own payload, and the
+/// authority's serving clock drops once, while its thread is not panicking, under a clock whose drop unwinds and
+/// under one that drops in quiet. Ahead of the claim the authority stayed with the start-up, which dropped it
+/// inside its unwind boundary, and the storage stands as the start-up found it: a fresh tenure starts on it.
+/// Behind the claim the attach had taken the authority and dropped it inside a boundary of its own, and the
+/// storage is attached for good: a fresh tenure's attach refuses `AlreadyAttached`. Where the authority stands
+/// in the attach's frame as the unwind passes it, ahead of the claim or inside the table's build, the clock
+/// drops while its thread is panicking, which a clock whose drop always unwinds turns into a second panic. The
+/// recovery reads the limits too, so the case sets the driver's plant behind the recovery.
+#[test]
+fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_authority_s_drop() {
+    // The reads of the limits the attach answers ahead of the one that unwinds, and whether that one stands
+    // behind the claim: none to five of the checks' six, then none to three of the build's four.
+    let reads = (0..10).map(|passes| (passes, passes >= 6));
+    for ((passes, claimed), unwinds) in reads.flat_map(|read| [(read, true), (read, false)]) {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let tenure = acquired_on(&gate, disk, &arena, &clock, serving);
+
+        let storage = storage_of(EBS);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        LIMITS_UNWIND_BEHIND.set(Some(passes));
+        let started = catch_unwind(AssertUnwindSafe(|| {
+            start_up(
+                &gate,
+                tenure,
+                attachment(&storage, EBS.table_depth),
+                endpoint(&wire, &receive),
+                &mut budget,
+                None,
+            )
+            .is_ok()
+        }));
+        let left = LIMITS_UNWIND_BEHIND.replace(None);
+        let at = format!("{passes} {unwinds}");
+        assert_eq!(
+            left,
+            Some(0),
+            "{at}: a read behind the answered ones unwound"
+        );
+        let payload = started.expect_err("the start-up returned");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the driver's reservation limits unwound"),
+            "{at}: the read's unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{at}: the authority dropped once, outside the unwind"
+        );
+        assert_eq!(budget.used(), 0, "{at}: the budget stands");
+        assert!(!storage.is_issued(), "{at}: no facade was issued");
+
+        // The claim's witness: a fresh tenure over a device and an arena of its own, on the same storage.
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = self::arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage, EBS.table_depth),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let custody = match (started, claimed) {
+            (Ok(owner), false) => Custody::Owner(Box::new(owner)),
+            (Err(unbrought), true) => {
+                let refused = Cause::Open(OpenReason::Attach(AttachError::AlreadyAttached));
+                assert_eq!(unbrought.cause, Some(refused), "{at}");
+                unbrought.custody
+            }
+            (started, _) => panic!(
+                "{at}: a fresh tenure on the same storage ended {:?}",
+                started.err().map(|unbrought| unbrought.exit)
+            ),
+        };
+        drop(release(custody, &control));
+    }
+}
+
+/// The by-value attach, whose caller keeps no slot of its own, drops an authority that no volume took inside an
+/// unwind boundary, and what that drop stood beside leaves whole. Under a serving clock whose drop unwinds, the
+/// first read of the driver's reservation limits unwinds in the checks, ahead of the claim: the caller receives
+/// the read's own payload. On a closed storage the attach refuses `Closed` and hands back the driver it was
+/// given, which holds the case's registry beside the case. On both ends the budget stands and the clock drops
+/// once, while its thread is not panicking. Where the authority stands in the attach's own frame, the clock
+/// drops as the read's unwind passes it, which a clock whose drop always unwinds turns into a second panic, and
+/// behind the refusal its unwind leaves the attach in the refusal's place. The recovery reads the limits too,
+/// so the case sets the driver's plant behind it.
+#[test]
+fn the_attach_by_value_contains_the_drop_of_an_authority_that_no_volume_took() {
+    let ends = [false, true].map(|closed| {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: true,
+        });
+        let Tenure {
+            authority, disk, ..
+        } = acquired_on(&gate, disk, &arena, &clock, serving);
+
+        let storage = storage_of(EBS);
+        if closed {
+            storage.close();
+        }
+        let mut budget = EngineBudget::new(1 << 26);
+        LIMITS_UNWIND_BEHIND.set((!closed).then_some(0));
+        let refused = catch_unwind(AssertUnwindSafe(|| {
+            Volume::attach(
+                &storage,
+                &arena,
+                disk,
+                ScriptedClock::trusted(),
+                authority,
+                EBS.table_depth,
+                TICK,
+                &mut budget,
+            )
+            .err()
+        }));
+        LIMITS_UNWIND_BEHIND.set(None);
+        // The payload of an unwind that left the attach, or the error of its refusal and `None` for a volume.
+        let end = match &refused {
+            Ok(refused) => Ok(refused.as_ref().map(|(error, _)| *error)),
+            Err(payload) => Err(payload.downcast_ref::<&str>().copied()),
+        };
+        // The registry's holders while the attach's result stands: the case, and the driver where it came back.
+        let holders = Rc::strong_count(&registry);
+        (end, holders, budget.used(), watch.take())
+    });
+    assert_eq!(
+        ends,
+        [
+            (
+                Err(Some("the driver's reservation limits unwound")),
+                1,
+                0,
+                vec![("clock", false)]
+            ),
+            (Ok(Some(AttachError::Closed)), 2, 0, vec![("clock", false)]),
+        ],
+        "the end of each attach, the registry's holders, the budget's use and the watched drops"
+    );
+}
+
+/// A transport whose ring read unwinds.
+struct RingUnwinds<'a>(Mux<'a>);
+
+impl<'a> Datagrams<'a> for RingUnwinds<'a> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        self.0.receive(pool, into, meta)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
+    }
+
+    fn reclaim(&mut self) {
+        self.0.reclaim();
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.0.send(batch)
+    }
+}
+
+/// The owner's start calls the caller's code twice with its bundle in the frame, whose volume took the tenure's
+/// authority: the transport's ring read and, behind it, the nonce fill. Where either unwinds, the start catches
+/// the unwind, drops the bundle inside an unwind boundary and resumes the same payload: the caller of the
+/// start-up receives the call's own payload, and the authority's serving clock drops once, while its thread is
+/// not panicking, under a clock whose drop unwinds and under one that drops in quiet. Where the bundle stands
+/// in the start's frame as the unwind passes it, the clock drops while its thread is panicking, which a clock
+/// whose drop always unwinds turns into a second panic.
+#[test]
+fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_drop() {
+    let fill = "the nonce fill unwound";
+    for (ring, unwinds) in [(true, true), (true, false), (false, true), (false, false)] {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let tenure = acquired_on(&gate, disk, &arena, &clock, serving);
+
+        let storage = storage_of(EBS);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let attachment = attachment(&storage, EBS.table_depth);
+        let Endpoint {
+            config,
+            keys,
+            transport,
+            receive,
+        } = endpoint(&wire, &receive);
+        let started = catch_unwind(AssertUnwindSafe(|| match ring {
+            true => {
+                let transport = RingUnwinds(transport);
+                let endpoint = Endpoint {
+                    config,
+                    keys,
+                    transport,
+                    receive,
+                };
+                start_up(&gate, tenure, attachment, endpoint, &mut budget, None).is_ok()
+            }
+            false => {
+                let endpoint = Endpoint {
+                    config,
+                    keys,
+                    transport,
+                    receive,
+                };
+                let nonce = |_: &mut [u8; 16]| -> Result<(), EntropyError> {
+                    std::panic::resume_unwind(Box::new(fill))
+                };
+                start_up_with_nonce(
+                    &gate,
+                    tenure,
+                    attachment,
+                    endpoint,
+                    (&mut budget, None),
+                    nonce,
+                )
+                .is_ok()
+            }
+        }));
+        let at = format!("{ring} {unwinds}");
+        let payload = started.expect_err("the start-up returned");
+        let unwound = match ring {
+            true => "the transport's ring read unwound",
+            false => fill,
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&unwound),
+            "{at}: the call's unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{at}: the authority dropped once, outside the unwind"
+        );
+        assert!(
+            storage.is_issued(),
+            "{at}: the unwind stood behind the attach"
+        );
+    }
 }

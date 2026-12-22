@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-configuration-refuses-invalid-sizes-the-slot-list",
+  "kind": "contract-change",
+  "changed": "The obligation record b-configuration-refuses-invalid-sizes gains the rows of the slot list that the hosted configuration's checks refuse, and no clause that stood in its invariant changes. The hosted configuration (native/hosted/config.rs Config) declares the shard of its one slot in a new field, slots, a list of slots that each hold a declared shard number and an endpoint list. The record's transition names the seven rows: a slot list of no slot, a declared shard number of zero, two slots, a slot of no endpoint, a slot whose endpoint is no client's, an endpoint named twice, and a slot of two endpoints. Its invariant names the field they are refused by, the slots, and whose check refuses them: the request driver's own rule of a slot list over the clients (net/driver/config.rs slots_stand), and the shard's own constructor for a declared number of zero, which is no shard number. The rows stand in the one table the record's cases walk. The record's reference now names the request driver's build as the owner of the refusal of fetch boxes above the receive pool's data capacity, which the driver for several owners makes ahead of the engine client's construction.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-configuration-refuses-invalid-sizes",
+    "reason": "The invariant states, for the rows the table gains, the field their refusal names and the owner of the check that refuses them, so that the record names every bound the configuration's cases walk. The refusal is made ahead of any native step by the rule that the request driver's build runs again on the same list behind the bring-up's stages, and the unit copies no comparison of that rule."
+  }
+}

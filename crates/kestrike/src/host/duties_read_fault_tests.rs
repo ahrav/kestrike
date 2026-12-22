@@ -153,7 +153,11 @@ fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Result<Option<Vec<u8>>, String>
 fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     use crate::host::fallback::Fallback;
     use crate::host::incarnation::Fell;
-    let Shorted { unbrought, rounds } = shorted;
+    let Shorted {
+        unbrought,
+        rounds,
+        given,
+    } = shorted;
     let (_, outcome) = custody_reading(&unbrought.custody);
     let verdict = format!("{:?}", unbrought.verdict());
     let mut entries: Vec<VolumeEntry> = Vec::new();
@@ -164,6 +168,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         &HostGate::qualified(),
         unbrought,
         &mut client,
+        given,
         &mut recovery,
         (&link.status, NonZeroU32::MIN),
         (|| rounds.round(), 1_000_000),
