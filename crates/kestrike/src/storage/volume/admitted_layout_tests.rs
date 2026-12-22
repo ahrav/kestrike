@@ -775,12 +775,13 @@ fn a_cold_attach_that_carried_no_layout_stages_no_unit_opens_no_suffix_and_drain
 fn a_takeover_over_a_record_that_names_no_checkpoint_binds_its_volume_records_layout_at_the_cold_attach()
  {
     use crate::failover::takeover::tests::{
-        Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+        Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
     };
     use crate::storage::volume::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
     use crate::storage::volume::warm::sim_tests::attach_successor;
     let (loaded, narrow) = layouts();
     let records = records_naming(None);
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(
             &mut client(&records),
