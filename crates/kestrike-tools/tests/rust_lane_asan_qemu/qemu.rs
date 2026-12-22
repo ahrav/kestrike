@@ -667,7 +667,7 @@ fn the_qemu_lane_refuses_an_archives_sha256_that_is_null_empty_or_a_number() {
             &fx.lane.read("evidence/failure.txt"),
             &format!(
                 "{FOREIGN_ROWS}the artifact reference {} holds an archives_sha256 that is no SHA-256 digest",
-                fx.lane.path("artifact.json").display()
+                fx.lane.path("evidence/artifact-reference.json").display()
             ),
         );
         assert!(
@@ -833,6 +833,58 @@ fn the_qemu_envelope_is_refused_over_rows_replaced_behind_the_lane_s_check() {
             "the lane wrote no envelope"
         );
     }
+}
+
+#[test]
+fn the_qemu_lane_reads_its_copy_of_a_reference_replaced_behind_its_start() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let first = fx.lane.read("artifact.json");
+    let Value::Object(mut later) = artifact(&fx, Case::Unprotected) else {
+        panic!("the reference is an object");
+    };
+    for (name, value) in [
+        ("rustflags", "-Ctarget-cpu=x86-64-v3"),
+        ("source", "qualified envelope build 13"),
+    ] {
+        later.insert(name, Value::String(value.into()));
+    }
+    let later = json::line(&Value::Object(later));
+    fx.write("later.json", &later);
+    fx.copy_before(
+        "json-field",
+        &fx.lane.path("later.json"),
+        &fx.lane.path("artifact.json"),
+    );
+    let (lane, credit) = attempt(&fx, &env, 0);
+    success(&lane);
+    refusal_codes(&credit, &[], "a reference replaced behind the lane's copy");
+    assert_eq!(fx.lane.read("artifact.json"), later);
+    let pins = fx.lane.read("evidence/pins.txt");
+    contains(&pins, "- RUSTFLAGS=-Ctarget-cpu=x86-64-v2\n");
+    contains(
+        &pins,
+        &format!(
+            "- artifact reference archives_sha256 {}: the SHA-256 of its install's archive rows\n",
+            fx.rows_digest()
+        ),
+    );
+    let envelope = parsed(&fx.lane.read("evidence/qualified.json"));
+    let copied = parsed(&first);
+    let Value::Object(record) = member(&envelope, "artifact") else {
+        panic!("the envelope's artifact is an object");
+    };
+    assert_eq!(record.len(), 8, "{record:?}");
+    for (name, value) in record.iter() {
+        let name = name.to_str().expect("a member's name is UTF-8");
+        assert_eq!(value, member(&copied, name), "{name}");
+    }
+    assert_eq!(string(&envelope, "rustflags"), "-Ctarget-cpu=x86-64-v2");
+    assert_eq!(
+        string(member(&envelope, "native"), "archives_sha256"),
+        fx.rows_digest()
+    );
+    assert_eq!(fx.lane.read("evidence/artifact-reference.json"), first);
 }
 
 #[test]

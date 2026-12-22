@@ -237,12 +237,22 @@ impl Fixture {
     /// `native-archive-rows.txt` ahead of each tool start whose first two words are `words`.
     pub fn replace_rows_before(&self, words: &str, rows: &str) {
         self.write("other-rows.txt", rows);
+        self.copy_before(
+            words,
+            &self.lane.path("other-rows.txt"),
+            &self.lane.path("evidence/native-archive-rows.txt"),
+        );
+    }
+
+    /// After this call, the fixture's launcher copies `from` over `to` ahead of each tool start
+    /// for which `$1 ${2-} ` starts with `words` followed by a space.
+    pub fn copy_before(&self, words: &str, from: &Path, to: &Path) {
         let launcher = self.root.join("scripts/tool.sh");
         let hook = format!(
-            "[ \"$1 ${{2-}}\" != {} ] || cp -- {} {}\nexec ",
+            "case \"$1 ${{2-}} \" in {}' '*) cp -- {} {} ;; esac\nexec ",
             shell_word(Path::new(words)),
-            shell_word(&self.lane.path("other-rows.txt")),
-            shell_word(&self.lane.path("evidence/native-archive-rows.txt")),
+            shell_word(from),
+            shell_word(to),
         );
         replaced(
             &launcher,

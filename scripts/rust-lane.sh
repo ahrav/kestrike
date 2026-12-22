@@ -1697,10 +1697,14 @@ guest_inputs() {
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,artifact-reference.json}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
+  # The evidence copy keeps the lane's reads of the reference consistent if the hardware build replaces the published reference.
+  cp --remove-destination -- "$GUEST_ARTIFACT" "$EVIDENCE/artifact-reference.json" \
+    || fail "copying the artifact reference $GUEST_ARTIFACT into the evidence failed"
+  GUEST_ARTIFACT=$EVIDENCE/artifact-reference.json
   install=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" install) \
     || fail "the artifact reference $GUEST_ARTIFACT names no install"
   export SPDK_PKG_CONFIG_PATH=$install/lib/pkgconfig
