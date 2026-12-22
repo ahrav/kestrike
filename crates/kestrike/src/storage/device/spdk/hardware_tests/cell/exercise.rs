@@ -49,8 +49,9 @@ pattern and the ledger; stop ends the unit, releases the device and prints RELEA
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
-whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
-replace then exits 1. The control arm of a check of a return or of a successor exits 1 for such an owner too.
+whose session is below the ledger's last row's gets no refill. Where such an owner's open was accepted, a check
+with no event, of a cut or of a replace exits 1, and so does the control arm of a check of a return or of a
+successor.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
@@ -59,9 +60,12 @@ caller's statement that a later owner took the volume, and rule 5 rests on that 
 open that answers no key with a hit and whose reason code is its owner's code of such a start, and it fails
 every other refused open and every accepted one. The fixture owner's code is StaleSession, which the volume's
 attach gives where a root on the medium stands at or above the open's session; a session store that was lost
-gives the same code. The gated owner's codes are Recovery::Waits, where the shard record names another host;
+gives the same code. The gated owner's codes are Recovery::Waits, where the shard record names another host
+its owner and this host in no role;
 Exit::Retired, where it names another volume; Exit::Retire restart::Check::NotHolding, where another pair holds
-the device or is registered; and MetadataOutcome::StaleSession. A start that was stopped (Exit::Stopped), a
+the device or is registered; and MetadataOutcome::StaleSession. A start whose shard record names its host the
+standby ends Exit::Stopped, the code of a start that was stopped, and fails rule 5, also where a later owner
+took the volume. A
 store error (StoreError::...) and a device that nobody holds, as behind a reboot of the instance
 (Exit::Refused Restart(Unheld)), are refusals for another cause and fail rule 5.
 Beside a pass of rule 5, RESULT carries the member order: shown where the ledger holds a line of a later
@@ -70,16 +74,19 @@ the ledger holds no such line or the record states no generation. A refused open
 records the session its open drew. A refused open of the gated owner records the generation g and the session
 g * 2^32 + 2E of the tenure that the shard record named when the start read its role, and null for both where
 the start read no shard record or read E = 0.
-A return is judged at the first start behind the change: a store that is new over a used medium reads
-MetadataOutcome::StaleSession once, and the start behind that one opens cold. A gated cell's own commands make
-two returns. A store directory that is removed reads MetadataOutcome::StaleSession at the next start. A store
-directory that is set back to an earlier copy of itself is accepted, since the store compares its records with
-nothing outside the directory: the next start opens where the copy's records lead it, and no refusal marks
-the return. A takeover, a flip and a foreign holder need a writer of the store or of the device's reservation
+A return is judged at the first start behind the change. A store that is new over a used medium reads
+MetadataOutcome::StaleSession at each start whose session stands at or below the highest root on the medium,
+and its first start above that root opens cold: where that root stands at the session of the store's first
+start, that start is refused and the second opens cold. A gated cell's own commands make
+two returns. A store directory that is removed is such a new store. A store
+directory that is set back to an earlier copy of itself is accepted by the store, which compares its records
+with nothing outside the directory, and the next start opens where the copy's records lead it: a warm open
+meets no refusal that marks the return, and a cold open is held to the roots on the medium as a new store's
+is. A takeover, a flip and a foreign holder need a writer of the store or of the device's reservation
 that a gated cell has not got.
 The control arm drops the event's rule and keeps the event's inputs. A control pass of a successor shows
-rules 1 to 3 over the successor's own answers: a hit by the successor of a key that the former owner
-invalidated is rule 6's to find, and the control arm leaves it unjudged.
+rules 1 to 3 over the successor's own answers: a stale hit by the successor, at a version that the former owner
+filled and then invalidated, is rule 6's to find, and the control arm leaves it unjudged.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
@@ -370,7 +377,8 @@ probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
 acknowledges a read or answers a refill with anything but an acknowledgment; the ledger's lines are not the
-pattern's; a check with no event, of a cut or of a replace finds its open under a session below the ledger's last
+pattern's; a check with no event, of a cut or of a replace finds its accepted open under a session below the
+ledger's last
 line's; the control arm of a check of a return or of a successor finds its accepted open under such a session;
 a check of a cut or of a replace finds a pattern line under its accepted open's session; a ledger append fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
