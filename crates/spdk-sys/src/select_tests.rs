@@ -5497,7 +5497,10 @@ fn the_regeneration_stops_at_an_install_record_it_cannot_read_whichever_record_n
         "the regeneration exited 0 beside a record it cannot read"
     );
     assert!(
-        stderr.contains("regenerate.sh: reading the install records failed"),
+        stderr.contains(
+            "regenerate.sh: native-install unnamed-outputs gave no answer for src/generated (exit \
+             1), so every output stays"
+        ),
         "{stderr}"
     );
     std::fs::remove_file(&unread).unwrap();
@@ -6073,7 +6076,13 @@ fn record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran() {
     let (stub, prefix) = (root.join("stub"), root.join("prefix"));
     let krate = root.join("own/crates/spdk-sys");
     let tree_of = krate.join("src/generated");
-    for dir in [&stub, &prefix.join("include"), &tree_of.join("installs")] {
+    let made = [
+        &stub,
+        &prefix.join("include"),
+        &tree_of.join("installs"),
+        &tree_of.join("outputs"),
+    ];
+    for dir in made {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::create_dir_all(prefix.join("share/spdk-sys")).unwrap();
@@ -6093,7 +6102,7 @@ esac
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let answers = std::format!(
         "case \"$1\" in\n  digest-prefixes) [[ -z ${{EARLY-}} ]] || cp -- \"$EARLY\" \"$LIVE\"; \
-         echo raw ;;\n  cleared) echo {digest} ;;\n  named-output) exec bash {launcher:?} \
+         echo raw ;;\n  cleared) echo {digest} ;;\n  named-output|image) exec bash {launcher:?} \
          native-install \"$@\" ;;\nesac\n"
     );
     executable(&stub, "tool", &answers);
@@ -6190,6 +6199,248 @@ esac
         );
         assert_eq!(&std::fs::read_to_string(&install).unwrap(), text);
     }
+}
+
+fn output_files(krate: &Path, name: &str) -> BTreeSet<String> {
+    std::fs::read_dir(krate.join("src/generated").join(OUTPUTS).join(name))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn tree_entries(krate: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(krate.join("src/generated"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+const STOPPING_RM: &str = "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+    case \"${@: -1}\" in\n  src/generated/outputs/*) rm -f -- \"${@: -1}/layout.inc\"; kill -KILL \"$PPID\" ;;\n  \
+    *) exec rm \"$@\" ;;\nesac\n";
+
+#[test]
+fn a_run_stopped_between_two_files_of_its_removal_leaves_a_directory_the_next_run_removes() {
+    let tree = Tree::new("regenerate-stopped-removal");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let first = output_names(&krate);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let former = first.first().unwrap();
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    executable(&stub, "rm", STOPPING_RM);
+    let stopped = regeneration(&own, &stub, &[]);
+    std::fs::remove_file(stub.join("rm")).unwrap();
+    assert!(
+        stopped.status.code().is_none(),
+        "the stand-in ends the run by a signal inside its removal: {stopped:?}"
+    );
+    let both = output_names(&krate);
+    assert!(both.len() == 2 && both.contains(former), "{both:?}");
+    let short: BTreeSet<String> = ["bindings.rs", "layout_table.rs"].map(String::from).into();
+    assert_eq!(
+        output_files(&krate, former),
+        short,
+        "the stopped removal leaves the former output short of one file"
+    );
+    let output = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the next run stops at the directory the stopped removal left: {stderr}"
+    );
+    let standing = output_names(&krate);
+    assert!(
+        standing.len() == 1 && !standing.contains(former),
+        "the next run's sweep removes the short directory and keeps its own output: {standing:?}"
+    );
+}
+
+const STOPPING_CP: &str = "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+    for word; do\n  case $word in\n    */out) from=$word/bindings.rs ;;\n    \
+    */out/bindings.rs) from=$word ;;\n  esac\ndone\n\
+    mkdir -p -- \"${@: -1}\" && cp -- \"$from\" \"${@: -1}/\"\nkill -KILL \"$PPID\"\n";
+
+#[test]
+fn a_run_stopped_inside_its_copy_leaves_no_output_short_under_a_name_of_16_digits() {
+    let tree = Tree::new("regenerate-stopped-copy");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    executable(&stub, "cp", STOPPING_CP);
+    let stopped = regeneration(&own, &stub, &[]);
+    std::fs::remove_file(stub.join("cp")).unwrap();
+    assert!(
+        stopped.status.code().is_none(),
+        "the stand-in ends the run by a signal inside its copy: {stopped:?}"
+    );
+    let named = output_names(&krate);
+    assert!(
+        named.is_empty(),
+        "the stopped copy left a directory under an output's name: {named:?}"
+    );
+    let output = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the next run stops at what the stopped copy left: {stderr}"
+    );
+    let (records, outputs) = generated(&krate);
+    assert!(
+        records.len() == 1 && outputs.len() == 1,
+        "{records:?} {outputs:?}"
+    );
+    let whole: BTreeSet<String> = ["bindings.rs", "layout.inc", "layout_table.rs"]
+        .map(String::from)
+        .into();
+    assert_eq!(output_files(&krate, outputs.first().unwrap()), whole);
+}
+
+#[test]
+fn the_regeneration_removes_an_unnamed_output_under_a_startup_file_that_sets_nullglob_and_an_attribute()
+ {
+    let tree = Tree::new("regenerate-attribute");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let outputs = output_names(&krate);
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let startup = root.join("startup.sh");
+    for attribute in ["-u", "-i", "-r"] {
+        planted_output(&krate.join("src/generated"), "0ddba110ddba1100");
+        let text = std::format!("shopt -s nullglob\ndeclare {attribute} name\n");
+        std::fs::write(&startup, text).unwrap();
+        let output = regeneration(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "declare {attribute} name: {stderr}"
+        );
+        assert_eq!(
+            output_names(&krate),
+            outputs,
+            "declare {attribute} name: the sweep keeps the unnamed output: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn the_regeneration_refuses_a_linked_installs_directory_before_it_writes_an_output_or_a_record() {
+    let tree = Tree::new("regenerate-linked-installs");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(
+        records.len() == 1 && outputs.len() == 1,
+        "{records:?} {outputs:?}"
+    );
+    let entries = tree_entries(&krate);
+    let installs = krate.join("src/generated/installs");
+    let aside = root.join("aside");
+    std::fs::rename(&installs, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &installs).unwrap();
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    let refused = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the regeneration exited 0 over a linked installs directory"
+    );
+    assert_eq!(
+        generated(&krate),
+        (records, outputs),
+        "the refused run wrote an output or a record: {stderr}"
+    );
+    assert_eq!(
+        tree_entries(&krate),
+        entries,
+        "the refused run left an entry in the tree"
+    );
+    for line in [
+        "src/generated/installs is no directory\n",
+        "regenerate.sh: native-install tree refused src/generated (exit 1), so the run writes no \
+         output and no record\n",
+    ] {
+        assert!(stderr.contains(line), "no line {line:?}: {stderr}");
+    }
+}
+
+fn built_tools(scratch: &Path) -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+        let mut bash = cleared(&std::env::var_os("PATH").unwrap(), scratch);
+        bash.arg(launcher).args(["native-install", "image"]);
+        let answered = bash.output().unwrap();
+        let stderr = String::from_utf8_lossy(&answered.stderr);
+        assert!(answered.status.success(), "{stderr}");
+        PathBuf::from(String::from_utf8(answered.stdout).unwrap().trim_end())
+    });
+    built.clone()
+}
+
+#[test]
+fn the_sweep_ends_while_another_process_holds_cargo_s_lock_on_the_tools_and_no_reader_waits() {
+    use std::time::{Duration, Instant};
+    let tree = Tree::new("regenerate-cargo-lock");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let outputs = output_names(&krate);
+    let tree_of = krate.join("src/generated");
+    planted_output(&tree_of, "0ddba110ddba1100");
+    let tools = built_tools(root);
+    let profile = tools.parent().unwrap();
+    let shared_profile = profile.parent().unwrap().parent().unwrap().join("debug");
+    let held = lock_file(&tree_of);
+    held.lock().unwrap();
+    recording_flock(&stub);
+    let mut sweep = started(regenerating(&own, &stub, &[]));
+    let waited = waits_at_the_lock(&mut sweep, &stub);
+    let cargo: Vec<std::fs::File> = [profile, shared_profile.as_path()]
+        .iter()
+        .map(|directory| {
+            let lock = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(directory.join(".cargo-lock"))
+                .unwrap();
+            lock.lock().unwrap();
+            lock
+        })
+        .collect();
+    drop(held);
+    let limit = Instant::now() + Duration::from_secs(30);
+    while sweep.try_wait().unwrap().is_none() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended_under_cargo_s_lock = sweep.try_wait().unwrap().is_some();
+    let reader = shared(&tree_of, Duration::ZERO).map(drop);
+    drop(cargo);
+    let (passed, stderr) = ended(sweep);
+    assert!(waited, "the sweep ran while the case held the tree's lock");
+    assert!(
+        ended_under_cargo_s_lock,
+        "the regeneration waits for Cargo's lock on the tools while it holds the tree's lock: \
+         {stderr}"
+    );
+    assert!(
+        reader.is_ok(),
+        "a reader waits for the tree's lock behind the regeneration: {reader:?}"
+    );
+    assert!(passed, "{stderr}");
+    assert_eq!(output_names(&krate), outputs, "the sweep's removal");
 }
 
 /// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the

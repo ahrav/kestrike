@@ -19,14 +19,8 @@
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
+[[ ${1-} == --restarted ]] || exec env -u BASH_ENV -u BASHOPTS -u SHELLOPTS -u CDPATH bash "$0" --restarted || exit
 set -euo pipefail
-# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
-# checkout, and Bash prints the directory it takes there.
-unset CDPATH
-# A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
-# records and the outputs.
-unset GLOBIGNORE
-shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
@@ -61,10 +55,11 @@ target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cfla
 # The work directory holds the two programs the script compiles and runs. The tool's word `scratch` requires
 # that the real user or root owns the directory `mktemp -d` makes it in and each directory on its path, and
 # that none of them gives its group or others write access without the sticky bit.
-command env -u BASH_ENV bash ../../scripts/tool.sh native-install scratch
+bash ../../scripts/tool.sh native-install scratch
 work=$(mktemp -d)
 record=
-trap 'rm -rf "$work" ${record:+"$record"}' EXIT
+staged=
+trap 'rm -rf "$work" ${record:+"$record"} ${staged:+"$staged"}' EXIT
 out=$work/out
 pp=$work/pp
 mkdir "$out" "$pp"
@@ -92,10 +87,8 @@ for flag in "${parse_flags[@]}"; do
 done
 source_args=(--target="$target" "${parse_flags[@]}" -Inative)
 reduced_args=(--target="$target" "${reduced_flags[@]}" -Inative)
-# Noninteractive Bash sources BASH_ENV before running a script, so stdout from BASH_ENV becomes part of the
-# captured digest.
-digest=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
-generator=$(command env -u BASH_ENV native/generator-digest.sh)
+digest=$(native/header-digest.sh "$includedir" "${cflags[@]}")
+generator=$(native/generator-digest.sh)
 [[ $digest =~ ^[0123456789abcdef]{64}$ ]] \
   || { echo "regenerate.sh: native/header-digest.sh answered \`$digest\`, which is no SHA-256 digest" >&2; exit 1; }
 [[ $generator =~ ^[0123456789abcdef]{64}$ ]] \
@@ -180,9 +173,13 @@ rustc --edition 2024 -o "$work/layout_table" native/layout_table.rs
 "$work/layout_table" "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "^($enums)$"
 rustfmt --edition 2024 "$out/layout_table.rs"
 
-output=$(command env -u BASH_ENV native/output-digest.sh "$out")
+output=$(native/output-digest.sh "$out")
 [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
   || { echo "regenerate.sh: native/output-digest.sh answered \`$output\`, which is no 16 hexadecimal digits" >&2; exit 1; }
+# While it holds the lock, the script starts the tool's built binary directly by this path.
+tools=$(bash ../../scripts/tool.sh native-install image)
+[[ $tools == /* && $tools != *$'\n'* && -f $tools && -x $tools ]] \
+  || { echo "regenerate.sh: native-install image answered \`$tools\`, which is no executable file by an absolute path" >&2; exit 1; }
 mkdir -p src/generated/outputs src/generated/installs
 # The sweep must preserve every output a record names. A reader needs its selected output from the record read
 # through the final output read.
@@ -190,18 +187,24 @@ mkdir -p src/generated/outputs src/generated/installs
   || { echo "regenerate.sh: src/generated/lock is no regular file of this checkout, so the run writes no output and no record" >&2; exit 1; }
 flock -w 600 -x "$lock" \
   || { echo "regenerate.sh: flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so the run writes no output and no record" >&2; exit 1; }
+"$tools" ../.. native-install tree src/generated {lock}>&- \
+  || { echo "regenerate.sh: native-install tree refused src/generated (exit $?), so the run writes no output and no record" >&2; exit 1; }
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
     || { echo "regenerate.sh: src/generated/outputs/$output differs from the files it is named for" >&2; exit 1; }
 else
-  cp -r "$out" "src/generated/outputs/$output"
+  # The rename gives the output its name with all three files in place.
+  staged=$(mktemp -d src/generated/output.XXXXXX)
+  cp -- "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "$staged"
+  chmod 0755 -- "$staged"
+  mv -fT -- "$staged" "src/generated/outputs/$output"
 fi
 record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
 mv -fT -- "$record" "$install"
-unnamed=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install unnamed-outputs src/generated "$install" {lock}>&-) \
-  || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
+unnamed=$("$tools" ../.. native-install unnamed-outputs src/generated "$install" {lock}>&-) \
+  || { echo "regenerate.sh: native-install unnamed-outputs gave no answer for src/generated (exit $?), so every output stays" >&2; exit 1; }
 [[ $unnamed =~ ^([0123456789abcdef]{16}($'\n'[0123456789abcdef]{16})*)?$ ]] \
   || { echo "regenerate.sh: native-install unnamed-outputs answered \`$unnamed\`, which is no list of output names, so every output stays" >&2; exit 1; }
 while IFS= read -r name; do
