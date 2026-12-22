@@ -185,37 +185,41 @@
 //!
 //! The build refuses an install whose flags no record names, and one whose
 //! headers digest otherwise than the record its flags select. An install
-//! takes both from the host that built it.
+//! takes its headers, and an AArch64 install its core, from the host that
+//! built it.
 //!
-//! Its flags name the core DPDK chose there. An install of a core that no
+//! Its flags name the core DPDK compiled for. An install of a core that no
 //! record names, as the one of DPDK's generic platform is, selects none:
 //! `docs/agents/tools.md` states, under "The tool native-install", the hosts
 //! on which SPDK's makefile passes that platform.
 //!
 //! Of the headers the digest covers, `rte_build_config.h` states what DPDK's
-//! configuration found on the build host. At the pinned commit it holds a
-//! line for each of these libraries that the host offers DPDK:
-//! `RTE_HAS_LIBNUMA`, `RTE_HAS_LIBFDT`, `RTE_HAS_LIBARCHIVE`,
+//! configuration found on the build host. DPDK's `config/meson.build` at the
+//! pinned commit writes into it a line for each of these libraries that the
+//! host offers: `RTE_HAS_LIBNUMA`, `RTE_HAS_LIBFDT`, `RTE_HAS_LIBARCHIVE`,
 //! `RTE_USE_LIBBSD`, `RTE_HAS_JANSSON`, `RTE_HAS_OPENSSL` and
 //! `RTE_HAS_LIBPCAP`. The install of the `neoverse-v2` record holds
-//! `RTE_HAS_LIBNUMA` and `RTE_HAS_OPENSSL` alone of them. An install whose
-//! copy differs from its record's in a line other than the one that names
-//! its prefix is refused. Where a library is the difference, a build into an
-//! empty prefix with that library out of DPDK's reach has the record's
-//! digest.
+//! `RTE_HAS_LIBNUMA` and `RTE_HAS_OPENSSL` alone of them. Where the one
+//! difference is the line of a library that the record's install lacks, a
+//! build into an empty prefix with that library out of DPDK's reach has the
+//! record's digest.
 //!
 //! `regenerate.sh` writes the record of the host's install, read through
 //! `SPDK_PKG_CONFIG_PATH`: a new record for flags that no record names, and
-//! otherwise in the place of the record the flags select, whose former
-//! install the build then refuses. It writes a new output where the headers
-//! generate other files. `native/install.sh record PREFIX` then writes the
-//! record's lineage for an install that `install.sh build` made; without it
-//! the build accepts the install and warns that the record holds no
-//! lineage. The script's `require` lines check three programs and refuse
-//! another release of each. Its clang is Amazon Linux 2023's, as
-//! `docs/agents/ci.md` states where it names the script, so with another
-//! clang no command of this checkout makes a record, and a host builds this
-//! crate only against an install whose flags and headers equal a record's.
+//! otherwise in the place of the record of that target and core. Where the
+//! digest changes, the build then refuses the install that record was taken
+//! of. The script writes a new output where the headers generate other
+//! files. A record beside the six fails the two cases of `select_tests`
+//! that hold the tracked set. `native/install.sh record PREFIX` then writes
+//! the record's lineage for an install that `install.sh build` made; without
+//! it the build accepts the install and warns that the record holds no
+//! lineage.
+//!
+//! The script's `require` lines check three programs and refuse another
+//! release of each. The line for clang takes one release of one
+//! distribution's package. With another clang no command of this checkout
+//! makes a record, and a host builds this crate only against an install
+//! whose flags select a record and whose headers have its digest.
 
 #![no_std]
 

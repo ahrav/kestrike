@@ -816,10 +816,9 @@ fn check_generation_inputs(
     if install.header_digest != header_digest {
         fail(&format!(
             "the installed headers (digest {header_digest}) differ from the ones {} records; \
-             install the pinned release, or, where this is the pinned release with other \
-             headers than the record's, take one of the two ways crates/spdk-sys/src/lib.rs \
-             states: build it again without the difference, or run \
-             crates/spdk-sys/regenerate.sh on a host with this install",
+             install the pinned release, or, for the pinned release with other headers and for \
+             a record that regenerate.sh rewrote, see \"An install the records refuse\" in \
+             crates/spdk-sys/src/lib.rs",
             install.record.display()
         ));
     }

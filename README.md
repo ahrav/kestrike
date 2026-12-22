@@ -65,14 +65,11 @@ compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`. `crates/spdk-sys/src/lib.rs` states, under "An
-install the records refuse", what a host of another kind than the records'
-does. An install of another core takes a record of its own:
-`crates/spdk-sys/regenerate.sh` writes it, and `install.sh record PREFIX` then
-writes its lineage. An install whose `rte_build_config.h` holds the line of a
-library that the record's host did not offer DPDK is built again without that
-library; the script can also write its record in the place of the tracked one.
-The script refuses every clang but one release of Amazon Linux 2023's, so with
-another clang no command of this checkout makes a record.
+install the records refuse", what to do with an install the build refuses:
+build it again without a library that the record's install lacks, or have
+`crates/spdk-sys/regenerate.sh` write the host's own record. That script takes
+three programs that the list above does not name, one of them one
+distribution's clang.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
