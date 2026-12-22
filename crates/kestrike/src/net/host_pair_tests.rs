@@ -79,7 +79,6 @@
 //! drivers.
 
 mod hit_gate;
-mod hosted_client;
 mod raw_wire;
 
 use std::cell::RefCell;
