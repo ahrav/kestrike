@@ -237,13 +237,14 @@ impl FormatSet {
     /// single-reach record, as the owner's bound bump does (`records::SHARD_SUCCESSOR_MAX`), so the range runs
     /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
     /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
+    /// The shard record's read range ends at `records::WIDE_VERSION`, one version above its writes.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
             Family::ShardRecord => Versions {
                 reads: (
                     version(records::SHARD_VERSION),
-                    version(records::SINGLE_REACH_VERSION),
+                    version(records::WIDE_VERSION),
                 ),
                 writes: (
                     version(records::SHARD_VERSION),

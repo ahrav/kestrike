@@ -374,7 +374,8 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
+    assert_eq!((shard.reads, shard.writes), ((2, 5), (2, 4)));
+    assert_eq!(records::WIDE_VERSION, 5);
     assert_eq!(
         (
             records::SHARD_VERSION,
@@ -506,6 +507,82 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_reader_of_shard_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
+    let current = FormatSet::current();
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    let before = with_shard((2, 4), (2, 4));
+    let reader = with_shard((2, 5), (2, 4));
+    let writer = with_shard((2, 5), (2, 5));
+    assert_eq!(current, reader, "this build reads 2 to 5 and writes 2 to 4");
+    let unread = Family::ShardRecord;
+    let cases = [
+        (
+            "the build before the reader beside itself",
+            before,
+            before,
+            Ok(()),
+        ),
+        (
+            "the reader over the build before it",
+            before,
+            reader,
+            Ok(()),
+        ),
+        (
+            "the writer over the build before the reader",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        ("the reader rolled back", reader, before, Ok(())),
+        ("the reader beside itself", reader, reader, Ok(())),
+        ("the writer over the reader", reader, writer, Ok(())),
+        (
+            "the writer rolled back past the reader",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "the writer rolled back to the reader",
+            writer,
+            reader,
+            Ok(()),
+        ),
+        ("the writer beside itself", writer, writer, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
     }
 }
 
@@ -897,6 +974,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
+            Family::ShardRecord => (range.0, records::WIDE_VERSION.into()),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {
