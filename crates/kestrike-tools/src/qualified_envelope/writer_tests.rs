@@ -22,8 +22,8 @@ use crate::qualified_envelope::records::{
     LINEAGE_LINE, Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
-    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
-    deadline_gaps, envelope, envelope_text, measurement_gaps,
+    ACCELERATORS, Accel, ArchiveRows, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run,
+    WriterFault, deadline_gaps, envelope, envelope_text, measurement_gaps,
 };
 use crate::text::Text;
 
@@ -1946,19 +1946,27 @@ const ESCAPED: &str =
 const ESCAPED_SHA256: &str = "b4540d6e6ae7097c6d9eb8190802ddb3730050427cba059a3d03a95315a0e25d";
 
 fn with_rows(name: &str, listed: Option<&[u8]>, reference: Option<&str>) -> Found {
+    let measured = listed.map(hexdigest);
+    with_measured(name, listed.zip(measured.as_deref()), reference)
+}
+
+fn with_measured(name: &str, listed: Option<(&[u8], &str)>, reference: Option<&str>) -> Found {
     let recorded = rows();
     found_with(row_named(&recorded, name), Bench::new(), |scratch, args| {
         if let Some(reference) = reference {
             fs::write(scratch.case.join("artifact.json"), reference).expect("the reference");
         }
-        let Some(listed) = listed else {
+        let Some((listed, measured)) = listed else {
             return;
         };
         fs::write(scratch.case.join("rows.txt"), listed).expect("the rows are written");
-        let path = Some(scratch.place(&Text::from("<case>/rows.txt")));
+        let rows = Some(ArchiveRows {
+            path: scratch.place(&Text::from("<case>/rows.txt")),
+            measured: Text::from(measured),
+        });
         match args {
-            Args::Asan(args) => args.archive_rows = path,
-            Args::Qemu(args) => args.archive_rows = path,
+            Args::Asan(args) => args.archive_rows = rows,
+            Args::Qemu(args) => args.archive_rows = rows,
         }
     })
 }
@@ -2042,7 +2050,10 @@ fn an_archive_rows_file_off_the_form_of_its_rows_is_refused() {
             let Args::Asan(args) = args else {
                 panic!("the row is an asan run");
             };
-            args.archive_rows = Some(scratch.place(&Text::from("<case>/rows.txt")));
+            args.archive_rows = Some(ArchiveRows {
+                path: scratch.place(&Text::from("<case>/rows.txt")),
+                measured: Text::from(ROWS_SHA256),
+            });
         },
     );
     assert_eq!(
@@ -2052,6 +2063,39 @@ fn an_archive_rows_file_off_the_form_of_its_rows_is_refused() {
             io::Error::from_raw_os_error(libc::ENOENT)
         )
     );
+}
+
+#[test]
+fn archive_rows_off_the_measured_digest_are_refused_ahead_of_every_other_read() {
+    let replaced = Some((ROWS.as_bytes(), REBUILT_SHA256));
+    let refusal = format!(
+        "the archive rows in <case>/rows.txt have the SHA-256 {ROWS_SHA256}, and the run measured \
+         {REBUILT_SHA256}"
+    );
+    let published = reference_with(&format!("\"{ROWS_SHA256}\""));
+    for (name, reference) in [
+        ("the asan envelope", None),
+        ("an absent measurement", None),
+        ("the qemu envelope", None),
+        ("the qemu envelope", Some(published.as_str())),
+        ("the qemu envelope", Some("no JSON")),
+    ] {
+        let found = with_measured(name, replaced, reference);
+        assert_eq!(sentence(&found), refusal, "{name}: {reference:?}");
+    }
+    let upper = ROWS_SHA256.to_uppercase();
+    for measured in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        for name in ["the asan envelope", "the qemu envelope"] {
+            let found = with_measured(name, Some((ROWS.as_bytes(), measured)), None);
+            assert_eq!(
+                sentence(&found),
+                format!(
+                    "the run measured the archive rows as {measured}, which is no SHA-256 digest"
+                ),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[test]

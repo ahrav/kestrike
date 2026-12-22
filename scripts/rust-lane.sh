@@ -1423,7 +1423,7 @@ asan() {
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
-    --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
+    --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
@@ -1710,7 +1710,7 @@ qemu() {
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
   [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
-  bound=$(bash scripts/tool.sh lane-read artifact-rows "$GUEST_ARTIFACT" "$EVIDENCE/native-archive-rows.txt") \
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$GUEST_ARTIFACT" "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
     || fail "the artifact reference's archives_sha256 was refused: $bound"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
@@ -1736,7 +1736,7 @@ qemu() {
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --archive-rows "$EVIDENCE/native-archive-rows.txt" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \

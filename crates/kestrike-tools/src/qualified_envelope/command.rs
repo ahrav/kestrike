@@ -8,7 +8,8 @@ use std::path::Path;
 use super::records::read_json_bounded;
 use super::steps::{STEPS, step_minutes};
 use super::{
-    Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope, envelope_text,
+    Accel, ArchiveRows, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope,
+    envelope_text,
 };
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, Word, any, integer,
@@ -56,6 +57,7 @@ const ASAN: &[Opt] = &[
     option!("--build-minutes", integer_check),
     option!("--run-minutes", integer_check),
     option!("--archive-rows", any, false),
+    option!("--archive-rows-sha256", any, false),
 ];
 const QEMU: &[Opt] = &[
     HELP,
@@ -76,6 +78,7 @@ const QEMU: &[Opt] = &[
     option!("--handshake-minutes", integer_check),
     option!("--run-minutes", integer_check),
     option!("--archive-rows", any, false),
+    option!("--archive-rows-sha256", any, false),
 ];
 
 fn accel(value: &Text) -> Result<(), String> {
@@ -92,11 +95,25 @@ fn accel(value: &Text) -> Result<(), String> {
         })
 }
 
-fn arguments(domain: Domain, values: Values) -> Args {
+fn arguments(domain: Domain, values: Values) -> Result<Args, Refusal> {
     let field = |name| Text::from_os(values.get(name).expect("each envelope option is required"));
     let number = |name| integer(&field(name)).expect("the option reader checked the integer");
-    let archive_rows = values.get("--archive-rows").map(Text::from_os);
-    match domain {
+    let archive_rows = match (
+        values.get("--archive-rows"),
+        values.get("--archive-rows-sha256"),
+    ) {
+        (Some(path), Some(measured)) => Some(ArchiveRows {
+            path: Text::from_os(path),
+            measured: Text::from_os(measured),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(Refusal::Sentence(Text::from(
+                "a run names --archive-rows and --archive-rows-sha256 together, and this run names one",
+            )));
+        }
+    };
+    Ok(match domain {
         Domain::Asan => Args::Asan(AsanArgs {
             record: field("--record"),
             bindings: field("--bindings"),
@@ -136,7 +153,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
             handshake_minutes: number("--handshake-minutes"),
             run_minutes: number("--run-minutes"),
         }),
-    }
+    })
 }
 
 fn measurement(top: &Path, lane: Domain) -> Text {
@@ -271,7 +288,7 @@ fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<Value, Ref
         .map(|(index, values)| {
             let domain = Domain::from_name(words[index].word).expect("minutes has its own reader");
             let path = measurement(top, domain);
-            envelope(&arguments(domain, values), top, run, &path)
+            envelope(&arguments(domain, values)?, top, run, &path)
         })
 }
 

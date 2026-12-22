@@ -211,7 +211,7 @@ impl Fixture {
         hexdigest(ran.stdout.as_bytes())
     }
 
-    pub fn rows_digest(&self) -> String {
+    pub fn rows(&self) -> String {
         let lib = self.lane.path("install/lib");
         let mut names: Vec<String> = fs::read_dir(&lib)
             .unwrap_or_else(|error| panic!("{}: {error}", lib.display()))
@@ -223,12 +223,31 @@ impl Fixture {
         sum.args(&names).env("LC_ALL", "C").current_dir(&lib);
         let ran = self.lane.run(sum);
         success(&ran);
-        let rows: String = ran
-            .stdout
+        ran.stdout
             .lines()
             .map(|line| format!("Archive: {line}\n"))
-            .collect();
-        hexdigest(rows.as_bytes())
+            .collect()
+    }
+
+    pub fn rows_digest(&self) -> String {
+        hexdigest(self.rows().as_bytes())
+    }
+
+    /// After this call, the fixture's launcher copies `rows` over the lane's
+    /// `native-archive-rows.txt` ahead of each tool start whose first two words are `words`.
+    pub fn replace_rows_before(&self, words: &str, rows: &str) {
+        self.write("other-rows.txt", rows);
+        let launcher = self.root.join("scripts/tool.sh");
+        let hook = format!(
+            "[ \"$1 ${{2-}}\" != {} ] || cp -- {} {}\nexec ",
+            shell_word(Path::new(words)),
+            shell_word(&self.lane.path("other-rows.txt")),
+            shell_word(&self.lane.path("evidence/native-archive-rows.txt")),
+        );
+        replaced(
+            &launcher,
+            file(&launcher).replacen("exec ", &hook, 1).as_bytes(),
+        );
     }
 
     pub fn rebuild(&self, name: &str) {
@@ -333,6 +352,12 @@ pub(super) fn made(path: &Path) {
 
 pub(super) fn success(run: &Run) {
     assert_eq!(run.code, Some(0), "{run:?}");
+}
+
+pub(super) fn replaced(path: &Path, bytes: &[u8]) {
+    let staged = path.with_extension("staged");
+    new_file(&staged, bytes);
+    fs::rename(&staged, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 pub(super) fn refusal_codes(credit: &Value, expected: &[&str], case: &str) {

@@ -1429,9 +1429,11 @@ when the step's test selection or the nightly pin changes.
   holds the `sha256sum` lines of the `libspdk_` archives and then of the
   `librte_` archives, with no `Archive: ` prefix. The lane
   measures the install the reference names and starts the word
-  `artifact-rows` of the tool `lane-read` on the reference and the
-  `native-archive-rows.txt` it measured: it ends before any build where the
-  SHA-256 of that file differs from the reference's `archives_sha256`. A
+  `artifact-rows` of the tool `lane-read` on the reference, the
+  `native-archive-rows.txt` it measured and the SHA-256 it took of the
+  `Archive: ` rows that `measure` printed: it ends before any build where
+  the SHA-256 of that file differs from that digest or from the reference's
+  `archives_sha256`. A
   reference without the member reads as unprotected: the lane compares
   `archives` alone, goes on, and writes into its `pins.txt` that the
   reference holds no `archives_sha256`, so an archive of the install outside
@@ -1439,12 +1441,14 @@ when the step's test selection or the nightly pin changes.
   reference. The protection holds for a reference that carries the member
   and for no other. The envelopes of the QEMU and ASan lanes carry the
   digest as `native.archives_sha256` beside `native.archives`. The lanes
-  pass the file to the envelope writer as `--archive-rows`. For the ASan
-  lane the writer holds each line of the file to the form of an `Archive: `
-  row and writes the file's SHA-256; a run without the option writes an
-  envelope without the member. For the QEMU lane the writer reads the file
-  only where the reference holds `archives_sha256`: it then requires the
-  option, holds the lines to the same form and writes the reference's
+  pass the file to the envelope writer as `--archive-rows` and the digest
+  they measured as `--archive-rows-sha256`. The writer takes the two options
+  together and, ahead of every other read, refuses a file whose SHA-256
+  differs from that digest or that holds a line off the form of an
+  `Archive: ` row. For the ASan lane the writer writes the file's SHA-256; a
+  run without the options writes an envelope without the member. For the
+  QEMU lane the writer requires the options where the reference holds
+  `archives_sha256` and writes the reference's
   member once it equals the file's SHA-256. For a reference without the
   member it writes no `native.archives_sha256`. A receipt binds the
   SHA-256 of `native-archive-rows.txt` in its `inputs`, and the receipt

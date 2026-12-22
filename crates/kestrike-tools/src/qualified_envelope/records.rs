@@ -725,12 +725,30 @@ pub fn archive_rows_gap(bytes: &[u8]) -> Option<RowsGap> {
     None
 }
 
-pub(super) fn archive_rows(path: &Text) -> Result<Text, Refusal> {
+pub(super) fn archive_rows(path: &Text, measured: &Text) -> Result<Text, Refusal> {
+    if !measured.to_str().is_some_and(is_hex) {
+        return Err(Refusal::Sentence(text!(
+            "the run measured the archive rows as ",
+            measured,
+            ", which is no SHA-256 digest"
+        )));
+    }
     let bytes = read_regular(path, REGULAR_BYTES_MAX)
         .map_err(|unread| unread.refusal(path, Some("archive rows")))?;
+    let digest = Text::from(hexdigest(&bytes));
+    if digest != *measured {
+        return Err(Refusal::Sentence(text!(
+            "the archive rows in ",
+            path,
+            " have the SHA-256 ",
+            digest,
+            ", and the run measured ",
+            measured
+        )));
+    }
     match archive_rows_gap(&bytes) {
         Some(gap) => Err(Refusal::Sentence(gap.sentence(path))),
-        None => Ok(Text::from(hexdigest(&bytes))),
+        None => Ok(digest),
     }
 }
 

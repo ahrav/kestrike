@@ -4,7 +4,7 @@ use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::Object;
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::fixture::{BUNDLED, Fixture, made, refusal_codes, success};
+use super::fixture::{BUNDLED, Fixture, made, refusal_codes, replaced, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -774,10 +774,65 @@ fn the_qemu_lane_refuses_missing_inputs_an_unmeasured_runner_a_foreign_artifact_
     }
 }
 
-fn replaced(path: &Path, bytes: &[u8]) {
-    let staged = path.with_extension("staged");
-    new_file(&staged, bytes);
-    std::fs::rename(&staged, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+fn replaced_rows(fx: &Fixture, found: &str) -> String {
+    format!(
+        "the archive rows in {} have the SHA-256 {}, and the run measured {}",
+        fx.lane.path("evidence/native-archive-rows.txt").display(),
+        hexdigest(found.as_bytes()),
+        fx.rows_digest()
+    )
+}
+
+/// The reference holds the SHA-256 of the published install's rows. The lane measures a rebuilt
+/// `libisal.a`, and the published rows replace `native-archive-rows.txt` before the lane's check.
+/// The lane ends before any build, because the file's SHA-256 differs from the digest the lane
+/// measured.
+#[test]
+fn the_qemu_lane_refuses_the_published_rows_placed_behind_its_measurement_of_a_rebuilt_archive() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let published = fx.rows();
+    fx.rebuild("libisal.a");
+    fx.replace_rows_before("lane-read artifact-rows", &published);
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    contains(
+        &fx.lane.read("evidence/failure.txt"),
+        &format!("{FOREIGN_ROWS}{}", replaced_rows(&fx, &published)),
+    );
+    assert!(
+        !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+        "the refusal came before any build"
+    );
+}
+
+/// Well-formed rows with an extra `libother.a` entry replace `native-archive-rows.txt` after the
+/// lane checks the file and before the envelope writer reads it. The envelope writer refuses the
+/// file for a reference that holds `archives_sha256` and for one that omits it.
+#[test]
+fn the_qemu_envelope_is_refused_over_rows_replaced_behind_the_lane_s_check() {
+    for case in [Case::Pass, Case::Unprotected] {
+        let fx = Fixture::new();
+        let (env, _, _) = setup(&fx, case);
+        let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+        fx.replace_rows_before("qualified-envelope qemu", &other);
+        let (lane, _) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{lane:?}");
+        contains(
+            &fx.lane.read("evidence/failure.txt"),
+            &format!(
+                "the qualified envelope was refused: qualified-envelope: {}",
+                replaced_rows(&fx, &other)
+            ),
+        );
+        assert!(
+            !fx.lane
+                .path("evidence/qualified.json")
+                .try_exists()
+                .unwrap(),
+            "the lane wrote no envelope"
+        );
+    }
 }
 
 #[test]

@@ -30,6 +30,7 @@ enum Case {
     UnusableSymbolizer,
     Uninstrumented,
     RefusedEnvelope,
+    ReplacedRows,
     UnmeasuredThirdBuild,
     UnmeasuredFourthBuild,
     MissingControl,
@@ -173,6 +174,10 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     }
     suite(fx, case);
     symbolizer(fx, case != Case::UnusableSymbolizer);
+    if case == Case::ReplacedRows {
+        let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+        fx.replace_rows_before("qualified-envelope asan", &other);
+    }
     let code = match case {
         Case::CutRun => "143",
         Case::FailedControl => "101",
@@ -468,6 +473,18 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     let (lane, credit) = run(&fx, case);
     assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
     refusal_codes(&credit, codes, failure);
+    if case == ReplacedRows {
+        let other = fx.lane.read("other-rows.txt");
+        contains(
+            &lane.stderr,
+            &format!(
+                "qualified-envelope: the archive rows in {} have the SHA-256 {}, and the run measured {}\n",
+                fx.lane.path("evidence/native-archive-rows.txt").display(),
+                hexdigest(other.as_bytes()),
+                fx.rows_digest()
+            ),
+        );
+    }
     if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
     }
@@ -489,7 +506,7 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     }
     if matches!(
         case,
-        RefusedEnvelope | UnmeasuredThirdBuild | UnmeasuredFourthBuild
+        RefusedEnvelope | ReplacedRows | UnmeasuredThirdBuild | UnmeasuredFourthBuild
     ) {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
         assert!(
@@ -544,6 +561,11 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
     ] {
         refuses(case, failure, codes);
     }
+}
+
+#[test]
+fn the_asan_envelope_is_refused_over_rows_replaced_behind_the_lane_s_measurement() {
+    refuses(Case::ReplacedRows, REFUSED_ENVELOPE, &MID);
 }
 
 #[test]

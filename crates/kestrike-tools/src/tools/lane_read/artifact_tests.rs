@@ -3,6 +3,7 @@ use std::io;
 
 use super::artifact_rows;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::qualified_envelope::UNPROTECTED_REFERENCE;
 use crate::tools::json_field::document::Stop;
 
@@ -34,6 +35,11 @@ struct Answered {
 }
 
 fn answered(reference: Option<&str>, listed: Option<&[u8]>) -> Answered {
+    let measured = listed.map_or_else(|| ROWS_SHA256.to_owned(), hexdigest);
+    measured_as(reference, listed, &measured)
+}
+
+fn measured_as(reference: Option<&str>, listed: Option<&[u8]>, measured: &str) -> Answered {
     let scratch = Scratch::new("artifact-rows");
     let (artifact, rows) = (scratch.0.join("artifact.json"), scratch.0.join("rows.txt"));
     if let Some(reference) = reference {
@@ -43,7 +49,7 @@ fn answered(reference: Option<&str>, listed: Option<&[u8]>) -> Answered {
         fs::write(&rows, listed).expect("the rows are written");
     }
     Answered {
-        answer: artifact_rows(artifact.as_os_str(), rows.as_os_str()),
+        answer: artifact_rows(artifact.as_os_str(), rows.as_os_str(), measured.as_ref()),
         artifact: artifact.display().to_string(),
         rows: rows.display().to_string(),
     }
@@ -86,15 +92,43 @@ fn a_rebuilt_isa_l_row_under_a_reference_that_holds_archives_sha256_is_refused()
 }
 
 #[test]
-fn a_reference_that_omits_archives_sha256_is_named_unprotected_over_any_rows() {
+fn a_reference_that_omits_archives_sha256_is_named_unprotected_over_the_measured_rows() {
     let line = "- artifact reference holds no archives_sha256: unprotected, an archive of its \
                 install outside native-archives.txt can change under it\n";
     assert_eq!(format!("{UNPROTECTED_REFERENCE}\n"), line);
     for reference in ["{}", r#"{"archives": "4", "install": "/opt/spdk"}"#] {
-        for rows in [Some(ROWS), Some(REBUILT), Some("no row\n"), None] {
-            let found = answered(Some(reference), rows.map(str::as_bytes));
+        for rows in [ROWS, REBUILT] {
+            let found = answered(Some(reference), Some(rows.as_bytes()));
             assert_eq!(found.answer, Ok(line.to_owned()), "{reference}: {rows:?}");
         }
+        let absent = answered(Some(reference), None);
+        let reason = format!(
+            "unreadable archive rows {}: {}",
+            absent.rows,
+            io::Error::from_raw_os_error(libc::ENOENT)
+        );
+        assert_eq!(absent.answer, refused(reason), "{reference}");
+    }
+}
+
+#[test]
+fn rows_off_the_measured_digest_are_refused_ahead_of_the_read_of_the_reference() {
+    let unprotected = r#"{"archives": "4", "install": "/opt/spdk"}"#;
+    for reference in [Some(published()), Some(unprotected.to_owned()), None] {
+        let found = measured_as(reference.as_deref(), Some(ROWS.as_bytes()), REBUILT_SHA256);
+        let reason = format!(
+            "the archive rows in {} have the SHA-256 {ROWS_SHA256}, and the run measured \
+             {REBUILT_SHA256}",
+            found.rows
+        );
+        assert_eq!(found.answer, refused(reason), "{reference:?}");
+    }
+    let upper = ROWS_SHA256.to_uppercase();
+    for measured in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        let found = measured_as(Some(&published()), Some(ROWS.as_bytes()), measured);
+        let reason =
+            format!("the run measured the archive rows as {measured}, which is no SHA-256 digest");
+        assert_eq!(found.answer, refused(reason), "{measured:?}");
     }
 }
 
@@ -166,15 +200,16 @@ fn an_operand_that_is_a_fifo_or_a_directory_is_refused_with_no_wait() {
     let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("a path");
     // SAFETY: `named` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    let measured = std::ffi::OsStr::new(ROWS_SHA256);
     for odd in [fifo.as_path(), scratch.0.as_path()] {
         let reason =
             |what: &str| format!("unreadable {what} {}: it is no regular file", odd.display());
         assert_eq!(
-            artifact_rows(reference.as_os_str(), odd.as_os_str()),
+            artifact_rows(reference.as_os_str(), odd.as_os_str(), measured),
             refused(reason("archive rows"))
         );
         assert_eq!(
-            artifact_rows(odd.as_os_str(), rows.as_os_str()),
+            artifact_rows(odd.as_os_str(), rows.as_os_str(), measured),
             refused(reason("artifact reference"))
         );
     }
