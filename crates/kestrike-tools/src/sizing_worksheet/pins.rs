@@ -1,11 +1,14 @@
-use std::fs::OpenOptions;
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::ops::Range;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use super::WORKSHEET;
 use crate::hit_gate::{Form, Refusal, read_open};
 use crate::json::{self, Object, Unfit, Value};
+use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
 
@@ -125,6 +128,52 @@ fn named(record: &str, member: &str, sha256: &str) -> Value {
         pin.insert(key, Value::String(Text::from(value)));
     }
     Value::Object(pin)
+}
+
+/// `given` labels `file` in error messages. `pinned` returns `Ok(true)` when `file` and
+/// `top.join(WORKSHEET)` have the same device and inode.
+/// `pinned` returns `Ok(false)` when the device or inode differs, or when metadata lookup for
+/// `top.join(WORKSHEET)` returns `NotFound` or `NotADirectory`.
+///
+/// # Errors
+///
+/// `pinned` returns a fault when the status of `file` cannot be read, and a refusal when metadata
+/// lookup for `top.join(WORKSHEET)` returns any other error.
+pub fn pinned(file: &File, given: &Path, top: &Path) -> Result<bool, Refusal> {
+    let shown = |path: &Path| Text::from_os(path.as_os_str()).repr();
+    let checked = file.metadata().map_err(|error| {
+        Refusal::fault(text!(
+            "sizing worksheet ",
+            shown(given),
+            " has no status to read: ",
+            strerror(&error)
+        ))
+    })?;
+    let place = top.join(WORKSHEET);
+    match std::fs::metadata(&place) {
+        Ok(held) => Ok((held.dev(), held.ino()) == (checked.dev(), checked.ino())),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(Refusal::refused(text!(
+            "sizing worksheet ",
+            shown(&place),
+            " is unreadable: ",
+            strerror(&error)
+        ))),
+    }
+}
+
+pub fn staged(source: &OsStr, worksheet_sha256: &str) -> Value {
+    let mut staged = Object::new();
+    staged.insert("worksheet", Value::String(Text::from_os(source)));
+    staged.insert("sha256", Value::String(Text::from(worksheet_sha256)));
+    Value::Object(staged)
 }
 
 pub fn moved(top: &Path, worksheet_sha256: &str) -> Result<Vec<Value>, Refusal> {

@@ -2156,7 +2156,14 @@ change of the worksheet's bytes, an owner's value among them, moves both.
 differs from the digest to write, the acceptance record's first, with its
 `record`, its `member` and that `sha256`. The readiness digest it names is
 that of the acceptance record's text with the worksheet's digest written under
-`records.sizing`, so both pins can be written from one run. A record with no
+`records.sizing`, so both pins can be written from one run. The two records
+pin the file at `verification/measurement/sizing.json`, so `check` names
+`pins` where the file it checked is that file: with no `--worksheet`, or
+with a `--worksheet` path whose opened file has that entry's device and
+inode. For any other `--worksheet` file it reads neither record and prints
+`staged` in the place of `pins`: `worksheet`, the path as the command line
+gave it, and `sha256`, the digest of that file's bytes, which is the digest
+`records.sizing` takes once the file stands at the checkout's path. A record with no
 entry at its path names no pin, and a record that holds its pin member other
 than once is refused. Where the walk of a record's members, or of the
 worksheet's members for the lines of `evaluate`, finds no memory for a

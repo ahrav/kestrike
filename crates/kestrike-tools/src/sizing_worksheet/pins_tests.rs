@@ -231,6 +231,35 @@ fn a_record_with_a_byte_order_mark_reads_as_the_record_behind_it() {
 }
 
 #[test]
+fn pinned_holds_for_the_entry_at_the_tree_s_worksheet_path_alone() {
+    let tree = Scratch::new("sizing-pins-own");
+    let other = tree.0.join("draft.json");
+    fs::write(&other, WORKSHEET_TEXT).expect("the draft is written");
+    let is_pinned = |path: &Path| {
+        let file = fs::File::open(path).expect("the worksheet opens");
+        super::pinned(&file, path, &tree.0).map_err(|refusal| refusal.sentence().to_string())
+    };
+    assert_eq!(is_pinned(&other), Ok(false), "no entry at the path");
+    fs::write(tree.0.join("verification"), b"").expect("a file takes the directory's name");
+    assert_eq!(is_pinned(&other), Ok(false), "a file above the path");
+    fs::remove_file(tree.0.join("verification")).expect("the file is removed");
+    written(&tree.0, WORKSHEET, WORKSHEET_TEXT.as_bytes());
+    let own = tree.0.join(WORKSHEET);
+    assert_eq!(is_pinned(&own), Ok(true));
+    assert_eq!(is_pinned(&other), Ok(false), "a copy of the same bytes");
+    let linked = tree.0.join("linked.json");
+    std::os::unix::fs::symlink(&own, &linked).expect("the link is made");
+    assert_eq!(is_pinned(&linked), Ok(true), "a link to the entry");
+    fs::remove_file(&own).expect("the entry is removed");
+    std::os::unix::fs::symlink("sizing.json", &own).expect("the entry links to itself");
+    let refused = is_pinned(&other).expect_err("a path that does not resolve");
+    assert!(
+        refused.starts_with("sizing worksheet '") && refused.contains("' is unreadable: "),
+        "{refused}"
+    );
+}
+
+#[test]
 fn the_checkout_s_two_records_hold_the_pins_of_its_worksheet() {
     let worksheet = fs::read(top().join(WORKSHEET)).expect("the committed worksheet reads");
     let pins = moved(&top(), &hexdigest(&worksheet)).expect("the committed records read");

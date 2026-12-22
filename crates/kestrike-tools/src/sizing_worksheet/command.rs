@@ -215,7 +215,13 @@ fn commanded(
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     };
     let what = Text::from("sizing worksheet");
-    let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
+    let place = path("--worksheet", WORKSHEET);
+    let file = hit_gate::open_file(&place, Form::Text, &what)?;
+    let staged = match values.get("--worksheet") {
+        Some(given) if word == "check" && !pins::pinned(&file, &place, top)? => Some(given),
+        _ => None,
+    };
+    let data = hit_gate::read_open(file, &place, Form::Text, &what, None)?;
     let worksheet = hit_gate::parse(&data, &what)?;
     let worksheet_sha256 = hexdigest(&data);
     let inputs = match inputs {
@@ -235,14 +241,19 @@ fn commanded(
     let mut constants = Constants::new();
     let Some((lines, inputs_sha256, inputs)) = inputs else {
         let open = check(&worksheet, &records, sources, &mut constants, &COUNTS)?;
-        let moved = pins::moved(top, &worksheet_sha256)?;
         let mut printed = Object::new();
         printed.insert(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
-        if !moved.is_empty() {
-            printed.insert("pins", Value::Array(moved));
+        match staged {
+            Some(source) => printed.insert("staged", pins::staged(source, &worksheet_sha256)),
+            None => {
+                let moved = pins::moved(top, &worksheet_sha256)?;
+                if !moved.is_empty() {
+                    printed.insert("pins", Value::Array(moved));
+                }
+            }
         }
         return Ok(Some(hit_gate::render(&Value::Object(printed))?));
     };
