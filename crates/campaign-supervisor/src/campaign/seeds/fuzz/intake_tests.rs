@@ -5383,12 +5383,38 @@ fn a_drain_settles_each_held_copy_behind_its_filing() {
     session!(case, plan, worker, session);
     let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
     std::fs::write(corpus.join("x"), "a").unwrap();
-    std::fs::write(corpus.join("y"), "b").unwrap();
-    left(&session, "merge", &[("crash-1", "a"), ("crash-2", "b")]);
+    std::fs::write(corpus.join("y"), "bb").unwrap();
+    left(&session, "merge", &[("crash-1", "a"), ("crash-2", "bb")]);
     let run = session.held_run().unwrap();
     let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
-    let first = session.drained(&session.origin(), &failure, None);
+    let copies = |hold: &Path| {
+        let slots = std::fs::read_dir(hold).into_iter().flatten();
+        let mut copies: Vec<_> = slots
+            .flat_map(|slot| names(&slot.unwrap().path()))
+            .collect();
+        copies.sort();
+        copies
+    };
+    let (seen, states) = std::sync::mpsc::channel();
+    let (hold, mut last) = (held.clone(), None);
+    let observe = move |_| {
+        let standing = copies(&hold);
+        if last.as_ref() != Some(&standing) {
+            last = Some(standing.clone());
+            seen.send(standing).unwrap();
+        }
+    };
+    let first = crate::store::fixture::observed(observe, || {
+        session.drained(&session.origin(), &failure, None)
+    });
     assert_eq!(first.unwrap().unwrap().key, "libfuzzer: crash");
+    let (mut states, end): (Vec<_>, _) = (states.try_iter().collect(), copies(&held));
+    if states.last() != Some(&end) {
+        states.push(end);
+    }
+    let (none, one) = (Vec::new(), |copy: &str| vec![copy.to_owned()]);
+    let each = [none.clone(), one("x"), none.clone(), one("y"), none];
+    assert_eq!(states, each, "the copies held at each step of the drain");
     assert!(names(&held).is_empty(), "{:?}", names(&held));
     assert!(session.discarding.lock().unwrap().aside.is_empty());
     assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
