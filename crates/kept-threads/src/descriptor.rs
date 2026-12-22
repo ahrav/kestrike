@@ -624,6 +624,7 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
 /// read reaches `limit + 1` bytes. [`opened`] owns the descriptor of the
 /// open, so each error behind the open, of [`identifies`] included,
 /// leaves that descriptor closed.
+/// `record` returns `InvalidData` if a `read` count exceeds `block.len()` or the accumulated byte count exceeds `limit`.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     let held = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
