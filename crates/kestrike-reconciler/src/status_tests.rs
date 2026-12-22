@@ -612,8 +612,8 @@ fn two_shards_that_trade_states_leave_the_line_s_counts_equal_and_each_get_a_cha
     assert_eq!(
         changes(&Shown::of(&before, &context), &Shown::of(&now, &context)),
         [
-            "change=6 zone=1 state=OwnerUnknown>VolumeImpaired blocker=OwnerNotReady>VolumeImpaired shards=7",
-            "change=6 zone=1 state=VolumeImpaired>OwnerUnknown blocker=VolumeImpaired>OwnerNotReady shards=2",
+            "change=6 zone=1 state=OwnerUnknown>VolumeImpaired blocker=OwnerNotReady>VolumeImpaired shard_ids=7",
+            "change=6 zone=1 state=VolumeImpaired>OwnerUnknown blocker=VolumeImpaired>OwnerNotReady shard_ids=2",
         ]
     );
 }
@@ -630,8 +630,8 @@ fn equal_readings_give_no_change_line_and_a_lost_blocker_or_shard_gives_one() {
     assert_eq!(
         changes(&before, &Shown::of(&now, &context)),
         [
-            "change=9 zone=1 state=OwnerUnknown>- blocker=OwnerNotReady>- shards=3",
-            "change=9 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>- shards=1",
+            "change=9 zone=1 state=OwnerUnknown>- blocker=OwnerNotReady>- shard_ids=3",
+            "change=9 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>- shard_ids=1",
         ]
     );
 }
@@ -645,8 +645,8 @@ fn against_no_readings_the_lines_give_the_directory_version_and_every_shard_by_s
         changes(&Shown::default(), &Shown::of(&zone, &context)),
         [
             "change=5 zone=1 directory=->7",
-            "change=5 zone=1 state=->OwnerUnknown blocker=->OwnerNotReady shards=1,2,4",
-            "change=5 zone=1 state=->VolumeImpaired blocker=->VolumeImpaired shards=3",
+            "change=5 zone=1 state=->OwnerUnknown blocker=->OwnerNotReady shard_ids=1,2,4",
+            "change=5 zone=1 state=->VolumeImpaired blocker=->VolumeImpaired shard_ids=3",
         ]
     );
 }
@@ -688,7 +688,7 @@ fn a_transition_of_many_shards_counts_its_rest_and_a_tick_of_many_transitions_co
     assert_eq!(
         changes(&before, &Shown::of(&now, &context)),
         [format!(
-            "change=5 zone=1 state=OwnerUnknown>Unobserved blocker=OwnerNotReady>StoreUnavailable shards={},+3",
+            "change=5 zone=1 state=OwnerUnknown>Unobserved blocker=OwnerNotReady>StoreUnavailable shard_ids={},+3",
             listed.join(",")
         )]
     );
@@ -717,7 +717,7 @@ fn a_transition_of_many_shards_counts_its_rest_and_a_tick_of_many_transitions_co
         assert_eq!(
             *line,
             format!(
-                "change=5 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>{blocker:?} shards={}",
+                "change=5 zone=1 state=OwnerUnknown>OwnerUnknown blocker=OwnerNotReady>{blocker:?} shard_ids={}",
                 at + 1
             )
         );

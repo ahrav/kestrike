@@ -368,7 +368,7 @@ impl Shown {
 ///
 /// A directory version that differs gives the line `directory=<before>><now>`, with `-` for a tick that admitted
 /// no directory. Each transition line groups shards that share the same before-and-after state and blocker:
-/// `state=<before>><now> blocker=<before>><now> shards=<numbers>`, with `-` for a shard that only one of the two
+/// `state=<before>><now> blocker=<before>><now> shard_ids=<numbers>`, with `-` for a shard that only one of the two
 /// ticks holds. Two shards that trade states in one tick give two transition lines, each naming its shard.
 /// [`changes`] sorts transitions lexicographically by previous state, new state, previous blocker, then new
 /// blocker. [`CHANGE_LINES`] limits transition lines; [`CHANGE_SHARDS`] limits shard numbers per line. Two ticks
@@ -409,7 +409,7 @@ pub fn changes(before: &Shown, now: &Shown) -> Vec<String> {
             listed.push(format!("+{}", shards.len() - CHANGE_SHARDS));
         }
         lines.push(format!(
-            "{head} state={was}>{is} blocker={held}>{holds} shards={}",
+            "{head} state={was}>{is} blocker={held}>{holds} shard_ids={}",
             listed.join(",")
         ));
     }

@@ -752,8 +752,8 @@ mod runs {
             changes,
             [
                 "change=1 zone=1 directory=->1",
-                "change=1 zone=1 state=->Initial blocker=->- shards=2",
-                "change=1 zone=1 state=->Unobserved blocker=->StoreUnavailable shards=1",
+                "change=1 zone=1 state=->Initial blocker=->- shard_ids=2",
+                "change=1 zone=1 state=->Unobserved blocker=->StoreUnavailable shard_ids=1",
             ],
             "{stdout}"
         );

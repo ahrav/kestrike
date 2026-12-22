@@ -368,11 +368,13 @@ After each printed status line, a run prints change lines. Each opens with
 status line the run printed last.
 `directory=<before>><now>` gives the directory version the two ticks
 admitted, `-` for a tick that admitted none.
-`state=<before>><now> blocker=<before>><now> shards=<numbers>` lists the
-shards that made that transition, `-` for no blocker and for a shard that
-one of the two ticks does not hold; a line lists at most 16 shard numbers
-and then `+<count>` for the rest, and a tick prints at most eight
-transition lines and then `more=<count>`. The status line counts shards by
+`state=<before>><now> blocker=<before>><now> shard_ids=<numbers>` lists the
+numbers of the shards that made that transition, `-` for no blocker and for
+a shard that one of the two ticks does not hold; a line lists at most 16
+shard numbers and then `+<count>` for the rest, and a tick prints at most
+eight transition lines and then `more=<count>`. `shards=` in a status line
+is a count, and `shard_ids=` in a change line is a list of shard numbers.
+The status line counts shards by
 state and blocker, so where two shards trade states in one tick its counts
 stand and the change lines name both. A tick whose readings equal the last
 printed tick's prints no change line. A run's first printed tick compares
