@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
@@ -15,8 +16,9 @@ use super::{
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, identity_reach};
+use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach};
 use crate::entropy::EntropyError;
+use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError};
 use crate::failover::records::Reach;
@@ -265,9 +267,7 @@ fn a_key_file_that_stands_is_kept_where_the_key_source_loads_it_and_ends_the_pro
     );
 }
 
-/// REMOVES-RECORDS-ALONE: a link under the staging name of a file the provision is about to write ends it
-/// ahead of its first write, for each of the three files: the link stands, and no file is written. A regular
-/// file under a staging name is a staging file of the writer's, which the write removes.
+/// A link at any of the three staging names stops provisioning before the first write and remains in place.
 #[test]
 fn a_link_under_the_staging_name_of_a_file_to_write_ends_the_provision_with_nothing_written() {
     let rig = Rig::new();
@@ -290,7 +290,7 @@ fn a_link_under_the_staging_name_of_a_file_to_write_ends_the_provision_with_noth
         fs::remove_file(link).unwrap();
     }
     let left = &staged[1].1;
-    fs::write(left, b"a staging file a write left").unwrap();
+    fs::write(left, [7; 32]).unwrap();
     assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
     assert!(!left.exists(), "the write removed its staging file");
     assert_eq!(fs::read(&target).unwrap(), b"an operator's file");
@@ -751,10 +751,7 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
     let rig = Rig::new();
     let (provision, _) = rig.provision();
     let lock = rig.lock();
-    drop(
-        rig.files
-            .file("principals.1.tmp", b"a cut write's bytes", 0o644),
-    );
+    drop(rig.state.file("host.key.tmp", &[9; 32], 0o644));
     let named = Rc::new(RefCell::new(Vec::new()));
     let staged = Rc::new(RefCell::new(Vec::new()));
     let dirs = [rig.files.path(""), rig.state.path("")];
@@ -788,6 +785,85 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
         .map(|(name, place)| (OsString::from(name), regular, fs::read(place).unwrap()))
         .into();
     assert_eq!(*staged.borrow(), expected);
+}
+
+/// `CUT_CASE` must match the full test name because `ExactChild` passes it to `--exact`.
+const CUT_CASE: &str = "host::provision::tests::a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_owner_s_read_bit_leaves_mode_0600_and_the_next_provision_completes";
+const CUT_CONF: &str = "KESTRIKE_PROVISION_CUT_CONF";
+const CUT_STATE: &str = "KESTRIKE_PROVISION_CUT_STATE";
+/// `CUT_AT` selects the rename where the child exits, counting from 1.
+const CUT_AT: &str = "KESTRIKE_PROVISION_CUT_AT";
+/// A child that reaches its cut exits with this status. A child whose case fails exits with libtest's 101.
+const CUT_STATUS: i32 = 86;
+
+/// If the child exits after linking the staging file and before renaming it, umask 0400 still leaves a
+/// regular file with mode 0600 and a link count of 1.
+#[test]
+fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_owner_s_read_bit_leaves_mode_0600_and_the_next_provision_completes()
+ {
+    if exact_child::is_child(CUT_CASE) {
+        exact_child::report(&exact_child::entered(CUT_CASE));
+        let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
+        let conf = PathBuf::from(env(CUT_CONF));
+        let at: usize = env(CUT_AT).parse().expect("the rename's number");
+        let config = Config::load(&conf).expect("the parent's configuration");
+        let provision = Provision::admitted(&conf, &config, &Host::system()).expect("the places");
+        let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
+        // SAFETY: `umask` reads no memory, and this child runs this one case.
+        unsafe { libc::umask(0o400) };
+        let mut renames = 0;
+        let observe = move |step| {
+            renames += usize::from(step == RecordStep::Rename);
+            if step == RecordStep::Rename && renames == at {
+                // SAFETY: `_exit` bypasses the writer's cleanup, leaving the staging file linked.
+                unsafe { libc::_exit(CUT_STATUS) }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || provision.written(&lock, HOST, draws()));
+        panic!("the provision passed rename {at}: {ended:?}");
+    }
+    let cuts = [
+        ("host.key.tmp", "2", [false, true, true]),
+        ("assignment.tmp", "3", [false, false, true]),
+    ];
+    for (staged, at, wrote) in cuts {
+        let rig = Rig::new();
+        let (provision, _) = rig.provision();
+        let (conf, state) = (rig.files.path("owner.conf"), rig.state.path(""));
+        let env = [
+            (CUT_CONF, conf.as_os_str()),
+            (CUT_STATE, state.as_os_str()),
+            (CUT_AT, std::ffi::OsStr::new(at)),
+        ];
+        let child = ExactChild::spawn(CUT_CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        let cut = |outcome: &Outcome| match outcome {
+            Outcome::Failed { status, .. } => status.code() == Some(CUT_STATUS),
+            _ => false,
+        };
+        assert!(
+            cut(&outcome),
+            "{staged}: the child exits at its cut: {outcome:?}"
+        );
+        let left = fs::symlink_metadata(rig.state.path(staged))
+            .map(|meta| (meta.is_file(), meta.mode() & 0o7777, meta.nlink()))
+            .map_err(|error| error.kind());
+        let lock = rig.lock();
+        let again = provision.written(&lock, HOST, draws());
+        let mut stages: Vec<OsString> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_str().is_some_and(|name| name.ends_with(".tmp")))
+            .collect();
+        stages.sort();
+        assert_eq!(
+            (left, again, stages),
+            (Ok((true, 0o600, 1)), Ok(wrote), Vec::new()),
+            "{staged}: the staging file the cut left, the next provision, the staging files behind it"
+        );
+        lock.verified_assignment()
+            .expect("the host key verifies the assignment");
+    }
 }
 
 /// ONLY-WHEN-ABSENT at the publication itself, for `file`, whose publication is the provision's rename
@@ -1727,5 +1803,305 @@ fn an_earlier_configuration_keeps_its_key_file_across_a_later_publication() {
     assert_eq!(
         load(&later, &earlier.keys),
         Err(KeysError::Ring(KeyError::Unknown { principal: 12 }))
+    );
+}
+
+/// REMOVES-RECORDS-ALONE: a regular file with a second name under the staging name of a file the provision is
+/// about to write ends it ahead of its first write. Both names keep the file, and no file is written.
+#[test]
+fn a_staging_file_with_a_second_name_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let second = rig.files.path("second");
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    fs::hard_link(&staged, &second).unwrap();
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(ended, Err(Unprovisioned::Staged(File::HostKey)));
+    assert_eq!(rig.entries(), before, "nothing is written");
+    assert_eq!(fs::read(&second).unwrap(), [7; 32]);
+}
+
+/// REMOVES-RECORDS-ALONE: a failed sync of the state directory behind the removal of a stale staging file ends
+/// the provision with `Unremoved`, the staging file unlinked and none of the three files written.
+#[test]
+fn a_failed_sync_behind_a_stale_staging_file_s_removal_ends_the_provision_unremoved() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    let outcomes = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, _) = scripted_run(&outcomes, |_| {}, written);
+    assert!(
+        matches!(ended, Err(Unprovisioned::Unremoved(File::HostKey, _))),
+        "{ended:?}"
+    );
+    assert!(!staged.exists(), "the staging file is unlinked");
+    assert_eq!(
+        provision.stand(&lock),
+        [Some(false); 3],
+        "no file is written"
+    );
+}
+
+#[test]
+fn a_failed_unlink_of_a_stale_staging_file_ends_the_provision_unremoved_with_the_file_standing() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    let before = rig.entries();
+    let outcomes = [(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, reached) = scripted_run(&outcomes, |_| {}, written);
+    let Err(Unprovisioned::Unremoved(File::HostKey, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("its unlink failed"), "{why}");
+    assert_eq!(rig.entries(), before, "the staging file stands");
+    let failed = (RecordStep::Unlink, Some(Scripted::Errno(libc::EIO)));
+    assert_eq!(reached, [failed], "no step follows the failed unlink");
+}
+
+#[test]
+fn a_staging_file_of_another_user_than_the_calling_thread_s_ends_the_provision_staged() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    let before = rig.entries();
+    let other = user().unwrap().checked_add(1).unwrap();
+    PROCFS_USER.set(Some(("/proc/thread-self", other)));
+    let ended = provision.written(&lock, HOST, draws());
+    PROCFS_USER.set(None);
+    assert_eq!(ended, Err(Unprovisioned::Staged(File::HostKey)));
+    assert_eq!(rig.entries(), before, "the staging file stands");
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    assert!(!staged.exists(), "the thread's own staging file is removed");
+}
+
+#[test]
+fn a_staging_file_is_removed_only_where_it_is_empty_or_its_file_s_proof_accepts_it() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let signed = fs::read(rig.state.path("assignment")).unwrap();
+    let mut forged = signed.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    let (key, assignment) = ("host.key.tmp", "assignment.tmp");
+    let rows: [(File, &str, Vec<u8>, bool); 8] = [
+        (File::HostKey, key, vec![7; 31], true),
+        (File::HostKey, key, vec![7; 33], true),
+        (File::HostKey, key, vec![7; 32], false),
+        (File::HostKey, key, Vec::new(), false),
+        (File::Assignment, assignment, forged, true),
+        (File::Assignment, assignment, signed[1..].to_vec(), true),
+        (File::Assignment, assignment, signed.clone(), false),
+        (File::Assignment, assignment, Vec::new(), false),
+    ];
+    for (file, name, bytes, kept) in rows {
+        let both = [rig.state.path("host.key"), rig.state.path("assignment")];
+        let absent = match file {
+            File::HostKey => &both[..],
+            _ => &both[1..],
+        };
+        for path in absent {
+            fs::remove_file(path).unwrap();
+        }
+        drop(rig.state.file(name, &bytes, 0o600));
+        let ended = provision.written(&lock, HOST, draws());
+        let left = fs::read(rig.state.path(name)).ok();
+        let row = format!("{name}, {} bytes", bytes.len());
+        if kept {
+            assert_eq!(ended, Err(Unprovisioned::Staged(file)), "{row}");
+            assert_eq!(left, Some(bytes), "{row}");
+            fs::remove_file(rig.state.path(name)).unwrap();
+            let stands = provision.stand(&lock);
+            let expected = [Some(true), Some(absent.len() == 1), Some(false)];
+            assert_eq!(stands, expected, "{row}");
+            assert_eq!(
+                provision.written(&lock, HOST, draws()),
+                Ok([false, absent.len() == 2, true]),
+                "{row}"
+            );
+        } else {
+            assert_eq!(ended, Ok([false, absent.len() == 2, true]), "{row}");
+            assert_eq!(left, None, "{row}");
+        }
+        assert_eq!(fs::read(rig.state.path("assignment")).unwrap(), signed);
+    }
+}
+
+#[test]
+fn an_entry_at_the_key_file_s_staging_name_ends_the_provision_and_stands() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    for bytes in [&b""[..], &provision.text] {
+        let staged = rig.files.file("principals.1.tmp", bytes, 0o600);
+        let before = rig.entries();
+        let ended = provision.written(&lock, HOST, draws());
+        assert_eq!(ended, Err(Unprovisioned::Staged(File::Keys)));
+        assert_eq!(
+            rig.entries(),
+            before,
+            "the entry stands and nothing is written"
+        );
+        fs::remove_file(staged).unwrap();
+    }
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+}
+
+#[test]
+fn a_whole_host_key_under_another_spelling_of_its_staging_name_alone_ends_the_provision_staged_and_stands()
+ {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let spelled = rig.state.file("host.key.TMP", &[7; 32], 0o600);
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(ended, Err(Unprovisioned::Staged(File::HostKey)));
+    let line = Unprovisioned::Staged(File::HostKey).to_string();
+    assert!(
+        line.starts_with("the staging name of the host key")
+            && line.contains("another spelling of that name links an entry")
+            && !line.contains("host.key.TMP"),
+        "the refusal names the file's role and no entry: {line}"
+    );
+    assert_eq!(
+        rig.entries(),
+        before,
+        "the entry stands and nothing is written"
+    );
+    assert_eq!(fs::read(&spelled).unwrap(), [7; 32], "the entry's bytes");
+    fs::remove_file(spelled).unwrap();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+}
+
+#[test]
+fn a_staging_entry_of_a_file_that_stands_is_left_as_it_is_and_ends_no_provision() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let rows: [(&str, Vec<u8>); 4] = [
+        ("host.key.tmp", vec![7; 31]),
+        ("host.key.tmp", Vec::new()),
+        ("assignment.tmp", vec![7; 5]),
+        ("assignment.tmp", Vec::new()),
+    ];
+    for (name, bytes) in rows {
+        drop(rig.state.file(name, &bytes, 0o600));
+        let before = rig.entries();
+        let row = format!("{name}, {} bytes", bytes.len());
+        assert_eq!(
+            provision.written(&lock, HOST, no_draw),
+            Ok([false; 3]),
+            "{row}"
+        );
+        assert_eq!(rig.entries(), before, "{row}: the staging entry stands");
+        fs::remove_file(rig.state.path(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_staging_file_whose_open_fails_ends_the_provision_unremoved_with_the_file_standing() {
+    if crate::bind::fixture::euid() == 0 {
+        return crate::bind::fixture::not_run("root opens a file whatever its mode");
+    }
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    drop(rig.state.file("host.key.tmp", &[7; 32], 0o600));
+    let before = rig.entries();
+    rig.mode("host.key.tmp", 0o000);
+    let ended = provision.written(&lock, HOST, draws());
+    rig.mode("host.key.tmp", 0o600);
+    let Err(Unprovisioned::Unremoved(File::HostKey, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("its open failed"), "{why}");
+    assert_eq!(
+        rig.entries(),
+        before,
+        "the staging file stands and nothing is written"
+    );
+}
+
+/// The test sets `provision.keys` after admission so `written` exercises the staging-name lookup. The key file's
+/// name holds 252 bytes and its staging name 256, so that lookup fails with `ENAMETOOLONG`.
+#[test]
+fn a_failed_look_at_the_key_file_s_staging_name_ends_the_provision_with_nothing_written() {
+    let rig = Rig::new();
+    let (mut provision, _) = rig.provision();
+    provision.keys = rig.files.path(&"k".repeat(252));
+    let lock = rig.lock();
+    let before = rig.entries();
+    let ended = provision.written(&lock, HOST, draws());
+    assert_eq!(
+        ended,
+        Err(Unprovisioned::Look(File::Keys)),
+        "the staging name holds 256 bytes, one more than a directory entry's, so its look fails"
+    );
+    assert_eq!(rig.entries(), before, "nothing is written");
+}
+
+#[test]
+fn a_failed_sync_behind_a_removal_ends_the_provision_unremoved_beside_a_kept_spelling() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let staged = rig.state.path("host.key.tmp");
+    fs::write(&staged, [7; 32]).unwrap();
+    let spelled = rig.state.file("host.key.TMP", &[7; 27], 0o600);
+    let outcomes = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, _) = scripted_run(&outcomes, |_| {}, written);
+    let Err(Unprovisioned::Unremoved(File::HostKey, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("Input/output error"), "{why}");
+    assert_eq!(
+        (staged.exists(), spelled.exists()),
+        (false, true),
+        "(the whole staging file, the kept spelling)"
+    );
+}
+
+#[test]
+fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assignment() {
+    if crate::bind::fixture::euid() == 0 {
+        return crate::bind::fixture::not_run("root opens a file whatever its mode");
+    }
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let assignment = rig.state.path("assignment");
+    fs::rename(&assignment, rig.state.path("assignment.tmp")).unwrap();
+    let before = rig.entries();
+    rig.mode("host.key", 0o000);
+    let ended = provision.written(&lock, HOST, draws());
+    rig.mode("host.key", 0o600);
+    let Err(Unprovisioned::Unremoved(File::Assignment, why)) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(
+        why.contains("the host key beside it does not read"),
+        "{why}"
+    );
+    assert_eq!(rig.entries(), before, "every entry stands");
+    assert_eq!(
+        provision.written(&lock, HOST, draws()),
+        Ok([false, false, true]),
+        "control: with the host key readable the whole staged assignment is removed and written again"
     );
 }
