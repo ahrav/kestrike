@@ -197,7 +197,10 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         host: standby,
         instance: instance_of(standby),
     }];
-    let held = volume_now(store);
+    let held = client(store)
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap()
+        .into_value();
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     steps
