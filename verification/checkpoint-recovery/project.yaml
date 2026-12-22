@@ -36,6 +36,7 @@ frozen_paths:
   - crates/kestrike/src/net/put_tests.rs
   - crates/kestrike/src/storage/device/pool.rs
   - crates/kestrike/src/storage/device/table_tests.rs
+  - crates/kestrike/src/storage/publication_tests.rs
   - crates/kestrike/src/storage/record/header.rs
   - crates/kestrike/src/storage/release.rs
   - crates/kestrike/src/storage/volume/authority_tests.rs
@@ -44,6 +45,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
   - crates/kestrike/src/storage/writable_tests.rs
+  - crates/kestrike/src/storage/write_right_interval_tests.rs
   - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
