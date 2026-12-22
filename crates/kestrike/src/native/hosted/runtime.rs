@@ -105,9 +105,9 @@ pub enum Failure {
 /// Why a start gave no runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
+    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, because they record another host's or another boot's devices, or because the running host's own instance ID or boot ID cannot be read, so no mappings can be held to this host and this boot. [`ConfigError::Mappings`] lists the causes of a refused mappings path. The start may be corrected and tried again in this process.
     Config(ConfigError),
-    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way. The call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
+    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way. The call took no native step. The checks of the configuration's own value run first, so a second start whose value they refuse reads `Config`. The checks of the mappings' directory, lock, file and inventory run behind the start's reservation, so a second start reads `Started` ahead of them.
     Started,
     /// A stage refused. The polling thread is joined and the bring-up's release ran.
     Stage(Box<StageRefusal>),
@@ -126,6 +126,7 @@ pub struct StageRefusal {
 
 impl StageRefusal {
     /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted by the stage that refused, since the bring-up runs its stages in one order: `Thread` and the bring-up's stages ahead of the port's attach stand ahead of it, and the attach itself, every later stage of the bring-up, `Memory` and `Driver` stand at or behind it. The reading does not turn on `times`. A release held behind a start refused ahead of the attach leased no device, and reads `false`, as a release that ran to its end does. The reading is of the registration's leases alone: `false` does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps.
+    #[must_use = "where this reads `true` the process is to stay alive"]
     pub fn held_unproven(&self) -> bool {
         use bringup::Stage as Up;
         let ahead = matches!(
@@ -195,6 +196,7 @@ impl StartError {
 
 /// What a stop left.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "the report says whether the process is to stay alive: read `held_unproven`"]
 pub struct StopReport {
     /// `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop; a put that still waited in its entry there, which no turn had started, ends `NotStarted` instead. Absent where the release shows no proven stop whose proof the registration accepted: those requests got no outcome of the stop and end at their own deadlines.
     pub outcome: Option<driver::Outcome>,
@@ -204,6 +206,7 @@ pub struct StopReport {
 
 impl StopReport {
     /// Whether the stop's release is held with the port's stop unproven, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. A stop's report stands behind a start that came up, and so behind the port's attach. A release held behind the port's proven stop, and one that ran to its end, read `false`.
+    #[must_use = "where this reads `true` the process is to stay alive"]
     pub fn held_unproven(&self) -> bool {
         held_unproven(true, &self.release)
     }
@@ -545,7 +548,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line.
 ///
-/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path and reads both. No print stands between a held result and its park, on the stop's path and on the refused start's: a print can fail and unwind, and the process would end where it is to stay alive. So the example keeps a refused call's error behind the stop and gives its line up where the stop holds.
+/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path that returns and reads both. Two exits read nothing: an early return or an unwind that drops the runtime, whose drop stops it and discards the report, and a panic of the polling thread, which this call and [`Runtime::stop`] resume on their caller ahead of any refusal or report. The read of a refused stage stands on the typed error, ahead of any conversion of it or context added to it: the `?` boxes the error, and a wrapper around the box hides the refused stage from a downcast of the outermost error, so the example reads it at the call. No print stands between a held result and its park, on the stop's path and on the refused start's: a print can fail and unwind, and the process would end where it is to stay alive. So the example keeps a refused call's error behind the stop and gives its line up where the stop holds.
 ///
 /// ```no_run
 /// use kestrike::native::hosted::{Config, Handle, StartError, start};
@@ -553,12 +556,21 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// type Handed = Result<(), Box<dyn std::error::Error>>;
 ///
 /// fn serve(config: Config, key: [u8; 32]) -> Handed {
-///     let runtime = start(config)?;
+///     // The refused stage is read on the typed error, ahead of the `?` that boxes it.
+///     let runtime = start(config).inspect_err(owed)?;
 ///     let got = get(&runtime.handle(), key);
 ///     if runtime.stop().held_unproven() {
 ///         stay_alive();
 ///     }
 ///     got
+/// }
+///
+/// fn owed(refused: &StartError) {
+///     if let StartError::Stage(refusal) = refused {
+///         if refusal.held_unproven() {
+///             stay_alive();
+///         }
+///     }
 /// }
 ///
 /// fn get(handle: &Handle, key: [u8; 32]) -> Handed {
@@ -569,15 +581,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// }
 ///
 /// fn run(config: Config, key: [u8; 32]) {
-///     let Err(error) = serve(config, key) else {
-///         return;
-///     };
-///     if let Some(StartError::Stage(refusal)) = error.downcast_ref::<StartError>() {
-///         if refusal.held_unproven() {
-///             stay_alive();
-///         }
+///     if let Err(error) = serve(config, key) {
+///         eprintln!("{error}");
 ///     }
-///     eprintln!("{error}");
 /// }
 ///
 /// fn stay_alive() -> ! {
@@ -586,6 +592,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     }
 /// }
 /// ```
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound ahead of telling its starter what the start gave.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
     start_over(config, Environment::reserve, native)
 }
