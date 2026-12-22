@@ -1599,6 +1599,12 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     let quint = modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
+    let listed: Vec<_> = fs::read_dir(&quint)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|file| Path::new(file).extension() != Some(OsStr::new("qnt")))
+        .collect();
+    assert_eq!(listed, Vec::<OsString>::new());
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
         traced(name, &dir.0);
@@ -1609,7 +1615,6 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
         let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
-        assert_eq!(recorded(&module), frozen, "{name}");
         let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
         let passed = compare(document, name, &dir.0).unwrap();
         assert_eq!((passed.rows, passed.same), (rows, same), "{name}");

@@ -1,5 +1,5 @@
 {
-"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, the recorded case that the runner lists directly ahead of it, the outcome the registry states for it and its shard.",
+"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, the case of its family that the runner lists directly ahead of it (a recorded case or the case of an earlier row), the outcome the registry states for it and its shard.",
 "cases": [
 {"family": "mint", "name": "mint-mutant-write-skips-a-version-at-the-write", "after": "mint-mutant-write-skips-a-version", "outcome": "violation InDomain", "shard": 1},
 {"family": "watermark", "name": "watermark-run-refused-drop-keeps-the-adopted-floor", "after": "watermark-run-clear-of-an-unactivated-capture-refused-reached", "outcome": "ok runSafety", "shard": 1},

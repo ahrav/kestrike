@@ -3832,6 +3832,7 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
     );
     for (key, value) in [
         ("commit", word(&other)),
+        ("paths", Value::Array(vec![word(model)])),
         ("changed", Value::Array(vec![word(model)])),
     ] {
         let mut moved = sweep.clone();

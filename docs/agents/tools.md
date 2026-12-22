@@ -585,7 +585,7 @@ lists directly ahead of it, the outcome the registry states for it and its shard
 declares a case adds its row there and leaves the recorded documents as they are. The name order
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
-registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
+registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
 outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` removes
 the added cases from the registry and the roster that each start of the judge's replay reads.
 The same change adds a case to the family's test file for the new case's

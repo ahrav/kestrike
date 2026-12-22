@@ -490,8 +490,9 @@ fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
 /// rows that the recorded document's member `written` lists were written by hand: for each of
 /// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
 /// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
-/// For added controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
-/// runner's case of that name.
+/// For each row of `added_cases.json`, the registry outcome matches both the row's `outcome` and
+/// [`outcome`] for the runner's case of that name, and [`shard_cases`] selects the case in the row's
+/// `shard`.
 ///
 /// The comparison covers cited controls of recorded families. For each family listed in
 /// `tests/quint_starts/born_in_rust.json`, `tests/quint_<family>_cli.rs` checks registry entries against
@@ -522,11 +523,9 @@ fn each_cited_control_entry_is_its_control_text() {
     assert_eq!(controls.len(), recorded.len());
     let added = json::parse_unique(include_str!("../quint_check/added_cases.json"))
         .expect("the added cases are JSON");
-    let added: Vec<&Value> = array(get(&added, "cases"))
-        .iter()
-        .filter(|case| cited.contains(text(get(case, "name"))))
-        .collect();
-    let stated: BTreeSet<&str> = added.iter().map(|case| text(get(case, "name"))).collect();
+    let added = array(get(&added, "cases"));
+    let stated = added.iter().map(|case| text(get(case, "name")));
+    let stated: BTreeSet<&str> = stated.filter(|name| cited.contains(name)).collect();
     assert!(recorded.is_disjoint(&stated), "{stated:?}");
     assert_eq!(
         cited,

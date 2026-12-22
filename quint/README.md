@@ -6322,12 +6322,16 @@ Abstractions:
   one, in that record's generation or a later one, whose capturing value
   lies below the observed record's value. The model leaves out four terms
   of that check. A named record above the mark behind an observed named one
-  that names an earlier capture is refused by the client through its
-  observation. The model compares such a record with the adopted floor and
-  with no observation: it refuses the record where the client's own write
-  adopted a later checkpoint at that write's generation, and it admits the
-  record in a process that adopted nothing, or whose floor is no later than
-  the named capture. A record at the marked version and value that names a
+  of its generation that names an earlier capture is refused by the client
+  through its observation. The model's checkpoint check compares such a
+  record with the floor the process holds, which its own write adopted or a
+  restart restored from the log, and with no observation. It refuses the
+  record where that floor's write is of the record's generation and the
+  floor's checkpoint is later than the named capture. It passes the record
+  where the process holds no floor, where the floor's write is of another
+  generation than the record, and where the floor's checkpoint is no later
+  than the named capture; the mark's own checks still judge such a record.
+  A record at the marked version and value that names a
   checkpoint, behind an observed unnamed record or behind an observed record
   that named another checkpoint, follows from no store event of the model.
   The client holds
@@ -6505,7 +6509,8 @@ record, each as it stood before the refused drop;
 `watermark-run-drop-timeout-behind-another-writers-fifth-version`, at six
 versions, the same recipe with the drop's reply lost, in which the store
 appends nothing behind the other writer's fifth version and the client
-keeps the value it held;
+keeps the value it held, its mark, its floor in the process and in the log
+and its observation;
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
 adopts by its bump a capture of value 0, which no tenure activated, the
 record then loses that checkpoint one value above the capturing session's,
@@ -6547,8 +6552,11 @@ and breaks `ClearFollowsPresence`; `clears-ignores-the-generation`, a clear
 that asks no generation, at six versions, under which another tenure drops
 behind a flip a capture of value 1 that the flipped record names again,
 breaks `DropClearsActivated`.
-Eight of the eighteen each break one term of an invariant that no other
-mutation breaks alone. Of `ClearFollowsPresence`:
+Eight of the eighteen close terms of an invariant that no other mutation
+breaks alone. Six each break one term. The two of `ClearIsAdmitted` each
+rest on a pair of terms: the removal of either term of the pair ends that
+mutation's violation, and its verdict does not say which of the two was
+removed. Of `ClearFollowsPresence`:
 `presence-ignores-activation`, an observation that asks no activation of a
 clear, admits a record one value and two versions above an observed
 capture of value 0 and breaks the term on the first generation's zero;

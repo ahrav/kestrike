@@ -186,7 +186,9 @@ const DROP_TIMEOUT: &[&str] =
     &["other", "otherPublishes", "readPass", "bumpPass", "otherKeeps", "dropTimeoutCommit"];
 const DROP_TIMEOUT_OUTCOME: &str = concat!(
     r#"ev == {act: "dropTimeoutCommit", res: "Unknown"} and not(withdrawn) and not(grew) "#,
-    "and hist.length() == 5 and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and cks[4] == {at: 1, n: 1}"
+    "and hist.length() == 5 and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and hist[4] == 2 ",
+    "and cks[4] == {at: 1, n: 1} and mark == {ver: 4, e: 2} and floor == {ck: {at: 1, n: 1}, e: 2} ",
+    "and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2}"
 );
 
 /// A `Run` lists the run name, recipe, outcome, and mutations of its model copy.
@@ -352,11 +354,19 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 18] = [
 
 const FLOOR_IGNORES_UNNAMED: forms::Mutation = (EARLY, "val early = false");
 
-/// An `OutcomeMutant` lists the mutant name, invariant name, recipe, outcome, and mutations. The
-/// invariant requires the outcome when `turn == recipe.len()`.
+/// A `Safety` row's invariant `runSafety` requires `safety` on every turn and the run's outcome when
+/// `turn == recipe.len()`. An `Outcome` row's invariant `runOutcome` requires that outcome alone.
+#[derive(Clone, Copy)]
+enum Holds {
+    Safety,
+    Outcome,
+}
+
+/// An `OutcomeMutant` contains the mutant name, invariant selector (`Holds`), recipe, outcome, and
+/// mutations.
 type OutcomeMutant = (
     &'static str,
-    &'static str,
+    Holds,
     &'static [&'static str],
     &'static str,
     &'static [forms::Mutation],
@@ -364,18 +374,18 @@ type OutcomeMutant = (
 
 #[rustfmt::skip]
 const OUTCOME_MUTANTS: [OutcomeMutant; 7] = [
-    ("floor-ignores-unnamed", "runSafety", BENEATH_FLOOR, BENEATH_FLOOR_OUTCOME, &[FLOOR_IGNORES_UNNAMED]),
-    ("unnamed-floor-alone-refuses-the-renaming", "runOutcome", RENAMED_BEHIND_FLIP, RENAMED_BEHIND_FLIP_OUTCOME,
+    ("floor-ignores-unnamed", Holds::Safety, BENEATH_FLOOR, BENEATH_FLOOR_OUTCOME, &[FLOOR_IGNORES_UNNAMED]),
+    ("unnamed-floor-alone-refuses-the-renaming", Holds::Outcome, RENAMED_BEHIND_FLIP, RENAMED_BEHIND_FLIP_OUTCOME,
         &[UNNAMED_FLOOR]),
-    ("floor-clears-across-generations", "runSafety", FOREIGN_CLEAR, FOREIGN_CLEAR_OUTCOME,
+    ("floor-clears-across-generations", Holds::Safety, FOREIGN_CLEAR, FOREIGN_CLEAR_OUTCOME,
         &[SEVEN_VERSIONS, CLEARS_ACROSS_GENERATIONS]),
-    ("floor-ignores-activation", "runSafety", UNACTIVATED_CLEAR, UNACTIVATED_CLEAR_OUTCOME,
+    ("floor-ignores-activation", Holds::Safety, UNACTIVATED_CLEAR, UNACTIVATED_CLEAR_OUTCOME,
         &[FLOOR_IGNORES_ACTIVATION]),
-    ("refused-drop-loses-the-floor", "runSafety", DROP_REFUSED, DROP_KEEPS_FLOOR_OUTCOME,
+    ("refused-drop-loses-the-floor", Holds::Safety, DROP_REFUSED, DROP_KEEPS_FLOOR_OUTCOME,
         &[SIX_VERSIONS, REFUSAL_LOSES_FLOOR]),
-    ("floor-ignores-the-flips-zero", "runSafety", FLIPS_ZERO_CLEAR, FLIPS_ZERO_CLEAR_OUTCOME,
+    ("floor-ignores-the-flips-zero", Holds::Safety, FLIPS_ZERO_CLEAR, FLIPS_ZERO_CLEAR_OUTCOME,
         &[FLOOR_IGNORES_FLIPS_ZERO]),
-    ("drop-timeout-commits-at-any-version", "runSafety", DROP_TIMEOUT, DROP_TIMEOUT_OUTCOME,
+    ("drop-timeout-commits-at-any-version", Holds::Safety, DROP_TIMEOUT, DROP_TIMEOUT_OUTCOME,
         &[SIX_VERSIONS, DROP_TIMEOUT_COMMITS]),
 ];
 
@@ -494,11 +504,14 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let name = "observe-accepts-any-result";
     let safety = format!("{FAMILY_NAME}-mutant-safety-{name}");
     cases.push(mutant(safety, "safety", mutation(name)?)?);
-    for (name, invariant, recipe, outcome, mutations) in OUTCOME_MUTANTS {
+    for (name, holds, recipe, outcome, mutations) in OUTCOME_MUTANTS {
         let held = format!("turn == {} implies ({outcome})", recipe.len());
-        let extra = match invariant {
-            "runSafety" => format!("  val runSafety = safety and ({held})\n"),
-            _ => format!("  val {invariant} = {held}\n"),
+        let (invariant, extra) = match holds {
+            Holds::Safety => (
+                "runSafety",
+                format!("  val runSafety = safety and ({held})\n"),
+            ),
+            Holds::Outcome => ("runOutcome", format!("  val runOutcome = {held}\n")),
         };
         let name = format!("{FAMILY_NAME}-mutant-{name}");
         cases.push(recipe_mutant(&name, invariant, recipe, mutations, extra)?);
