@@ -129,7 +129,7 @@ pub(crate) enum Disarm {
 }
 
 /// A one-shot deadline over one teardown or one bounded run of native
-/// calls. [`disarm`](Self::disarm) is its final checkpoint; dropping it ends
+/// calls. `disarm` is its final checkpoint; dropping it ends
 /// it.
 pub struct Watchdog {
     shared: Shared,
