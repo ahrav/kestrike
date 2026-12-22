@@ -298,9 +298,19 @@ fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) ->
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
 /// damaged suffix or omitted entries, or a warm load that ended refused.
+///
+/// A refused recovery of kind `fresh` on an entry that names no tenure is no refused restart. It is a fresh first
+/// acquisition's, of the volume the record names now, and states nothing of the restart an action admitted: the
+/// final entry of an incarnation whose fresh acquisition refused and reruns reads so (EARLY-END in `host::recover`).
+/// Every other refused recovery grades as a refused restart: one of kind `fresh` on an entry that names a tenure,
+/// which no early end's entry does, one of kind `restart` or `lineage`, one of kind `takeover` that [`took_over`]
+/// did not end the grade on, and one that names no kind. So no entry that states a refused recovery at the record's
+/// tenure reaches basic evidence.
 fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
-    let refused =
-        entry.recovery.outcome == Some(RecoveryOutcome::Refused) || entry.hold == Some(Hold::Held);
+    let untenured_fresh =
+        entry.recovery.kind == Some(RecoveryKind::Fresh) && entry.tenure.is_none();
+    let refused = (entry.recovery.outcome == Some(RecoveryOutcome::Refused) && !untenured_fresh)
+        || entry.hold == Some(Hold::Held);
     let withdrawn = entry
         .withdrawal
         .is_some_and(|cause| cause != Withdrawal::Planned);

@@ -44,6 +44,7 @@ thread_local! {
     static FRESH_LATCH: Cell<bool> = const { Cell::new(false) };
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
+    static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -69,6 +70,12 @@ pub(super) fn fresh_latch() -> bool {
 /// unlisted role's alike.
 pub(super) fn kept_order() -> bool {
     KEPT_ORDER.with(Cell::get)
+}
+
+/// The plant under which the final entry of an incarnation that ended ahead of serving credits its owned role in
+/// the producer-missing gauge.
+pub(super) fn early_credit() -> bool {
+    EARLY_CREDIT.with(Cell::get)
 }
 
 pub(super) fn unbound() -> bool {
@@ -111,6 +118,7 @@ pub(crate) fn armed() -> bool {
         &FRESH_LATCH,
         &UNORDERED,
         &KEPT_ORDER,
+        &EARLY_CREDIT,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -136,6 +144,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "fresh-latch" => &FRESH_LATCH,
         "unordered" => &UNORDERED,
         "kept-order" => &KEPT_ORDER,
+        "early-credit" => &EARLY_CREDIT,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -586,6 +595,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "fresh-latch",
         "unordered",
         "kept-order",
+        "early-credit",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4996,6 +5006,98 @@ fn the_control_whose_latch_keeps_the_freshness_rule_drops_the_held_restart_s_ent
     assert!(
         entries.is_empty(),
         "the planted fresh latch drops the held restart's entry: {entries:?}"
+    );
+}
+
+/// The status of shard 1's process with no tenure, in `phase` and with the exit label `ended`, whose entry names
+/// no tenure either and holds the role `Owner` alone: the shape of the final status of an incarnation that ended
+/// ahead of serving.
+fn untenured(phase: Phase, ended: Ended) -> Status {
+    let shard = Shard::new(1).unwrap();
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        ..VolumeEntry::unobserved(volume(1), shard)
+    };
+    Status {
+        entry: Some(entry),
+        ended: Some(ended),
+        ..Status::idle(shard, volume(1), run(1), phase)
+    }
+}
+
+/// The report the agent seals one report period behind its receipt of `status`, on a host that owns shard 1
+/// alone.
+fn sealed_untenured(status: Status) -> crate::failover::report::HostReport {
+    let mut agent = synced(&[record(1, OWN, Some(11))], &[status]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap()
+}
+
+/// The phase and the exit label of each entry of `report`.
+fn labels(report: &crate::failover::report::HostReport) -> Vec<(Option<Phase>, Option<Ended>)> {
+    (report.entries.iter())
+        .map(|entry| (entry.phase, entry.ended))
+        .collect()
+}
+
+/// An owned role whose one entry is the final entry of an incarnation that ended ahead of serving reads missing
+/// in the producer-missing gauge: the agent seals an entry that names no tenure under each phase but `Standby`,
+/// and credits its owned role only under `Parked`, whose process still runs, and `Held`. A final entry of phase
+/// `Starting`, `Recovering`, `Withdrawn` or `Closing` is sealed with its phase and exit label and leaves the
+/// role missing, and so does one of phase `Serving`, which no end builds; with that rule removed each of those
+/// rows reads the role produced. The agent latches none of these statuses, where it latches a held restart's:
+/// the report sealed past the freshness bound of a row's status holds no entry, also where the status names a
+/// target the synced record supports, as a latch asks.
+#[test]
+fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
+    let rows = [
+        (Phase::Starting, Ended::Rerun, 1),
+        (Phase::Starting, Ended::Fault, 1),
+        (Phase::Recovering, Ended::Held, 1),
+        (Phase::Withdrawn, Ended::Held, 1),
+        (Phase::Closing, Ended::Held, 1),
+        (Phase::Serving, Ended::Stopped, 1),
+        (Phase::Parked, Ended::Retire, 0),
+        (Phase::Held, Ended::Held, 0),
+    ];
+    for (phase, ended, missing) in rows {
+        let report = sealed_untenured(untenured(phase, ended));
+        assert_eq!(labels(&report), [(Some(phase), Some(ended))], "{phase:?}");
+        let expected = Members::Known {
+            used: missing,
+            limit: 1,
+        };
+        assert_eq!(
+            report.host.producer_missing, expected,
+            "{phase:?} {ended:?}"
+        );
+        let listed = record(1, OWN, Some(11));
+        let aimed = Status {
+            target: Some(Target::of(&listed)),
+            ..untenured(phase, ended)
+        };
+        let mut agent = synced(&[listed], &[aimed]);
+        let late = sealed_entries(&mut agent, 10 * STALE_US, &[], None);
+        assert!(late.is_empty(), "{phase:?}: {late:?}");
+    }
+}
+
+/// The control: a gauge that credits the final entry of an incarnation that ended ahead of serving reads the
+/// owned role produced, where the agent's rule reads it missing.
+#[test]
+fn the_control_that_credits_an_early_end_s_entry_reads_its_owned_role_produced() {
+    let status = untenured(Phase::Starting, Ended::Fault);
+    let report = planted("early-credit", || sealed_untenured(status));
+    assert_eq!(
+        labels(&report),
+        [(Some(Phase::Starting), Some(Ended::Fault))]
+    );
+    assert_eq!(
+        report.host.producer_missing,
+        Members::Known { used: 0, limit: 1 },
+        "the gauge credits the final entry of an incarnation that ended ahead of serving"
     );
 }
 

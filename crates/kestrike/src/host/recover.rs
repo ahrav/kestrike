@@ -34,6 +34,17 @@
 //!   enrollment write. Its wait and its enrollment issue no Register; a standby's pair is registered at the
 //!   device only by its takeover, at the takeover's own step, when the first Report lists none.
 //!   A named standby makes its local record durable before writing the pair enrollment for its live attach.
+//! - EARLY-END: three ends of an incarnation ahead of serving hand the host a final status with the report entry of
+//!   what the incarnation observed: a fresh first acquisition's refusal that asks no retirement and reruns
+//!   (`fresh_rerun_status`, which `incarnation::begin` hands over), a setup fault of a bring-up
+//!   (`setup_fault_status`, which [`bring_up`](super::serve::bring_up) hands over) and a bring-up that holds short
+//!   of `Live` over a root of an unsupported version (`unsupported_status`, which `serve::ended_short` hands
+//!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
+//!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
+//!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
+//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
+//!   `Announce::ended` in `incarnation`.
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -62,11 +73,13 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Phase, RecordedRole, RecoveryKind, RecoveryNext, RecoveryRefusal,
-    RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
+    held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::serving::State;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -74,7 +87,8 @@ use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BufferArena, Disk, OpenReason, Platform, ServingAuthority, ServingClock, Session, contain,
+    BufferArena, Disk, MetadataOutcome, OpenReason, Platform, ServingAuthority, ServingClock,
+    Session, contain,
 };
 
 /// What the records say this host is for its volume. A role selects a sequence and licenses no write, device
@@ -1241,6 +1255,107 @@ pub fn held_load_status(
         entry: Some(entry),
         ended: Some(Exited::Held),
         ..Status::idle(shard, holder.volume, run, Phase::Held)
+    })
+}
+
+/// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
+/// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
+/// label are the status's, and which holds `metadata` and the recovery part `recovery`. Every other field of the
+/// entry is absent or unavailable (NO-INVENTED-VALUES), so the entry has none of the held shapes.
+fn early_end(
+    (holder, shard, run): (&Holder, Shard, Run),
+    (phase, exit): (Phase, &Exit),
+    target: Option<Target>,
+    (metadata, recovery): (Option<Metadata>, RecoveryPart),
+) -> Status {
+    let ended = Some(Exited::from(exit));
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        metadata,
+        recovery,
+        phase: Some(phase),
+        ended,
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    Status {
+        target,
+        entry: Some(entry),
+        ended,
+        ..Status::idle(shard, holder.volume, run, phase)
+    }
+}
+
+/// The final status of an incarnation whose fresh first acquisition refused with no retirement request and reruns
+/// (EARLY-END): `exit` is [`Rerun::Records`] or [`Rerun::Unactivated`], and the last attempt `recovery` reads is a
+/// refused one of kind `fresh`, as [`recover`] left it for the incarnation that ended with `exit`. The status has
+/// the phase `Starting`, the phase of the one status that incarnation published, and no target: the refusal names
+/// no `(g, owner, E)`. Its entry holds the role `Owner`, as the role read gave it, and the recovery part `recovery`
+/// reads at `now_us`: kind `fresh`, outcome `refused`, the refusal's check and its next step.
+///
+/// `None` for every other end. A refusal that ends [`Exit::Deposed`] found a later tenure, so the role no longer
+/// stands. A refusal that parks keeps the `Starting` status of its process, which still runs, and a request to
+/// retire parks on a status of its own. An end with no refused fresh attempt has no refusal to state: a restart's
+/// end, an attempt that still runs, as after a sequence that unwound, and no attempt. A refusal whose end unwound
+/// as its clock or its connector dropped ends [`Rerun::Unwound`], which states the unwind.
+pub(super) fn fresh_rerun_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let part = recovery.recovery(now_us);
+    let refused =
+        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
+    let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
+    (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+/// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
+/// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
+/// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind
+/// whose wait it replaces the wait's last `Standby` status in the agent's table once the agent takes it. Its
+/// entry holds the role
+/// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
+/// it has no reading to date one at. `None` for every other exit.
+pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+    let unobserved = (None, RecoveryPart::UNAVAILABLE);
+    matches!(exit, Exit::Fault(_))
+        .then(|| early_end(key, (Phase::Starting, exit), None, unobserved))
+}
+
+/// The final status of an incarnation whose bring-up held short of `Live` over a root of an unsupported version
+/// (EARLY-END): `exit` is [`Exit::Held`] and `metadata` is [`MetadataOutcome::Unsupported`], an outcome under which
+/// the owner reports no refused load. The
+/// status has the phase the serving duties' publication states for `state`, the owner's authority state
+/// (`Recovering` for an authority that stands, `Withdrawn` or `Closing`), the exit label `held` and `target` the
+/// `(g, owner, E)` of the tenure the incarnation's own sequence acquired. Its entry holds the role `Owner`, metadata
+/// `unsupported` and the recovery part `recovery` reads at `now_us`. `None` for every other end: another exit,
+/// every other metadata outcome, a refused load's `Unloadable` among them, whose final status [`held_load_status`]
+/// builds, and an authority that serves, which no rise that held short of `Live` reads.
+///
+/// The label `held` reads the process held to the agent's host-health rule from the turn in which the agent takes
+/// this status, where the `Starting` status of the volume's next incarnation has not replaced it in the cell
+/// first. Without this status the first status to read so is that `Starting` status, which carries the label of
+/// this exit.
+pub(super) fn unsupported_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, MetadataOutcome),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Held { recovery: target } = *exit else {
+        return None;
+    };
+    let phase = match state {
+        State::PreBoundary | State::Recovering => Phase::Recovering,
+        State::Withdrawn => Phase::Withdrawn,
+        State::Closed => Phase::Closing,
+        State::Serving => return None,
+    };
+    matches!(metadata, MetadataOutcome::Unsupported { .. }).then(|| {
+        let observed = (Some(Metadata::Unsupported), recovery.recovery(now_us));
+        early_end(key, (phase, exit), Some(target), observed)
     })
 }
 
