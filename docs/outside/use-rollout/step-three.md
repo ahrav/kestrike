@@ -65,7 +65,8 @@ of a move have no occasion yet.
 | a reading of the code alone | 21 | 1,001 |
 | the code contradicts the sentence | 0 | 0 |
 
-The table cites 59 existing cases and 3 added ones. The 59 pass at the base. 12 of them were read whole, and the
+The table cites 60 existing cases and 3 added ones. The 60 pass at the base. 33 of them were read whole, among
+them each of the 28 that sentences 005 to 083 cite, and the
 others are cited by their name and their own text. Two sentences,
 128 and 129, differ from another part of the same runbook and are set out below.
 
@@ -131,6 +132,29 @@ The reason `handoff-cap` has no case: a first `HostMove` reads it only on a flig
 transfers than the cap, which a rebuilt log can give. Every command that step 3 names for a move is answered by the
 gate as the sentence says, in the situation the sentence names.
 
+## The reads ahead of a move, and what the gate holds of each
+
+Sentences 005 to 033 give a move its preconditions. The gate decides a first `HostMove` on the tick's view. It
+reads no list of builds, no stored format and no record of a comparison.
+
+| Precondition | Sentences | Does the gate hold it at a first `HostMove`? | Ground |
+| --- | --- | --- | --- |
+| the host owns no shard | 005, 026 | yes: `owns` | `host_move::a_host_move_is_refused_for_an_owner_and_for_a_host_the_view_does_not_list` |
+| no transfer onto the host until the move ends | 026 | yes: a `Handoff` reads `host-move` | `host_move::a_handoff_onto_a_host_under_a_move_outside_the_gate_is_refused_until_the_move_ends` |
+| the owners the host stands by for can lose it | 029 to 033 | yes, at the `HostMove` and as the list's refusal on each later tick | `host_move::a_standing_move_lists_the_refusal_...`, `moves::the_list_shows_...` |
+| a set for each digest a fresh host reports, compatible with the target's | 016 | in part: under an installed release and against that release's own list, a fresh report of the moved host or of any other host reads `digest` or `incompatible`. A stale report is not read, and a gate that holds no release reads no build | `moves::a_first_host_move_reads_each_fresh_host_s_build_against_the_installed_release_and_no_stale_report` |
+| the directory's version and shard list stay in force | 010, 011 | in part: a view that omits the host lapses the move | `host_move::a_tick_whose_view_no_longer_lists_the_host_lapses_its_move` |
+| the moved host's report is fresh | 016, 023 | no: the move reads `Accepted` on a stale report | the `moves::` case above |
+| step 1's two lists, read again with their stops | 006, 007, 012 to 015 | no | read in `Gate::joins` |
+| every stored shard record in a format the target reads | 008, 009 | no | read in `Gate::joins` |
+| the format comparison record check | 016 | no | read in `Gate::joins` |
+| the current deployment check | 016, 022 | no | read in `Gate::joins` |
+| no other writer gives the host a shard | 027 | no: the next tick lapses the move and stops nothing | `host_move::a_tick_that_reads_the_host_as_an_owner_lapses_its_move_and_keeps_the_host_out_of_every_handoff` |
+
+The gate holds 3 of the 11 whole and 2 in part. The other 6 rest on the controller alone, and a `HostMove` sent
+without them reads `Accepted`. Of the reads those 6 need, the stored shard record's format is printed by
+`kestrike-record`, and the record that holds either list of step 1 stands under a blocked mark in step 1.
+
 ## The bound of a refused move against a healthy wave
 
 Sentence 036 bounds the wait behind a refused `HostMove` at one progress bound from the first refusal, for
@@ -188,7 +212,7 @@ above, and the others are read in the code:
 
 - No controller ran, since the tree ships none. The 84 sentences of class `R` have no code behind them.
 - 21 of the 95 sentences that state what the code does rest on a reading of the code alone.
-- 47 of the 59 cited existing cases were not read whole.
+- 27 of the 60 cited existing cases were not read whole. Sentences 084 to 173 cite each of them.
 - The step's fields outside the Action, 1,375 words, were read and not split.
 - The loop's clock (077) and the owner's answer `LowSequence` (085) were read in earlier work on this
   directory's other files and not again.
@@ -268,7 +292,7 @@ above, and the others are read in the code:
 | 069 | `G` |  | case | rollout host_move::the_wave_admits_no_restart_of_an_owner_whose_standby_is_under_a_move; host_move::a_host_under_a_move_takes_a_place_under_the_host_cap_until_its_move_ends |
 | 070 | `R` |  |  | a host that gained a shard stays in place |
 | 071 | `G` |  | case | rollout rules::a_host_that_owned_no_shard_and_gains_two_keeps_its_slot_between_them |
-| 072 | `P` | g | case | rollout rules::a_finished_release_stays_done_when_a_shard_moves_onto_one_of_its_hosts |
+| 072 | `P` | g | case | rollout rules::a_finished_release_stays_done_when_a_shard_moves_onto_one_of_its_hosts; complete::a_member_handed_to_a_host_of_a_done_color_holds_its_wave |
 | 073 | `G` | B | read | fn document of crates/kestrike-reconciler/src/status.rs prints state and reason alone |
 | 074 | `R` |  |  | a later color waits |
 | 075 | `R` |  |  | the bound of that wait |
