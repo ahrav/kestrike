@@ -2177,7 +2177,14 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         assert_eq!(root(name, lib, spaced, &listed), Ok(()), "{name}");
         let wrapped = format!("mod wrap {{\n    {format}\n    {include}\n}}");
         let annotated = "include!(concat!(env!(\"OUT_DIR\"), /** The list. */ \"/tools.rs\"));";
-        for tools in ["mod group;", "include!(\"tools.rs\");", &wrapped, annotated] {
+        let regrouped = "include!(concat!(env!(\"OUT_DIR\")), \"/tools.rs\");";
+        for tools in [
+            "mod group;",
+            "include!(\"tools.rs\");",
+            &wrapped,
+            annotated,
+            regrouped,
+        ] {
             assert!(rust_tokens::read(tools).is_ok(), "{tools} lexes");
             let unplaced = Err(format!(
                 "{TOOLS}: the top level holds no include ! {INCLUDED}"
