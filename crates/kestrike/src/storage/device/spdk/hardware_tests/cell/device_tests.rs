@@ -82,6 +82,11 @@ impl Chain<'_> {
         if mount != self.mount {
             return Err("the name reaches the directory across a mount".to_owned());
         }
+        let unread =
+            |error: std::io::Error| format!("the descriptor's mount ID is unread: {error}");
+        if super::device::mount_id(dir).map_err(unread)? != self.mount {
+            return Err("the descriptor reaches the directory across a mount".to_owned());
+        }
         Ok(())
     }
 
@@ -101,6 +106,10 @@ impl Chain<'_> {
         let read = |named: bool| {
             if BuildScratch::identity(&self.root)? != self.own {
                 return Err("the root's descriptor names another directory".to_owned());
+            }
+            if BuildScratch::root_mount(&self.root)? != self.mount {
+                let across = "the root's descriptor reaches its directory across a mount";
+                return Err(across.to_owned());
             }
             let mut parent = &self.root;
             for (name, dir, admitted) in &self.below {
@@ -285,11 +294,10 @@ impl BuildScratch {
     }
 
     fn chain<'w>(&self, device: u64, mounted: Mounted<'w>) -> Result<Chain<'w>, String> {
-        let root = self.own_root(mounted)?;
-        let unread = |error: std::io::Error| format!("the root's mount ID is unread: {error}");
+        let (root, mount) = self.own_root(mounted)?;
         Ok(Chain {
             own: (self.device, self.inode),
-            mount: super::device::mount_id(&root).map_err(unread)?,
+            mount,
             root,
             device,
             mounted,
@@ -352,14 +360,24 @@ impl BuildScratch {
         Ok(())
     }
 
-    /// `mounted` receives a clone of the held root, so a reader that rebinds its descriptor leaves `self.root` on the held directory. `own_root` returns the clone once `mounted` answers `Ok(false)` for it and its device and inode equal `(self.device, self.inode)`.
-    fn own_root(&self, mounted: Mounted<'_>) -> Result<std::fs::File, String> {
+    /// `mounted` receives a clone of the held root, so a reader that rebinds its descriptor leaves `self.root` on the held directory. `own_root` returns the clone with its mount ID once `mounted` answers `Ok(false)` for it, its device and inode equal `(self.device, self.inode)`, and its mount ID equals the one read before `mounted` ran.
+    fn own_root(&self, mounted: Mounted<'_>) -> Result<(std::fs::File, u64), String> {
         let root = self.root.try_clone().map_err(|error| error.to_string())?;
+        let mount = Self::root_mount(&root)?;
         Self::unmounted(&root, mounted)?;
         if Self::identity(&root)? != (self.device, self.inode) {
             return Err("the root's descriptor names another directory".to_owned());
         }
-        Ok(root)
+        if Self::root_mount(&root)? != mount {
+            let across = "the root's descriptor reaches its directory across a mount";
+            return Err(across.to_owned());
+        }
+        Ok((root, mount))
+    }
+
+    fn root_mount(root: &std::fs::File) -> Result<u64, String> {
+        let unread = |error: std::io::Error| format!("the root's mount ID is unread: {error}");
+        super::device::mount_id(root).map_err(unread)
     }
 
     fn identity(dir: &std::fs::File) -> Result<(u64, u64), String> {
@@ -7707,6 +7725,83 @@ fn a_walk_whose_pending_directory_s_name_and_descriptor_take_another_directory_b
 }
 
 #[test]
+fn a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_another_mount_is_refused_and_keeps_its_tree()
+ {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_another_mount_is_refused_and_keeps_its_tree",
+    );
+    let what = "a bind view of a walked directory";
+    super::binding_tests::in_namespaces(id, what, viewed_through_another_mount);
+}
+
+fn viewed_through_another_mount() -> Result<(), String> {
+    bind_admitted()?;
+    let rows = [
+        (Entry::Reset, true),
+        (Entry::Cleanup, true),
+        (Entry::Sentinel, true),
+        (Entry::Reset, false),
+        (Entry::Cleanup, false),
+    ];
+    let mut unheld = Vec::new();
+    for (entry, of_root) in rows {
+        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        let root = scratch.path().to_owned();
+        std::fs::create_dir(root.join("state")).unwrap();
+        put(&root.join("state/kept"), b"kept").unwrap();
+        let source = match of_root {
+            true => root.clone(),
+            false => root.join("state"),
+        };
+        let view = other.path().join("view");
+        std::fs::create_dir(&view).unwrap();
+        bind(&source, &view).unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
+        let through = BuildScratch::directory(&view).unwrap();
+        let named = BuildScratch::located(&source).unwrap();
+        let mount = |dir: &std::fs::File| super::device::mount_id(dir).ok();
+        let same = BuildScratch::identity(&through) == BuildScratch::identity(&named);
+        let apart = mount(&through) != mount(&scratch.root);
+        let premise = same && apart && mount(&named) == mount(&scratch.root);
+        let at = u32::from(!of_root);
+        let whole = Some(entries(&root));
+        let calls = Cell::new(0);
+        // SAFETY: The case permits subsequent uses of any descriptor rebound by `swapping` to access the view's directory.
+        let swapped = unsafe { swapping(&through, at, &calls) };
+        let left = match entry {
+            Entry::Reset => scratch.renewed_under(&root.join("state"), false, &swapped),
+            Entry::Cleanup => scratch.walked(scratch.device, &swapped, Walk::new()),
+            Entry::Sentinel => {
+                let kept = kept_below_under(&scratch, Path::new("fresh"), &swapped);
+                kept.err().into_iter().collect()
+            }
+        };
+        let line = match of_root {
+            true => format!(
+                "{}: the root's descriptor reaches its directory across a mount",
+                root.display()
+            ),
+            false => format!(
+                "{}: the descriptor reaches the directory across a mount",
+                root.join("state").display()
+            ),
+        };
+        let tree = root.is_dir().then(|| entries(&root));
+        let found = (premise, left, calls.get(), tree);
+        let stood = (true, vec![line], at + 1, whole);
+        unbind(&view).unwrap_or_else(|error| panic!("the view's unmount: {error}"));
+        if found != stood {
+            unheld.push(format!(
+                "{entry:?}, the root's descriptor rebound: {of_root}: the premise, the lines, the mount reads and the tree {found:?} for {stood:?}"
+            ));
+        }
+    }
+    let none = Vec::<String>::new();
+    assert_eq!(unheld, none, "the rows that do not hold");
+    Ok(())
+}
+
+#[test]
 fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_refused_and_keeps_the_moved_tree()
  {
     let id = concat!(
@@ -7717,27 +7812,29 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-fn bound_at_the_vacated_name() -> Result<(), String> {
-    use std::os::fd::AsRawFd;
+fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    let bind = |source: &Path, over: &Path| {
-        let (source, over) = (path(source), path(over));
-        let (kind, data) = (std::ptr::null(), std::ptr::null());
-        // SAFETY: `source` and `over` are NUL-terminated and outlive the call, and a bind mount accepts null type and data pointers.
-        match unsafe { libc::mount(source.as_ptr(), over.as_ptr(), kind, libc::MS_BIND, data) } {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
-    };
-    let unbind = |over: &Path| {
-        let over = path(over);
-        // SAFETY: `over` is NUL-terminated and outlives the call.
-        match unsafe { libc::umount2(over.as_ptr(), libc::MNT_DETACH) } {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
-    };
+    let (source, over) = (path(source), path(over));
+    let (kind, data) = (std::ptr::null(), std::ptr::null());
+    // SAFETY: `source` and `over` are NUL-terminated and outlive the call, and a bind mount accepts null type and data pointers.
+    match unsafe { libc::mount(source.as_ptr(), over.as_ptr(), kind, libc::MS_BIND, data) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn unbind(over: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `over` is NUL-terminated and outlives the call.
+    match unsafe { libc::umount2(over.as_ptr(), libc::MNT_DETACH) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),
@@ -7753,7 +7850,12 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
         }
         Err(error) => panic!("the probe's bind mount failed: {error}"),
     }
-    drop(probe);
+    Ok(())
+}
+
+fn bound_at_the_vacated_name() -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    bind_admitted()?;
 
     let across = "the name reaches the directory across a mount";
     let first = |name: &str| format!("{name}: {across}");
