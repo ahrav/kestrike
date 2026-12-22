@@ -1754,7 +1754,9 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
     let slot_units = 1000;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
     assert_eq!(chunk, 384, "one window's chunk state at one destination");
-    for (destinations, window) in [(1, 384), (4, 1536)] {
+    // Each window adds one `Arc` block of two counts and two vectors for the chunk the owner stitches.
+    let stitched = (2 * size_of::<usize>() + 2 * size_of::<Vec<u64>>()) as i128;
+    for (destinations, window) in [(1, 384 + stitched), (4, 1536 + stitched)] {
         let at = |units: u32| {
             let held = (1, UNIT_LEN);
             SlotDecode::bytes((units, slot_units), &limits, destinations, held).unwrap() as i128
