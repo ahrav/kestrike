@@ -139,7 +139,9 @@ pub trait LocalRecords {
     /// Durably removes the exclusion [`LocalRecords::retain_refusal`] recorded for `record`; an absent exclusion
     /// counts as removed. A failed removal returns its error with the exclusion recorded, or with the local record
     /// removed when the exclusion can be neither kept nor recorded again; when that removal also fails, it returns
-    /// with the exclusion gone and the local record in place.
+    /// with the exclusion gone.
+    /// A failed unlink leaves the local record in place.
+    /// If opening or syncing the record's directory fails after the unlink, a crash may restore the record.
     fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 

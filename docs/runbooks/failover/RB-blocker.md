@@ -1037,7 +1037,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`). The attach takes the first
   refusal that applies, in the corruption table's order: the slot's verdict, `Unreadable`, `OtherEncoding`,
-  `StaleWrite`, then `Unrestorable`. So a load that holds a failed block below the certified end and also such a
+  `StaleWrite`, then `Unrestorable`, with one exception: a slot's verdict of `Entries` or `Units` by a rule of
+  the final set, the slot's entries and its suffix's together, yields to `Unreadable` where a block of the suffix
+  failed its read (row `attach-unreadable`). So a load that holds a failed block below the certified end and also such a
   block at or above it refuses `Unloadable(OtherEncoding)`, and the `StaleWrite` refusals of the sentence before
   stand for a load with no unread unit or block and no such block. For `OtherEncoding` the entry reads
   `entries.load_refusal` `other-encoding`, which names a block whose bytes verify under the encoding of the other
@@ -1241,7 +1243,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   suffix longer than this build's delta region of `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`),
   the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
   slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
-  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal. Where
+  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal, which
+  reads `Unloadable(Unreadable)` in place of an `Entries` or `Units` by a rule of the final set where a block of
+  the suffix failed its read. Where
   the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
   with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
   the entry to the recovery guide's `load-refused` row. The load records the cause `Saved` for the suffix past its
@@ -1329,30 +1333,20 @@ While the remedy is open, the operator does not:
   of the device lock, and every other attach of the driver that reaches the device acceptance record with such a
   kind ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
   production attach of this build reaches that encoder, or the decoder of
-  sealed roots its read range declares. Step 1's comparison reads the ranges of the builds the hosts report and no
-  device. For the `recovery block` family alone, it passes a rollback from a
-  build that reads `0x8004` and writes within `0x8004` to `0x8005` to this build, and refuses a rollback from such
-  a build that writes `0x8005` to a build whose declared read range leaves `0x8005` out; the rollback still needs
-  every other family
-  and the rest of step 1 to pass. A rollback that passes to this build restarts no host that owns a shard of
-  `Instance` or `Attached` reach: the shard's record names no standby, so every check of that host's candidate
-  ends in a refusal, `no-standby` where no earlier check refuses. The host keeps running the other build with its
-  `nvme` or `hdd` device attached, and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's
-  deviation). A host that comes to run this build with such a device refuses it
-  as above, retained and unwritten by this build, until a build that attaches its kind runs. A
-  device of the zone that a build declaring writes of `0x8005` attached may hold a `0x8005` root after that build
-  has left the reports, and the comparison can then pass a build whose declared read range leaves `0x8005` out:
-  step 1 reads the list of
-  the builds that attached a device of the zone ahead of its comparison and ends the rollback there, and step 2
-  reads it again ahead of each send. Those reads cover nothing behind the gate's decision: an accepted rollback
-  admits and delivers restarts on later ticks with no read of that list, and the controller's hold on attaches by
-  builds that declare writes of `0x8005`, taken before step 2's last read of the list and standing until the end
-  that step 2's action states for it, is `TBD - BLOCKS EXECUTION`. Do not roll
-  the zone back to a build whose declared read range leaves `0x8005` out while the zone retains a device that a
-  build declaring writes of `0x8005` attached, and escalate to
-  `{escalation_owner}`. A build that meets volumes a newer
-  build formatted raises the same request, which names the newer version: do not serve it while a rollback is
-  being undone.
+  sealed roots its read range declares. [RB-rollback](RB-rollback.md) states what its step 1 compares for this
+  family and where it ends a rollback (What the code does, and steps 1 and 2). For the `recovery block` family
+  alone, the comparison passes a rollback to this build from a build that reads `0x8004` to `0x8005` and writes
+  within that range, and refuses one from a build that declares writes of `0x8005` to a build whose declared read
+  range leaves `0x8005` out; and step 1 ends a rollback, with the current artifact in place, to an earlier
+  artifact whose declared read range leaves `0x8005` out once a build that declares writes of `0x8005` has
+  attached a device of the zone. A rollback that passes to this build restarts no host that owns a shard of
+  `Instance` or `Attached` reach ([RB-wave](RB-wave.md) step 1's deviation): that host keeps running the other
+  build with its `nvme` or `hdd` device attached, and a host that comes to run this build with such a device
+  refuses it as above, retained and unwritten by this build, until a build that attaches its kind runs. A volume
+  that a newer build formatted ends this build's bootstrap `ForeignFormat` as an earlier build's does, and the
+  zone loop reads a retirement request in that entry only on a shard of `Shared` reach whose tenure stands
+  (`requests_retirement` in `failover/zone_loop/plan.rs`). The report carries the label and neither the slot nor
+  the version: step M1 reads them, and step M3 gives a newer build's root no exit while a rollback is open.
 
 ### Step M1: Recognise the refusal
 

@@ -566,25 +566,32 @@ fn the_format_table_s_source_names_no_status_schema() {
     assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
-fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
+type Make = fn(Release) -> Command;
+
+/// The decision on a `Start` or a `Rollback` of color A for a release that lists `sets[0]` for the build the hosts
+/// report and `sets[1]` for the build sent. Where `third` is given, host 4, of color B and last in zone order,
+/// reports a third build that the release lists with that set. With `halt` the gate holds a latched halt and no
+/// unreleased action when it takes the command.
+fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: bool) -> TickOutcome {
+    const THIRD: [u8; 32] = [0x3C; 32];
+    let (mut gate, mut world) = (gate(), solo());
+    if halt {
+        tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        world.later(10_001);
+        let stopped = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(stopped.state, State::Halted);
+        let id = gate.unreleased().next().unwrap().id;
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+        world.later(1);
+    }
     let mut release = release(2, NEW);
-    release.formats = vec![(OLD, present), (NEW, target)];
-    let command = if !back {
-        start(A, release)
-    } else {
-        Command::Rollback {
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release,
-        }
-    };
-    tick(&mut gate(), &mut solo(), vec![command])
+    release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+    if let Some(third) = third {
+        release.formats.push((THIRD, third));
+        world.hosts.get_mut(&host(4)).unwrap().digest = Some(THIRD);
+    }
+    tick(&mut gate, &mut world, vec![command(release)])
 }
 
 /// `set` with `versions` as the row of `family`.
@@ -603,14 +610,21 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
     let writer = with_row(current, block, Versions::both(atomic, sealed));
     let peer = with_row(current, block, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        ("onto a writer", false, current, writer, ok),
-        ("back from a writer", true, writer, current, ok),
-        ("onto a writer over a peer", false, peer, writer, no),
-        ("back from a writer to a peer", true, writer, peer, no),
-        ("back from an atomic peer", true, peer, current, ok),
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let [c, w, p] = [current, writer, peer];
+    let stop = Decision::Refused(Reason::Halted);
+    for (what, command, sets, third, expected) in [
+        ("onto a writer", onto, [c, w], None, ok),
+        ("back from a writer", back, [w, c], None, ok),
+        ("onto a writer over a peer", onto, [p, w], None, no),
+        ("back from a writer to a peer", back, [w, p], None, no),
+        ("back from an atomic peer", back, [p, c], None, ok),
+        ("onto a writer, third reader", onto, [c, w], Some(c), ok),
+        ("onto a writer, third peer", onto, [c, w], Some(p), no),
+        ("back to a peer, third reader", back, [c, p], Some(c), ok),
+        ("back to a peer, third writer", back, [c, p], Some(w), no),
     ] {
-        let outcome = sent(back, present, target);
+        let outcome = sent(command, sets, third, false);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),
@@ -618,6 +632,11 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
             "{what}: {:?}",
             outcome.admitted
         );
+        // A latched halt refuses a `Start` ahead of the format check and passes a `Rollback` to it.
+        let started = matches!(command(release(2, NEW)), Command::Start { .. });
+        let under_halt = if started { stop } else { expected };
+        let halted = sent(command, sets, third, true);
+        assert_eq!(halted.decisions, [under_halt], "{what}, halted");
     }
 }
 
@@ -784,39 +803,40 @@ fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build
     let current = FormatSet::current();
     let (form_0, writer) = checkpoint_builds(current);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        ("onto this build", false, form_0, current, ok),
-        ("back from this build", true, current, form_0, ok),
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    for (what, command, present, target, expected) in [
+        ("onto this build", onto, form_0, current, ok),
+        ("back from this build", back, current, form_0, ok),
         (
             "onto a writer of family version 2 over a build of form 0",
-            false,
+            onto,
             form_0,
             writer,
             no,
         ),
         (
             "back from a writer of family version 2 to a build of form 0",
-            true,
+            back,
             writer,
             form_0,
             no,
         ),
         (
             "onto a writer of family version 2 over this build",
-            false,
+            onto,
             current,
             writer,
             no,
         ),
         (
             "back from a writer of family version 2 to this build",
-            true,
+            back,
             writer,
             current,
             no,
         ),
     ] {
-        let outcome = sent(back, present, target);
+        let outcome = sent(command, [present, target], None, false);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),

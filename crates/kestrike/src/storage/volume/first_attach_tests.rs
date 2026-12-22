@@ -139,14 +139,20 @@ fn a_single_reach_kind_attaches_with_all_four_supplies_accepted_and_opens_warm_u
         shared.live,
         "premise: the sealed checkpoint loads warm: {shared:?}"
     );
-    let versions = [0, 4096].map(|at| {
-        let media = a.media.borrow();
-        u32::from(u16::from_le_bytes([media[at + 8], media[at + 9]]))
+    // A root block holds its encoding version, little-endian, in the two bytes behind its eight-byte magic.
+    const VERSION_AT: usize = 8;
+    let versions = [0, 4096].map(|slot| {
+        let version = a.media.borrow()[slot + VERSION_AT..][..2].try_into();
+        (slot, u32::from(u16::from_le_bytes(version.unwrap())))
     });
     let range = crate::failover::rollout::FormatSet::current();
     let range = range.versions(crate::failover::rollout::Family::RecoveryBlock);
-    for version in versions {
-        assert_eq!(version, u32::from(crate::storage::RECOVERY_SEALED_VERSION));
+    for (slot, version) in versions {
+        assert_eq!(
+            version,
+            u32::from(crate::storage::RECOVERY_SEALED_VERSION),
+            "the root at byte {slot} of the sealed area records the sealed version"
+        );
         assert!(
             (range.reads.0..=range.reads.1).contains(&version),
             "the recovery block's read range {:#x}..={:#x} holds the recovered root version {version:#x}",

@@ -493,10 +493,14 @@ mod verification {
     #[kani::unwind(17)]
     fn each_planted_window_differs_from_the_reference() {
         let (token, delta, state, _, mut reference, mut machine) = setup();
-        for _ in 0..2 {
+        let mut first = reference;
+        for event in 0..2 {
             let step = Step::any();
             step.reference(&mut reference, state, delta);
             step.step(&mut machine);
+            if event == 0 {
+                first = reference;
+            }
         }
         let at: u64 = kani::any();
         let now: u64 = kani::any();
@@ -530,6 +534,12 @@ mod verification {
         kani::cover!(
             matches!(renewed_at_close, Outcome::Moved { .. }) && reference_refuses,
             "a planted earlier close renews on the refresh the reference refuses at its close"
+        );
+        kani::cover!(
+            matches!(renewed_at_close, Outcome::Moved { .. })
+                && reference_refuses
+                && first.closed != reference.closed,
+            "a planted earlier close renews on the refresh the reference refuses at a close the second event set"
         );
         kani::cover!(
             matches!(admitted_after_close, Outcome::Admitted(_))

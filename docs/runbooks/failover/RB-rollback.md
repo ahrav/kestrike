@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 69 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -160,6 +160,12 @@ generations only rise across it. A shard record that names no checkpoint where t
   range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
   retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
   the same way.
+  Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
+  was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
+  earlier artifact's set declares, also for an artifact that reads volume format 4, shard record format 4 and
+  the sealed root version, which no build of either list could stop: an unknown fact blocks
+  ([the rules every runbook follows](README.md#rules-every-runbook-follows)), and this step's Evidence holds
+  both lists.
   Then read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and the shard record of every shard row ([reading a store record](README.md#reading-a-store-record)). Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
   [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists the table's keys, read each record the listing
   names ([reading a store record](README.md#reading-a-store-record)), the record of a shard that the
@@ -212,7 +218,9 @@ generations only rise across it. A shard record that names no checkpoint where t
   of both lists and of the shard records under the hold, and behind its record and deployment checks. A family fails in either direction: the procedure ends here with the current
   artifact in place. The gate refuses that artifact `incompatible` where the tick that takes the command reads,
   from a fresh report, a digest whose entry in the release fails the comparison against the target's entry: its
-  refusal follows the release's entries. The format comparison record shows that those entries equal the
+  refusal follows the release's entries. It makes that check only for a command it would install: a repeat of
+  the installed release under the installed authorization, and a rollback of an earlier color of the installed
+  release, read `Accepted` ahead of it and change nothing (`Gate::start`). The format comparison record shows that those entries equal the
   sets the builds declare. A wave in flight goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
@@ -236,8 +244,12 @@ generations only rise across it. A shard record that names no checkpoint where t
   recorded row stays `Replacing` at `Issued` under the earlier artifact, that create is one cause, beside creates
   that keep failing or return an unknown outcome, and `status.json` does not tell them apart: its row prints no
   volume at `Issued`. Such a create goes on only under an artifact of this revision or later: roll forward.
-- **Retry or reconcile:** none.
-- **Rollback or roll-forward:** roll forward to a newer compatible artifact instead.
+- **Retry or reconcile:** where the step ended on a list, a listed build's format set, a shard record or a
+  record's format that could not be read, read it again once it can be read and take the Action again from
+  its start; every other end of this step has no retry.
+- **Rollback or roll-forward:** roll forward to a newer compatible artifact instead, by [RB-wave](RB-wave.md),
+  whose step 1 reads the same two lists and shard records: where this step ended on a read it could not make,
+  that wave ends at its step 1 as well until the read can be made.
 - **Evidence:** the two lists of the precondition with each build's declared format set, the listing of the
   stored shard records, each record's format as read, each absence confirmed and each record whose format
   could not be read, the comparison where the
@@ -258,7 +270,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   halted: it goes out under a current authorization for its own release, behind that step's proof that the canary
   is abandoned and behind the Action's pre-send checks for its own release, and no renewal of the abandoned release is sent, since such a renewal admits nothing behind its abandoned canary. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew.
 - **Target proof:** the release names the earlier artifact's digest as its target and holds one format set for it
-  and one for every digest a fresh host of the zone reports (step 1's list), and the format comparison record
+  and one for every digest a fresh host of the zone reports (the digests step 1's comparison reads), and the format comparison record
   from RB-activation step 11 names this release id, target digest and format list and shows that every listed
   set matched its artifact in every format family. The release id is bound to no other target or descriptor: the gate holds no restart of that id toward another digest and no restored record of members of that id under another target, and the installed release, or on the gate of a reopen while the halt it carries stands and no wave is installed the release that gate carries (step 3), carries that id only where it equals this release in every field (`Gate::start`); a release that changed in a
   field, its target, configuration, policy, color order or format list, takes a new release id. A new release id
