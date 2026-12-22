@@ -1157,6 +1157,46 @@ pub(crate) fn owner_records(setup: &Setup) -> super::authority::FreshRecords<'_>
 }
 
 #[test]
+fn a_local_record_written_under_a_umask_that_clears_the_owner_s_write_bit_is_one_its_reader_loads()
+{
+    use crate::failover::restart::LocalSource;
+    super::fixture::in_own_working_directory(|| {
+        let mut setup = owner_setup();
+        let record = crate::failover::fresh::tests::local_record();
+        fs::remove_file(setup.state.join("authority")).unwrap();
+        assert_eq!(
+            setup.lock.local(),
+            Err(crate::failover::restart::Local::Absent),
+            "premise: the state directory holds no record ahead of the write"
+        );
+        // SAFETY: `umask` takes the mask by value and always returns the previous mask.
+        let before = unsafe { libc::umask(0o277) };
+        let plain = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(setup.state.join("plain"))
+            .and_then(|file| file.metadata())
+            .map(|meta| meta.mode() & 0o777);
+        let written = setup.lock.persist_local(&record);
+        // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(0o277)`.
+        unsafe { libc::umask(before) };
+        assert_eq!(
+            plain.ok(),
+            Some(0o400),
+            "premise: a plain create of mode 0600 under the umask 0277 takes its mode from the umask"
+        );
+        fs::remove_file(setup.state.join("plain")).unwrap();
+        let mode = fs::metadata(setup.state.join("authority")).map(|meta| meta.mode() & 0o777);
+        assert_eq!(
+            (written, mode.ok(), setup.lock.local()),
+            (Ok(()), Some(0o600), Ok(record)),
+            "(the write, the record's mode, the read)"
+        );
+    });
+}
+
+#[test]
 fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
