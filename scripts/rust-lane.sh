@@ -236,7 +236,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own. The remaining nine tests create tmpfs, ramfs, sysfs, or bind mounts in user namespaces of
+# procfs in namespaces of its own. The remaining eleven tests create tmpfs, ramfs, sysfs, or bind mounts in user namespaces of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -250,6 +250,8 @@ MOUNT_CASE=(
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
+  soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
+  soak::receipt::tests::a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt
   bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run
   bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
   bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
