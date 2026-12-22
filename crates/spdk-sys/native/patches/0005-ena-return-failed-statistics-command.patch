@@ -2,9 +2,9 @@ net/ena: return a failed statistics command from both reads of statistics
 
 The driver reads its extended statistics in two functions. ena_xstats_get
 reads every statistic at once, and ena_xstats_get_by_id reads the IDs its
-caller names. Each fills a local array through ena_copy_customer_metrics and
-a local structure through ena_copy_ena_srd_info, by one admin command each,
-and reads the customer metrics and the SRD statistics out of the two.
+caller names. For the customer metrics each fills a local array through
+ena_copy_customer_metrics, and for the SRD statistics a local structure
+through ena_copy_ena_srd_info, by one admin command each.
 
 Behind 0004-ena-report-failed-metrics-copy.patch the metrics copy returns
 the failure of its command. ena_xstats_get took no notice of it: where the
@@ -59,12 +59,12 @@ a layer below the copies. The lines are the pinned commit's.
 
 The patch adds one symbol to the driver's object,
 ena_xstats_return_failed_command, which no code reads. The two reads and the
-two copies are static functions that keep their names, so the symbol table
-of the driver's archive is the same ahead of this patch and behind it but
-for this symbol, and a build that links the archive reads the table for it
-to tell which driver it links. A later change of the two reads, or of the
-two copies they call, renames the symbol: an install built from the earlier
-text then reads as one without it.
+two copies are static functions that keep their names behind the fourth
+patch and behind this one, so their names tell a build nothing of the text
+an object was compiled from. A build that links the driver's archive reads
+its symbol table for this symbol instead. A later change of the two reads,
+or of the two copies they call, renames the symbol: an install built from
+the earlier text then reads as one without it.
 
 Two sentences of the message of 0004 no longer hold behind this patch: that
 ena_xstats_get_by_id "neither writes nor counts a metric ID" behind a
