@@ -640,3 +640,27 @@ fn a_third_read_that_returns_the_second_read_s_bytes_starts_no_further_replay() 
         "control: a third read that opens the block is replayed"
     );
 }
+
+#[test]
+fn a_round_that_withholds_a_block_leaves_no_replay_owed_to_the_round_behind_it() {
+    let (entries, units) = small();
+    let right = removal(&entries, 0, 0, 0);
+    let torn = [chunk_torn(&right), torn_at(&right, UNIT_LEN - 2)];
+    let (first, other) = (
+        removal(&entries, 1, 1, 1),
+        removal(&entries, 1, 1, ANOTHER + 1),
+    );
+    let read = |ahead: &[u8], block: &[u8]| read_of(&[ahead, block, &UNWRITTEN]);
+    let issues = [
+        read(&torn[0][..], &first[..]),
+        read(&torn[1][..], &other[..]),
+        read(&torn[1][..], &other[..]),
+    ];
+    REPLAYS.with(|replays| replays.set(0));
+    let load = issued(&units, (0, 3), &[&issues[0], &issues[1], &issues[2]]);
+    assert_eq!(
+        (REPLAYS.with(std::cell::Cell::get), &load.suffix.unread[..]),
+        (2, &[1][..]),
+        "the second issue withholds block 1 and changes block 0, and the third issue repeats it"
+    );
+}

@@ -2176,7 +2176,8 @@ impl ReplayJob {
                 }
             }
         }
-        let fresh = self.withhold(unread) || std::mem::take(&mut self.changed);
+        let changed = std::mem::take(&mut self.changed);
+        let fresh = self.withhold(unread) || changed;
         let kept = self.kept.take().filter(|_| !fresh);
         let (mut live, mut report, mut patch, mut checked) = kept.unwrap_or_else(|| self.patched());
         let mut unread = Vec::new();
