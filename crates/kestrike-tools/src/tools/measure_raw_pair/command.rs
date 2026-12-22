@@ -3,10 +3,13 @@
 //! the two raw samples files against the tape and against the run's reference, and prints a `MEASURE` line
 //! for each of the kind's seven rows that has a value.
 //!
-//! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
-//! unread and for a record that is not created, 2 for a usage fault or a target other than 64-bit Linux on
-//! x86-64 or aarch64, 3 where the plan, the lines or the record are not written whole: standard output is not
-//! duplicated, or a write to it or to the record, or the record's sync, returns an error. A run that exits 1
+//! `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an error
+//! in the place of ending the run by the signal. It returns the exit status: 0 once the plan or the lines are
+//! written whole, 1 for an input refused or unread and for a record that is not created, 2 for a usage fault,
+//! a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, 3 where the
+//! plan, the lines or the record are not written whole: standard output is not
+//! duplicated, or a write to it or to the record, or the record's sync, returns an error. Standard error is
+//! best effort: a sentence that it does not take is passed over and changes no status. A run that exits 1
 //! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
@@ -35,6 +38,7 @@ use super::schedule::{self, Schedule};
 use super::{NAME, arrival, derive, plan, record};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 /// The bytes of a reference file, which is read up to that many: a commit of 40 digits, one space, a patch
@@ -288,10 +292,13 @@ than 33554432 rows in a section is refused as well: requests_per_second times th
 restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
 tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
 33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
-that grows by doubling. Exit 0 once the output is written
+that grows by doubling. The tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
+its error and no signal ends the run: standard error is best effort, and a sentence that it does not take is
+passed over and changes no exit. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
-target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
+target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, and where SIGXFSZ cannot be
+caught, with one sentence on standard error and ahead of every read. Exit 3 where the duplication of
 standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error:
 the record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
 another path.";
@@ -567,13 +574,31 @@ fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
     })
 }
 
+/// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an
+/// error in the place of ending the run by the signal: a sentence that standard error does not take is
+/// passed over, and a record or lines not written whole are exit 3. The handler stays installed for the
+/// process behind the return, a usage fault among the returns.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    entered(args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch` fails,
+/// `entered` blocks SIGXFSZ in the calling thread, writes one sentence on standard error and returns 2,
+/// ahead of every read and of every other write. With the signal blocked, that sentence's write returns
+/// its error where standard error is a file at its soft file size limit, and the run still returns 2.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+    let mut err = io::stderr();
+    if let Err(error) = catch() {
+        let _ = block_file_size_signal();
+        let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        return 2;
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let out = |text: &str| {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         File::from(out).write_all(text.as_bytes())
     };
-    ran(decided(os, arch, args), out, &mut io::stderr())
+    ran(decided(os, arch, args), out, &mut err)
 }
 
 /// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
