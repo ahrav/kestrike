@@ -1578,8 +1578,7 @@ where
                 unpublished: None,
                 held: Err(endpoint.transport),
                 store: Kept::Client(client),
-                parks_on: None,
-                parks_named: None,
+                parks: None,
                 parking: None,
             };
         }
@@ -1693,6 +1692,16 @@ where
                 // publishes from it on where that read returns the name. Every restart's end ahead
                 // of a tenure gives the park the status it may take there, whatever its refusal.
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let named = |stands| Parks::Named {
+                    status: starting,
+                    stands,
+                };
+                let parks = match role {
+                    _ if retiring => Some(Parks::Kept(starting)),
+                    _ if foreign => Some(named(true)),
+                    Some(Role::Restart) => Some(named(false)),
+                    _ => None,
+                };
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
@@ -1700,8 +1709,7 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: (retiring || foreign).then_some(starting),
-                    parks_named: (role == Some(Role::Restart)).then_some(starting),
+                    parks,
                     parking,
                 };
             }
@@ -1759,8 +1767,7 @@ where
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
                     store: Kept::Client(client),
-                    parks_on: retiring.then_some(starting),
-                    parks_named: None,
+                    parks: retiring.then_some(Parks::Kept(starting)),
                     parking: Some(Parking::Restart),
                 };
             }
@@ -1822,8 +1829,7 @@ where
                     unpublished: None,
                     held: Ok(Held::torn(torn)),
                     store,
-                    parks_on: None,
-                    parks_named: None,
+                    parks: None,
                     parking: Some(Parking::Restart),
                 };
             }
@@ -1842,8 +1848,7 @@ where
                 unpublished: None,
                 held: Ok(Held::torn(torn)),
                 store: Kept::Duties(Box::new(duties)),
-                parks_on: None,
-                parks_named: None,
+                parks: None,
                 parking: Some(Parking::Restart),
             };
         }
@@ -1920,8 +1925,7 @@ where
             fallback: None,
             unpublished: unpublished.and_then(|last| hand_over(cell, last, tries).err()),
             held: Ok(held),
-            parks_on: Some(duties.ending_status().unwrap_or(starting)),
-            parks_named: None,
+            parks: Some(Parks::Kept(duties.ending_status().unwrap_or(starting))),
             parking: Some(Parking::Restart),
             store: Kept::Duties(Box::new(duties)),
         }
@@ -1933,8 +1937,7 @@ where
         unpublished,
         held,
         store,
-        parks_on,
-        parks_named,
+        parks,
         parking,
     } = unstopped;
     // A custody whose release unwound ends the incarnation unwound, whatever exit its phases named.
@@ -1972,9 +1975,14 @@ where
     let mut unpublished = unpublished;
     let left = match (client.as_mut(), parking) {
         (Some(client), Some(role)) if exit.parks() && proven => {
-            let status = parks_on.map(|status| status.parked(&exit));
-            let named = parks_named.map(|status| status.parked(&exit));
-            let publishing = (inputs, cell, status, named);
+            let parks = parks.map(|parks| match parks {
+                Parks::Kept(status) => Parks::Kept(status.parked(&exit)),
+                Parks::Named { status, stands } => Parks::Named {
+                    status: status.parked(&exit),
+                    stands,
+                },
+            });
+            let publishing = (inputs, cell, parks);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
@@ -2026,21 +2034,30 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The custody for the caller's stop, or the transport where the phases took none.
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
-    /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
-    /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
-    /// served tenure whose duties hold no status link. A linked tenure that ended
-    /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
-    /// served tenure, whose park publishes nothing as it begins.
-    parks_on: Option<Status>,
-    /// The status a park behind this end that began with none takes as its parked status at the one role read
-    /// it judges, its first, where that read returns another shard's name on the
-    /// volume this host still owns as active ([`parked`]): the `Starting` status for a restart's end ahead of a
-    /// tenure, whose sequence can meet a name that landed behind its role read. `None` for every other end.
-    parks_named: Option<Status>,
+    /// What a park behind this end publishes as its parked status. `None` for an end whose park publishes nothing
+    /// and takes nothing.
+    parks: Option<Parks>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
     /// that carries none ([`Unbegun::parking`]), whose exits do not park.
     parking: Option<Parking>,
+}
+
+/// The status a park publishes as its parked status, with when it publishes it (ONE-EXIT). An end hands the
+/// status over as its incarnation left it, and the park publishes its parked form for the exit
+/// ([`Status::parked`]).
+enum Parks {
+    /// From the park's start and for its life: the status of the turn that ended a served tenure, or the
+    /// `Starting` status for a served tenure whose duties hold no status link and for a request to retire of a
+    /// fresh acquisition or of a bring-up short of `Live`. A linked tenure that ended ahead of its first recorded
+    /// view has an ending status with no entry.
+    Kept(Status),
+    /// Over another shard's name on the volume this host still owns as active ([`named_elsewhere`]): the
+    /// `Starting` status of an end ahead of a tenure. With `stands` the incarnation's role read returned the name
+    /// ([`Unbegun::foreign`]), and the park publishes from its start. Without it the park begins with no parked
+    /// status and takes this one at the one role read it judges, its first, where that read returns the name
+    /// ([`parked`]): a restart's end ahead of a tenure, whose sequence can meet a name that landed behind its
+    /// role read.
+    Named { status: Status, stands: bool },
 }
 
 impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P, D, T, S, L> {
@@ -2059,16 +2076,15 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
             unpublished: None,
             held,
             store: Kept::Client(client),
-            parks_on: None,
-            parks_named: None,
+            parks: None,
             parking: None,
         }
     }
 }
 
-/// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
-/// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing as it begins, and
-/// the paragraph on `named` says what it may take later),
+/// Holds a process whose incarnation ended through an exit that parks: publishes the parked status of `parks`,
+/// where the park has one from its start (ONE-EXIT states which parks do; a park with none publishes nothing as
+/// it begins, and the second paragraph says what it may take later),
 /// to `cell` as the park begins and again ahead of each call of `park`, since that status exempts the process
 /// from the agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
@@ -2082,9 +2098,10 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// it [`Rerun::Unwound`].
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
-/// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
+/// this host still owns as active ([`named_elsewhere`]), where its caller gave it a status to take there
+/// ([`Parks::Named`]): its first, whether
 /// that read returns the two records or fails on a usable client. Where that read returns such a pair the park
-/// takes `named` as its parked status and
+/// takes that status as its parked status and
 /// publishes it ahead of each call of `park` from then on; the first such call follows that read with no store
 /// request between. The status stays the park's for its life, also where a later read returns no such pair
 /// (ONE-EXIT). Where that read returns any other pair, or fails, the park takes no status, at that read or at a
@@ -2102,13 +2119,28 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// cell took that status.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
-    (inputs, cell, status, mut named): (&Inputs, &StatusCell, Option<Status>, Option<Status>),
+    (inputs, cell, parks): (&Inputs, &StatusCell, Option<Parks>),
     role: Parking,
     client: &mut Client<S, L>,
     stop: &AtomicBool,
     mut park: impl FnMut(u64) -> bool,
 ) -> (Exit, Option<(Status, bool)>) {
     let (shard, holder) = (inputs.shard(), inputs.holder());
+    // The status the park publishes from its start, and the one it may take at the read it judges.
+    let (status, mut named) = match parks {
+        Some(
+            Parks::Kept(status)
+            | Parks::Named {
+                status,
+                stands: true,
+            },
+        ) => (Some(status), None),
+        Some(Parks::Named {
+            status,
+            stands: false,
+        }) => (None, Some(status)),
+        None => (None, None),
+    };
     // The parked status is published as the park begins and again ahead of each call of `park`, taken or not.
     // The agent seals a report's entries from statuses newer than its staleness bound alone, so a status
     // published once a view period would age out of the host's reports, with its flip request, under a view
