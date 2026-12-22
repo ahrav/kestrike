@@ -243,7 +243,7 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
 /// open.
 #[test]
 fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_without_a_wait() {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::time::{Duration, Instant};
     let fixture = Fixture::new(4096);
     fixture.file("etc/wc/manifest", "");
@@ -269,8 +269,13 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
     }
     let returned = reading.is_finished() && reading.join().is_ok();
     let from_directory = WcManifest::read(&directory);
+    let device = fs::metadata("/dev/null").map(|found| found.file_type().is_char_device());
     let from_device = WcManifest::read(std::path::Path::new("/dev/null"));
     drop(fixture);
+    assert!(
+        matches!(device, Ok(true)),
+        "the premise: `/dev/null` is a character device: {device:?}"
+    );
     assert_eq!(
         (from_fifo, from_directory, from_device, returned),
         (

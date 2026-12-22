@@ -58,11 +58,18 @@ const COVERED_LAST: i32 = COVERED + 3;
 /// `ROW` exceeds Rust's default panic exit code (101).
 const ROW: i32 = 110;
 
-struct Root(PathBuf);
+struct Root(PathBuf, (u64, u64));
 
 impl Drop for Root {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let stands = fs::symlink_metadata(&self.0).map(|found| (found.dev(), found.ino()));
+        let removed = match stands {
+            Ok(found) if found == self.1 => fs::remove_dir_all(&self.0),
+            Ok(_) => Err(io::Error::other(
+                "another directory than the one made stands at the scratch root's name",
+            )),
+            Err(error) => Err(error),
+        };
         if !std::thread::panicking() {
             removed.unwrap();
         }
@@ -71,7 +78,9 @@ impl Drop for Root {
 
 fn layout(name: &str) -> Root {
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let mut root = Root(crate::scratch::own_dir(&states(owner), name, 0o700));
+    let made = crate::scratch::own_dir(&states(owner), name, 0o700);
+    let identity = fs::symlink_metadata(&made).unwrap();
+    let mut root = Root(made, (identity.dev(), identity.ino()));
     let made = [
         ("proc", 0o755),
         ("run", 0o755),
@@ -566,5 +575,27 @@ fn a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_
                 not_run(REFUSED);
             }
         },
+    );
+}
+
+#[test]
+fn the_scratch_root_s_guard_leaves_another_directory_that_stands_at_the_root_s_name() {
+    let root = layout("guarded-root");
+    let at = root.0.clone();
+    let mut aside = at.clone().into_os_string();
+    aside.push(".aside");
+    let aside = PathBuf::from(aside);
+    fs::rename(&at, &aside).unwrap();
+    fs::create_dir(&at).unwrap();
+    fs::write(at.join("kept"), "").unwrap();
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(root)));
+    let kept = at.join("kept").is_file();
+    drop(fs::remove_dir_all(&at));
+    fs::remove_dir_all(&aside).unwrap();
+    assert_eq!(
+        (dropped.is_err(), kept),
+        (true, true),
+        "(the guard's drop reported the directory it left, the file of the directory that took the root's \
+         name stands)"
     );
 }
