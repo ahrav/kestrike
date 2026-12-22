@@ -43,18 +43,27 @@ pub enum CycleEnd {
 }
 
 impl CycleEnd {
+    /// The end a count of `outcome` names, `None` for an outcome whose count ends no cycle. The match names
+    /// every outcome a client tallies, so a further one does not compile until this rule decides it.
+    const fn counted(outcome: Tallied) -> Option<Self> {
+        match outcome {
+            Tallied::Unknown => Some(Self::Unknown),
+            Tallied::Unavailable => Some(Self::Unavailable),
+            Tallied::Refused | Tallied::Log => None,
+        }
+    }
+
     /// The end `outcomes` names, a client's tally or a gain of one: [`CycleEnd::Unknown`] where it counts a
     /// request of unknown outcome, else [`CycleEnd::Unavailable`] where it counts an unavailable read, and
     /// `None` for a tally that counts neither (CYCLE-ENDS-ONCE-TALLIED). A gain names the end of the requests
-    /// between its two readings and of no other.
+    /// between its two readings and of no other. The end is that of the first outcome the tally counts whose
+    /// count names one, in the order [`Tallied::ALL`] lists the outcomes, which lists unknown ahead of
+    /// unavailable.
     pub fn of(outcomes: &Tally) -> Option<Self> {
-        if outcomes.total(Tallied::Unknown) > 0 {
-            Some(Self::Unknown)
-        } else if outcomes.total(Tallied::Unavailable) > 0 {
-            Some(Self::Unavailable)
-        } else {
-            None
-        }
+        Tallied::ALL
+            .into_iter()
+            .filter(|&outcome| outcomes.total(outcome) > 0)
+            .find_map(Self::counted)
     }
 
     /// The exit a serving turn's hook returns for this end: a fault that holds the end's words, a kind that
