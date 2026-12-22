@@ -481,18 +481,203 @@ for a shard record, `volume#<volume id>` for a volume record,
 `replacement#<shard>` for a replacement receipt, `standbys#<zone number>` for
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
-consistent:
+consistent, and take the item's `ver` and its `val` from the same reply
+(`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
+of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
+the commands whole, then type or paste the key on one line where they wait.
+The commands read the key in their own subshell, into a name they unset there
+first, as a name reference and then as a variable, so no value, no attribute
+and no reference to another name that the shell holds under one of their
+names reaches the read: the key enters as data, and the decoder's key check
+reads it as written. Behind the key check the commands print `pk:` and the
+key they read, and a decoded record opens with the decoder's `key:` line.
+Compare both lines with the key entered: a reading whose `pk:` line or
+`key:` line names another key is a reading of that other key, and the record
+of the key entered stays unread. A key
+that the store client writes holds no newline (`fn text` above), so a listed
+key that spans lines, like any key the decoder refuses, is no record the
+reconciler reads: record it as listed and escalate it to the runbook's
+escalation owner.
 
-```sh
-aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-  --consistent-read --key '{"pk":{"S":"shard#<shard>"}}'
+```bash
+(
+  shopt -u nocasematch
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+  probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
+  expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
+  case $probe in
+    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
+    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+  esac
+  echo "pk: $pk"
+  reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+    { echo 'read failed'; exit 2; }
+  [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+  row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
+  row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
+  [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
+    { echo 'item unreadable'; exit 2; }
+  ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+  [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] ||
+    { echo 'item unreadable'; exit 2; }
+  printf '%s' "$val" | base64 -d > /dev/null ||
+    { echo 'item unreadable'; exit 2; }
+  echo "ver: $ver"; set -o pipefail
+  fields=$(printf '%s' "$val" | base64 -d | kestrike-record "$pk") ||
+    { s=$?; echo "val: $val"; exit "$s"; }
+  printf '%s\n' "$fields"
+)
 ```
 
-The command that decodes `val` into the record's fields:
-`TBD - BLOCKS EXECUTION`. No production binary decodes a store record; the
-decoder it would call is `Record::decode` of
-`crates/kestrike/src/failover/records.rs` (shard and volume records),
-`failover/standbys.rs` (the census) and `failover/loss.rs` (the receipt).
+The commands print `pk:` and the key they read, then `ver:`, then the
+decoder's `key:` line, its `format:` line,
+the format version the value carries, and the record's fields one a line, each
+under its name: volumes and instances by their IDs, hosts by their fleet
+numbers. `kestrike-record --help` lists each kind's lines. A shard record
+prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
+`spare:`, `checkpoint:`, `cut:`, `pages:`, `page_cap:`, `namespace:`,
+`ancestry:` with one `suffix:` line for each suffix, `standby:`, `reach:`,
+`label:` (its state and format ID, or `none`) and `binding:` (its instance and
+execution, or `none`); formats 2 and 3 print `reach: shared`, `label: none` and
+`binding: none`. A volume record prints `volume:`, `state:`, `shard:`, one `pair:`
+line for each recorded pair and one `event:` line for each attachment event
+(its number, kind, host, era and instance) among its fields. A census prints
+`zone:`, `slots:` and one `slot:` line for each reserved slot, with the shard,
+the generation, owner and attempt counter it was reserved for and its host. A
+replacement receipt prints `attempt:`, `phase:` (`open`, `issued` or `created`
+with its volume), `held:` and `released:` among its fields. The decoder,
+`crates/kestrike/src/bin/kestrike-record.rs`, prints a value only where the
+record's own decoder accepts it: `Record::decode` of
+`crates/kestrike/src/failover/records.rs` (shard records, volume records and
+coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
+(the receipt). It reads standard input alone, and no store, file or credential.
+
+Six outcomes leave the record unread or undecoded, and a step takes each as
+unknown and never as evidence of what the record holds: a key line that the
+commands do not read whole, a name of theirs, `LC_ALL` among them, that the
+shell holds read-only
+and a key the decoder refuses each print `key refused`, and a decoder that
+does not run, or whose key
+check ends with another status or another message than its refusal of the
+one byte it is given, prints `no decoder`, each ahead of the read; a read that
+fails prints `read failed`; a reply that is not the one line of a
+version, a value and a 16-byte write ID the store writes prints
+`item unreadable`; a value that names another shard, volume or zone than the key
+exits 1 and names both keys; a value that does not decode as the key's kind
+exits 1 and names the decoder's refusal. None of them prints a field, and
+where the decoder refuses a value the commands print the item's `val` in a
+`val:` line for the record. Behind the `ver:` line the commands print the
+decoder's fields only where the second conversion and the decoder both exit
+0, and their status is then the decoder's where the decoder fails, and the
+conversion's where the conversion alone fails:
+a decode that ends with another status, or that a signal ends, prints the
+`val:` line and no field, and leaves the record undecoded. Each outcome word
+above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
+the operator's host: correct the key or the decoder's build, and read again.
+The commands read no whole key line where the line ends without its newline;
+where the shell holds one of their names, `LC_ALL` among them, read-only, the
+shell's message on
+standard error names it, and the read is made again in a new shell.
+`read failed` also covers a fault of the operator's side, a profile that does
+not resolve or credentials that have expired among them, which the AWS CLI's
+message on standard error names: correct it and read again, and take a step's
+path for a failed read where the message names the store or the read's
+deadline. A step that names no path for a record it cannot read or decode
+stops there, takes nothing from the record, and escalates to its runbook's
+escalation owner with the printed lines. A reply that holds no item prints
+`no item:` and the key the read asked for: the strongly consistent read shows
+that no item stands under that key as
+written. A step that states a rule for that absence follows it, and every
+other step takes the reply as it takes a record that cannot be read. The read
+ignores the endpoint URLs that the shell's environment and the profile's
+configuration set, so it goes to the own endpoint of `{region}`; that selects
+the endpoint and authenticates no table. The commands check the item's `ver`,
+`val` and `wid` as the store client reads them: a `wid` that does not decode to
+16 bytes prints `item unreadable`. They convert the value twice, once into
+`/dev/null`, which shows that the whole value converts, and once into the
+decoder under `pipefail`, so a conversion that fails there ends the commands
+with a status other than 0. They call `command aws`, so the read runs the AWS
+CLI on `PATH` whatever alias or function the shell defines under that name.
+They unset `LC_ALL` with their own names and then set `LC_ALL=C`, with
+`nocasematch` off, so the checks of the reply match ASCII characters alone and
+in their case, whatever value, attribute or reference the shell holds under
+`LC_ALL`.
+Build the decoder in a clean checkout of `main`'s head with
+`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
+the native SPDK install the crate links (the build stops and names it where it
+is missing), record that checkout's commit (`git rev-parse HEAD`) when it
+builds, put the checkout's `target/release` directory on `PATH`, since the
+commands call the decoder by its name, and record the commit with each decode.
+A decoder older than a record's writer refuses a later format with `Length` or
+`Version`: on either refusal from a build of a commit behind `main`'s head,
+build again from `main`'s head and decode again before the step takes its
+branch for a refused value; a refusal from a build of `main`'s head takes that
+branch. A coverage page holds no shard or page number of its own, so a page
+value read under another page's key decodes and prints as that key's page:
+only the key says which page the value is.
+
+### Reading the clock probe
+
+The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,
+which makes the three reads of that check in one run on one host and prints its own reader's reading with its bounds. Its
+words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
+`--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
+attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
+uncertainty of the owner's clock contract; and `--wait-ms`, the bound that step's Timeout names, or, for a change that
+names no bound, the word `--no-wait-bound` in its place, which takes no value and which the probe refuses
+beside `--wait-ms`; the scale, the two counts and the width have no default, and a run is given one of the
+last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
+for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
+alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
+no file; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
+the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
+monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
+reads the clocks, once ahead of its first reading, and prints it as the word `time-ns` of its first line: the
+link's text in quotes, `time-ns=absent` where its process's `ns` directory holds no entry `time`, or
+`time-ns=unreadable` where the link cannot be read for another cause. The operator compares the link the
+probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
+directory of the clock daemon, and with the
+link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
+that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
+entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
+namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
+operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
+gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
+whose printed link is not shown equal to theirs reads
+each of its three reads blocked and not passed. It prints a
+first line with the words it took, its target architecture and the words `time-ns` and `inputs`, which records
+the paths, the settings, the run's mode (`wait-ms` with its bound, or the word `no-wait-bound`), the time
+namespace of the run and which of the two inputs opened (`inputs=both-opened`, `segment-unopened`,
+`marker-unopened` or `both-unopened`, so two inputs that opened and gave nothing are told from two that did
+not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
+device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
+the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
+`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
+`width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
+It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
+probe takes one reading and prints reads 1 and 2 as that reading observed them; on a host where the wait
+applies, an x86-64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
+reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
+what the one sample showed and pass nothing; with an input that did not open, and on an AArch64 host, it
+prints read 3 as failed with its cause, as a run with a bound does. A bound of zero, `--wait-ms 0`, is the
+probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
+run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
+opens as a pipe
+or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
+A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
+opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
+an owner's open of that path would wait for a writer: the operator records the read of that input as blocked
+with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
+as blocked with it, since the run reports none.
+The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
 
 ## Parameters
 

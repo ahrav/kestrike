@@ -95,7 +95,7 @@
 //! path, `kind` (procedure or investigation), `actions`, `alarms`, `status` ([`STATUSES`]),
 //! `verified_sha256`, `verified_revision`, `rungs`, `paths`, `limitations` and `rehearsal`. Each
 //! action is `{path, symbol, sha256}`. `path` is repository-relative and resolves as production
-//! code in a source file that decodes under its language's rules, and `sha256` holds the SHA-256 of
+//! code in a Rust source file whose bytes are UTF-8, and `sha256` holds the SHA-256 of
 //! that source's bytes once rehearsed, null on a DRAFT entry. `rehearsal` is null or
 //! `{record_sha256, executor, author, date, result}`, with a `result` of [`RESULTS`]. `check`
 //! refuses an entry whose runbook holds, in the `Status` row of its header table
@@ -320,7 +320,7 @@
 //!   spelling. An action's path is its source's repository-relative spelling, and a DRAFT entry's
 //!   actions hold null digests. `check` refuses an action anchor that does not resolve with a
 //!   sentence that names the runbook STALE, the anchor's path and its symbol, and an action source
-//!   that does not decode with a sentence that names the runbook STALE and the source's path.
+//!   whose bytes are no UTF-8 with a sentence that names the runbook STALE and the source's path.
 //! - Each rehearsal path names an anchor of the file. An entry's alarms are the present catalog's
 //!   rows that link it, and each paging row's runbook names an index entry. An entry other than
 //!   DRAFT holds the rehearsal, rungs, paths, digests and revision its status needs, and its
