@@ -484,6 +484,8 @@ fn run(history: &[Event]) -> Result<(), String> {
 
 /// U over every history of four events on two shards at a limit of 1. An event that would change nothing where
 /// it stands is left out ([`Flags::admits`]); [`Event::Omits`] at the start of a history is a tick with no event.
+/// Every history runs from a scene of its own, so the histories run in equal shares on as many threads as the
+/// host gives the process, and the breaks stand in the histories' order.
 #[test]
 fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() {
     let mut all = Vec::new();
@@ -492,12 +494,17 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
     let holds = |history: &&Vec<Event>| history.contains(&Event::Holds);
     assert!(all.iter().filter(restarts).count() > 1000);
     assert!(all.iter().filter(holds).count() > 1000);
-    let mut broken = Vec::new();
-    for history in &all {
-        if let Err(first) = run(history) {
-            broken.push((history.clone(), first));
-        }
-    }
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let broken: Vec<(&Vec<Event>, String)> = std::thread::scope(|scope| {
+        let shares = all.chunks(all.len().div_ceil(threads));
+        let running: Vec<_> = shares
+            .map(|share| scope.spawn(move || breaks_of(share)))
+            .collect();
+        let joined = running.into_iter().map(|share| share.join());
+        joined
+            .flat_map(|breaks| breaks.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
     let shown = &broken[..broken.len().min(12)];
     assert!(
         broken.is_empty(),
@@ -505,6 +512,14 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
         broken.len(),
         all.len()
     );
+}
+
+/// The histories of `share` that break U, each with its first break, in the share's order.
+fn breaks_of(share: &[Vec<Event>]) -> Vec<(&Vec<Event>, String)> {
+    let histories = share.iter();
+    histories
+        .filter_map(|history| Some((history, run(history).err()?)))
+        .collect()
 }
 
 fn attaches(survey: &Survey, number: u32) -> bool {
