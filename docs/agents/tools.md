@@ -2055,35 +2055,30 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a constant of another file that no constant of this file shares
-  its name with, a program that a function looks up on
+  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+  `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
+  this file shares its name with, a program that a function looks up on
   the `PATH`, a start behind another program or through a function other than `Command::new`, an
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
   a start through an alias of `Command`. Two texts are refused though they may start nothing: an
-  `exec` of such a path in a comment of a script's text, and a constant that the reader cannot
-  place. A start by a constant is refused where a constant of any scope of the source under that
-  name holds the interpreter's name, unless a path of module words places the constant and the
-  module it reaches tells the name another program's: only a placed path lets a start pass, and
-  a name that matches by its spelling alone can only add a finding. The path opens with `self`,
-  with `super` words or with a module's name, goes on by modules' names and holds no generic
-  list. A word names a module where the module it is looked up in holds one `mod` block of that
-  name at its own depth, a plain item whose block does not open with `#`; no `use` there brings
-  the word or every name; the word holds no byte above 127; and the source spells the word
-  nowhere but behind `mod` or beside `::`, two colons and no third behind it. An item is plain
-  where the source's start or a `;`, a `{` or a `}` stands ahead of it, behind a `pub` where one
-  stands, so an attribute or a `pub(..)` ahead of it leaves it out. A `use` brings the last word
-  of each of its paths, every name by a `*`, by braces that no word stands ahead of and by a
-  `self` behind `::`, and by a `self` in braces the word ahead of them; a `mod` with no block
-  counts as bringing its name. The module reached tells the name where no `use` there brings it
-  and each constant of the name there is a plain `const` at the module's own depth whose type
-  holds no `!` and whose value is one string literal with no backslash that is not the
-  interpreter's. A source that holds `r#mod` or `macro_rules` places nothing, and the reader
-  reads no macro: a start inside a macro's call, and a module, a constant or an import that a
-  macro's call or an attribute writes, are read as the pieces the source holds. So a bare name,
-  `Self`, `crate` and a type's word are refused where any constant of the source under that
-  name holds the interpreter's name; a source that meets that renames one of the two. The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
+  `exec` of such a path in a comment of a script's text, and a start by a constant where another
+  constant of the source under the same name holds the interpreter's name. A start by a
+  constant, named alone or by a path, is refused where any constant or static of the source
+  under that name holds the interpreter's name, whatever path names it: module paths do not tell
+  two constants apart. A name that a `use` renames with `as` counts as the name it was brought
+  from, so a start by the new name is refused where a constant of the source under the old name
+  holds the interpreter's name. A name spelled with a byte above 127 counts as any name, since
+  the compiler compares names in their composed form and the reader holds no table of it. So a
+  path to another module's constant of the same name,
+  `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
+  it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
+  rename one of the two constants and its uses or, where a trait fixes the name, to move one
+  into another source. A harmless constant that stores the interpreter's bare name as data is
+  no fault of a source: the remedy is for the collision of two names alone. A start inside a
+  macro's call is read as the pieces the source holds, and the reader expands no macro.
+  The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
   path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
   to read one;
