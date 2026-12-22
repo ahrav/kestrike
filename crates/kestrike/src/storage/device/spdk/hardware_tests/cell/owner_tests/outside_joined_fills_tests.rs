@@ -69,6 +69,7 @@ struct Probe {
     seed: u64,
     batch: usize,
     slot_units: u64,
+    every: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,7 +262,9 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
                 flying.insert(id, start);
                 ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
             }
-            ops.poll();
+            if window.turns % probe.every == 0 {
+                ops.poll();
+            }
             ops.settle(&mut ended);
             drained(&control, (prefix, &mut place, plant), &mut last_end, &mut window);
             window.turns += 1;
@@ -401,6 +404,7 @@ fn a_closed_load_joins_adjacent_fills_into_fewer_commands_and_every_key_reads_ba
             seed: JOIN_SEED,
             batch: 1,
             slot_units: 6,
+            every: 1,
         };
         let phase = Phase {
             name: "load",
@@ -453,6 +457,7 @@ fn outside_probe_prints_the_payload_commands_of_a_load_and_of_a_full_pool() {
         seed: setting("OUTSIDE_JOIN_SEED", JOIN_SEED),
         batch: setting("OUTSIDE_JOIN_BATCH", 1),
         slot_units: setting("OUTSIDE_JOIN_SLOT_UNITS", 6),
+        every: setting("OUTSIDE_JOIN_POLL_EVERY", 1),
     };
     let charge = |class: &Class| ((class.metadata + class.body + 600) as u64).div_ceil(UNIT);
     let mean = probe.classes.iter().map(charge).sum::<u64>() * UNIT / probe.classes.len() as u64;
@@ -501,8 +506,8 @@ fn outside_probe_prints_the_payload_commands_of_a_load_and_of_a_full_pool() {
         .collect();
     let ran = run(&probe, &phases);
     let name = format!(
-        "mib={mib} shape={form} join={join} flight={flight} seed={} batch={} fit={fit}",
-        probe.seed, probe.batch
+        "mib={mib} shape={form} join={join} flight={flight} seed={} batch={} every={} fit={fit}",
+        probe.seed, probe.batch, probe.every
     );
     println!(
         "JOIN {name} payload_bytes={} bootstrap_writes={} stop_writes={:?}",
