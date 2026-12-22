@@ -5,6 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::num::{NonZeroU16, NonZeroU32};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -851,6 +852,43 @@ fn a_read_only_standard_output_exits_2_with_the_usage() {
         assert_usage(&format!("{args:?} to a read-only output"), &output);
         assert!(text(&output.stderr).contains("writing standard output: "));
     }
+}
+
+/// `terminal` opens a pseudoterminal and returns its controlling end and its terminal end.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    let (mut controller, mut end) = (-1, -1);
+    // SAFETY: `openpty` writes one descriptor through each of the first two pointers, which name live integers,
+    // and takes null for the name, the settings and the window size.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut end,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` returned 0, so both descriptors are open and this call alone owns them.
+    unsafe { (OwnedFd::from_raw_fd(controller), OwnedFd::from_raw_fd(end)) }
+}
+
+/// The terminal's keyboard holds a line and an end of input before the command starts, so a command that read
+/// its terminal would end on those bytes with status 1 and the refusal of a value of 2 bytes. The command reads
+/// none of them: it ends with status 2 and names the terminal.
+#[test]
+fn a_terminal_as_standard_input_exits_2_with_the_usage_and_no_byte_read() {
+    let (controller, end) = terminal();
+    let mut keyboard = File::from(controller);
+    keyboard.write_all(b"x\n\x04").unwrap();
+    let output = command(&["shard#7"]).stdin(end).output().unwrap();
+    drop(keyboard);
+    assert_usage("a terminal as standard input", &output);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with("kestrike-record: standard input is a terminal, "),
+        "{stderr}"
+    );
 }
 
 /// A test's own directory under the scratch base. `Scratch` attempts to remove it on normal return and during

@@ -7,7 +7,7 @@
 
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::process::ExitCode;
 
@@ -564,6 +564,13 @@ fn main() -> ExitCode {
     let Some(key) = key(pk) else {
         return usage(&format!("{pk:?} is no key of a store record"));
     };
+    // A terminal holds no record's bytes, and a read of one waits on the keyboard with nothing printed.
+    if io::stdin().is_terminal() {
+        return usage(
+            "standard input is a terminal, which holds no value: the command reads no store, so give it the \
+             bytes of the item's val through a pipe or from a file",
+        );
+    }
     let value = match input(io::stdin().lock()) {
         Ok(value) => value,
         Err(cause) => return usage(&cause),

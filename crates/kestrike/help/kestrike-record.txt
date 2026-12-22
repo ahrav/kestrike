@@ -13,7 +13,9 @@ the store writes it, each number in decimal with no leading zero:
 
 Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
-file and no credential. In bash, a strongly consistent read of the store,
+file and no credential, and it waits on no keyboard: where standard input is
+a terminal it exits 2 at once, since a terminal holds no value. In bash, a
+strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
 item's ver, val and wid from one reply, as in the commands below. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
@@ -134,9 +136,9 @@ Exit status:
   1  the value names another shard, volume or zone than the key, and the
      message names both keys; or the value does not decode as that kind,
      and the message names the decoder's refusal. No field is printed.
-  2  a missing, second or malformed key, an empty standard input or one
-     longer than the limit, or a read or write error; the message gives the
-     usage.
+  2  a missing, second or malformed key, a terminal as standard input, an
+     empty standard input or one longer than the limit, or a read or write
+     error; the message gives the usage.
 
 The decoder's refusal is one of five words. Length: the value is shorter or
 longer than its layout, or holds more events, pairs or suffixes than its
