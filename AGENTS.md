@@ -12,10 +12,13 @@ block device.
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`. Select tests by
   the crate and module touched, for example
+  `cargo test -p kestrike --lib --test storage_unit -- storage::` for a change under
+  `crates/kestrike/src/storage/`: one command, so that Cargo builds the two targets' test compilers side by
+  side. On a host with less than 32 GiB of memory available, run
   `cargo test -p kestrike --lib -- storage::` and then
-  `cargo test -p kestrike --test storage_unit -- storage::` for a change under
-  `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
-  `--test net_unit` or `--test failover_unit` beside `--lib`, and a change
+  `cargo test -p kestrike --test storage_unit -- storage::`, which build one behind the other
+  (a change under `net/` or `failover/` names
+  `--test net_unit` or `--test failover_unit` beside `--lib` in the same way, and a change
   under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
   `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`; both commands hold their cases on
   64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under

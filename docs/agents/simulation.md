@@ -1138,9 +1138,10 @@ The unit tests of `storage` build in a fourth unit-test target,
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
 `STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
-under `crates/kestrike/src/storage/`, run
-`cargo test -p kestrike --test storage_unit -- storage::` and then
-`cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
+under `crates/kestrike/src/storage/`, run the cases of both targets that
+`storage::` matches, by the command `AGENTS.md` gives for the host's
+memory: one command that names both targets, or two commands one behind the
+other. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
 minutes, twice the 325 s the step took behind the steps ahead of it; the
