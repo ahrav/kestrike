@@ -223,10 +223,9 @@
 
 mod authority;
 #[cfg(test)]
-pub(crate) mod authority_tests;
-mod backing;
+mod authority_mounts_tests;
 #[cfg(test)]
-mod backing_tests;
+pub(crate) mod authority_tests;
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;
