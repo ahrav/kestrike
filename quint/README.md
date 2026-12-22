@@ -7112,7 +7112,7 @@ outcome by construction.
 [The Rust trace declaration](../crates/kestrike-tools/src/quint_check/loss.rs) declares the 118 traces committed under
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
 the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
-own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
+own (`recipes` of [`loss_replay_recipes.rs`](../crates/kestrike-tools/src/quint_check/loss_replay_recipes.rs)), and 60 seeded traces, four for each of the fifteen
 roots of the loss model, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
 roots the seed 0x7903 draws the trace of the seed 0x7901, state for state,
@@ -8955,7 +8955,7 @@ It declares 97 traces, committed under
 `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
-recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
+recipes of its own (the static `REPLAY` of that declaration) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a
 process that holds a slot, unknown outcomes of the attach record's, the
