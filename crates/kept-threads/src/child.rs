@@ -709,6 +709,7 @@ impl Lines {
         Self::queued(mpsc::channel().1)
     }
 
+    /// The caller retains responsibility for feeding `lines`.
     fn queued(lines: Receiver<String>) -> Self {
         Self {
             lines,
@@ -758,6 +759,7 @@ impl Lines {
         self.budget = budget;
     }
 
+    /// `drain_behind` charges the lines of `seen` to `budget` before it drains.
     fn drain_behind(&mut self, seen: Vec<String>) -> Vec<String> {
         let taken = seen.len();
         let mut lines: Vec<String> = seen
