@@ -111,10 +111,8 @@ use crate::storage::{IO_UNIT, MetadataOutcome, Operation, WorkBudget};
 use super::super::fetch::Outcome as Fetched;
 use super::super::frame::Status;
 use super::super::observe::{Lenses, tables};
-use super::super::owner_tests::collect;
-use super::super::requests::RequestId;
 use super::{
-    Event, Label, Script, Serving, Source, World, add_account, hold, interval, publish,
+    Event, GetRecord, Script, Serving, Source, World, add_account, hold, interval, publish,
     restart_tests, serve, serve_taken,
 };
 
@@ -834,15 +832,9 @@ struct Run<'c> {
     progress: Failure,
 }
 
-/// A GET in flight: its request, object, the labels it may return, its arrival tick and the client's count of
-/// refused frames when it was sent.
 struct Flight {
-    id: RequestId,
-    n: u8,
-    labels: Vec<Label>,
     arrived: u64,
-    unrouted: u32,
-    bytes: Vec<u8>,
+    get: GetRecord,
 }
 
 /// What a tenure's serve phase did: its acknowledged FILLs and INVALIDATEs and the resident entries it removed.
@@ -2136,26 +2128,24 @@ impl Phase<'_> {
         let now = self.now(serving);
         let mut at = 0;
         while at < self.flights.len() {
-            let flight = &mut self.flights[at];
-            collect(&mut serving.client, flight.id, &mut flight.bytes);
-            let Some((outcome, decided_by, started)) = serving.ended(flight.id) else {
+            let Some(ended) = serving.observe(world, &mut self.flights[at].get) else {
                 at += 1;
                 continue;
             };
-            let flight = self.flights.swap_remove(at);
-            let accepted = serving.unrouted == flight.unrouted;
+            let Flight { arrived, get } = self.flights.swap_remove(at);
+            let outcome = ended.outcome;
             let buckets = &mut self.report.buckets;
             match outcome {
                 Fetched::Complete
                     if world
                         .objects
                         .iter()
-                        .any(|o| o.n == flight.n && o.units.is_some()) =>
+                        .any(|o| o.n == get.n && o.units.is_some()) =>
                 {
                     buckets.retained += 1;
-                    if run.covered.contains(&flight.n) {
+                    if run.covered.contains(&get.n) {
                         let rule = "a covered version was served after its acknowledged INVALIDATE";
-                        fail(&mut run.safety, rule, format!("object {}", flight.n));
+                        fail(&mut run.safety, rule, format!("object {}", get.n));
                     }
                 }
                 Fetched::Complete => buckets.fresh += 1,
@@ -2170,16 +2160,9 @@ impl Phase<'_> {
                 Fetched::Failed(_) | Fetched::Incomplete(_) => buckets.errored += 1,
             }
             if outcome == Fetched::Complete {
-                self.report.bytes += flight.bytes.len() as u64;
+                self.report.bytes += get.bytes.len() as u64;
             }
-            self.report.waited(flight.arrived, now);
-            serving.record(
-                world,
-                flight.n,
-                &flight.labels,
-                (outcome, flight.bytes, accepted, decided_by, started),
-                None,
-            );
+            self.report.waited(arrived, now);
         }
     }
 
@@ -2203,12 +2186,8 @@ impl Phase<'_> {
         let now = serving.time();
         match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000) {
             Ok(id) => self.flights.push(Flight {
-                id,
-                n,
-                labels,
                 arrived,
-                unrouted: serving.unrouted,
-                bytes: Vec::new(),
+                get: GetRecord::new(id, (n, &labels), serving),
             }),
             Err(_) => {
                 self.report.buckets.refused += 1;

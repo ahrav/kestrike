@@ -232,20 +232,10 @@ enum Answer {
     /// [`Event::record`] delivers them as `lost`. `Fetched::Failed` is a GET that handed out no byte.
     Failed(Label, Vec<u8>),
     Missing,
-    /// Any other outcome, with no byte surfaced.
     Refused,
-    /// `Unanswered` retains `decided_by` for a zero-byte GET when `accepted && !started && decided_by !=
-    /// Decider::Owner`, where `started` is `Client::started` at the GET's end.
     /// [`Event::record`] maps `Decider::Wait`, `Decider::Cancel` and `Decider::Session` to
     /// `NoInformation::TimedOut`, `NoInformation::Cancelled` and `NoInformation::Dropped`, respectively.
-    /// `Serving::record` maps `Failed(TooLarge)` to `Refused` regardless of `accepted`: the client ends that GET
-    /// when a START manifest exceeds the metadata cap or the body cap.
-    /// When `Decider::Wait`, `Decider::Cancel` or `Decider::Session` ends a zero-byte GET with `started` true,
-    /// `Serving::record` records `Refused` with the route's high-water and the call's `accepted` value.
-    /// `Client::started` reads the GET's bound manifest and the fragments its window accepted; an admitted PARKED
-    /// resets only the GET's count of retries without an answer (`FetchCore::parked`).
     Unanswered(Decider),
-    /// `Receipt` is the owner's ERROR that `Serving::record` appends behind an `Incomplete` read in a reserved row.
     Receipt,
 }
 
@@ -289,9 +279,6 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
     },
-    /// A client GET a tenure answered, with the route's high-water and whether the client admitted the response:
-    /// `accepted = false` implies that the client-wide `unrouted` count rose during the GET.
-    /// A read that takes a reserved row holds the `high_water` and `accepted` its [`Surfaced`] captured.
     Read {
         n: u8,
         tenure: Tenure,
@@ -306,28 +293,21 @@ enum Event {
     /// counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
     /// The placeholder preserves the reserved event's position in the history when [`Surfaced::take`] fills the row.
-    /// When `flight.surfaced` is `Some`, `Fleet::interrupt` replaces the placeholder with an `Event::Read`
-    /// carrying `Answer::Cut`.
     Surfaced,
 }
 
-/// `Surfaced` captures `high_water` and `accepted` at the turn that reserved the row at `place`.
+/// `Surfaced` captures the route's `high_water` in the turn that reserved the row at `place`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Surfaced {
     high_water: Option<Tenure>,
-    accepted: bool,
     place: usize,
 }
 
 impl Surfaced {
-    fn reserve(events: &mut Vec<Event>, high_water: Option<Tenure>, accepted: bool) -> Self {
+    fn reserve(events: &mut Vec<Event>, high_water: Option<Tenure>) -> Self {
         let place = events.len();
         events.push(Event::Surfaced);
-        Self {
-            high_water,
-            accepted,
-            place,
-        }
+        Self { high_water, place }
     }
 
     fn take(self, events: &mut [Event], read: Event) {
@@ -350,9 +330,125 @@ const CUT_ENDS: [Status; 5] = [
     Status::SessionMismatch,
 ];
 
-/// `Got` holds the GET outcome, bytes the client surfaced, `accepted`, `decided_by`, and `started`
-/// (`Client::started` at the GET's end), in that order.
-type Got = (Fetched, Vec<u8>, bool, Decider, bool);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GetEnd {
+    outcome: Fetched,
+    decided_by: Decider,
+    sent: bool,
+}
+
+struct GetRecord {
+    id: RequestId,
+    n: u8,
+    labels: Vec<Label>,
+    tenure: Tenure,
+    bytes: Vec<u8>,
+    admitted: u32,
+    polls: u64,
+    surfaced: Option<Surfaced>,
+    ended: Option<GetEnd>,
+}
+
+impl GetRecord {
+    fn new(id: RequestId, (n, labels): (u8, &[Label]), serving: &Serving<'_>) -> Self {
+        Self {
+            id,
+            n,
+            labels: labels.to_vec(),
+            tenure: serving.tenure,
+            bytes: Vec::new(),
+            admitted: 0,
+            polls: serving.polls,
+            surfaced: None,
+            ended: None,
+        }
+    }
+
+    fn take(&mut self, events: &mut Vec<Event>, high_water: Option<Tenure>) {
+        let deposed = high_water > Some(self.tenure);
+        match self.surfaced {
+            Some(kept) if !deposed || kept.high_water == high_water => {}
+            _ => self.surfaced = Some(Surfaced::reserve(events, high_water)),
+        }
+    }
+
+    fn label(&self) -> Label {
+        let begun = |&&label: &&Label| content(self.n, label).starts_with(&self.bytes);
+        *self.labels.iter().find(begun).unwrap_or(&self.labels[0])
+    }
+
+    fn row(&self, high_water: Option<Tenure>, answer: Answer) -> Event {
+        Event::Read {
+            n: self.n,
+            tenure: self.tenure,
+            high_water,
+            accepted: true,
+            answer,
+        }
+    }
+
+    /// # Panics
+    ///
+    /// When `bytes` is non-empty under an outcome other than `Complete` or `Incomplete`, when `bytes` is empty
+    /// under `Incomplete`, and when `bytes` is non-empty while `surfaced` is `None`.
+    fn end(&mut self, events: &mut Vec<Event>, high_water: Option<Tenure>, ended: GetEnd) {
+        let GetEnd {
+            outcome,
+            decided_by,
+            ..
+        } = ended;
+        let n = self.n;
+        let complete = outcome == Fetched::Complete;
+        let incomplete = matches!(outcome, Fetched::Incomplete(_));
+        assert!(
+            complete || incomplete || self.bytes.is_empty(),
+            "object {n}: {outcome:?} surfaced bytes"
+        );
+        assert!(
+            !incomplete || !self.bytes.is_empty(),
+            "object {n}: {outcome:?} surfaced no byte"
+        );
+        assert!(
+            self.bytes.is_empty() || self.surfaced.is_some(),
+            "object {n}: bytes surfaced with no admitted frame recorded"
+        );
+        let owner = decided_by == Decider::Owner;
+        let answer = match outcome {
+            Fetched::Complete => {
+                let whole = |&&label: &&Label| content(n, label) == self.bytes;
+                let returned = self.labels.iter().find(whole).unwrap_or(&self.labels[0]);
+                Answer::Hit(*returned, self.bytes.clone())
+            }
+            Fetched::Incomplete(status) if !CUT_ENDS.contains(&status) => {
+                Answer::Failed(self.label(), self.bytes.clone())
+            }
+            Fetched::Incomplete(_) => Answer::Cut(self.label(), self.bytes.clone()),
+            Fetched::Failed(Status::IntegrityError) if owner => Answer::Unreadable(self.labels[0]),
+            Fetched::Missing if owner => Answer::Missing,
+            _ if self.surfaced.is_some() => Answer::Cut(self.label(), Vec::new()),
+            _ if owner => Answer::Refused,
+            _ => Answer::Unanswered(decided_by),
+        };
+        let cut = matches!(answer, Answer::Cut(..) | Answer::Failed(..));
+        match self.surfaced.filter(|_| cut) {
+            Some(kept) => {
+                kept.take(events, self.row(kept.high_water, answer));
+                if owner {
+                    events.push(self.row(high_water, Answer::Receipt));
+                }
+            }
+            None => events.push(self.row(high_water, answer)),
+        }
+        self.ended = Some(ended);
+    }
+
+    fn dropped(&self, events: &mut [Event]) {
+        if let Some(kept) = self.surfaced {
+            let cut = Answer::Cut(self.label(), self.bytes.clone());
+            kept.take(events, self.row(kept.high_water, cut));
+        }
+    }
+}
 
 impl Event {
     fn answered(&self) -> Option<(Tenure, u8)> {
@@ -1609,7 +1705,17 @@ impl World {
                     };
                     reads.iter().any(by_tenure)
                 };
-                let known = self.events[..at].iter().filter_map(Event::object);
+                let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
+                let unasked = |event: &&Event| match event {
+                    Event::Read {
+                        n,
+                        answer: Answer::Unanswered(_),
+                        ..
+                    } => !listed(*n),
+                    _ => false,
+                };
+                let named = self.events[..at].iter().filter(|event| !unasked(event));
+                let known = named.filter_map(Event::object);
                 if let Some(unread) = known.into_iter().find(|&n| !read(n)) {
                     panic!(
                         "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
@@ -1854,6 +1960,27 @@ fn row_openings(payload: &[u8], filled: usize, key: &[u8; 32]) -> Vec<usize> {
         .filter(|&at| payload.get(at..at + key.len()) == Some(&key[..]))
         .collect()
 }
+/// `hold_replies` treats each client-bound datagram as one frame. It returns every frame's kind and wire request
+/// id in queue order, and the bytes of the datagrams `held` selects, which it removes from the link.
+fn hold_replies(
+    serving: &Serving<'_>,
+    mut held: impl FnMut(super::frame::Kind, u64) -> bool,
+) -> (Vec<(super::frame::Kind, u64)>, Vec<Vec<u8>>) {
+    let crc = crate::storage::Crc32c::detect();
+    let (mut queued, mut taken) = (Vec::new(), Vec::new());
+    serving.net.borrow_mut().retain(0, |datagram| {
+        let frame = super::frame::parse(crc, datagram, false).expect("one frame a datagram");
+        let header = frame.header();
+        queued.push((header.kind, header.request));
+        let hold = held(header.kind, header.request);
+        if hold {
+            taken.push(datagram.to_vec());
+        }
+        !hold
+    });
+    (queued, taken)
+}
+
 /// A read of object `n` by `tenure` that missed.
 fn missed(n: u8, tenure: Tenure) -> Event {
     Event::Read {
@@ -1953,6 +2080,20 @@ fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
             2 => assert_eq!(said.as_deref(), Some(between)),
             _ => assert_eq!(said, None, "answer {kind}"),
         }
+    }
+}
+
+fn record_of(n: u8, tenure: Tenure, bytes: Vec<u8>) -> GetRecord {
+    GetRecord {
+        id: RequestId::from_wire(1),
+        n,
+        labels: vec![first(n)],
+        tenure,
+        bytes,
+        admitted: 0,
+        polls: 0,
+        surfaced: None,
+        ended: None,
     }
 }
 
@@ -2415,6 +2556,7 @@ struct Serving<'w> {
     /// The response frames the client's shard route refused at receive, summed over the client's polls.
     /// `unrouted` is client-wide, so a refused frame of another GET or session also raises it.
     unrouted: u32,
+    polls: u64,
     /// The commands the deposed tenure's device completes with Reservation Conflict.
     conflicted: Vec<CommandToken>,
     /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control, the
@@ -2543,6 +2685,7 @@ impl<'w> Serving<'w> {
     fn poll_client(&mut self) -> PollReport {
         let polled = self.client.poll(self.time());
         self.unrouted += polled.unrouted;
+        self.polls += 1;
         polled
     }
 
@@ -2760,32 +2903,71 @@ impl<'w> Serving<'w> {
             .expect("an admitted GET")
     }
 
-    /// `accepted` is true if the client admitted every response frame during `finish`, or if `collect` last appended
-    /// bytes for `id` while the route's `high_water` was above `self.tenure`.
-    fn finish(&mut self, id: RequestId) -> Got {
-        let (mut bytes, unrouted) = (Vec::new(), self.unrouted);
-        let mut deposed = false;
+    fn ask(&mut self, n: u8, labels: &[Label]) -> GetRecord {
+        let id = self.send(object_key(n));
+        GetRecord::new(id, (n, labels), self)
+    }
+
+    fn observe(&mut self, world: &mut World, get: &mut GetRecord) -> Option<GetEnd> {
+        if get.ended.is_some() {
+            return get.ended;
+        }
+        assert!(
+            self.tenure != get.tenure || self.polls <= get.polls + 1,
+            "object {}: a client poll passed with no reading of its GET",
+            get.n
+        );
+        get.polls = self.polls;
+        collect(&mut self.client, get.id, &mut get.bytes);
+        let high_water = world.high_water();
+        let admitted = self.client.admitted(get.id);
+        if admitted > get.admitted {
+            get.admitted = admitted;
+            get.take(&mut world.events, high_water);
+        }
+        let terminal = self.client.terminal(get.id)?;
+        let ended = GetEnd {
+            outcome: terminal.outcome,
+            decided_by: terminal.decided_by,
+            sent: self.client.first_taken(get.id) == Some(true),
+        };
+        let _ = self.client.retire(get.id);
+        get.end(&mut world.events, high_water, ended);
+        Some(ended)
+    }
+
+    fn finish(&mut self, world: &mut World, get: &mut GetRecord) -> GetEnd {
         for _ in 0..8_000 {
             self.step();
-            let read = bytes.len();
-            collect(&mut self.client, id, &mut bytes);
-            if bytes.len() > read {
-                deposed = high_water(self.client.routes(), self.shard) > Some(self.tenure);
-            }
-            if let Some((outcome, decided_by, started)) = self.ended(id) {
-                let accepted = deposed || self.unrouted == unrouted;
-                return (outcome, bytes, accepted, decided_by, started);
+            if let Some(ended) = self.observe(world, get) {
+                return ended;
             }
         }
         panic!("the GET reached no outcome");
     }
 
-    fn ended(&mut self, id: RequestId) -> Option<(Fetched, Decider, bool)> {
-        let ended = self.client.terminal(id)?;
-        // A retired request reads `started` false.
-        let started = self.client.started(id);
-        let _ = self.client.retire(id);
-        Some((ended.outcome, ended.decided_by, started))
+    fn record(
+        &self,
+        world: &mut World,
+        n: u8,
+        labels: &[Label],
+        (outcome, bytes, decided_by): (Fetched, Vec<u8>, Decider),
+        surfaced: Option<Surfaced>,
+    ) -> bool {
+        let mut get = GetRecord::new(RequestId::from_wire(1), (n, labels), self);
+        let high_water = world.high_water();
+        get.surfaced = surfaced;
+        if surfaced.is_none() && !bytes.is_empty() {
+            get.take(&mut world.events, high_water);
+        }
+        get.bytes = bytes;
+        let ended = GetEnd {
+            outcome,
+            decided_by,
+            sent: true,
+        };
+        get.end(&mut world.events, high_water, ended);
+        outcome == Fetched::Complete
     }
 
     /// The fingerprint and the first device unit of each slot the storage holds resident.
@@ -2797,93 +2979,10 @@ impl<'w> Serving<'w> {
             .collect()
     }
 
-    /// Records the outcome of a GET of object `n` in `world.events` and returns whether the read completed.
-    /// When `surfaced` is `Some` and the outcome is `Incomplete`, the read uses `surfaced.high_water` and
-    /// `surfaced.accepted` and takes the row at `surfaced.place`. When `decided_by` is `Decider::Owner`, `record`
-    /// then appends an [`Answer::Receipt`] read using `world.high_water()` captured at the call and `accepted` true.
-    ///
-    /// # Panics
-    ///
-    /// When `bytes` is non-empty under an outcome other than `Complete` or `Incomplete`, and when `bytes` is
-    /// empty under `Incomplete`.
-    fn record(
-        &self,
-        world: &mut World,
-        n: u8,
-        labels: &[Label],
-        got: Got,
-        surfaced: Option<Surfaced>,
-    ) -> bool {
-        let (outcome, bytes, accepted, decided_by, started) = got;
-        // `Decider::Owner` is a COMPLETE or an ERROR, and `Client::admit_response` admitted that frame.
-        let accepted = accepted || decided_by == Decider::Owner;
-        let complete = outcome == Fetched::Complete;
-        let incomplete = matches!(outcome, Fetched::Incomplete(_));
-        assert!(
-            complete || incomplete || bytes.is_empty(),
-            "object {n}: {outcome:?} surfaced bytes"
-        );
-        assert!(
-            !incomplete || !bytes.is_empty(),
-            "object {n}: {outcome:?} surfaced no byte"
-        );
-        let begun = |bytes: &[u8]| {
-            let begun = (labels.iter()).find(|&&label| content(n, label).starts_with(bytes));
-            *begun.unwrap_or(&labels[0])
-        };
-        let answer = match outcome {
-            Fetched::Complete => {
-                let returned = labels.iter().find(|&&label| content(n, label) == bytes);
-                Answer::Hit(*returned.unwrap_or(&labels[0]), bytes)
-            }
-            Fetched::Incomplete(status) if CUT_ENDS.contains(&status) => {
-                Answer::Cut(begun(&bytes), bytes)
-            }
-            Fetched::Incomplete(_) => Answer::Failed(begun(&bytes), bytes),
-            Fetched::Failed(Status::TooLarge) => Answer::Refused,
-            _ if accepted && !started && decided_by != Decider::Owner => {
-                Answer::Unanswered(decided_by)
-            }
-            Fetched::Failed(Status::IntegrityError) => Answer::Unreadable(labels[0]),
-            Fetched::Missing => Answer::Missing,
-            _ => Answer::Refused,
-        };
-        let reserved = surfaced.filter(|_| incomplete);
-        let at_call = (world.high_water(), accepted);
-        let (high_water, accepted) = match reserved {
-            Some(first) => (first.high_water, first.accepted),
-            None => at_call,
-        };
-        let read = Event::Read {
-            n,
-            tenure: self.tenure,
-            high_water,
-            accepted,
-            answer,
-        };
-        match reserved {
-            Some(first) => {
-                first.take(&mut world.events, read);
-                if decided_by == Decider::Owner {
-                    world.events.push(Event::Read {
-                        n,
-                        tenure: self.tenure,
-                        high_water: at_call.0,
-                        accepted: true,
-                        answer: Answer::Receipt,
-                    });
-                }
-            }
-            None => world.events.push(read),
-        }
-        complete
-    }
-
     /// A client GET of object `n`, recorded; returns whether it completed.
     fn read(&mut self, world: &mut World, n: u8, labels: &[Label]) -> bool {
-        let id = self.send(object_key(n));
-        let got = self.finish(id);
-        self.record(world, n, labels, got, None)
+        let mut get = self.ask(n, labels);
+        self.finish(world, &mut get).outcome == Fetched::Complete
     }
 
     /// Reads every object the history knows; returns the objects that completed, ascending.
@@ -2966,7 +3065,7 @@ impl<'w> Serving<'w> {
         world: &mut World,
         n: u8,
         version: crate::storage::CacheVersion,
-        step: impl FnMut(&mut Self),
+        mut step: impl FnMut(&mut Self),
     ) -> bool {
         let (metadata, body) = (METADATA as usize, BODY as usize);
         let key = object_key(n);
@@ -2975,21 +3074,22 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, step)
+        self.stream(world, n, fill, |serving, _| step(serving))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
     /// as on a shard with no free fill record.
-    fn try_fill(&mut self, world: &mut World, n: u8) -> bool {
+    fn try_fill(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        step: impl FnMut(&mut Self, &mut World),
+    ) -> bool {
         let (metadata, body) = (METADATA as usize, BODY as usize);
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| {
-            self.stream(world, n, fill, |serving| {
-                serving.step();
-            })
-        })
+        reserved.is_some_and(|fill| self.stream(world, n, fill, step))
     }
 
     /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
@@ -3000,7 +3100,7 @@ impl<'w> Serving<'w> {
         world: &mut World,
         n: u8,
         mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
-        mut step: impl FnMut(&mut Self),
+        mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let label = first(n);
         let payload = content(n, label);
@@ -3016,7 +3116,7 @@ impl<'w> Serving<'w> {
             {
                 taken += n;
             }
-            step(self);
+            step(self, world);
         }
         if !self.owner.fill_progress(&fill).is_ready() {
             return false;
@@ -3493,6 +3593,7 @@ impl<'w> Serving<'w> {
             turn,
             tenure,
             unrouted: 0,
+            polls: 0,
             conflicted: Vec::new(),
             scripts_conflict: true,
             steps: Rc::clone(&world.steps),
@@ -4332,13 +4433,8 @@ fn a_read_cut_short_over_bytes_that_splice_two_versions_fails_the_history() {
                 assert!(c.read(world, n, &[first(n)]), "object {n}");
             }
             let events = world.events.len();
-            let got = (
-                Fetched::Incomplete(Status::OwnerUnavailable),
-                bytes.clone(),
-                true,
-                Decider::Wait,
-                true,
-            );
+            let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+            let got = (cut_short, bytes.clone(), Decider::Wait);
             let complete = c.record(world, 1, labels, got, None);
             assert!(!complete, "a read cut short is no complete read");
             let [
@@ -4388,17 +4484,19 @@ fn a_whole_record_behind_an_owner_s_read_failure_fails_the_history_and_behind_a_
         let mut world = World::new(4, false);
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
-            let got = (
-                Fetched::Incomplete(status),
-                whole.clone(),
-                true,
-                Decider::Owner,
-                true,
-            );
+            let events = world.events.len();
+            let got = (Fetched::Incomplete(status), whole.clone(), Decider::Owner);
             let complete = c.record(world, 1, &[first(1)], got, None);
             assert!(!complete, "{status:?}: the GET did not complete");
-            let Some(Event::Read { answer, .. }) = world.events.last() else {
-                panic!("{status:?}: the GET added no read to the history");
+            let [
+                Event::Read { answer, .. },
+                Event::Read {
+                    answer: Answer::Receipt,
+                    ..
+                },
+            ] = &world.events[events..]
+            else {
+                panic!("{status:?}: the GET added no read with the owner's ERROR behind it");
             };
             let recorded = match answer {
                 Answer::Cut(label, bytes) => Some((true, *label == first(1), bytes)),
@@ -4477,8 +4575,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte =
-                reserved.then(|| Surfaced::reserve(&mut world.events, high_water, true));
+            let first_byte = reserved.then(|| Surfaced::reserve(&mut world.events, high_water));
             let place = world.events.len() - usize::from(reserved);
             let later = Tenure {
                 g: c.tenure.g,
@@ -4507,7 +4604,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
             world.events.extend(between);
             let whole = content(1, first(1));
             let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
-            let got = (cut_short, whole, true, Decider::Wait, true);
+            let got = (cut_short, whole, Decider::Wait);
             c.record(world, 1, &[first(1)], got, first_byte);
             let cut = |event: &Event| {
                 matches!(
@@ -4565,13 +4662,20 @@ fn a_get_outcome_that_contradicts_its_surfaced_bytes_fails_the_recorder() {
             assert_eq!(c.read_all(world).len(), 4);
             let events = world.events.len();
             let recorded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let got = (outcome, bytes, true, Decider::Owner, true);
-                c.record(world, 1, &[first(1)], got, None)
+                c.record(
+                    world,
+                    1,
+                    &[first(1)],
+                    (outcome, bytes, Decider::Owner),
+                    None,
+                )
             }));
             let refused = recorded.expect_err("the recorder took the contradiction");
             let said = refused.downcast_ref::<String>().map(String::as_str);
             assert_eq!(said, Some(message));
-            assert_eq!(world.events.len(), events, "{outcome:?}: no read joined");
+            let joined = world.events[events..].iter();
+            let reads = joined.filter(|event| matches!(event, Event::Read { .. }));
+            assert_eq!(reads.count(), 0, "{outcome:?}: no read joined");
         });
     }
 }
@@ -4581,31 +4685,29 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
-        let (at_call, at_cut) = ((Some(c.tenure), true), (None, false));
+        let (at_call, at_cut) = (Some(c.tenure), None);
         assert_eq!(
             world.high_water(),
-            at_call.0,
+            at_call,
             "premise: the route binds C's tenure"
         );
         let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
-        let rejected = (at_call.0, false);
         let arms = [
-            (cut_short, true, true, at_cut),
+            (cut_short, true, false, at_cut),
+            (cut_short, false, false, at_call),
             (cut_short, false, true, at_call),
-            (cut_short, false, false, rejected),
-            (Fetched::Complete, true, true, at_call),
             (Fetched::Complete, true, false, at_call),
-            (Fetched::Complete, false, false, at_call),
+            (Fetched::Complete, true, true, at_call),
+            (Fetched::Complete, false, true, at_call),
         ];
-        for (outcome, reserved, unmoved, reading) in arms {
-            let (high_water, accepted) = at_cut;
-            let surfaced =
-                reserved.then(|| Surfaced::reserve(&mut world.events, high_water, accepted));
+        for (outcome, reserved, refused, reading) in arms {
+            let surfaced = reserved.then(|| Surfaced::reserve(&mut world.events, at_cut));
             let decided_by = match outcome {
                 Fetched::Complete => Decider::Owner,
                 _ => Decider::Wait,
             };
-            let got = (outcome, content(1, first(1)), unmoved, decided_by, true);
+            c.unrouted += u32::from(refused);
+            let got = (outcome, content(1, first(1)), decided_by);
             c.record(world, 1, &[first(1)], got, surfaced);
             let Some(Event::Read {
                 high_water,
@@ -4618,8 +4720,8 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
             };
             assert_eq!(
                 (*high_water, *accepted),
-                reading,
-                "{outcome:?} under {surfaced:?}, refused count unmoved: {unmoved}"
+                (reading, true),
+                "{outcome:?} under {surfaced:?}, behind a refused frame of the client: {refused}"
             );
             assert_eq!(
                 matches!(answer, Answer::Cut(..)),
@@ -4640,15 +4742,15 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
         (Decider::Session, Status::SessionMismatch, true),
         (Decider::Wait, Status::TimedOut, true),
         (Decider::Cancel, Status::Cancelled, true),
-        (Decider::Cancel, Status::TooLarge, false),
+        (Decider::Cancel, Status::TooLarge, true),
         (Decider::Owner, Status::SessionMismatch, false),
     ];
-    for (decided_by, status, started) in arms {
-        let replied = started || decided_by == Decider::Owner || status == Status::TooLarge;
+    for (decided_by, status, admitted) in arms {
+        let replied = admitted || decided_by == Decider::Owner;
         let mut world = World::new(4, false);
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
-            let id = c.send(object_key(1));
+            let mut get = c.ask(1, &[first(1)]);
             world.designate_fresh();
             c.idle_device();
             let (taken, _) = world.takeover(d_host());
@@ -4657,37 +4759,37 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
                 assert_eq!(d.read_all(world).len(), 4);
                 assert_eq!(world.high_water(), Some(d.tenure));
             });
-            let ended = c.finish(id);
-            let unsent: Got = (
-                Fetched::Failed(Status::SessionMismatch),
-                Vec::new(),
-                true,
-                Decider::Session,
-                false,
-            );
-            assert_eq!(
-                ended, unsent,
-                "premise: the client ended the GET with no frame refused and no reply started"
-            );
-            let (_, bytes, accepted, ..) = ended;
             let events = world.events.len();
-            let got = (
-                Fetched::Failed(status),
-                bytes,
-                accepted,
-                decided_by,
-                started,
+            let ended = c.finish(world, &mut get);
+            let unsent = GetEnd {
+                outcome: Fetched::Failed(Status::SessionMismatch),
+                decided_by: Decider::Session,
+                sent: false,
+            };
+            assert_eq!(
+                (ended, get.admitted, get.bytes.len()),
+                (unsent, 0, 0),
+                "premise: the client ended the GET it never sent, with no frame of a reply admitted"
             );
-            assert!(!c.record(world, 1, &[first(1)], got, None));
+            let [Event::Read { answer, .. }] = &world.events[events..] else {
+                panic!("the unsent GET added no single read to the history");
+            };
+            let dropped = matches!(answer, Answer::Unanswered(Decider::Session));
+            assert!(dropped, "the unsent GET joins as no reply");
+            let events = world.events.len();
+            let high_water = world.high_water();
+            let row = admitted.then(|| Surfaced::reserve(&mut world.events, high_water));
+            let got = (Fetched::Failed(status), Vec::new(), decided_by);
+            assert!(!c.record(world, 1, &[first(1)], got, row));
             let [Event::Read { answer, .. }] = &world.events[events..] else {
                 panic!("the GET added no single read to the history");
             };
+            let arm = format!("{decided_by:?} {status:?} admitted {admitted}");
             let unanswered = matches!(answer, Answer::Unanswered(by) if *by == decided_by);
-            assert_eq!(
-                unanswered, !replied,
-                "{decided_by:?} {status:?} started {started}"
-            );
-            assert!(unanswered || matches!(answer, Answer::Refused));
+            assert_eq!(unanswered, !replied, "{arm}");
+            let found = matches!(answer, Answer::Cut(label, bytes) if *label == first(1) && bytes.is_empty());
+            assert_eq!(found, admitted, "{arm}");
+            assert!(unanswered || found || matches!(answer, Answer::Refused));
         });
         if replied {
             assert_eq!(violated(world.judged()), (Obligation::History, below));
@@ -4702,17 +4804,18 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
 }
 
 #[test]
-fn a_get_its_client_ended_behind_a_reply_it_admitted_with_no_byte_joins_the_history_as_a_refusal() {
+fn a_get_its_client_ended_behind_a_reply_it_admitted_with_no_byte_joins_the_history_as_accepted() {
     use super::client::NO_ROUTE_CHECK;
     let below = "a client accepted a response tagged below its high-water";
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let reads = c.control.accepted(Operation::Read);
-        let id = c.send(object_key(1));
+        let mut get = c.ask(1, &[first(1)]);
         // The client's next poll sends the GET. The client polls again once D has taken over, so C's reply waits
         // on the link: one START and one DATA.
         c.step();
+        assert_eq!(c.observe(world, &mut get), None);
         for _ in 0..8 {
             c.step_without_client();
         }
@@ -4729,46 +4832,45 @@ fn a_get_its_client_ended_behind_a_reply_it_admitted_with_no_byte_joins_the_hist
             d.tenure
         });
         assert_eq!(world.high_water(), Some(later), "premise: the route moved");
-        // A poll under `NO_ROUTE_CHECK` admits the deposed tenure's START and DATA, and the DATA stays in the
-        // GET's window. The next poll in `finish` checks the route and ends the session's GETs.
+        let (_, held) = hold_replies(c, |kind, _| kind == super::frame::Kind::Data);
+        assert_eq!(held.len(), 1, "premise: the reply's one DATA");
         NO_ROUTE_CHECK.with(|plant| plant.set(true));
         let admitted = c.poll_client();
         NO_ROUTE_CHECK.with(|plant| plant.set(false));
+        let events = world.events.len();
+        assert_eq!(c.observe(world, &mut get), None);
         assert_eq!(
-            (admitted.received, admitted.accepted, c.client.outcome(id)),
-            (2, 2, None),
-            "premise: the client admitted the buffered START and DATA"
+            (admitted.received, admitted.accepted, get.admitted),
+            (1, 1, 1),
+            "premise: the client admitted the buffered START"
         );
-        let ended = c.finish(id);
-        let torn_down: Got = (
-            Fetched::Failed(Status::SessionMismatch),
-            Vec::new(),
-            true,
-            Decider::Session,
-            true,
-        );
+        let refused = c.unrouted;
+        let ended = c.finish(world, &mut get);
+        let torn_down = GetEnd {
+            outcome: Fetched::Failed(Status::SessionMismatch),
+            decided_by: Decider::Session,
+            sent: true,
+        };
         assert_eq!(
-            ended, torn_down,
+            (ended, get.bytes.len(), c.unrouted),
+            (torn_down, 0, refused),
             "premise: the session's end discarded the started reply while the route refused no frame"
         );
-        let events = world.events.len();
-        assert!(!c.record(world, 1, &[first(1)], ended, None));
         let [
             Event::Read {
                 tenure,
                 high_water,
                 accepted,
-                answer,
+                answer: Answer::Cut(label, bytes),
                 ..
             },
         ] = &world.events[events..]
         else {
-            panic!("the GET added no single read to the history");
+            panic!(
+                "the GET added no single read, in the row of its admitted frames, with the label found"
+            );
         };
-        assert!(
-            matches!(answer, Answer::Refused),
-            "the GET joins as a reply the client took"
-        );
+        assert!(*label == first(1) && bytes.is_empty());
         assert_eq!(
             (*tenure, *high_water, *accepted),
             (c.tenure, Some(later), true)
@@ -4784,30 +4886,47 @@ fn a_cut_read_of_a_deposed_tenure_reads_accepted_when_its_get_finishes_behind_a_
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
-        assert!(world.outrank() > c.tenure, "premise: the route moved");
+        let later = world.outrank();
+        assert!(later > c.tenure, "premise: the route moved");
         c.step();
         NO_ROUTE_CHECK.with(|plant| plant.set(true));
-        let id = c.send(object_key(1));
+        let mut get = c.ask(1, &[first(1)]);
         for _ in 0..8 {
-            if c.client.started(id) {
+            if get.admitted > 0 {
                 break;
             }
             c.step();
+            assert_eq!(
+                c.observe(world, &mut get),
+                None,
+                "premise: the reply's COMPLETE is due"
+            );
         }
         NO_ROUTE_CHECK.with(|plant| plant.set(false));
-        let (refused, outcome) = (c.unrouted, c.client.outcome(id));
-        assert_eq!(outcome, None, "premise: the reply's COMPLETE is due");
-        let got = c.finish(id);
+        let refused = c.unrouted;
+        let ended = c.finish(world, &mut get);
         assert!(c.unrouted > refused, "premise: the route refused a frame");
-        let cut: Got = (
-            Fetched::Incomplete(Status::OwnerUnavailable),
-            content(1, first(1)),
-            true,
-            Decider::Wait,
-            true,
+        let cut = GetEnd {
+            outcome: Fetched::Incomplete(Status::OwnerUnavailable),
+            decided_by: Decider::Wait,
+            sent: true,
+        };
+        assert_eq!(
+            (ended, &get.bytes),
+            (cut, &content(1, first(1))),
+            "the client took the DATA whose bytes it surfaced"
         );
-        assert_eq!(got, cut, "the client took the DATA whose bytes it surfaced");
-        c.record(world, 1, &[first(1)], got, None);
+        let row = get.surfaced.expect("the row of the reply's frames");
+        let read = matches!(
+            &world.events[row.place],
+            Event::Read {
+                high_water,
+                accepted: true,
+                answer: Answer::Cut(..),
+                ..
+            } if *high_water == Some(later)
+        );
+        assert!(read, "the cut read stands accepted under the later route");
     });
     assert_eq!(violated(world.judged()), (Obligation::History, below));
 }
@@ -4818,10 +4937,10 @@ fn a_read_whose_owner_s_error_stands_behind_a_damage_row_passes_the_premise() {
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let high_water = world.high_water();
-        let first_byte = Surfaced::reserve(&mut world.events, high_water, true);
+        let first_byte = Surfaced::reserve(&mut world.events, high_water);
         world.events.push(Event::Damaged { unit: 7 });
         let failed = Fetched::Incomplete(Status::IntegrityError);
-        let got = (failed, content(1, first(1)), true, Decider::Owner, true);
+        let got = (failed, content(1, first(1)), Decider::Owner);
         c.record(world, 1, &[first(1)], got, Some(first_byte));
         let receipt = matches!(
             world.events.last(),
@@ -4844,12 +4963,12 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
         (Decider::Wait, true),
         (Decider::Wait, false),
     ];
-    for (decided_by, accepted) in arms {
+    for (decided_by, refused) in arms {
         let mut world = World::new(4, false);
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte = Surfaced::reserve(&mut world.events, high_water, true);
+            let first_byte = Surfaced::reserve(&mut world.events, high_water);
             world.designate_fresh();
             c.idle_device();
             let (taken, _) = world.takeover(d_host());
@@ -4861,7 +4980,8 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             assert_eq!(world.high_water(), Some(later), "premise: the route moved");
             let events = world.events.len();
             let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
-            let got = (cut_short, content(1, first(1)), accepted, decided_by, true);
+            c.unrouted += u32::from(refused);
+            let got = (cut_short, content(1, first(1)), decided_by);
             c.record(world, 1, &[first(1)], got, Some(first_byte));
             let reserved = matches!(
                 &world.events[first_byte.place],
@@ -4900,7 +5020,7 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             _ => drop(
                 world
                     .judged()
-                    .unwrap_or_else(|verdict| panic!("{decided_by:?} {accepted}: {verdict:?}")),
+                    .unwrap_or_else(|verdict| panic!("{decided_by:?} {refused}: {verdict:?}")),
             ),
         }
     }
@@ -4933,9 +5053,10 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let reads = c.control.accepted(Operation::Read);
-            let id = c.send(object_key(1));
+            let mut get = c.ask(1, &[first(1)]);
             // The client's next poll sends the GET; from then on it polls nothing until D has taken over.
             c.step();
+            assert_eq!(c.observe(world, &mut get), None);
             for _ in 0..200 {
                 c.step_without_client();
             }
@@ -4957,40 +5078,40 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
                 assert_eq!(world.high_water(), Some(d.tenure));
                 assert!(c.tenure < d.tenure && c.deposed());
             });
+            let refused = c.unrouted;
             NO_ROUTE_CHECK.with(|plant| plant.set(planted));
-            let got = c.finish(id);
+            let ended = c.finish(world, &mut get);
             NO_ROUTE_CHECK.with(|plant| plant.set(false));
-            let complete = got.0 == Fetched::Complete;
+            let complete = ended.outcome == Fetched::Complete;
             let withdrawn = c.owner.authority_report().state == State::Withdrawn;
             if strategy == Strategy::Frozen {
                 assert!(!withdrawn, "a frozen C stays serving");
-                assert_eq!(complete, planted, "{:?}", got.0);
+                assert_eq!(complete, planted, "{ended:?}");
             } else if !planted {
-                assert!(!complete, "{strategy:?}: {:?}", got.0);
+                assert!(!complete, "{strategy:?}: {ended:?}");
             }
-            assert_eq!(got.1.is_empty(), !planted, "the bytes surfaced");
+            assert_eq!(get.bytes.is_empty(), !planted, "the bytes surfaced");
             assert_eq!(
-                got.2, planted,
+                (c.unrouted > refused, get.admitted > 0),
+                (!planted, planted),
                 "the route refused the reply's frames at receive"
             );
             if planted {
-                assert_eq!(got.1, content(1, first(1)), "the reply's bytes surfaced");
-                let ended = complete || matches!(got.0, Fetched::Incomplete(_));
-                assert!(ended, "{strategy:?}: {:?}", got.0);
-            }
-            let completed = c.record(world, 1, &[first(1)], got, None);
-            assert_eq!(completed, complete, "{strategy:?}");
-            if !planted {
-                let Some(Event::Read {
-                    accepted, answer, ..
-                }) = world.events.last()
-                else {
+                assert_eq!(
+                    get.bytes,
+                    content(1, first(1)),
+                    "the reply's bytes surfaced"
+                );
+                let exposed = complete || matches!(ended.outcome, Fetched::Incomplete(_));
+                assert!(exposed, "{strategy:?}: {ended:?}");
+            } else {
+                let Some(Event::Read { answer, .. }) = world.events.last() else {
                     panic!("{strategy:?}: the GET added no read to the history");
                 };
-                let rejected = matches!(answer, Answer::Refused) && !accepted;
+                let dropped = matches!(answer, Answer::Unanswered(Decider::Session));
                 assert!(
-                    rejected,
-                    "{strategy:?}: the read joins as a refusal the client rejected, with no byte"
+                    dropped && ended.sent,
+                    "{strategy:?}: the GET the client sent joins as no reply, with no frame admitted"
                 );
             }
         });

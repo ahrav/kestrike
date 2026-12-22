@@ -933,10 +933,6 @@ pub(crate) fn reach(window: &Window) -> Vec<(Class, Site)> {
 }
 
 impl Fleet<'_> {
-    /// Reads the window of `member`'s crash from the production owners of the tenures it is about to drop, and adds
-    /// the sites it reached. The crash's foreground GETs drained before; each background GET in flight to a shard
-    /// `member` holds collects what its client surfaced and settles interrupted ([`Fleet::interrupt`]), since its
-    /// tenure drops with the host.
     pub(super) fn drop_window(&mut self, live: &mut Live<'_>, member: usize) {
         if self.config.scenario != Scenario::Cycles {
             return;
@@ -962,14 +958,10 @@ impl Fleet<'_> {
             .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
         self.flights = kept;
         for mut flight in cut {
-            if let Some(serving) = live[flight.at]
-                .as_mut()
-                .filter(|s| s.tenure == flight.tenure)
-            {
-                super::collect(&mut serving.client, flight.id, &mut flight.bytes);
+            let sent_to = flight.get.tenure;
+            if let Some(serving) = live[flight.at].as_mut().filter(|s| s.tenure == sent_to) {
                 let world = &mut self.cells[flight.at].world;
-                flight.surface(serving.unrouted, world.high_water(), &mut world.events);
-                if let Some(ended) = serving.ended(flight.id) {
+                if let Some(ended) = serving.observe(world, &mut flight.get) {
                     self.land(serving, flight, ended);
                     continue;
                 }
@@ -979,27 +971,12 @@ impl Fleet<'_> {
     }
 
     /// Settles a background GET whose tenure dropped before its outcome.
-    /// An interrupted flight with `Some(surfaced)` fills its reserved shard history entry with an `Answer::Cut` read.
-    /// The cut read reflects `high_water` and `accepted` from the turn that reserved the history entry.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
         self.cycles.work.interrupted += 1;
-        let Some(surfaced) = flight.surfaced else {
-            return;
-        };
-        let label = super::super::first(flight.n);
-        let whole = flight.cut_whole();
-        let world = &mut self.cells[flight.at].world;
-        let read = super::super::Event::Read {
-            n: flight.n,
-            tenure: flight.tenure,
-            high_water: surfaced.high_water,
-            accepted: surfaced.accepted,
-            answer: super::super::Answer::Cut(label, flight.bytes),
-        };
-        surfaced.take(&mut world.events, read);
-        if whole {
+        flight.get.dropped(&mut self.cells[flight.at].world.events);
+        if flight.whole() {
             let hit = super::oracles::Admitted::Hit;
-            self.admit(flight.at, flight.tenure, hit, flight.pages);
+            self.admit(flight.at, flight.get.tenure, hit, flight.pages);
         }
     }
 
@@ -1043,7 +1020,14 @@ impl Fleet<'_> {
             let turn = span as usize % FILL_SPANS == at % FILL_SPANS;
             let submitted = self.page_counts(at);
             let serving = live[at].as_mut().expect("an opened tenure");
-            let filled = holds && turn && serving.try_fill(&mut self.cells[at].world, fill);
+            let (world, flights) = (&mut self.cells[at].world, &mut self.flights);
+            let round = |serving: &mut super::Serving<'_>, world: &mut super::World| {
+                for flight in flights.iter_mut().filter(|flight| flight.at == at) {
+                    serving.observe(world, &mut flight.get);
+                }
+                serving.step();
+            };
+            let filled = holds && turn && serving.try_fill(world, fill, round);
             if filled {
                 self.cycles.work.fills += 1;
                 self.admit(at, tenure, super::oracles::Admitted::Fill, submitted);

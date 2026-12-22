@@ -802,7 +802,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     // the filled object's.
     let installed = cut.len() - gone.len() + usize::from(arm == Arm::Kept);
     world.designate_fresh();
-    serve_taken(&mut world, d_host(), |_, serving, load| {
+    serve_taken(&mut world, d_host(), |world, serving, load| {
         let report = serving.owner.recovery_report().warm;
         let loss = (
             report.failed_units,
@@ -923,15 +923,15 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
-        let id = serving.send(object_key(asked));
+        let mut get = serving.ask(asked, &[first(asked)]);
         // The owner's counts and the device's capture are sampled behind the client's admission of the GET, so what
         // they hold from here through `finish` falls between that admission and the end of the round in which the
         // client has its outcome.
         let foreign = serving.owner.report().false_positives;
         let looked = serving.owner.lookups();
         let admitted = serving.control.capture().events.len();
-        let (outcome, bytes, ..) = serving.finish(id);
-        ends(asked, outcome, &bytes);
+        let ended = serving.finish(world, &mut get);
+        ends(asked, ended.outcome, &get.bytes);
         let foreign = serving.owner.report().false_positives - foreign;
         let looked = serving.owner.lookups() - looked;
         // The owner's registration enters one protected interval for each lookup that reaches its pin, and none for

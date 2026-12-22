@@ -652,10 +652,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
     }
 
-    /// `Fetch::started` of GET `id`; a retired request and a PUT read false.
+    /// `admitted` returns `Fetch::admitted` when `id` names a live GET, and zero when `id` names a retired request or a PUT.
     #[cfg(test)]
-    pub(super) fn started(&self, id: RequestId) -> bool {
-        self.requests.fetch(id).is_some_and(|fetch| fetch.started())
+    pub(super) fn admitted(&self, id: RequestId) -> u32 {
+        self.requests.fetch(id).map_or(0, |fetch| fetch.admitted())
     }
 
     /// RESULT frames this client's uploads have accepted.

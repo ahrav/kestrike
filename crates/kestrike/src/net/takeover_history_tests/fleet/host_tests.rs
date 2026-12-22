@@ -15143,11 +15143,6 @@ fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
     assert!(!worked(&work), "{work:?}");
 }
 
-/// A background GET whose tenure dropped before its outcome counts interrupted. Bytes its client surfaced join the
-/// shard's history as one read cut short, under the GET's tenure and object and with the route's high-water and the
-/// client's admission of the turn they first surfaced; a later turn's reading leaves them as they were, and bytes a
-/// route surfaced while refusing a frame join as a read the client did not accept. A GET that surfaced no byte adds no
-/// read. None earns a hit.
 #[test]
 fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read() {
     use super::super::{Answer, Event, Surfaced};
@@ -15159,20 +15154,12 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     let tenure = Tenure { g: 3, a: 10 };
     let flight = |bytes: Vec<u8>| Flight {
         at,
-        id: crate::net::requests::RequestId::from_wire(1),
-        n,
         purpose: Purpose::Background,
-        unrouted: 2,
-        bytes,
-        read: 0,
-        tenure,
         pages: Vec::new(),
-        surfaced: None,
         loss: None,
+        get: super::super::record_of(n, tenure, bytes),
     };
-    let mut quiet = flight(Vec::new());
-    quiet.surface(2, Some(tenure), &mut fleet.cells[at].world.events);
-    assert_eq!(quiet.surfaced, None, "no byte surfaced");
+    let quiet = flight(Vec::new());
     let events = fleet.cells[at].world.events.len();
     let served = fleet.cycles.work.served;
     fleet.interrupt(quiet);
@@ -15180,37 +15167,31 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     assert_eq!(fleet.cells[at].world.events.len(), events);
     let mut cut = flight(vec![7, 8]);
     let earlier = Tenure { g: 3, a: 8 };
-    cut.surface(2, Some(earlier), &mut fleet.cells[at].world.events);
+    (cut.get).take(&mut fleet.cells[at].world.events, Some(earlier));
     let first = Surfaced {
         high_water: Some(earlier),
-        accepted: true,
         place: events,
     };
-    assert_eq!(cut.surfaced, Some(first));
-    cut.surface(3, Some(tenure), &mut fleet.cells[at].world.events);
+    assert_eq!(cut.get.surfaced, Some(first));
+    (cut.get).take(&mut fleet.cells[at].world.events, Some(tenure));
     assert_eq!(
-        cut.surfaced,
+        cut.get.surfaced,
         Some(first),
-        "the first surfacing turn's reading"
+        "the first admission's reading"
     );
-    let mut refused = flight(vec![7]);
-    refused.surface(3, Some(tenure), &mut fleet.cells[at].world.events);
-    let second = Surfaced {
+    let mut second = flight(vec![7]);
+    (second.get).take(&mut fleet.cells[at].world.events, Some(tenure));
+    let reserved = Surfaced {
         high_water: Some(tenure),
-        accepted: false,
         place: events + 1,
     };
-    assert_eq!(
-        refused.surfaced,
-        Some(second),
-        "a route that refused a frame"
-    );
+    assert_eq!(second.get.surfaced, Some(reserved));
     let rows = &fleet.cells[at].world.events[events..];
     assert!(
         matches!(rows, [Event::Surfaced, Event::Surfaced]),
-        "each flight reserved one row at its first byte"
+        "each flight reserved one row at its first admitted frame"
     );
-    fleet.interrupt(refused);
+    fleet.interrupt(second);
     fleet.interrupt(cut);
     assert_eq!(fleet.cycles.work.interrupted, 3);
     assert_eq!(
@@ -15241,7 +15222,7 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     );
     assert!(*label == super::super::first(n), "the object's first label");
     assert_eq!(bytes, &[7, 8]);
-    assert_eq!((*later, *admitted), (Some(tenure), false));
+    assert_eq!((*later, *admitted), (Some(tenure), true));
     assert_eq!(rest, &[7]);
 }
 
@@ -15257,30 +15238,23 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
     let tenure = Tenure { g: 3, a: 10 };
     let shard = fleet.cells[at].placement.shard;
     let whole = content(n, first(n));
-    let flight = |bytes: Vec<u8>, unrouted: u32| Flight {
+    let flight = |bytes: Vec<u8>| Flight {
         at,
-        id: crate::net::requests::RequestId::from_wire(1),
-        n,
         purpose: Purpose::Background,
-        unrouted,
-        bytes,
-        read: 0,
-        tenure,
         pages: vec![1],
-        surfaced: None,
         loss: None,
+        get: super::super::record_of(n, tenure, bytes),
     };
     let other = content(n, crate::oracle::Label(101));
     assert!(other.len() == whole.len() && other != whole);
     let arms = [
-        (whole[..whole.len() - 1].to_vec(), 2, 0),
-        (other, 2, 0),
-        (whole.clone(), 3, 0),
-        (whole.clone(), 2, 1),
+        (whole[..whole.len() - 1].to_vec(), 0),
+        (other, 0),
+        (whole.clone(), 1),
     ];
-    for (bytes, unrouted, stamps) in arms {
-        let mut cut = flight(bytes, unrouted);
-        cut.surface(2, Some(tenure), &mut fleet.cells[at].world.events);
+    for (bytes, stamps) in arms {
+        let mut cut = flight(bytes);
+        (cut.get).take(&mut fleet.cells[at].world.events, Some(tenure));
         fleet.interrupt(cut);
         assert_eq!(fleet.admissions.len(), stamps);
     }
@@ -15312,8 +15286,8 @@ fn cut_behind_its_data(
     let pages = fleet.page_counts(at);
     fleet.send(live, at, n, Purpose::Neighbour);
     let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
-        let gets = fleet.flights.iter().filter(|get| get.at == at);
-        gets.map(|get| get.bytes.clone()).collect()
+        let gets = fleet.flights.iter().filter(|flight| flight.at == at);
+        gets.map(|flight| flight.get.bytes.clone()).collect()
     };
     fleet.turn(live);
     fleet.turn(live);
@@ -15336,19 +15310,31 @@ fn flight_to(
     (at, n): (usize, u8),
     purpose: Purpose,
 ) -> Flight {
+    let id = crate::net::requests::RequestId::from_wire(1);
     Flight {
         at,
-        id: crate::net::requests::RequestId::from_wire(1),
-        n,
         purpose,
-        unrouted: serving.unrouted,
-        bytes: Vec::new(),
-        read: 0,
-        tenure: serving.tenure,
         pages: fleet.page_counts(at),
-        surfaced: None,
         loss: None,
+        get: GetRecord::new(id, (n, &[super::super::first(n)]), serving),
     }
+}
+
+fn land_by_hand(
+    fleet: &mut Fleet<'_>,
+    serving: &Serving<'_>,
+    mut flight: Flight,
+    (outcome, decided_by): (Fetched, crate::net::fetch::Decider),
+) {
+    let world = &mut fleet.cells[flight.at].world;
+    let high_water = world.high_water();
+    let ended = GetEnd {
+        outcome,
+        decided_by,
+        sent: true,
+    };
+    flight.get.end(&mut world.events, high_water, ended);
+    fleet.land(serving, flight, ended);
 }
 
 /// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
@@ -15474,14 +15460,15 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
         fleet.admissions.clear();
         let serving = live[at].as_ref().expect("the boot tenure");
         let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
-        let (tenure, pages) = (flight.tenure, flight.pages.clone());
-        flight.bytes = whole.clone();
+        let (tenure, pages) = (flight.get.tenure, flight.pages.clone());
+        flight.get.bytes = whole.clone();
         let world = &mut fleet.cells[at].world;
         let events = world.events.len();
-        flight.surface(serving.unrouted, world.high_water(), &mut world.events);
+        let high_water = world.high_water();
+        flight.get.take(&mut world.events, high_water);
         let settled = fleet.neighbours.len();
         let failed = Fetched::Incomplete(Status::IntegrityError);
-        fleet.land(serving, flight, (failed, Decider::Owner, true));
+        land_by_hand(fleet, serving, flight, (failed, Decider::Owner));
         let [
             Event::Read {
                 answer: Answer::Failed(label, bytes),
@@ -15545,34 +15532,33 @@ fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit
             invalidated(fleet, 1) && !invalidated(fleet, 6),
             "premise: an acknowledged INVALIDATE covers object 1 alone"
         );
-        let serving = live[at].as_ref().expect("the boot tenure");
-        let cut_short = (
-            Fetched::Incomplete(Status::OwnerUnavailable),
-            Decider::Wait,
-            true,
-        );
-        let complete = (Fetched::Complete, Decider::Owner, true);
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        let complete = (Fetched::Complete, Decider::Owner);
         let arms = [
             (1, 0, 0, cut_short, 1),
             (1, 0, 1, cut_short, 1),
             (1, 4, 0, cut_short, 0),
             (6, 0, 0, cut_short, 0),
             (1, 0, 0, complete, 1),
+            (1, 0, 1, complete, 1),
         ];
         for (n, short, refused, ended, stale) in arms {
             let whole = content(n, first(n));
+            let serving = live[at].as_mut().expect("the boot tenure");
             let mut flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
-            flight.bytes = whole[..whole.len() - short].to_vec();
+            flight.get.bytes = whole[..whole.len() - short].to_vec();
             let world = &mut fleet.cells[at].world;
-            let unrouted = serving.unrouted + refused;
-            flight.surface(unrouted, world.high_water(), &mut world.events);
+            let high_water = world.high_water();
+            flight.get.take(&mut world.events, high_water);
+            let row = flight.get.surfaced.expect("the row of the admitted frames");
+            serving.unrouted += refused;
             assert_eq!(
-                flight.cut_whole(),
-                short == 0 && refused == 0,
-                "object {n}: the stamp reads the first byte's admission"
+                (flight.whole(), row.high_water),
+                (short == 0, Some(serving.tenure)),
+                "object {n}: the record holds the bytes the client surfaced under its tenure's route"
             );
             let (swept, exposed, hits) = (fleet.swept, fleet.swept_whole, fleet.log.stale_hits);
-            fleet.land(serving, flight, ended);
+            land_by_hand(fleet, serving, flight, ended);
             let served = u32::from(ended == complete);
             assert_eq!(fleet.swept, swept + served, "object {n}: {ended:?}");
             let whole_bytes = u32::from(short == 0);
@@ -15615,27 +15601,17 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
             g: tenure.g,
             a: tenure.a + 2,
         };
-        let cut_short = (
-            Fetched::Incomplete(Status::OwnerUnavailable),
-            Decider::Wait,
-            true,
-        );
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
         for deposed in [false, true] {
             let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
             let world = &mut fleet.cells[at].world;
             let place = world.events.len();
-            flight.bytes = whole[..whole.len() / 2].to_vec();
-            flight.surface(serving.unrouted, Some(tenure), &mut world.events);
-            let first_byte = flight.surfaced.expect("the first fragment's reading");
+            flight.get.bytes = whole[..whole.len() / 2].to_vec();
+            flight.get.take(&mut world.events, Some(tenure));
+            let first_byte = flight.get.surfaced.expect("the first fragment's reading");
             assert_eq!(
-                (first_byte.high_water, first_byte.accepted, first_byte.place),
-                (Some(tenure), true, place)
-            );
-            flight.surface(serving.unrouted, Some(later), &mut world.events);
-            assert_eq!(
-                flight.surfaced,
-                Some(first_byte),
-                "a turn that surfaces no byte reads nothing"
+                (first_byte.high_water, first_byte.place),
+                (Some(tenure), place)
             );
             let route = match deposed {
                 true => {
@@ -15647,20 +15623,19 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 }
                 false => Some(tenure),
             };
-            flight.bytes = whole.clone();
-            let refused = serving.unrouted + u32::from(deposed);
-            flight.surface(refused, route, &mut world.events);
+            flight.get.bytes = whole.clone();
+            flight.get.take(&mut world.events, route);
             let row = match deposed {
                 true => place + 2,
                 false => place,
             };
-            let kept = flight.surfaced.expect("the flight's reading");
+            let kept = flight.get.surfaced.expect("the flight's reading");
             assert_eq!(
-                (kept.high_water, kept.accepted, kept.place),
-                (route, true, row),
+                (kept.high_water, kept.place),
+                (route, row),
                 "deposed {deposed}"
             );
-            fleet.land(serving, flight, cut_short);
+            land_by_hand(fleet, serving, flight, cut_short);
             let world = &fleet.cells[at].world;
             let cut = matches!(
                 &world.events[row],
@@ -15695,35 +15670,34 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
             cut: None,
         };
         fleet.cells[at].world.events.push(activation);
-        let refused = serving.unrouted + 1;
-        for (route, accepted) in [(tenure, false), (later, true)] {
+        for route in [tenure, later] {
             let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
             let world = &mut fleet.cells[at].world;
             let place = world.events.len();
             let row = place + usize::from(route == tenure);
             let steps = [
-                (whole.len() / 2, route, accepted, place),
-                (whole.len() - 4, later, true, row),
-                (whole.len(), later, true, row),
+                (whole.len() / 2, route, place),
+                (whole.len() - 4, later, row),
+                (whole.len(), later, row),
             ];
-            for (len, route, accepted, row) in steps {
-                flight.bytes = whole[..len].to_vec();
-                flight.surface(refused, Some(route), &mut world.events);
-                let kept = flight.surfaced.expect("the flight's reading");
+            for (len, route, row) in steps {
+                flight.get.bytes = whole[..len].to_vec();
+                flight.get.take(&mut world.events, Some(route));
+                let kept = flight.get.surfaced.expect("the flight's reading");
                 assert_eq!(
-                    (kept.high_water, kept.accepted, kept.place),
-                    (Some(route), accepted, row),
-                    "{len} bytes under {route:?} behind a refused frame"
+                    (kept.high_water, kept.place),
+                    (Some(route), row),
+                    "{len} bytes under {route:?}"
                 );
                 assert_eq!(world.events.len(), row + 1, "{len} bytes under {route:?}");
             }
-            fleet.land(serving, flight, cut_short);
+            land_by_hand(fleet, serving, flight, cut_short);
         }
         let judged = check_clients(&fleet.cells[at].world.history(None));
         assert_eq!(
             judged.unwrap_err().violated(),
             Some((Obligation::History, below)),
-            "bytes that surfaced under the later route behind a refused frame"
+            "bytes that surfaced under the later route"
         );
         met = true;
         Ok(())
@@ -15735,7 +15709,7 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
 /// One client sends two GETs to a tenure below the shard's route. The route check refuses the reply to the first.
 /// [`NO_ROUTE_CHECK`](crate::net::client::NO_ROUTE_CHECK) admits the reply to the second.
 fn deposed_reply_behind_a_refused_frame(cut: bool) -> Judged {
-    use super::super::{Answer, Event, content, first};
+    use super::super::{Answer, Event, content, first, hold_replies};
     use super::oracles::{Admission, Admitted};
     use crate::failover::serving::{Cause, Event as Authority};
     use crate::net::client::NO_ROUTE_CHECK;
@@ -15767,19 +15741,34 @@ fn deposed_reply_behind_a_refused_frame(cut: bool) -> Judged {
             fleet.send(live, at, asked, Purpose::Neighbour);
             fleet.turn(live);
         }
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let (queued, _) = super::super::hold_replies(serving, |_, _| false);
+        let first_get = serving.client.get_wire(fleet.flights[0].get.id);
+        let first_get = first_get.expect("the first GET's wire id");
+        assert!(
+            !queued.is_empty() && queued.iter().all(|&(_, request)| request == first_get),
+            "premise: each reply frame the next poll receives names the first GET: {queued:?}"
+        );
         check_routes(true);
         fleet.turn(live);
         check_routes(false);
-        let in_flight = |fleet: &Fleet<'_>| -> Vec<(u8, usize)> {
-            let gets = fleet.flights.iter();
-            gets.map(|get| (get.n, get.bytes.len())).collect()
+        let in_flight = |fleet: &Fleet<'_>| -> Vec<(u8, u32, usize)> {
+            let gets = fleet.flights.iter().map(|flight| &flight.get);
+            gets.map(|get| (get.n, get.admitted, get.bytes.len()))
+                .collect()
         };
         let serving = live[at].as_mut().expect("the boot tenure");
-        assert!(
-            serving.unrouted > refused && in_flight(fleet) == [(other, 0), (n, 0)],
-            "premise: the client refused the first GET's reply, ended neither GET and surfaced no byte"
+        assert_eq!(
+            (serving.unrouted - refused) as usize,
+            queued.len(),
+            "premise: the route refused each frame of the first GET's reply"
         );
-        serving.client.cancel(fleet.flights[0].id);
+        assert_eq!(
+            in_flight(fleet),
+            [(other, 0, 0), (n, 0, 0)],
+            "premise: the client ended neither GET and admitted no frame of either reply"
+        );
+        serving.client.cancel(fleet.flights[0].get.id);
         if cut {
             let now = serving.turn * ROUND_US;
             (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
@@ -15804,7 +15793,11 @@ fn deposed_reply_behind_a_refused_frame(cut: bool) -> Judged {
         );
         let gets = fleet.neighbours.iter().rev().take(2);
         let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
-        assert_eq!(served, [(at, !cut), (at, false)], "the last GET, then the refused one");
+        assert_eq!(
+            served,
+            [(at, !cut), (at, false)],
+            "the last GET, then the refused one"
+        );
         let hit = Admission {
             shard: fleet.cells[at].placement.shard,
             tenure,
@@ -15857,24 +15850,24 @@ fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_o
         fleet.admissions.clear();
         let pages = fleet.page_counts(at);
         fleet.send(live, at, n, Purpose::Background);
-        let [flight] = fleet.flights.as_slice() else {
+        let [flight] = fleet.flights.as_mut_slice() else {
             panic!("premise: the one GET in flight");
         };
-        let id = flight.id;
         let serving = live[at].as_mut().expect("the boot tenure");
         let tenure = serving.tenure;
+        let events = fleet.cells[at].world.events.len();
         for _ in 0..64 {
-            if serving.client.outcome(id).is_some() {
+            if flight.get.ended.is_some() {
                 break;
             }
             serving.step();
+            serving.observe(&mut fleet.cells[at].world, &mut flight.get);
         }
         assert_eq!(
-            serving.client.outcome(id),
+            flight.get.ended.map(|ended| ended.outcome),
             Some(Fetched::Complete),
             "premise: the client holds the GET's outcome ahead of the fleet's next turn"
         );
-        let events = fleet.cells[at].world.events.len();
         let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
         let member = fleet.cells[at].holder;
         fleet.drop_window(live, member);

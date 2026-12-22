@@ -2390,6 +2390,12 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
     let get = last_sent(&mut client, 0);
     client.start(SESSION, &start_for(&get, 1001), 5_000);
     assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::TooLarge)));
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        admitted,
+        Some(1),
+        "the START above the caps counts as a frame the client admitted"
+    );
     assert_eq!(
         cancels(&mut client, 5_000),
         [(Kind::Cancel, Status::Cancelled as u16)]
