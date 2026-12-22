@@ -3221,6 +3221,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             complete: observation.complete,
             unnamed: (observation.zone.as_ref().ok()).and_then(|zone| zone.unnamed),
             gate: super::deploy::status(self.deploy.as_mut(), &observation, now_us),
+            owed: self.owed.len(),
             tick: memory.tick,
             started_us,
         };
