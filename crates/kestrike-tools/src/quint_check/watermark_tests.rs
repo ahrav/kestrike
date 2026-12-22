@@ -170,12 +170,12 @@ fn the_restart_mutant_traces_through_the_first_restart_and_a_missing_mutant_refu
     assert_eq!(case.fields().trace, Some(Integer::from(4usize)));
     assert_eq!(case.fields().recipe[2], "restart");
     let run = "watermark-run-restart-keeps-the-mark";
-    let twice = [(run, &["read", "restart", "read", "restart"][..], "true")];
+    let twice: [Run; 1] = [(run, &["read", "restart", "read", "restart"], "true", &[])];
     assert_eq!(
         restarted(&twice).unwrap().fields().trace,
         Some(Integer::from(3usize))
     );
-    let none = [(run, &["read", "read"][..], "true")];
+    let none: [Run; 1] = [(run, &["read", "read"], "true", &[])];
     assert_eq!(
         restarted(&none).unwrap_err().to_string(),
         format!("{run}-from-empty-mark: the recipe holds no restart")

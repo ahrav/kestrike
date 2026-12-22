@@ -6322,8 +6322,12 @@ Abstractions:
   one, in that record's generation or a later one, whose capturing value
   lies below the observed record's value. The model leaves out four terms
   of that check. A named record above the mark behind an observed named one
-  that names an earlier capture is refused in the model through the adopted
-  floor alone. A record at the marked version and value that names a
+  that names an earlier capture is refused by the client through its
+  observation. The model compares such a record with the adopted floor and
+  with no observation: it refuses the record where the client's own write
+  adopted a later checkpoint at that write's generation, and it admits the
+  record in a process that adopted nothing, or whose floor is no later than
+  the named capture. A record at the marked version and value that names a
   checkpoint, behind an observed unnamed record or behind an observed record
   that named another checkpoint, follows from no store event of the model.
   The client holds

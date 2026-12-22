@@ -9,7 +9,7 @@ use regex::Regex;
 use super::state::{Run, State};
 use super::{
     CLEAN, FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, STEP, array, checked, member, object,
-    over_of, parsed, probes, replay, string, swept, text,
+    over_of, overlay, parsed, probes, replay, string, swept, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -323,6 +323,17 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused() {
     assert_eq!(
         refusal(family, &agreed),
         "over.blobs is not the sweep recording's"
+    );
+    assert_eq!(
+        over(&|over| over.insert("changed", Value::Array(vec![Value::String(model.into())]))),
+        "over.changed is not the sweep recording's"
+    );
+    let mut moved = swept().unwrap().clone();
+    let other = flipped(family.recorded);
+    moved.insert("commit", Value::String(other.as_str().into()));
+    assert_eq!(
+        overlay(family, head, &moved),
+        Err("over.commit is not the sweep recording's".into())
     );
     let command = |value: &str| {
         let value = Value::String(value.into());

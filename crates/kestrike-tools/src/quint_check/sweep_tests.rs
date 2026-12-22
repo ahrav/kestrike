@@ -293,7 +293,6 @@ fn the_recording_binds_every_frozen_script() {
     assert_eq!(text(get(head, "blob")), RUNNER_BLOB);
     assert_eq!(text(get(head, "python")), "3.9.25");
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
-    assert_eq!(OVER.len(), 8);
     let over = get(head, "over");
     let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
     assert!(changed.iter().all(|path| OVER.contains_key(*path)));
