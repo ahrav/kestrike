@@ -3193,6 +3193,9 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let other = (STATE.0, STATE.1 + 1);
+    let unslept = |state, units: &mut Placed, clock: &mut dyn FnMut() -> Option<u64>| {
+        ended_by(&base, state, units, (clock, 3), &mut |_| {})
+    };
     let unit = |ordinal: u64| unit_name(&base, ordinal);
     let unread = "systemctl show made-run-1-4-6: exit status: 1";
     let twice = format!(
@@ -3236,7 +3239,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
         readings += 1;
         Some(readings)
     };
-    let refusal = ended(&base, STATE, &mut units, (&mut counted, 3)).unwrap_err();
+    let refusal = unslept(STATE, &mut units, &mut counted).unwrap_err();
     named(&refusal);
     assert_eq!(units.stopped, [unit(1), unit(5)], "the held directory's");
     let read: Vec<String> = units.read.iter().map(|(unit, _)| unit.clone()).collect();
@@ -3245,7 +3248,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((units.listings, readings), (2, 2), "no wait on a unit left");
 
     let mut foreign = Placed::of(listed().into_iter().skip(1).take(3).collect());
-    let refusal = ended(&base, STATE, &mut foreign, (&mut clock(), 3)).unwrap_err();
+    let refusal = unslept(STATE, &mut foreign, &mut clock()).unwrap_err();
     assert_eq!(
         refusal.matches("stop left the unit").count(),
         3,
@@ -3254,16 +3257,16 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((foreign.stopped.len(), foreign.listings), (0, 2));
 
     let mut own = Placed::of(vec![(unit(1), Ok(launched_at(STATE)))]);
-    assert_eq!(ended(&base, STATE, &mut own, (&mut clock(), 3)), Ok(true));
+    assert_eq!(unslept(STATE, &mut own, &mut clock()), Ok(true));
     assert_eq!(own.stopped, [unit(1)]);
-    let held_elsewhere = ended(&base, other, &mut Placed::of(listed()), (&mut clock(), 3));
+    let held_elsewhere = unslept(other, &mut Placed::of(listed()), &mut clock());
     let held_elsewhere = held_elsewhere.unwrap_err();
     assert!(held_elsewhere.contains(&format!("unit {} running", unit(1))));
     assert!(!held_elsewhere.contains(&format!("unit {} running", unit(2))));
 
     let mut stuck = Placed::of(listed());
     stuck.stuck = true;
-    let late = ended(&base, STATE, &mut stuck, (&mut clock(), 3)).unwrap_err();
+    let late = unslept(STATE, &mut stuck, &mut clock()).unwrap_err();
     assert!(
         late.starts_with("a unit of the cycle stayed active past the limit; "),
         "{late}"
@@ -3589,6 +3592,20 @@ fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
         &list,
     ];
     assert_eq!(*units.log.borrow(), log.map(String::clone));
+}
+
+#[test]
+fn ended_sleeps_one_poll_between_two_listings() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let own = unit_name(&base, 1);
+    let mut units = Placed::of(vec![(own.clone(), Ok(launched_at(STATE)))]);
+    let began = Instant::now();
+    let ended_now = ended(&base, STATE, &mut units, (&mut clock(), 3));
+    let took = began.elapsed();
+    assert_eq!(ended_now, Ok(true));
+    assert_eq!((units.stopped.clone(), units.listings), (vec![own], 2));
+    assert!(took >= POLL, "two listings {took:?} apart");
 }
 
 #[test]
