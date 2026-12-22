@@ -979,12 +979,11 @@ fn an_existing_receipt_beside_a_store_spelling_it_cannot_list_is_refused_under_t
         (refusal, kept.as_slice()),
         (
             Some(format!(
-                "receipt: the Soak-Store directory: {denied}; {}",
-                super::super::store::PRIVATE_STORE
+                "receipt: the Soak-Store directory: {denied}; soak-store names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move Soak-Store out of the state directory and run again"
             )),
             &b"an earlier receipt"[..]
         ),
-        "the alias scan names the spelling it cannot list and leaves the receipt's bytes"
+        "the alias scan names the spelling it cannot list, gives the act of a spelling that is no store, and leaves the receipt's bytes"
     );
 }
 

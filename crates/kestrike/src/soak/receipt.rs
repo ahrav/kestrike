@@ -841,15 +841,24 @@ fn store_lookup(error: io::Error) -> String {
 }
 
 fn spelled_lookup(spelling: &OsStr, error: io::Error) -> String {
-    let shown = spelling.to_string_lossy();
-    let line = format!("receipt: the {shown} directory: {error}");
+    let line = format!(
+        "receipt: the {} directory: {error}",
+        spelling.to_string_lossy()
+    );
     match error.kind() {
-        io::ErrorKind::NotADirectory if spelling == STORE_DIR => format!("{line}; {PRIVATE_STORE}"),
-        io::ErrorKind::NotADirectory => format!(
-            "{line}; {STORE_DIR} names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move {shown} out of the state directory and run again"
-        ),
+        io::ErrorKind::NotADirectory => format!("{line}; {}", store_act(spelling)),
         _ => line,
     }
+}
+
+fn store_act(spelling: &OsStr) -> String {
+    if spelling == STORE_DIR {
+        return PRIVATE_STORE.to_owned();
+    }
+    format!(
+        "{STORE_DIR} names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move {} out of the state directory and run again",
+        spelling.to_string_lossy()
+    )
 }
 
 fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> String {
@@ -860,7 +869,7 @@ fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> St
     };
     let line = spelled_lookup(spelling, error);
     match denied && directory.metadata().is_ok_and(open) {
-        true => format!("{line}; {PRIVATE_STORE}"),
+        true => format!("{line}; {}", store_act(spelling)),
         false => line,
     }
 }
