@@ -227,6 +227,42 @@ fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
     );
 }
 
+/// The binder resolves one MAC for each hop address: a peer's own address inside the ENI's subnet, the
+/// subnet's router for every peer outside it. `10.0.2.7` and `10.0.3.8` both lie outside `10.0.1.0/24` and
+/// leave through `10.0.1.1`, so a file that gives them two MACs names two stations for one hop, and it is
+/// refused naming the field. Each address stands once and each MAC names one station, so a decode that holds
+/// one MAC for each peer address admits the file.
+#[test]
+fn two_peers_behind_the_router_under_two_macs_are_refused_naming_the_field() {
+    let hops = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// Two peers behind the router under the router's one MAC are read as written. A peer of the subnet beside a
+/// peer behind the router keeps a MAC of its own, since its hop is its own address: a decode that held every
+/// next hop of a file to one MAC, or to the router's, refuses the second text.
+#[test]
+fn peers_behind_the_router_share_its_mac_and_a_peer_of_the_subnet_keeps_its_own() {
+    let (router, own) = ([0x0a, 0, 0, 0, 1, 0], [0x0a, 0, 0, 0, 1, 1]);
+    let shared = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-one-mac", shared).unwrap(),
+        [
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router)
+        ]
+    );
+    let beside = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-and-subnet", beside).unwrap(),
+        [([10, 0, 1, 9].into(), own), ([10, 0, 2, 7].into(), router)]
+    );
+}
+
 /// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
 /// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
 /// order, each repeat as an entry of its own: the first pair twice side by side, and once more behind the
@@ -932,7 +968,8 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
 /// A write of a record that holds a next hop the read refuses returns `InvalidInput` and leaves the record
 /// that stood at the path byte for byte: the encoder reads each record back through the read ahead of its
 /// install. Each refused record is the valid one with its second next hop changed: to the all-zero MAC, to its
-/// MAC with the group bit set, and to a second entry of its address under the first peer's MAC.
+/// MAC with the group bit set, and to a second entry of its address under the first peer's MAC; and the valid
+/// one with both peers moved behind the router, each under the MAC it had.
 #[test]
 fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
     let dir = scratch("refused-hop-write");
@@ -953,6 +990,13 @@ fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_recor
             "a peer address under two MACs",
             change(|hops| hops.push((hops[1].0, hops[0].1))),
         ),
+        (
+            "two peers behind the router under two MACs",
+            change(|hops| {
+                hops[0].0 = [10, 0, 2, 7].into();
+                hops[1].0 = [10, 0, 3, 8].into();
+            }),
+        ),
     ];
     let mut seen = Vec::new();
     for (name, mappings) in refused {
@@ -967,6 +1011,7 @@ fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_recor
             ("the all-zero MAC", refusal, true),
             ("a group MAC", refusal, true),
             ("a peer address under two MACs", refusal, true),
+            ("two peers behind the router under two MACs", refusal, true),
         ],
         "(the changed next hop, the write's answer, the standing record's bytes as they stood)"
     );

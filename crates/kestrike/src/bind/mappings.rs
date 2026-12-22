@@ -25,7 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac, unicast};
+use super::eni::{Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast};
 use super::held_directory::HeldDirectory;
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
@@ -473,9 +473,12 @@ pub struct EniBinding {
     pub original_driver: String,
     pub original_override: Option<String>,
     pub net: NetState,
-    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for an address, a MAC
-    /// that names one station: it refuses, as `Format("eni.next_hops")`, an all-zero MAC, a group MAC and a
-    /// second MAC for one address, and it admits a pair that repeats and one MAC under two addresses.
+    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for each hop address,
+    /// a MAC that names one station. A peer's hop is its own address inside the ENI's subnet and the subnet's
+    /// router outside it, as the binder resolves it. So a read refuses, as `Format("eni.next_hops")`, an
+    /// all-zero MAC, a group MAC, a second MAC for one peer address, and two MACs for two peers behind the
+    /// router; it admits a pair that repeats, one MAC under two addresses, and a peer of the subnet under a MAC
+    /// of its own.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -1433,7 +1436,7 @@ impl Mappings {
         Self::parse_under(text, true)
     }
 
-    /// The parse of a record's text. Under `one_station` each next hop must name one station and each peer
+    /// The parse of a record's text. Under `one_station` each next hop must name one station and each hop
     /// address one MAC, the rule of every read that feeds a start, a bind, a release or a write.
     fn parse_under(text: &str, one_station: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
@@ -1517,8 +1520,10 @@ impl Mappings {
                 next_hops,
             ] = fields(ENI, eni);
             let cidr = parse_cidr(given(cidr)?).ok_or(MappingsError::Format(cidr.0))?;
-            // The start's stations send to the first MAC recorded for a peer's address, so a second MAC for
-            // that address is refused here: there it would be dropped with no line said.
+            // The binder resolves one MAC for each hop address, a peer's own inside the subnet and the subnet's
+            // router outside it, and the start's stations send to the MAC recorded for a peer's address. So a
+            // second MAC for one hop address is refused here: a second entry of a peer would be dropped there
+            // with no line said, and two peers behind the router would be sent to two stations.
             let mut first_mac = BTreeMap::new();
             let next_hops = split(given(next_hops)?)
                 .iter()
@@ -1527,7 +1532,8 @@ impl Mappings {
                     let ip: Ipv4Addr = ip.parse().ok()?;
                     let mac = parse_mac(mac)?;
                     let stands = !one_station
-                        || (unicast(mac) && *first_mac.entry(ip).or_insert(mac) == mac);
+                        || (unicast(mac)
+                            && *first_mac.entry(next_hop(cidr, ip)).or_insert(mac) == mac);
                     stands.then_some((ip, mac))
                 })
                 .collect::<Option<Vec<_>>>()
