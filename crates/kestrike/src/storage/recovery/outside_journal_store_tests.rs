@@ -532,15 +532,16 @@ fn outside_probe_the_reader_estimate_charges_each_reserved_block() {
         units: 1,
     };
     let limits = crate::storage::checkpoint::tests::load_limits(4);
-    let estimate = |end: u64| {
+    let ranged = |cut: u64, end: u64| {
         let ancestry = [Suffix {
             session: 7,
             start: 0,
             certified: 0,
             end,
         }];
-        SlotReader::estimate(&layout, (named, 0, &ancestry), (&limits, 1), READ_LEN).unwrap()
+        SlotReader::estimate(&layout, (named, cut, &ancestry), (&limits, 1), READ_LEN).unwrap()
     };
+    let estimate = |end: u64| ranged(0, end);
     let block = super::delta_replay::bytes(1).unwrap();
     assert_eq!(block, 111_556);
     assert_eq!(estimate(64) - estimate(0), 64 * block);
@@ -549,6 +550,12 @@ fn outside_probe_the_reader_estimate_charges_each_reserved_block() {
         (region as usize - 64) * block
     );
     assert_eq!(estimate(2 * region), estimate(region));
+    let cut = 60_000;
+    assert_eq!(ranged(cut, cut), estimate(0));
+    assert_eq!(
+        ranged(cut, region) - estimate(0),
+        (region - cut) as usize * block
+    );
     assert!(estimate(region) > 27 << 28, "{}", estimate(region));
     if std::env::var_os("OUTSIDE_PROBE").is_some() {
         println!("ESTIMATE slot={} region={}", estimate(0), estimate(region));

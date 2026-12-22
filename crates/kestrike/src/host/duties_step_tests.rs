@@ -42,10 +42,10 @@ use crate::storage::{
     SuffixRefusal, WorkBudget,
 };
 
-#[path = "duties_power_cut_tests.rs"]
-mod power_cut_tests;
 #[path = "outside_step_pace_tests.rs"]
 mod outside_step_pace_tests;
+#[path = "duties_power_cut_tests.rs"]
+mod power_cut_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
