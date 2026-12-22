@@ -4,12 +4,16 @@
 //! list of the commit's first parent lacks. When the first parent has a port list, a passing
 //! commit preserves or reduces each row's count. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
-//! alone.
+//! alone. A first parent that the chain does not hold is read for the comparison alone, its
+//! port list and its shell files: its tree gets no verdict, so no Rust source of it is scanned
+//! and no limit of the rule's reader binds it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rule::{Finding, LINE, SHOWN, Spent, preview, taken};
-use super::tree::{Held, LEFT_PATH, Start, Tree, full, is_object_id, output, read, rows, verdict};
+use super::tree::{
+    Held, LEFT_PATH, Start, Tree, compared, full, is_object_id, output, read, rows, verdict,
+};
 
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
@@ -115,9 +119,9 @@ fn kept(held: &Held) -> Result<Kept, String> {
 ///
 /// # Errors
 ///
-/// `ranged` returns the errors of [`chain`], [`read`], [`rows`] and [`verdict`], and [`full`]
-/// where `room` does not hold a line of its own. `ranged` requires a port list in each commit
-/// it judges, including `head` when the chain is empty.
+/// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`rows`] and [`verdict`],
+/// and [`full`] where `room` does not hold a line of its own. `ranged` requires a port list in
+/// each commit it judges, including `head` when the chain is empty.
 pub fn ranged(
     start: Start<'_>,
     head: &str,
@@ -142,7 +146,7 @@ pub fn ranged(
         let mut faults = verdict(&held, list, room)?;
         let before = match (parent, below.take()) {
             (Some(parent), Some((id, tree))) if id == parent => Some(tree),
-            (Some(parent), _) => Some(kept(&read(start, Tree::Commit(&parent))?)?),
+            (Some(parent), _) => Some(kept(&compared(start, Tree::Commit(&parent))?)?),
             (None, _) => None,
         };
         if let Some(before) = before {

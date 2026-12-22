@@ -737,10 +737,7 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         found.push(Finding::Named(path.to_vec()));
     }
     let Some(held) = held else {
-        if shell(path, b"") {
-            charged(path.len())?;
-            found.push(Finding::Shell(path.to_vec()));
-        }
+        found.extend(shells(path, b"", room)?);
         return Ok(found);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
@@ -764,11 +761,20 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
             found.push(Finding::Launches(path.to_vec(), line.to_vec()));
         }
     }
-    if shell(path, first) {
-        charged(path.len())?;
-        found.push(Finding::Shell(path.to_vec()));
-    }
+    found.extend(shells(path, first, room)?);
     Ok(found)
+}
+
+/// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
+/// its path or by `first`, a regular file's first line, and charges it to `room` as [`bounded`]
+/// charges a finding. It is all that the range check compares of an entry of a commit's first
+/// parent: it reads no line behind the first and no Rust source.
+pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>, Spent> {
+    if !shell(path, first) {
+        return Ok(Vec::new());
+    }
+    taken(path.len() + size_of::<Finding>() + 2 * ALLOCATION, room)?;
+    Ok(vec![Finding::Shell(path.to_vec())])
 }
 
 /// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each
@@ -820,8 +826,8 @@ pub fn preview(bytes: &[u8], most: usize) -> String {
 /// for the allocator's record of its buffer.
 pub const LINE: usize = size_of::<String>() + ALLOCATION;
 
-/// `taken` takes `bytes` from `room`, the room of the fault lines that one run holds, and gives
-/// [`Spent::Room`] where the room holds fewer.
+/// `taken` takes `bytes` from `room`, the room of a tree's findings or of the fault lines that
+/// one run holds, and gives [`Spent::Room`] where the room holds fewer.
 pub fn taken(bytes: usize, room: &mut u64) -> Result<(), Spent> {
     let left = u64::try_from(bytes)
         .ok()

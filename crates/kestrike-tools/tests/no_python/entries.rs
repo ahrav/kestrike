@@ -1244,3 +1244,28 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     let kept = repo.commit(&[("tools/moved.sh", "echo done\n")]);
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
 }
+
+/// The range check reads a commit's first parent for the comparison alone, its port list and
+/// its shell files. The parent here holds a Rust source of 4,000,014 pieces, more than the
+/// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
+/// that source. The hosted step passes the commit, as the tool on that commit alone does. A
+/// range check that reads the parent as it reads a commit of the range ends with the parent's
+/// refusal and keeps the clean commit from its verdict.
+#[test]
+fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verdict() {
+    let repo = passing("no-python-range-parent");
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    added(
+        &repo,
+        "src/wide.rs",
+        &format!("{start}{}\n", ";".repeat(4_000_000)),
+    );
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/wide.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    repo.git(&["rm", "-q", "--", "src/wide.rs"]);
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
