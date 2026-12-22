@@ -249,6 +249,86 @@
 //! character devices. So nothing may start on the volume, or set its
 //! block size, while a bind of it runs.
 //!
+//! A bind or a release that refuses prints the refusal's code as its line,
+//! with what the code carries:
+//!
+//! - `Lock`: another holder has the owner lock of the state directory or
+//!   the lock of a device the request names or the record holds, or a
+//!   lock's file or directory fails its checks.
+//! - `OtherOwner`: a directory that `--other-state-dir` names records the
+//!   device at the address printed.
+//! - `RecordChanged`: the mappings record of such a directory was found
+//!   and then could not be read, as while that owner's bind or release
+//!   runs.
+//! - `AlreadyBound`: the state directory holds an entry under the record's
+//!   name that is no symbolic link, and the bind was not performed.
+//! - `Request`: the bind names no device, an ENI with no peer, or more
+//!   peers than a record holds.
+//! - `Wc`: the running kernel or the VFIO modules fail the manifest, at a
+//!   release the manifest the record holds.
+//! - `Identity`: the volume's controller is not found or is found twice,
+//!   contradicts the stated kind or serial, is in use, or has a check with
+//!   no answer. The line prints the cause, and the paragraphs above state
+//!   the causes of a reading of the processes.
+//! - `Eni`: the ENI fails its checks, under the codes of the next list.
+//! - `Changed`: the device is off its kernel driver, its identity, driver
+//!   or override changed between the bind's two checks, or a release finds
+//!   it on a driver it may not unbind it from.
+//! - `Posture`: `vfio-pci` is not loaded; a host with a guest IOMMU has
+//!   VFIO's no-IOMMU mode on; a host with none has that mode off, or the
+//!   bind lacks `--allow-no-iommu`; or what shows these cannot be read.
+//! - `Group`: the device's IOMMU group holds another device, cannot be
+//!   listed, or is missing under a guest IOMMU.
+//! - `Host`: the host's instance ID or boot ID cannot be read.
+//! - `Mappings`: a mappings record cannot be read, is malformed, or was
+//!   written on another instance or in another boot. `Mappings(Io(...))`
+//!   with `NotFound` is a release whose state directory holds no record,
+//!   or a bind or a release with a directory of `--other-state-dir` that
+//!   does not exist.
+//! - `NotRecorded`: a recorded address no longer holds its recorded device
+//!   on `vfio-pci`, on its original driver or on none.
+//! - `VfioInUse`: a process still holds the VFIO group of a recorded
+//!   device, so its application runs.
+//! - `VfioGroup`: the guard of that group cannot be verified, at the step
+//!   printed.
+//! - `Network`: the released ENI's device did not return under its MAC,
+//!   and its network state was not restored.
+//! - `Unrestored`: a bind failed with the first error printed, the restore
+//!   of the devices it had moved failed with the second, and the record
+//!   stays for a release.
+//! - A line `<step> failed` or `<step> did not take effect` names a driver
+//!   step, with the device's state behind it.
+//!
+//! The codes inside `Eni`:
+//!
+//! - `Id`: the ENI ID is not `eni-` and hexadecimal digits.
+//! - `Metadata`: the instance metadata service gave no answer for the path
+//!   printed.
+//! - `NotFound`: the service lists no interface under the ENI ID, or no
+//!   network device of the host carries that interface's MAC.
+//! - `Duplicate`: more than one listed interface, or more than one network
+//!   device, matches.
+//! - `Primary`: the ENI is the instance's primary interface.
+//! - `Attribute`: the metadata or device attribute printed is missing or
+//!   malformed, or the MAC is not the device's permanent one. As
+//!   `local-ipv4s`: the ENI holds another count of private IPv4 addresses
+//!   than one, or one outside its subnet.
+//! - `NotEna`: the device is not on the `ena` driver, or its PCI ID is not
+//!   one the pinned driver supports.
+//! - `Management`: the device carries the main table's IPv4 default route
+//!   or an IPv6 default route, so the host is reached through it.
+//! - `Unverifiable`: the device's network state, or a listing the bind
+//!   reads it from, cannot be read or lies outside what a release
+//!   restores, under the word printed, as `routes`, `rules`, `text` and
+//!   `tables` below.
+//! - `NextHop`: the next hop toward a peer, at the address printed, stayed
+//!   unresolved through every round of the bind's solicits.
+//! - `Neighbor`: the kernel's neighbor entry of that next hop is one the
+//!   bind refuses and leaves in place.
+//! - `Limit`: the metadata listing holds more interfaces than the bind
+//!   reads (`listing`), or its requests ended past their deadline
+//!   (`deadline`).
+//!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
 //! routes (see [`Host::net_state`]). A route of the ENI in a table other

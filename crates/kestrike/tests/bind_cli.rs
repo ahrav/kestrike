@@ -343,6 +343,45 @@ fn a_help_word_alone_prints_the_head_comment_and_exits_0() {
     }
 }
 
+/// The help spells, in backquotes, the code of each refusal a bind or a release prints as its line: every
+/// variant of `BindError` but the driver step's, whose two sentences it quotes, and every variant of
+/// `EniError`, each read from its enum's source. A code the help leaves out, as a variant that gains no words
+/// there, fails here, and so does a read of the sources that finds another count of variants than each enum
+/// holds.
+#[test]
+fn the_help_names_each_refusal_code_of_a_bind_a_release_and_an_eni() {
+    let variants = |file: &str, opening: &str| -> Vec<String> {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file);
+        let source = fs::read_to_string(source).unwrap();
+        let (_, body) = source.split_once(opening).expect(opening);
+        let (body, _) = body.split_once("\n}\n").expect("the enum's closing brace");
+        body.lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| line.starts_with(|first: char| first.is_ascii_uppercase()))
+            .map(|line| {
+                line.chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect()
+            })
+            .collect()
+    };
+    let binds = variants("src/bind/binder.rs", "pub enum BindError {\n");
+    let enis = variants("src/bind/eni.rs", "pub enum EniError {\n");
+    assert_eq!(
+        (binds.len(), enis.len()),
+        (19, 12),
+        "premise: {binds:?} {enis:?}"
+    );
+    let output = bind(&["--help".as_ref()]);
+    let help = String::from_utf8(output.stdout).unwrap();
+    for code in binds.iter().filter(|code| *code != "Step").chain(&enis) {
+        assert!(help.contains(&format!("`{code}`")), "{code}");
+    }
+    for sentence in ["`<step> failed`", "`<step> did not take effect`"] {
+        assert!(help.contains(sentence), "{sentence}");
+    }
+}
+
 /// A help word beside another word is an unknown argument: the request exits 2 with the usage line, which
 /// names the help, and prints no help. A tool that prints its help for a request that also names an action, or
 /// runs that action, fails here.
