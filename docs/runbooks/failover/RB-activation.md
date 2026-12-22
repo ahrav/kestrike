@@ -1222,7 +1222,7 @@ the deployment runs on AArch64.
     a suspend, the generations that bracket the snapshot and the writer's order, and a probe that passes ahead of
     the start is another reader than the cache's.
     The soak's receipt prints, in its last line, the reader's trust at the soak's end as `clock_trust`
-    (`Some(Trusted)`, `Some(Untrusted(<cause>))` with the cause below, or `None` where the volume took no
+    (`Some(Trusted)`, `Some(Untrusted(Stale))` with the reading's cause in the place of `Stale`, or `None` where the volume took no
     reading) and, as `absent_expiry`, the count of publications that held no portable expiry pair. A
     reading names the first check that fails, in the reader's order (`Reader::read` and `Reader::verdict` in
     `storage/portable/segment_v2.rs`). Ahead of the snapshot's checks: a header of another layout version
