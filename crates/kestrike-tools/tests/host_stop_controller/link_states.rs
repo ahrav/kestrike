@@ -334,7 +334,7 @@ fn an_abort_mark_whose_link_returns_an_error_counts_only_where_the_look_finds_it
         "host-stop-controller: abort.json is unwritten: OSError: [Errno 5] Input/output error\n"
     );
     assert_eq!(names(&case), ["roles", "stop"]);
-    let plain = format!("{}\n", restore_line(false));
+    let plain = format!("{}\n", restore_line(true, false));
     assert!(case.stdout().ends_with(&plain), "{}", case.stdout());
 
     for made in [true, false] {

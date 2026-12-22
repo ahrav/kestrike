@@ -553,12 +553,12 @@ impl Case {
             format!("GD-2's restoration steps: {}", steps()),
             "{stdout}"
         );
-        let stderr = self.stderr();
-        let abort_written = !stderr.lines().any(|line| {
-            line.starts_with("host-stop-controller: abort.json is unwritten: ")
-                || line.starts_with("host-stop-controller: abort.json may stand: ")
-        });
-        assert_eq!(last[count - 1], restore_line(abort_written), "{stdout}");
+        let stop_written = self.marks().contains_key("stop");
+        assert_eq!(
+            last[count - 1],
+            restore_line(stop_written, true),
+            "{stdout}"
+        );
         let marks = self.marks();
         for line in self.stderr().lines() {
             let named = ["abort", "stopped"].iter().any(|name| {
@@ -574,13 +574,22 @@ impl Case {
     }
 }
 
-pub(crate) fn restore_line(abort_written: bool) -> &'static str {
-    if abort_written {
-        "host-stop-controller: once these steps are done, run restore --reviewed \
-         with the operator's record of them; restore without --reviewed prints that record's form"
-    } else {
-        "host-stop-controller: once these steps are done, run \
-         restore, which reads the marks that stand and names what it needs"
+pub(crate) fn restore_line(stop_written: bool, abort_written: bool) -> &'static str {
+    match (stop_written, abort_written) {
+        (false, _) => {
+            "host-stop-controller: this run counts no stop.json as written, and restore refuses \
+             evidence without one, so no restore follows these steps unless stop.json stands"
+        }
+        (true, true) => {
+            "host-stop-controller: once these steps are done, run restore --reviewed with the \
+             operator's record of them; restore without --reviewed prints that record's form, or \
+             the reason it admits no record"
+        }
+        (true, false) => {
+            "host-stop-controller: once these steps are done, run restore, which reads the marks \
+             that stand: it asks for --reviewed where the abort mark stands, and records nothing \
+             where neither that mark nor the stopped mark stands"
+        }
     }
 }
 

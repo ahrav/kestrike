@@ -17,7 +17,7 @@ use super::late_reads::at_reading;
 use super::plane::{Action, CALLER, CHANGES, RECORD, STATUS, Shape, State, calendar, string};
 use super::restoring::{digest, replace_mark, restore_alone, write_json};
 use super::steps::{Step, TakenLock, errno, links};
-use super::stop_run::{instance_row, mkfifo, operator_seconds, seconds, time};
+use super::stop_run::{instance_row, mkfifo, names, operator_seconds, seconds, time};
 use super::{COPY, Case, guardrails, listing, member, set, tail, text_of};
 use crate::host_stop_support::{START, TARGET, free_lock, object, value, write};
 
@@ -445,6 +445,9 @@ fn restore_is_refused_without_a_stop_mark() {
         set(&mut rows[3], &["standby"], string("h3"));
     });
     assert_eq!(case.run(), 1, "{}", case.output());
+    assert_eq!(names(&case), ["abort", "roles"]);
+    let last = format!("{}\n", super::restore_line(false, true));
+    assert!(case.stdout().ends_with(&last), "{}", case.stdout());
     case.assert_restore_refused(None, "injection/stop.json cannot be read");
 }
 

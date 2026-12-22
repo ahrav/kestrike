@@ -82,7 +82,7 @@ fn a_panic_at_the_abort_marks_link_leaves_it_unwritten_and_the_steps_printed() {
         last[1].starts_with("GD-2's restoration steps: "),
         "{stdout}"
     );
-    assert_eq!(last[0], restore_line(false), "{stdout}");
+    assert_eq!(last[0], restore_line(true, false), "{stdout}");
     assert_eq!(case.after_fault(), [STATUS]);
 }
 

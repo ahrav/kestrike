@@ -728,12 +728,17 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         self.cx
             .say(Stream::Out, &Text::from(format!("{STEPS_LINE}{steps}")));
-        let next = if self.written.contains(&"abort") {
-            "once these steps are done, run restore --reviewed with the \
-             operator's record of them; restore without --reviewed prints that record's form"
+        let next = if !self.written.contains(&"stop") {
+            "this run counts no stop.json as written, and restore refuses evidence without one, \
+             so no restore follows these steps unless stop.json stands"
+        } else if self.written.contains(&"abort") {
+            "once these steps are done, run restore --reviewed with the operator's record of \
+             them; restore without --reviewed prints that record's form, or the reason it admits \
+             no record"
         } else {
-            "once these steps are done, run restore, which \
-             reads the marks that stand and names what it needs"
+            "once these steps are done, run restore, which reads the marks that stand: it asks \
+             for --reviewed where the abort mark stands, and records nothing where neither that \
+             mark nor the stopped mark stands"
         };
         self.cx.say(Stream::Out, &text!(TOOL, next));
         1
