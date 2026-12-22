@@ -5,7 +5,8 @@
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e"
+  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e",
+  "reworked": "The asks were recorded from the older script at the commit named here. Since then 29 asks of what a Python file declares were retired, with the member `declared` that held the replies of the script's Python child, and 3 asks on a Python path were given the sentence with which the tool refuses such a path, written by hand."
  },
  "cases": [
   {
@@ -98,134 +99,6 @@
         "symbol": "pub x"
        },
        "problem": "source pipe.rs PosixPath('<root>/pipe.rs') is not a regular file"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "doc.py",
-        "symbol": "def ghost"
-       },
-       "problem": "doc.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "doc.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "single.py",
-        "symbol": "def ghost"
-       },
-       "problem": "single.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "single.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "mixed.py",
-        "symbol": "def ghost"
-       },
-       "problem": "mixed.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "mixed.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "escaped.py",
-        "symbol": "def ghost"
-       },
-       "problem": "escaped.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "escaped.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "comment.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "broken.py",
-        "symbol": "def ghost"
-       },
-       "problem": "source broken.py does not parse as Python: EOF while scanning triple-quoted string literal (<unknown>, line 3)"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def ghost"
-       },
-       "problem": "dead.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def inner"
-       },
-       "problem": "dead.py declares no 'def inner' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def outer"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "class Judge"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def decide"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def real"
-       },
-       "problem": null
       },
       {
        "source": {
@@ -4260,15 +4133,6 @@
       },
       {
        "source": {
-        "kind": "campaign",
-        "computation": "c",
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
         "kind": "ticket",
         "owner": "explore-bounded-suffix-trees",
         "draft": "d"
@@ -4677,22 +4541,6 @@
       {
        "source": {
         "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def ghost"
-       },
-       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
@@ -4706,15 +4554,6 @@
         "symbol": "pub fn ghost"
        },
        "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "campaign",
-        "computation": "c",
-        "path": "tool.py",
-        "symbol": "def ghost"
-       },
-       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
       },
       {
        "source": {
@@ -4780,18 +4619,10 @@
       {
        "source": {
         "kind": "producer",
-        "path": "scripts/tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
         "path": "tests/probe.py",
         "symbol": "def real"
        },
-       "problem": "producer tests/probe.py is test code"
+       "problem": "source tests/probe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4799,7 +4630,7 @@
         "path": "test-tool.py",
         "symbol": "def real"
        },
-       "problem": "producer test-tool.py is test code"
+       "problem": "source test-tool.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4807,7 +4638,7 @@
         "path": "pipe.py",
         "symbol": "def real"
        },
-       "problem": "source pipe.py PosixPath('<root>/pipe.py') is not a regular file"
+       "problem": "source pipe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4832,14 +4663,6 @@
         "symbol": "pub fn real"
        },
        "problem": "producer tests/pipe.rs is test code"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "bom.py",
-        "symbol": "def real"
-       },
-       "problem": "source bom.py does not parse as Python: invalid non-printable character U+FEFF (<unknown>, line 1)"
       }
      ]
     }
@@ -5124,30 +4947,6 @@
       },
       {
        "source": {
-        "path": "missing.md",
-        "symbol": "def given"
-       },
-       "resolve": {
-        "producer": false,
-        "content": "def given():\n    pass\n",
-        "target": "tool.py"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "resolve": {
-        "producer": false,
-        "content": "def given():\n    pass\n",
-        "target": "tool.py"
-       },
-       "problem": "tool.py declares no 'def real' outside docstrings and test items"
-      },
-      {
-       "source": {
         "path": "gone.rs",
         "symbol": "pub fn real"
        },
@@ -5264,22 +5063,6 @@
         "symbol": "fn producer"
        },
        "problem": "source alias_notes.rs is neither Rust nor Python, the sources this check reads"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "linked.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "extra.py",
-        "symbol": "def real"
-       },
-       "problem": null
       },
       {
        "source": {
@@ -5431,22 +5214,6 @@
         "symbol": "pub fn absent"
        },
        "problem": "src/lib.rs declares no 'pub fn absent' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def absent"
-       },
-       "problem": "tool.py declares no 'def absent' outside docstrings and test items"
       }
      ]
     }
@@ -5548,14 +5315,6 @@
         "symbol": "pub fn absent"
        },
        "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "crates/\udcc3\udca9/src/tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
       },
       {
        "source": {
@@ -5758,18 +5517,5 @@
  "refused": {
   "4cdaacd6d768b4e5287e0f8721e23cb0750b60174ec355cd0e1391436ea3a269": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "9ede0f6b6d7f5f01c5eb6721bb4cc1b20feeb70fa8c227e959cfa22e344e71f7": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
- },
- "declared": {
-  "073a34e6c85b5c47450c81032306e993074832cff7bc4654b688da51bb514f3a": "refused\ninvalid non-printable character U+FEFF (<unknown>, line 1)\n",
-  "0da1a100a33b2834f7da0ff8417191af7b9fc99da2c502ac41b26fd63cdc443d": "declared\ndef real\n",
-  "3cfe7932b3cb00f42366d4343676692f8c7ebd60b88edeedacbd234125adef42": "declared\ndef outer\nclass Judge\ndef real\ndef decide\n",
-  "7000b580816af4ade49ad1cacf2ad2e235432375d8313cbc70e3b3f11aeaf077": "declared\ndef real\n",
-  "77186eb4cc97a5c9c3579e09985bb3f4d2a7c83fef515d2fd3a110327918478e": "declared\ndef real\n",
-  "843414394a88c2302215da690c9e57ab67075222d10654aaec2ac3b36dbd8133": "declared\ndef given\n",
-  "8ad4a36fd1589fea0d75f32238011add8df0323b9b875be72988538b9aea27b6": "declared\ndef real\n",
-  "8e48a13ab66a7a998e49950c12b41c52b36f4ba466393df7d60365b24db54c79": "declared\ndef real\n",
-  "92cdd6711249ae6516b7d34fd435dff69366c62012cd6e0155e5c977e1a9cb89": "declared\ndef real\n",
-  "b0cd7ae47ab2af2d9b72b56a5462bd4b50e83a0c0246feb31849dc5b6a149e68": "refused\nEOF while scanning triple-quoted string literal (<unknown>, line 3)\n",
-  "be32daf0541777581057a521f4b337f6e0b480cdc615aed0aa7dbda602f5a723": "declared\ndef real\n"
  }
 }
