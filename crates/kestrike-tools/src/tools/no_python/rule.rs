@@ -788,8 +788,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             piece = behind + 2;
         }
     };
-    // Each start is read twice, for the two readings of a generic list behind `new`.
-    for (index, whole) in (0..pieces.len()).flat_map(|index| [(index, false), (index, true)]) {
+    for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
         }
@@ -806,36 +805,39 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         if !opens {
             continue;
         }
-        let open = generics(&mut groups, &mut room, colons + 3, whole)?;
-        let twice = whole && open == generics(&mut groups, &mut room, colons + 3, false)?;
-        if twice || !mark(open, b'(') {
-            continue;
-        }
-        let mut given = open + 1;
-        while mark(given, b'&') {
-            given += 1;
-        }
-        let whole = last(&mut groups, &mut room, given)?;
-        // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
-        // word names the constant, whatever words stand ahead of it. This walk takes each `>`
-        // for the end of a list, an arrow's among them, and so may end at an earlier word than
-        // the whole path's last: a start by either word is a finding.
-        while let Some(Piece::Word(_)) = at(given) {
-            let behind = generics(&mut groups, &mut room, given + 1, false)?;
-            if !(mark(behind, b':') && mark(behind + 1, b':')) {
-                break;
-            }
-            given = behind + 2;
-        }
-        for given in [Some(given), whole].into_iter().flatten() {
-            let started = match at(given) {
-                Some(Piece::Word(constant)) => resolved(constant),
-                _ => text(given).is_some_and(program),
+        let plain = generics(&mut groups, &mut room, colons + 3, false)?;
+        let whole = generics(&mut groups, &mut room, colons + 3, true)?;
+        for open in [Some(plain), (whole != plain).then_some(whole)] {
+            let Some(mut given) = open.filter(|open| mark(*open, b'(')) else {
+                continue;
             };
-            // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
-            let closes = given + 1 + usize::from(mark(given + 1, b','));
-            if started && mark(closes, b')') {
-                kept(&mut named, pieces[given].0, &mut room)?;
+            given += 1;
+            while mark(given, b'&') {
+                given += 1;
+            }
+            let whole = last(&mut groups, &mut room, given)?;
+            // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its
+            // last word names the constant, whatever words stand ahead of it. This walk takes
+            // each `>` for the end of a list, an arrow's among them, and so may end at an
+            // earlier word than the whole path's last: a start by either word is a finding.
+            while let Some(Piece::Word(_)) = at(given) {
+                let behind = generics(&mut groups, &mut room, given + 1, false)?;
+                if !(mark(behind, b':') && mark(behind + 1, b':')) {
+                    break;
+                }
+                given = behind + 2;
+            }
+            for given in [Some(given), whole].into_iter().flatten() {
+                let started = match at(given) {
+                    Some(Piece::Word(constant)) => resolved(constant),
+                    _ => text(given).is_some_and(program),
+                };
+                // A comma may stand behind the one argument, as rustfmt writes a call it
+                // breaks.
+                let closes = given + 1 + usize::from(mark(given + 1, b','));
+                if started && mark(closes, b')') {
+                    kept(&mut named, pieces[given].0, &mut room)?;
+                }
             }
         }
     }
