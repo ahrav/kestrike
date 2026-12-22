@@ -107,16 +107,24 @@ its sync.
 That guard holds off the takers of one state directory's lock. A key file that the configurations of several
 owners name has a writer in the `init` of each, and one state directory's lock holds off none of the others: for
 a key file, the operator holds off the `init` of every configuration of the host whose `keys` line names that
-file, from the item's first read through its sync, as the item holds off a process that no unit starts. The
+file, from the item's first read through its sync, as the item holds off a process that no unit starts, and a
+unit that starts such an `init` is a unit of `{lock_units}` for this pass. The configurations of the host are
+those that the lab host's operator lists and records in `{evidence_store}`; no read shows that the list is
+whole. Two `keys` lines name one file where their directories resolve to one directory and their last components
+are the same.
+The
 refusal's line names the file, and the entry's name is that file's literal staging name.
 `dir`
 is the directory that holds the entry, the key file's own for a key file and the state directory for a host
-key or an assignment. `keys`, the configuration's `keys` path, and `dir` are each set as one shell-quoted
-word, `name="${keys##*/}.tmp"` for a key file, `name='host.key.tmp'` for a host key and
-`name='assignment.tmp'` for an assignment, and `kept="$dir/$name.legacy"`.
-For a key file, `kept` is a name that no configuration of the host names on its `keys` line: an entry moved to a
-name that one does name would stand as that configuration's key file. Where a configuration names
-`$name.legacy`, take the next name as the item does for a name in use, `$name.2.legacy` and so on.
+key or an assignment.
+`keys`, the configuration's `keys` path, and `dir` are each set as one shell-quoted word,
+`name="${keys##*/}.tmp"` for a key file, `name='host.key.tmp'` for a host key and `name='assignment.tmp'` for an
+assignment. Ahead of the item's first read, make the item's read that `dir` is absolute and its one resolution
+of `dir`, and set `kept="$dir/$name.legacy"` behind them.
+For each of the three files, `kept` is a name that no configuration of the host names on its `keys` line, by its
+resolved directory and its last component: an entry moved to a name that one does name would stand as that
+configuration's key file, whether a file stands there yet or not. Where a configuration names `$name.legacy`,
+take the next name as the item does for a name in use, `$name.2.legacy` and so on, each held to the same rule.
 `$name.legacy` is 11 bytes longer than the key file's name, and `init` admits a key file's name up to 4 bytes
 short of the longest name its directory holds: where the item's read of `"$kept"` prints an error that ends
 `File name too long`, make no move, and escalate to `{escalation_owner}` with the line and the read. Where the
@@ -124,10 +132,11 @@ item's first read, `LC_ALL=C stat -c '%f %u %h %s %d %i' -- "$dir/$name"`, print
 `No such file or directory`, make no move. For a host key or an assignment the refusal then stands for an entry
 under another spelling of that name, as `host.key.TMP`, which the line does not name: escalate to
 `{escalation_owner}` with the line and the output of `LC_ALL=C ls -lab -- "$dir/."`. Such an entry moves only
-where that listing identifies the one entry byte for byte. For a key file `init` ends over the literal staging
-name alone, and over no other spelling of it, so that error shows an entry that is gone, or a `dir` or a `keys`
-that names another place than the configuration `init` read: escalate to `{escalation_owner}` with the line, the
-two words and that listing.
+where that listing identifies the one entry byte for byte.
+For a key file `init` looks its literal staging name up and no other spelling of it, so in a directory that
+matches names byte for byte that error shows an entry that is gone, or a `dir` or a `keys` that names another
+place than the configuration `init` read: escalate to `{escalation_owner}` with the line, the two words and that
+listing.
 `init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
 where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
 so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
@@ -156,8 +165,10 @@ syncs that file and its directory, and then replaces the configuration: it write
 directory. That rename is the one publication point of both files. The
 earlier key file stays until every owner process that started before the replacement has ended and the
 directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
-key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync. The
-state directory has no case folding: a lookup there matches a name byte for byte, which no code checks. The
+key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync.
+The state directory has no case folding, and neither has the directory of a key file: a lookup in either matches
+a name byte for byte, which no code checks.
+The
 spellings by ASCII case and by a trailing period or space that `init` and `reset` refuse or remove are a
 guard beyond that premise, and a file system that gives a name a second spelling by another rule is outside
 what they tell. `init` and `reset` judge the places once, at their admission, and

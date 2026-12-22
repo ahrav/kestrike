@@ -3,25 +3,24 @@
 //! Each runbook command must occupy a single-line code span.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, Permissions};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use super::read;
 use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
+use crate::stand_in::executable_private;
 
 const RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
 
 /// `LIMIT` applies to the entire listing shell.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// `commands` returns the item's code spans that open with `mapfile ` and with `printf '%s %s`.
-/// It panics unless each occurs once in the item and on one line.
-fn commands() -> (String, String) {
+fn item() -> String {
     let runbook = read(RUNBOOK);
     let (_, step) = runbook
         .split_once("### Step 3: Bind")
@@ -31,23 +30,53 @@ fn commands() -> (String, String) {
     let (item, _) = step[start..]
         .split_once("\n  - Any other refusal, or a failed driver step")
         .expect("an item follows the kept entry's item");
-    let parts: Vec<&str> = item.split('`').collect();
-    assert_eq!(parts.len() % 2, 1, "the item's code spans are closed");
-    let span = |first: &str| {
-        let found: Vec<&str> = parts
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .copied()
-            .filter(|span| span.starts_with(first))
-            .collect();
-        let [one] = found[..] else {
-            panic!("{} code spans of the item open with {first:?}", found.len());
-        };
-        assert!(!one.contains('\n'), "{one:?} stands on more than one line");
-        one.to_owned()
+    item.to_owned()
+}
+
+fn entry_conditions() -> String {
+    let runbook = read(RUNBOOK);
+    let rows: Vec<&str> = runbook
+        .lines()
+        .filter(|line| line.starts_with("| Entry conditions |"))
+        .collect();
+    let [row] = rows[..] else {
+        panic!("{} rows open with the Entry conditions", rows.len());
     };
-    (span("mapfile "), span("printf '%s %s"))
+    row.to_owned()
+}
+
+fn span(text: &str, first: &str) -> String {
+    let parts: Vec<&str> = text.split('`').collect();
+    assert_eq!(parts.len() % 2, 1, "the text's code spans are closed");
+    let found: Vec<&str> = parts
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .copied()
+        .filter(|span| span.starts_with(first))
+        .collect();
+    let [one] = found[..] else {
+        panic!("{} code spans open with {first:?}", found.len());
+    };
+    assert!(!one.contains('\n'), "{one:?} stands on more than one line");
+    one.to_owned()
+}
+
+/// `commands` returns the item's code spans that open with `mapfile ` and with `printf '%s %s`.
+/// It panics unless each occurs once in the item and on one line.
+fn commands() -> (String, String) {
+    let item = item();
+    (span(&item, "mapfile "), span(&item, "printf '%s %s"))
+}
+
+fn bash(script: &str, words: &[&OsStr], path: &OsStr) -> Output {
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", script, "bash"])
+        .args(words)
+        .env_clear()
+        .env("PATH", path);
+    crate::restart::bounded(command, LIMIT)
 }
 
 /// `line` contains the listing status and count; `names` preserves the raw bytes of each
@@ -58,25 +87,16 @@ struct Listed {
     err: String,
 }
 
+const NAMES: &str = "for each in \"${found[@]}\"; do printf '%s\\0' \"${each##*/}\"; done";
+
 fn listed(dir: &Path, pattern: &str, path: &OsStr) -> Listed {
     let (listing, count) = commands();
-    let script = format!(
-        "dir=$1\npattern=$2\n{listing}\n{count}\nfor each in \"${{found[@]}}\"; do printf '%s\\0' \
-         \"${{each##*/}}\"; done\n"
-    );
-    let mut command = Command::new("/bin/bash");
-    command
-        .args(["-c", &script, "bash"])
-        .arg(dir)
-        .arg(pattern)
-        .env_clear()
-        .env("PATH", path);
-    let run = crate::restart::bounded(command, LIMIT);
-    let at = run
-        .stdout
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .expect("the listing prints its status and its count on one line");
+    let script = format!("dir=$1\npattern=$2\n{listing}\n{count}\n{NAMES}\n");
+    let run = bash(&script, &[dir.as_os_str(), OsStr::new(pattern)], path);
+    let err = String::from_utf8_lossy(&run.stderr).into_owned();
+    let Some(at) = run.stdout.iter().position(|&byte| byte == b'\n') else {
+        panic!("the listing printed no line: {:?}: {err}", run.status);
+    };
     let names = run.stdout[at + 1..]
         .split(|&byte| byte == 0)
         .filter(|name| !name.is_empty())
@@ -85,7 +105,7 @@ fn listed(dir: &Path, pattern: &str, path: &OsStr) -> Listed {
     Listed {
         line: String::from_utf8(run.stdout[..at].to_vec()).expect("the line is text"),
         names,
-        err: String::from_utf8(run.stderr).expect("standard error is text"),
+        err,
     }
 }
 
@@ -93,15 +113,28 @@ fn host_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
+fn before_host_path(directory: &Path) -> OsString {
+    let host = host_path();
+    std::env::join_paths(
+        std::iter::once(directory.to_path_buf()).chain(std::env::split_paths(&host)),
+    )
+    .expect("the path joins")
+}
+
 fn empty(path: &Path) {
     fs::write(path, b"").expect("the entry is written");
+}
+
+fn state(scratch: &Scratch) -> std::path::PathBuf {
+    let dir = scratch.0.join("state");
+    fs::create_dir(&dir).expect("the directory is made");
+    dir
 }
 
 #[test]
 fn the_runbook_s_listing_names_the_entry_of_a_whole_name_and_none_that_opens_with_it() {
     let scratch = Scratch::within(scratch_root(), "kept-listing-whole");
-    let dir = scratch.0.join("state");
-    fs::create_dir(&dir).expect("the directory is made");
+    let dir = state(&scratch);
     for name in [
         OsStr::new("mappings.tmp"),
         OsStr::from_bytes(b"mappings.tmp\xff"),
@@ -124,8 +157,7 @@ fn the_runbook_s_listing_names_the_entry_of_a_whole_name_and_none_that_opens_wit
 #[test]
 fn the_runbook_s_listing_keeps_each_byte_of_the_names_a_pattern_takes() {
     let scratch = Scratch::within(scratch_root(), "kept-listing-bytes");
-    let dir = scratch.0.join("state");
-    fs::create_dir(&dir).expect("the directory is made");
+    let dir = state(&scratch);
     let names: [&[u8]; 3] = [b"record.tmp\xff", b"record.tmp\n", b"record.tmp "];
     for name in names {
         empty(&dir.join(OsStr::from_bytes(name)));
@@ -157,20 +189,19 @@ fn the_runbook_s_listing_reads_another_status_than_0_where_its_word_names_no_dir
     }
 }
 
+fn stand_in_find(scratch: &Scratch, text: &str) -> OsString {
+    let directory = scratch.0.join("bin");
+    fs::create_dir(&directory).expect("the directory is made");
+    executable_private(&directory.join("find"), text);
+    before_host_path(&directory)
+}
+
 #[test]
-fn the_runbook_s_listing_ends_a_find_that_sleeps_600_seconds_at_30_and_reads_status_124() {
+fn the_runbook_s_listing_ends_a_find_that_sleeps_60_seconds_at_30_and_reads_status_124() {
     let scratch = Scratch::within(scratch_root(), "kept-listing-limit");
-    let dir = scratch.0.join("state");
-    fs::create_dir(&dir).expect("the directory is made");
+    let dir = state(&scratch);
     empty(&dir.join("mappings.tmp"));
-    let stand_in = scratch.0.join("bin");
-    fs::create_dir(&stand_in).expect("the directory is made");
-    let find = stand_in.join("find");
-    fs::write(&find, "#!/bin/sh\nexec sleep 600\n").expect("the stand-in is written");
-    fs::set_permissions(&find, Permissions::from_mode(0o700)).expect("the mode is set");
-    let path =
-        std::env::join_paths(std::iter::once(stand_in).chain(std::env::split_paths(&host_path())))
-            .expect("the path joins");
+    let path = stand_in_find(&scratch, "#!/bin/sh\nexec sleep 60\n");
     let began = Instant::now();
     let found = listed(&dir, "mappings.tmp", &path);
     let took = began.elapsed();
@@ -180,4 +211,77 @@ fn the_runbook_s_listing_ends_a_find_that_sleeps_600_seconds_at_30_and_reads_sta
         took >= Duration::from_secs(30),
         "the listing ended in {took:?}"
     );
+}
+
+#[test]
+fn the_runbook_s_listing_reads_the_status_of_a_find_that_fails_behind_a_name_it_printed() {
+    let scratch = Scratch::within(scratch_root(), "kept-listing-partial");
+    let dir = state(&scratch);
+    let text = "#!/bin/sh\nprintf '%s/mappings.tmp\\0' \"$1\"\nexit 2\n";
+    let path = stand_in_find(&scratch, text);
+    let found = listed(&dir, "mappings.tmp", &path);
+    assert_eq!((found.line.as_str(), found.err.as_str()), ("2 1", ""));
+    assert_eq!(found.names, [b"mappings.tmp".to_vec()]);
+}
+
+#[test]
+fn the_runbook_s_resolution_keeps_a_line_feed_at_the_end_of_a_directory_s_name() {
+    let scratch = Scratch::within(scratch_root(), "kept-listing-resolved");
+    let ending = scratch.0.join(OsStr::from_bytes(b"trail\n"));
+    for directory in [&ending, &scratch.0.join("trail")] {
+        fs::create_dir(directory).expect("the directory is made");
+        empty(&directory.join("mappings.tmp"));
+    }
+    let through = scratch.0.join("through");
+    symlink(&ending, &through).expect("the link is made");
+    let dangling = scratch.0.join("dangling");
+    symlink(scratch.0.join("absent"), &dangling).expect("the link is made");
+    let resolve = span(&item(), "real=$(");
+    let script = format!("dir=$1\n{resolve}\nprintf '%s\\0' \"$dir\"\n");
+    let run = bash(&script, &[through.as_os_str()], &host_path());
+    let shown = format!("$'{}/trail\\n'\n", scratch.0.display());
+    let mut expected = shown.into_bytes();
+    expected.extend(ending.clone().into_os_string().into_vec());
+    expected.push(0);
+    assert_eq!(run.stdout, expected);
+    assert_eq!(run.stderr, b"");
+    let run = bash(&script, &[dangling.as_os_str()], &host_path());
+    let mut expected = dangling.clone().into_os_string().into_vec();
+    expected.push(0);
+    assert_eq!(run.stdout, expected);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.ends_with("No such file or directory\n"), "{err}");
+}
+
+#[test]
+fn the_runbook_s_upgrade_patterns_take_a_name_of_64_lowercase_hexadecimal_digits_alone() {
+    let scratch = Scratch::within(scratch_root(), "kept-listing-families");
+    let dir = state(&scratch);
+    let digest = "0123456789abcdef".repeat(4);
+    let families = ["authority-refused-", "authority-unconfirmed-"];
+    for family in families {
+        for digits in [
+            digest.clone(),
+            digest[..63].to_owned(),
+            format!("{digest}0"),
+            digest.replacen('a', "A", 1),
+            digest.replacen('f', "g", 1),
+        ] {
+            empty(&dir.join(format!("{family}{digits}.tmp")));
+        }
+        empty(&dir.join(format!("{family}{digest}.tmp.legacy")));
+    }
+    let conditions = entry_conditions();
+    let builder = span(&conditions, "digits=");
+    let (listing, count) = commands();
+    let mut script = format!("IFS=\ndir=$1\n{builder}\n");
+    let mut expected = b"512\n".to_vec();
+    for family in families {
+        let pattern = span(&conditions, &format!("pattern=\"{family}"));
+        script.push_str(&format!("{pattern}\n{listing}\n{count}\n{NAMES}\n"));
+        expected.extend(format!("0 1\n{family}{digest}.tmp\0").into_bytes());
+    }
+    let run = bash(&script, &[dir.as_os_str()], &host_path());
+    assert_eq!(run.stderr, b"");
+    assert_eq!(run.stdout, expected);
 }
