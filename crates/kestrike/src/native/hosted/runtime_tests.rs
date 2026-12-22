@@ -37,6 +37,7 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod further_counts;
 mod port_counts;
 
 const KEY: [u8; 32] = [9; 32];
@@ -105,6 +106,8 @@ struct Gate {
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
+    /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last.
+    failing: AtomicBool,
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -140,7 +143,7 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, and that runs the act the gate armed in the reclaim of the turn that took the armed frame; with none of the three armed it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of the four armed it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
@@ -186,6 +189,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            let code = Some(libc::EIO);
+            return Err(DatagramError::Failed { code });
+        }
         let received = self.end.receive(pool, into, meta)?;
         let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
@@ -234,6 +241,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            let code = Some(libc::ESTALE);
+            return Err(DatagramError::Failed { code });
+        }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::EIO);

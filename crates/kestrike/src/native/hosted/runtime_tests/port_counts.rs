@@ -19,7 +19,7 @@ use crate::net::{PacketPool, Releases};
 use crate::storage::{EngineBudget, PoolKind, PoolSpec};
 
 /// The counts a case's mock port answers: six distinct numbers, so a count carried in another's place shows.
-const SIX: PortCounts = PortCounts {
+pub(super) const SIX: PortCounts = PortCounts {
     allowances: [Some(11), Some(22), Some(33), Some(44), Some(55)],
     rx_missed: Some(66),
 };
@@ -31,7 +31,7 @@ fn six(counts: PortCounts) -> [Option<u64>; 6] {
 }
 
 /// The snapshot's seven members of the port, in the contract's order: the six counts, then the instant.
-fn seven(counters: &Counters) -> [Option<u64>; 7] {
+pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
     [
         counters.bw_in_allowance_exceeded,
         counters.bw_out_allowance_exceeded,
@@ -44,7 +44,7 @@ fn seven(counters: &Counters) -> [Option<u64>; 7] {
 }
 
 /// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false. The runtime never sleeps between two turns.
-fn over_mock_port(
+pub(super) fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
     mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
