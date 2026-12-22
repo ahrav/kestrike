@@ -3194,6 +3194,8 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
         (format!("mod wrap {{\n    {probe}}}\n"), 1),
         (format!("pub mod wrap {{\n    {probe}}}\n"), 1),
         (format!("{probe}tools!(mod);\n"), 3),
+        (probe.replacen("probe;", "probe {}", 1), 2),
+        (format!("fn first() {{}}\n{probe}"), 3),
     ] {
         assert!(rust_tokens::read(&list).is_ok(), "{list} lexes");
         let refusal = Err(format!(
