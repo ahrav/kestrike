@@ -1,4 +1,4 @@
-//! To keep the io2 seal check passing after changing a pinned file's contents, update that file's `sha256` in the seal.
+//! `workload-io2.json` pins `verification/measurement/targets/value-rules-io2.md` by SHA-256 under `inputs`, so the first `io2` seal fixes the value rules together with the workload.
 
 use super::super::cell::tools::sha256_of;
 
