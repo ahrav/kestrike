@@ -1499,3 +1499,167 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         prober.join().unwrap();
     }
 }
+
+/// The production clock, counting its reads: a caller that spins reads it at each step of its spin, so a count that keeps rising with no call made shows a caller inside its spin.
+struct Counted(Monotonic, Arc<AtomicU64>);
+
+impl Timer for Counted {
+    fn now_us(&self) -> u64 {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.now_us()
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        self.0.wait(table, wake, until_us)
+    }
+}
+
+/// A lock over one entry under the counting clock with one get queued, due `wait_us` from now, and a caller of that get on a thread of its own that waits with a spin of `spin_us` and sends what it read: the request's outcome with its `decided_us`, or `None` for `Gone`.
+type Spun = (
+    Arc<Shared<Counted>>,
+    Arc<AtomicU64>,
+    Ticket,
+    u64,
+    mpsc::Receiver<Option<(Outcome, u64)>>,
+    JoinHandle<()>,
+);
+fn spinning(spin_us: u64, wait_us: u64) -> Spun {
+    let reads = Arc::new(AtomicU64::new(0));
+    let timer = Counted(Monotonic::start(), Arc::clone(&reads));
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), timer));
+    let deadline_us = lock.now_us() + wait_us;
+    let queued = lock.submit(KEY, Request::Get, 1, deadline_us);
+    let ticket = queued.expect("the free entry takes the get").ticket;
+    let (read, reads_of_it) = mpsc::channel();
+    let caller = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            let outcome = match lock.wait_spinning(ticket, spin_us) {
+                Taken::Done(done) => {
+                    let terminal = done.terminal();
+                    let outcome = (terminal.outcome, terminal.decided_us);
+                    lock.release(done);
+                    Some(outcome)
+                }
+                Taken::Gone => None,
+                Taken::Pending { .. } => panic!("a wait never answers pending"),
+            };
+            read.send(outcome).expect("the case reads its caller");
+        })
+    };
+    (lock, reads, ticket, deadline_us, reads_of_it, caller)
+}
+
+/// The one request's start, answered `Complete`, and its retirement, as one publication's reports.
+fn completed(lock: &Shared<Counted>) -> Vec<Report> {
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ]
+}
+
+/// A SPIN READS NO TABLE, and a caller that spins is no sleeper. A caller waits with a spin of a minute on a request due in a minute. The clock's reads keep rising with no other call made, so the caller is inside its spin, and the entry counts no parked caller there. The publication of the request's terminal then makes no wake, by the wake probe, and the caller reads `Complete` inside the case's time bound: its spin ended at the publication, a minute ahead of its own end. A wait that parked ahead of its spin leaves the clock unread and fails at the first bound; a spin that read no change of its entry runs its minute and fails at the second.
+#[test]
+fn a_terminal_published_inside_a_caller_s_spin_is_read_with_no_wake() {
+    let (lock, reads, ticket, _, read, caller) = spinning(FAR_US, FAR_US);
+    let began = Instant::now();
+    let mut seen = reads.load(Ordering::SeqCst);
+    // Sixteen times in a row the count rose across a yield with no call of this thread between the two reads.
+    let mut rises = 0;
+    while rises < 16 {
+        if began.elapsed() >= PROMPT {
+            lock.stop();
+            panic!("the caller's spin reads the clock");
+        }
+        thread::yield_now();
+        let now = reads.load(Ordering::SeqCst);
+        rises = if now > seen { rises + 1 } else { 0 };
+        seen = now;
+    }
+    assert_eq!(
+        lock.sleepers(ticket.entry),
+        (false, 0),
+        "a caller that spins is not parked"
+    );
+    let mut reports = completed(&lock);
+    probe::arm(reports.len());
+    assert_eq!(lock.publish(&mut reports), 0);
+    assert_eq!(
+        probe::noted(),
+        [Noted::Released],
+        "the publication woke no caller"
+    );
+    let Ok(outcome) = read.recv_timeout(PROMPT) else {
+        lock.stop();
+        panic!("the spin ends at the publication of its request's terminal");
+    };
+    assert_eq!(outcome.map(|(outcome, _)| outcome), Some(Outcome::Complete));
+    caller.join().unwrap();
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// NO LOST WAKE behind a spin. A caller waits with a spin of one millisecond on a request due in a minute, and nothing is published inside the spin: the caller then parks on its entry's condition as a wait does, which the entry's count of parked callers shows. The publication of the terminal makes one wake, of that entry, behind the release of its lock, and the caller reads `Complete`. A spinning wait that returned at its spin's end, or that never parked behind it, fails at the count; one whose park was not signalled fails at the read.
+#[test]
+fn a_spin_that_ends_with_its_request_pending_parks_and_is_woken_as_a_wait_is() {
+    let (lock, _, ticket, _, read, caller) = spinning(1_000, FAR_US);
+    let began = Instant::now();
+    while lock.sleepers(ticket.entry).1 == 0 {
+        if began.elapsed() >= PROMPT {
+            lock.stop();
+            panic!("the caller parks behind its spin");
+        }
+        thread::yield_now();
+    }
+    let mut reports = completed(&lock);
+    probe::arm(reports.len());
+    assert_eq!(lock.publish(&mut reports), 0);
+    assert_eq!(
+        probe::noted(),
+        [Noted::Released, Noted::Woke(ticket.entry)],
+        "the publication woke the parked caller once, behind its release"
+    );
+    let Ok(outcome) = read.recv_timeout(PROMPT) else {
+        lock.stop();
+        panic!("the publication wakes the caller that parked behind its spin");
+    };
+    assert_eq!(outcome.map(|(outcome, _)| outcome), Some(Outcome::Complete));
+    caller.join().unwrap();
+    assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// THE DEADLINE IS THE CALLER'S, inside a spin. With no polling side, a caller waits with a spin of a minute on a request due in twenty milliseconds: the spin ends at the deadline, and the caller writes and reads `Expired`, stamped at or after the deadline, inside the bound a timed wait has. A spin that ran its own length past the deadline fails the case's time bound.
+#[test]
+fn a_spin_ends_at_its_request_s_deadline_and_the_caller_reads_expired() {
+    let (lock, _, _, deadline_us, read, caller) = spinning(FAR_US, 20_000);
+    let Ok(outcome) = read.recv_timeout(PROMPT) else {
+        lock.stop();
+        panic!("the spin ends at its request's deadline");
+    };
+    let returned_us = lock.now_us();
+    let Some((outcome, decided_us)) = outcome else {
+        panic!("the caller reads its own request's terminal");
+    };
+    assert_eq!(outcome, Outcome::Expired);
+    assert!(
+        deadline_us <= decided_us && decided_us <= returned_us,
+        "the stamp is the caller's own clock read at or after the deadline"
+    );
+    assert!(
+        returned_us - deadline_us < OVERDUE_US,
+        "the spin returned {} microseconds past its deadline",
+        returned_us - deadline_us
+    );
+    caller.join().unwrap();
+    assert_eq!(lock.counters().entries_in_use, 0);
+}

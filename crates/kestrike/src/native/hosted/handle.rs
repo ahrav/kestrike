@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] and [`Handle::wait_spinning`] alone block, and no longer than their request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
@@ -272,9 +272,14 @@ impl Handle {
 
     /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
     ///
-    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls [`take`](Self::take).
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls [`take`](Self::take) or calls [`wait_spinning`](Self::wait_spinning).
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
+    }
+
+    /// [`wait`](Self::wait) with one spin ahead of its sleep, of `spin_us` microseconds at most and never past the request's deadline. While it spins the caller's thread holds its core, takes no lock and is not counted asleep, so a completion published inside the spin costs the polling thread no wake and the caller no wake's delay, where a caller that polls [`take`](Self::take) takes the table's lock at each poll. A request still pending behind the spin is waited for as `wait` does. A spin of zero is `wait`.
+    pub fn wait_spinning(&self, ticket: Ticket, spin_us: u64) -> Taken {
+        self.taken(self.shell.lock.wait_spinning(ticket, spin_us))
     }
 
     /// Cancels `ticket`'s request and returns whether this call did. The request ends once, unread, and an unread completion is discarded, a cancelled put's among them: no take follows a cancel. A cancel gives up the caller's interest; it does not confirm that the owner stopped a put, which may still publish or have published.

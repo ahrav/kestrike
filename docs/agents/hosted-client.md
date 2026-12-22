@@ -312,7 +312,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` and `wait_spinning` alone block, and no longer than their request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 
@@ -359,7 +359,9 @@ A refusal starts no request and issues no ticket. It changes nothing but the cou
 
 Behind a stop the same rows hold, a pending request being ended first.
 
-`wait` does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep. Otherwise the caller's thread sleeps until the completion or the deadline and is woken there, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls `take`.
+`wait` does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep. Otherwise the caller's thread sleeps until the completion or the deadline and is woken there, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls `take`, which takes the table's lock at each poll, or calls `wait_spinning`.
+
+`wait_spinning(ticket, spin_us)` is `wait` with one spin ahead of its sleep, of `spin_us` microseconds at most and never past the request's deadline. While it spins the caller's thread holds its core, takes no lock and reads no table: it watches one count of its entry, which each call that writes, takes or discards a terminal there moves. It is not counted asleep, so a completion published inside the spin costs the polling thread no wake and the caller no wake's delay. A request still pending behind the spin is waited for as `wait` does, and a spin of zero is `wait`. The spin's cost is the caller's core for its length; a spin shorter than the request's own time buys nothing.
 
 Neither `Submitted` nor `admitted_us` orders effects across tickets. A service waits for a read's completion before it submits a purge that depends on that read, and for `Acknowledged` before it submits a read that depends on the removal.
 

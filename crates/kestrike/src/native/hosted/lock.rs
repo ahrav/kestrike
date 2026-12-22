@@ -5,6 +5,7 @@
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
 //! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
+//! - A SPIN READS NO TABLE: a caller of [`Shared::wait_spinning`] that found its request pending spins once, ahead of its first park, for at most the time it asked, with the table unlocked, and reads there the entry's count of changes and the timer's clock alone. Every section that writes, takes or discards a request's terminal counts the change on the request's entry, with the table locked, at the place where it reads the entry's sleepers. The count is a hint, and no invariant rests on it: behind its spin the caller relocks the table and reads its request as a wait does, and parks as a wait does where it is still pending, so NO LOST WAKE and THE DEADLINE IS THE CALLER'S hold for it as for a wait. A caller that spins is no sleeper, so the section that writes its terminal inside the spin reads none and makes no wake for it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
 
@@ -130,11 +131,13 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
+    /// For each entry, a count of the sections that wrote, took or discarded a terminal of a request there, which wraps. Written with the table locked; a caller's spin in [`wait_spinning`](Self::wait_spinning) reads it with the table unlocked.
+    changes: Box<[AtomicU32]>,
     timer: T,
 }
 
-/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
-pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + size_of::<AtomicU32>();
+/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, the count of the callers parked on it, and the count of its terminals' changes. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + 2 * size_of::<AtomicU32>();
 
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
@@ -142,6 +145,7 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
+            changes: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer,
@@ -166,6 +170,12 @@ impl<T: Timer> Shared<T> {
     /// Whether a caller is parked on entry `entry`'s condition, read with the table locked: `locked` is the proof.
     fn entry_parked(&self, _locked: &MutexGuard<'_, Table>, entry: u32) -> bool {
         self.parked[entry as usize].load(Relaxed) > 0
+    }
+
+    /// Counts a change of a terminal on entry `entry` for the callers that spin on it, and returns whether a caller is parked on the entry's condition, both with the table locked: `locked` is the proof.
+    fn changed(&self, locked: &MutexGuard<'_, Table>, entry: u32) -> bool {
+        self.changes[entry as usize].fetch_add(1, Relaxed);
+        self.entry_parked(locked, entry)
     }
 
     /// Parks the calling thread on entry `entry`'s condition until a signal or `until_us` on the timer's clock, counted as a sleeper of that entry from ahead of the wait, with the table locked, until behind it, with the table relocked.
@@ -282,22 +292,40 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn take(&self, ticket: Ticket) -> Taken {
         let mut table = self.lock();
         let taken = table.take(ticket, self.timer.now_us());
-        let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
+        let parked = matches!(taken, Taken::Done(_)) && self.changed(&table, ticket.entry);
         drop(table);
         self.taken(ticket, taken, parked)
     }
 
     /// Blocks until `ticket`'s request has a terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
     pub(crate) fn wait(&self, ticket: Ticket) -> Taken {
+        self.wait_spinning(ticket, 0)
+    }
+
+    /// [`wait`](Self::wait) with one spin ahead of its first park: a caller that finds its request pending unlocks the table and spins until the entry's count of changes moves, `spin_us` microseconds have passed on the timer's clock, or that clock reaches the request's deadline, whichever comes first, and then reads its request again as a wait does. A spin of zero is a wait.
+    pub(crate) fn wait_spinning(&self, ticket: Ticket, spin_us: u64) -> Taken {
+        let mut spin_us = spin_us;
         let mut table = self.lock();
         loop {
             match table.take(ticket, self.timer.now_us()) {
+                Taken::Pending { deadline_us } if spin_us > 0 => {
+                    // A SPIN READS NO TABLE: the count is read under the lock that found the request pending, so a terminal written behind this section moves it.
+                    let changes = &self.changes[ticket.entry as usize];
+                    let seen = changes.load(Relaxed);
+                    drop(table);
+                    let until_us = (self.timer.now_us().saturating_add(spin_us)).min(deadline_us);
+                    spin_us = 0;
+                    while changes.load(Relaxed) == seen && self.timer.now_us() < until_us {
+                        std::hint::spin_loop();
+                    }
+                    table = self.lock();
+                }
                 Taken::Pending { deadline_us } => {
                     table = self.park(table, ticket.entry, deadline_us);
                 }
                 taken => {
                     let done = matches!(taken, Taken::Done(_));
-                    let parked = done && self.entry_parked(&table, ticket.entry);
+                    let parked = done && self.changed(&table, ticket.entry);
                     drop(table);
                     return self.taken(ticket, taken, parked);
                 }
@@ -322,7 +350,7 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
         let mut table = self.lock();
         let cancelled = table.cancel(ticket);
-        let waiters = cancelled && self.entry_parked(&table, ticket.entry);
+        let waiters = cancelled && self.changed(&table, ticket.entry);
         let polling = cancelled && self.polling_parked(&table);
         drop(table);
         if waiters {
@@ -354,7 +382,7 @@ impl<T: Timer> Shared<T> {
         while let Some(next) = table.next(now_us) {
             match next {
                 Work::Expired { entry } => {
-                    if self.entry_parked(&table, entry) {
+                    if self.changed(&table, entry) {
                         self.waiters[entry as usize].notify_all();
                     }
                 }
@@ -384,7 +412,7 @@ impl<T: Timer> Shared<T> {
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
-                            if wrote && self.entry_parked(&table, started.entry) {
+                            if wrote && self.changed(&table, started.entry) {
                                 reports[refused + noted] = Report::Retired { started };
                                 noted += 1;
                             }
@@ -459,7 +487,9 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn stop(&self) {
         let mut table = self.lock();
         table.stop(self.timer.now_us());
-        for (waiter, parked) in self.waiters.iter().zip(&self.parked) {
+        for ((waiter, parked), changes) in self.waiters.iter().zip(&self.parked).zip(&self.changes)
+        {
+            changes.fetch_add(1, Relaxed);
             if parked.load(Relaxed) > 0 {
                 waiter.notify_all();
             }
