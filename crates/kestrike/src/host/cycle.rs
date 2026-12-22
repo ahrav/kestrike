@@ -12,8 +12,16 @@
 //!
 //! - CYCLE-ENDS-ONCE-TALLIED: [`CycleEnd::of`] names an end for every tally that counts a request of unknown
 //!   outcome or an unavailable read, under any record class, and for no other tally. The client counts each
-//!   such request as it returns it (`Client::outcomes`), so a caller that reads the tally behind each of its
-//!   store calls, or the gain the serving duties report each turn, misses none.
+//!   such request as it returns it (`Client::outcomes`), so the client's own tally, read behind a store call,
+//!   misses none the client returned since it opened. A gain of that tally (`Tally::since`) holds the
+//!   requests between its two readings alone. The gain the serving duties report each turn starts at the
+//!   baseline they take as the tenure's open starts and stands as of the last completion of the lane that a
+//!   turn adopted: it holds no request ahead of that baseline, the role read's, the sequence's and the
+//!   bring-up's among them, and none of a job whose completion no turn adopted. A caller that reads that
+//!   gain each turn therefore reads the client's own tally as well: ahead of the lane's start, for the
+//!   requests ahead of the baseline, and on the client its incarnation returns, for a job no turn adopted.
+//!   Where the incarnation returns no client, no tally stands to read, and the caller holds no proof that
+//!   the cycle named no end.
 
 use std::fmt;
 
@@ -32,7 +40,8 @@ pub enum CycleEnd {
 impl CycleEnd {
     /// The end `outcomes` names, a client's tally or a gain of one: [`CycleEnd::Unknown`] where it counts a
     /// request of unknown outcome, else [`CycleEnd::Unavailable`] where it counts an unavailable read, and
-    /// `None` for a tally that counts neither (CYCLE-ENDS-ONCE-TALLIED).
+    /// `None` for a tally that counts neither (CYCLE-ENDS-ONCE-TALLIED). A gain names the end of the requests
+    /// between its two readings and of no other.
     pub fn of(outcomes: &Tally) -> Option<Self> {
         if outcomes.total(Tallied::Unknown) > 0 {
             Some(Self::Unknown)

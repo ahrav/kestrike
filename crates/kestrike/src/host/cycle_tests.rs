@@ -29,25 +29,43 @@ fn a_write_of_unknown_outcome_ends_the_cycle_as_unknown() {
 }
 
 /// A read the store fails as unavailable ends the cycle as unavailable, under the record class of a shard
-/// record and of a coverage page alike, and the gain over a tally taken ahead of the read names the same end.
+/// record and of a coverage page alike.
 #[test]
 fn a_read_that_fails_as_unavailable_ends_the_cycle_as_unavailable() {
     let store = seeded();
     let mut owner = client(&store);
     owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-    let before = owner.outcomes();
     store.schedule(Arm::Unavailable);
     let failed = owner.read::<ShardRecord>(Key::Shard(shard())).map(drop);
     assert_eq!(failed, Err(StoreError::Unavailable));
-    let gained = owner.outcomes().since(&before);
-    for outcomes in [owner.outcomes(), gained] {
-        assert_eq!(CycleEnd::of(&outcomes), Some(CycleEnd::Unavailable));
-    }
+    assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unavailable));
     let mut owner = client(&store);
     store.schedule(Arm::Unavailable);
     let failed = owner.read::<CoveragePage>(Key::Page(shard(), 0)).map(drop);
     assert_eq!(failed, Err(StoreError::Unavailable));
     assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unavailable));
+}
+
+/// A gain names the end of the requests between its two readings alone. A write that ended unknown ahead of
+/// the baseline stands in the client's own tally, which names it, and in no gain over that baseline: the
+/// gain names no end until a later read fails as unavailable, and then names that read's end, while the
+/// client's own tally still names the write's.
+#[test]
+fn a_gain_names_no_end_for_a_request_ahead_of_its_baseline() {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    store.schedule(Arm::Timeout { commit: false });
+    assert_eq!(owner.bump(&read).map(drop), Err(StoreError::Unknown));
+    let baseline = owner.outcomes();
+    assert_eq!(CycleEnd::of(&baseline), Some(CycleEnd::Unknown));
+    assert_eq!(CycleEnd::of(&owner.outcomes().since(&baseline)), None);
+    store.schedule(Arm::Unavailable);
+    let failed = owner.read::<ShardRecord>(Key::Shard(shard())).map(drop);
+    assert_eq!(failed, Err(StoreError::Unavailable));
+    let gained = owner.outcomes().since(&baseline);
+    assert_eq!(CycleEnd::of(&gained), Some(CycleEnd::Unavailable));
+    assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unknown));
 }
 
 /// A client whose requests committed, read no record or were refused by the store's condition carries a
