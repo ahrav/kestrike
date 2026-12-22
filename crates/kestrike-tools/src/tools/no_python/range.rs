@@ -20,12 +20,15 @@ use super::tree::{
 type Rows = Vec<(String, String)>;
 
 /// `chain` lists the commits on `head`'s first-parent chain that are unreachable from `base`,
-/// oldest first, each with its first parent's id. `head` and `base` are full object ids.
+/// oldest first, each with its first parent's id. `head` and `base` are full object ids. A
+/// commit with no parent is one whose stored header names none: a shallow history leaves the
+/// parents of its boundary commits out, and a range that holds such a commit has no verdict.
 ///
 /// # Errors
 ///
-/// `chain` returns the errors of [`output`], and an error for a reply line that is not a
-/// commit id followed by parent ids.
+/// `chain` returns the errors of [`output`], an error for a reply line that is not a
+/// commit id followed by parent ids, and an error for a commit whose stored header names a
+/// parent that the reply leaves out.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -51,6 +54,22 @@ pub fn chain(
         if !is_object_id(commit.as_bytes()) || !parents.iter().all(|id| is_object_id(id.as_bytes()))
         {
             return Err(other());
+        }
+        // Git gives no parent for a root commit and for a commit at the boundary of a shallow
+        // history, whose parents this repository leaves out. The stored commit names them in
+        // its header, the lines ahead of its first empty line: a commit read by its tree alone
+        // there would pass what the comparison with its first parent refuses.
+        if parents.is_empty() {
+            let stored = output(start, &["cat-file", "commit", commit])?;
+            let mut header = stored
+                .split(|&byte| byte == b'\n')
+                .take_while(|line| !line.is_empty());
+            if header.any(|line| line.starts_with(b"parent ")) {
+                return Err(format!(
+                    "the commit {commit} has a parent that this repository's history leaves \
+                     out, so the range has no verdict"
+                ));
+            }
         }
         commits.push((
             commit.to_owned(),

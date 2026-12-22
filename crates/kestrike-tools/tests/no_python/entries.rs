@@ -1210,6 +1210,53 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
+/// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
+/// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
+/// with the whole history the range draws that fault. A shallow clone of depth one holds the
+/// tip as a boundary commit and the base as a ref of its own, and there the range has no
+/// verdict in one line that names the commit, whose stored header names its parent. A range
+/// that takes such a commit for a root reads it by its tree alone and passes it.
+#[test]
+fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
+    let repo = passing("no-python-range-shallow");
+    repo.git(&["branch", "base"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let shallow = repo.temp.join("shallow");
+    let source = format!("file://{}", repo.repo.display());
+    let shallow_path = shallow.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--depth", "1", &source, shallow_path]);
+    repo.git(&[
+        "-C",
+        shallow_path,
+        "fetch",
+        "-q",
+        "--depth",
+        "1",
+        "origin",
+        "base:base",
+    ]);
+    let mut command = repo.command(BINARY);
+    command
+        .current_dir(&shallow)
+        .arg(&repo.temp)
+        .arg(NAME)
+        .args(range);
+    let refusal = format!(
+        "{NAME}: the commit {tip} has a parent that this repository's history leaves out, so the \
+         range has no verdict\n"
+    );
+    assert_eq!(
+        read(finished(spawn_with_input(&mut command, ""))),
+        (Some(2), String::new(), refusal)
+    );
+}
+
 #[test]
 fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     let repo = passing("no-python-range-shell");
