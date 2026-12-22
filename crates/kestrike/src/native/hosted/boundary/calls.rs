@@ -221,6 +221,9 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         linklocal_allowance_exceeded: _,
         rx_missed: _,
         port_read_us: _,
+        // Each peer's flag of an active session and the count of the polling thread's turns: the record maps neither and has no member for them.
+        peer_active: _,
+        poll_turns: _,
     } = *counters;
     let FetchReport {
         get_retries,

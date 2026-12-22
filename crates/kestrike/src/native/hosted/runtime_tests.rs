@@ -37,6 +37,7 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod peer_turns;
 mod port_counts;
 
 const KEY: [u8; 32] = [9; 32];
@@ -1821,7 +1822,7 @@ fn an_owner_whose_ready_names_the_declared_shard_serves_a_put_and_a_get_of_the_h
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// READY is a check for the hosted client: the configuration declares, for its one slot, the number above the shard the link's owner announces. The owner's READY comes in, and the owner is offered no request: a get and a put each end `OwnerUnavailable` with no status and no endpoint, as the request driver ends a request of a slot whose one endpoint holds the slot's fault, and the link took no GET, no PUT BEGIN and no INVALIDATE of the driver's. A runtime that takes its slot's shard from the owner's READY serves both.
+/// READY is a check for the hosted client: the configuration declares, for its one slot, the number above the shard the link's owner announces. The owner's READY comes in, and the owner is offered no request: a get and a put each end `OwnerUnavailable` with no status and no endpoint, as the request driver ends a request of a slot whose one endpoint holds the slot's fault, and the link took no GET, no PUT BEGIN and no INVALIDATE of the driver's. The peer's flag reads active all the same: the session behind that READY stands, and the flag is the session's and not the READY check's verdict. A runtime that takes its slot's shard from the owner's READY serves both.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1833,6 +1834,11 @@ fn an_owner_whose_ready_names_another_shard_is_offered_no_request_of_the_hosted_
     config.slots[0].shard = announced() + 1;
     let (runtime, readies) = link_heard(config, &gate);
     let handle = runtime.handle();
+    assert_eq!(
+        handle.counters().peer_active,
+        [true],
+        "the session behind {readies} READY frames of an owner of another shard than the slot declares"
+    );
     let read = fetched(&handle, KEY);
     assert_eq!(
         (read.outcome(), read.status(), read.endpoint()),

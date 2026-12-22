@@ -548,6 +548,11 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         (None, None),
         "no turn has finished"
     );
+    assert_eq!(
+        (counters.peer_active, counters.poll_turns),
+        ([false], 0),
+        "no turn has reported"
+    );
     let refusals = AdmissionRefusals {
         request_pressure: 4,
         ..AdmissionRefusals::default()
@@ -561,12 +566,17 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         last_failure: None,
         strangers: 0,
     };
-    shell.report(engine, 0);
+    shell.report(engine, [true], 0);
     assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
     assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(
+        (counters.peer_active, counters.poll_turns),
+        ([true], 1),
+        "the one report's flag, and its one turn"
+    );
     assert_eq!(
         counters.late_results, 3,
         "the driver's two and the table's one"
@@ -612,7 +622,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         last_failure: None,
         strangers: 0,
     };
-    shell.report(largest, 0);
+    shell.report(largest, [false], 0);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -707,7 +717,7 @@ fn the_last_handle_still_takes_an_unread_result() {
     assert!(table.upgrade().is_none());
 }
 
-/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it.
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The peer's flag and the count of turns are the report's too: the same in two reads with no turn between them, and behind the next report the flag reads what that report gave, inactive behind active, and the count one more.
 #[test]
 fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let shell = shell(1);
@@ -724,10 +734,11 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         last_failure: None,
         strangers: 0,
     };
-    shell.report(finished(4), 0);
+    shell.report(finished(4), [true], 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
+    assert_eq!((first.peer_active, first.poll_turns), ([true], 1));
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
     let second = handle.counters();
@@ -737,9 +748,19 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         (first.fetch, first.refusals, first.late_results),
         "no turn finished between the two reads"
     );
-    shell.report(finished(9), 0);
+    assert_eq!(
+        (second.peer_active, second.poll_turns),
+        ([true], 1),
+        "no turn finished between the two reads"
+    );
+    shell.report(finished(9), [false], 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
+    assert_eq!(
+        (third.peer_active, third.poll_turns),
+        ([false], 2),
+        "the second report's flag, and its turn beside the first"
+    );
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
 }

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::burst::PortCounts;
+use super::config::PEERS;
 use super::lock::{Monotonic, Shared};
 use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
@@ -26,7 +27,7 @@ pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, Refusal};
 
-/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters as the last turn left them, the client port's counts as its last read gave them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
+/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters and each peer's flag as the last turn left them, the count of those turns, the client port's counts as its last read gave them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
@@ -47,6 +48,10 @@ pub(crate) struct PortRead {
 struct Turns {
     /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
     engine: Option<driver::Counters>,
+    /// For each peer, in endpoint order, whether its session was active at the last finished turn's report; false until a turn has reported.
+    peer_active: [bool; PEERS],
+    /// The finished turns, one for each report: written in the report's own section and by nothing else, so neither a stop nor a session's loss or return sets it back.
+    poll_turns: u64,
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
@@ -83,10 +88,17 @@ impl Shell {
         })
     }
 
-    /// Records a polling turn's report: the driver's counters as the turn left them, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
-    pub(crate) fn report(&self, counters: driver::Counters, refused: usize) {
+    /// Records a polling turn's report: the driver's counters as the turn left them; `peer_active`, for each peer in endpoint order, whether its session was active as the turn left it; one turn more in the count of the finished turns; and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back. One section of the lock writes the counters, the flags and the count, so a snapshot holds all three of one report.
+    pub(crate) fn report(
+        &self,
+        counters: driver::Counters,
+        peer_active: [bool; PEERS],
+        refused: usize,
+    ) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.engine = Some(counters);
+        turns.peer_active = peer_active;
+        turns.poll_turns = turns.poll_turns.saturating_add(1);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
@@ -217,6 +229,10 @@ pub struct Counters {
     pub rx_missed: Option<u64>,
     /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as that read's first device call began. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next finished turn reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) have passed since the last read began. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it, bounding its wait by its own clock: behind a recovery of the port, and on a transport with no port, the member stays absent.
     pub port_read_us: Option<u64>,
+    /// For each peer of the runtime, in the order of the configuration's peers, whether its session was active when the last finished turn of the polling thread made its report: `false` until a turn has finished. The flag is that report's and promises nothing of a later request: a session can be lost between a report and a call, and an owner whose READY named another shard than its slot declares holds an active session and is offered no request. Behind a stop it reads as the last report left it. It tells no session generation, boot nonce or tenure.
+    pub peer_active: [bool; 1],
+    /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted.
+    pub poll_turns: u64,
 }
 
 /// A handle to one runtime's requests, for any thread: `Send`, `Sync` and `Clone`.
@@ -324,15 +340,20 @@ impl Handle {
         self.shell.lock.cancel(ticket)
     }
 
-    /// An owned snapshot of the counters: the table's at this call, the engine's as the last finished turn left them, and the client port's as its last read gave them.
+    /// An owned snapshot of the counters: the table's at this call, the engine's and each peer's flag as the last finished turn left them, with the count of those turns, and the client port's as its last read gave them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next finished turn takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue commands; a service that never calls this causes no such read.
     pub fn counters(&self) -> Counters {
         self.shell.noted.store(true, Ordering::Relaxed);
         let table = self.shell.lock.counters();
-        let (engine, port) = {
+        let (engine, port, peer_active, poll_turns) = {
             let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-            (turns.engine, turns.port)
+            (
+                turns.engine,
+                turns.port,
+                turns.peer_active,
+                turns.poll_turns,
+            )
         };
         let late = engine.map_or(0, |engine| engine.late_results);
         let [bw_in, bw_out, pps, conntrack, linklocal] = port.counts.allowances;
@@ -349,6 +370,8 @@ impl Handle {
             linklocal_allowance_exceeded: linklocal,
             rx_missed: port.counts.rx_missed,
             port_read_us: port.read_us,
+            peer_active,
+            poll_turns,
         }
     }
 

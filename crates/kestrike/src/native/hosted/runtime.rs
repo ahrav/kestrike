@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters and the port's last read under the lock of the turn's report, the note a call of the counters leaves, and nothing else.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters with each peer's flag and the count of the finished turns, and the port's last read, under the lock of the turn's report, the note a call of the counters leaves, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
@@ -46,7 +46,7 @@ use super::super::burst::{Burst, Link, Port, PortCounts};
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
-use super::config::{Charged, Config, ConfigError};
+use super::config::{Charged, Config, ConfigError, PEERS};
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Shell};
@@ -1179,6 +1179,15 @@ fn rebuffered(terminal: driver::Terminal) -> driver::Terminal {
     driver::Terminal::of(own, terminal.outcome, terminal.decided_us)
 }
 
+/// For each peer of `driver`, in endpoint order, whether its session is active at this call: the engine's session table holds an active session for it, as the observer of its client reads it. Neither the READY check's verdict, nor the count of activations, nor the engine's state decides the flag: an owner whose READY named another shard than its slot declares holds an active session, and a session whose send sequence is spent is gone from the table while the state still reads active and the last verdict stands.
+///
+/// The driver holds one client for each client of the configuration, and the configuration's checks take exactly [`PEERS`] of them, so the rows fill the flags and none is left over.
+fn peer_active<'m, D: Datagrams<'m>>(driver: &Driver<'m, D>) -> [bool; PEERS] {
+    let mut rows = driver.peers();
+    debug_assert_eq!(rows.len(), PEERS, "one row for each peer of the runtime");
+    std::array::from_fn(|_| rows.next().is_some_and(|row| row.session.active.is_some()))
+}
+
 /// What the polling side holds for one entry of the table: the driver's operation behind the entry's request.
 struct Driven {
     /// The key the request's start carried, under which this side reports.
@@ -1257,7 +1266,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them with each peer's flag, which counts the turn, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -1405,8 +1414,8 @@ impl Polling {
         self.outstanding.truncate(kept);
         #[cfg(test)]
         shell.visited(visited);
-        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
-        shell.report(driver.counters(), unreturned);
+        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with each peer's flag and the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
+        shell.report(driver.counters(), peer_active(driver), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.

@@ -735,7 +735,7 @@ The client's own port recovers in place on the polling thread, behind the public
 
 ## Counters
 
-`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part is as the last finished turn of the polling thread left it; the port's part, six counts and the instant of their read, is as the last read of the client's port gave it ([the client port's counts](#the-client-ports-counts)). The counters stay readable behind a stop.
+`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part, with each peer's flag and the count of the polling thread's turns, is as the last finished turn of the polling thread left it ([the peer's flag and the count of turns](#the-peers-flag-and-the-count-of-turns)); the port's part, six counts and the instant of their read, is as the last read of the client's port gave it ([the client port's counts](#the-client-ports-counts)). The counters stay readable behind a stop.
 
 | Field | What it counts |
 | --- | --- |
@@ -751,12 +751,31 @@ The client's own port recovers in place on the polling thread, behind the public
 | `linklocal_allowance_exceeded: Option<u64>` | The client port's count of packets to link-local services that the host's allowance for them dropped |
 | `rx_missed: Option<u64>` | The frames the client's port missed for want of a receive buffer: `rte_eth_stats::imissed` as the port's own call of `rte_eth_stats_get` returned it |
 | `port_read_us: Option<u64>` | The instant of the port read that the six counts above are of, in microseconds on the runtime's clock |
+| `peer_active: [bool; 1]` | For each peer, in the order of `dataplane.peers`, whether its session was active at the last finished turn's report; `false` until a turn has finished |
+| `poll_turns: u64` | The turns of the polling thread that ended in a report: 0 until a turn has finished, and one more behind each |
 
 - "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
 - The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
 - A cancelled put's `Published` or `Failed` answer that arrives later counts as a late result; its `Unknown` does not. There is no final take behind a discard: a service that needs the answer keeps the ticket. The sum of the table's count and the driver's saturates at the largest value.
-- The snapshot holds no row for a peer, no key epoch and no count of decided rekeys. Of the native transport it holds the client port's six counts and nothing of the transport's own report.
+- The snapshot holds a flag for each peer and no row of one: no session generation, no boot nonce or tenure, no key epoch and no count of decided rekeys. Of the native transport it holds the client port's six counts and nothing of the transport's own report.
 - The snapshot does not tell a failed send or receive of the client's own port from an owner that stays silent: it carries neither the request driver's count of failed polls nor the port's counts of resets and recoveries.
+
+### The peer's flag and the count of turns
+
+Both members are the polling thread's: it writes them in each turn's report, in the one section of the report's lock that writes the engine's counters, so one snapshot holds the flag, the count and the engine's part of one report. Neither adds a lock or a device call, and no C form of the two exists: the record of the C interface has no member for them ([The counters](c-interface.md#the-counters)).
+
+**The flag.** `peer_active` holds one flag for each peer of `dataplane.peers`, in that order: one flag, since this runtime takes one peer. A flag is set where the engine's session table held an active session for that peer as the turn made its report, and it reads `false` until a turn has finished.
+
+- The flag is the session's and nothing else's. An owner whose READY named another shard than the slot declares holds an active session, so its flag is set while each request ends `OwnerUnavailable` ([The slot's declared shard](#the-slots-declared-shard)). A session that the engine ended with no READY behind it, as one whose send sequence is spent, is gone, so its flag is clear, whatever the engine's state and its count of activations read.
+- The flag is of the last report. It is no promise that a later request is served: a session can be lost between a report and a call, and a set flag says nothing of the route, of the READY's shard or of the owner's readiness to serve.
+- A service that wants a session to stand ahead of its first request, and wants to send no probe for it, reads the flag until it is set, and bounds that wait by its own clock: with no owner reachable the flag stays clear.
+- Behind a stop the flag reads as the last report left it, as the engine's other members of the snapshot do. It tells no session generation, boot nonce or tenure, so two reads of a set flag do not show that one session stood between them.
+
+**The count.** `poll_turns` counts the polling thread's turns that ended in a report: 0 until a turn has finished, and one more behind each, whatever the turn did, an idle turn, a turn whose poll failed and a turn over a transport with no port alike.
+
+- The count never falls and never starts again while a handle of the runtime lives: not across a session's loss and its return, and not behind a stop, where it reads the last turn's count. At the largest count it stands.
+- A pass of the polling thread that finds admission closed is no turn: it returns ahead of the driver's turn, makes no report and is not counted. That pass is the one that ends the thread's loop at a stop.
+- The count is of turns and no clock. While a recovery of the client's own port holds the polling thread no turn runs and the count stands ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)); a call of the counters adds nothing to it.
 
 ### The client port's counts
 

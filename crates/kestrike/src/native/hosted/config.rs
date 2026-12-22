@@ -343,6 +343,9 @@ thread_local! {
 /// The fixed bytes of one entry beside its buffer: its record in the table and its waiter in the lock, each at the size its own module states.
 const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
 
+/// The peers of one hosted runtime: its one owner endpoint. [`Config::validate`] takes a configuration of exactly this many peers with one client for each, the request driver holds one engine client for each client of the configuration, and the polling thread's report carries one flag for each, which a snapshot of the counters copies into a member written with its length: the copy builds only while that length is this count, so no configuration of more peers than the snapshot has flags starts.
+pub(crate) const PEERS: usize = 1;
+
 impl Valid {
     /// The checked configuration, for a case's reads.
     #[cfg(test)]
@@ -430,10 +433,11 @@ impl Config {
             );
             return Err(ConfigError::Mappings(refusal));
         }
-        let [client] = self.clients[..] else {
+        // ONE CLIENT FOR EACH PEER, AND `PEERS` OF THEM: the one binding takes the list only at that count, and builds only while the count is one.
+        let Ok([client]) = <[ClientConfig; PEERS]>::try_from(&self.clients[..]) else {
             return Err(ConfigError::Clients);
         };
-        if self.dataplane.peers.len() != 1 {
+        if self.dataplane.peers.len() != PEERS {
             return Err(ConfigError::Peers);
         }
         // CALLED, NOT COPIED: the request driver's own rule judges the slot list over the clients, the check its build runs again behind the stages.
