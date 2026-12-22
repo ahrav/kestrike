@@ -78,7 +78,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
   Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
-  volume of S in state `error` goes by row 5 where it has a status value and by row 6 where its status is
+  volume of S in state `error` goes by row 5 where its status reads `ok`, `warning` or `impaired` and by row 6 where its status is
   missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
   `slot:` line for its shard, or where the census's own read prints `no item`, which the reconciler reads as an
