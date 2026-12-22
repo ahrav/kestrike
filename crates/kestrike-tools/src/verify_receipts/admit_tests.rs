@@ -298,8 +298,10 @@ fn the_first_read_of_the_inventory_follows_no_link_and_waits_for_no_writer() {
         )
     };
     let looped = io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    let top = piped.0.clone();
+    let from_fifo = unwaited(&fifo, move || strict(&top));
     assert_eq!(
-        [strict(&linked.0), strict(&piped.0)],
+        [strict(&linked.0), from_fifo],
         [
             refused(&link, &looped),
             refused(&fifo, "not a regular file")

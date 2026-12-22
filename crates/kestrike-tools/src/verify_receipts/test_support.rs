@@ -1,14 +1,13 @@
 //! Each event's admitted input comes from its recorded row.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::OpenOptions;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::Duration;
-
-use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::register::try_strict_json;
 use super::run;
@@ -127,8 +126,9 @@ pub(super) fn padded(document: &str) -> String {
 const FIFO_WAIT: Duration = Duration::from_secs(20);
 
 pub(super) fn fifo_at(path: &Path) {
-    let mode = Mode::from_raw_mode(0o600);
-    mknodat(CWD, path, FileType::Fifo, mode, 0).expect("the FIFO is made");
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
 
 /// `unwaited` runs `read` on a worker thread and panics if the worker fails to send the result
