@@ -1728,6 +1728,9 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "fn r#use() {}\nlet out = r#use();\nconst W: u8 = write(0);",
         "type r#use = u8;\nconst MAX: u8 = r#use::MAX;",
         "enum r#match { V }\nlet v = r#match::V;",
+        "use std::io as r#as;\nlet e = r#as::Error;",
+        "enum r#as { V }\nuse r#as::V;\nlet v = V;",
+        "fn first<r#const: Default>() -> r#const { r#const::default() }",
         "fn f() -> impl Sized + use<> {}\nuse std::io;\nlet out = io::stdout();",
     ] {
         assert_eq!(scanned(visible, TAPE), Ok(()), "{visible}");
@@ -1772,6 +1775,11 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("fn f() -> impl Sized + use<> {}\nuse regex::Regex;", "line 2 names regex"),
         ("fn r#use() {}\nuse crate::measure as vec;", "line 2 binds vec as an alias"),
         ("let v = r#use::X;", "line 1 names use"),
+        ("pub use r#as::Regex;", "line 1 names as"),
+        ("pub const W: u16 = r#type as u16;\npub type T = r#as::Thing;", "line 2 names as"),
+        ("pub const W: u16 = union as u16;\npub type T = r#as::Thing;", "line 2 names as"),
+        ("const W: u16 = r#fn as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("let pair = (r#impl < regex, regex::Regex::new(\"a\"));", "line 1 names regex"),
     ]
     .into_iter()
     .filter(|(planted, refusal)| {
