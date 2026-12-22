@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "planned-handoff-driver-transfers-or-restarts-once",
-    "reason": "The invariant states the change in \"ahead of the end's write of the shard record back\". host::duties::transfer_tests::an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_a_third_host_takes_over asserts the Conflict and the third host's takeover."
+    "reason": "The invariant states the change in \"ahead of the end's write of the shard record back\". host::duties::transfer_tests::an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_a_third_host_takes_over asserts the Conflict and the third host's takeover. host::duties::transfer_tests::an_end_s_write_back_ahead_of_the_transfer_s_write_refuses_it_and_the_owner_restarts_once commits a write-back over the ended entry ahead of the transfer's write and finds that write refused."
   }
 }

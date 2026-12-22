@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "fleet-zone-hold-ends-only-a-down-zones-leftover-entries",
-    "reason": "The invariant states the change in \"no shard-record commit but write-backs that leave the record unchanged, at most one for each end\". Fleet::zone_returned compares each pair of successive versions of the shard record; control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule reads three such writes for the planted end of an owner's entry."
+    "reason": "The invariant states the change in \"no shard-record commit but write-backs that leave the record unchanged, at most one for each end in this history, in which no reply is lost\". Fleet::zone_returned compares each pair of successive versions of the shard record; control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule reads three such writes for the planted end of an owner's entry."
   }
 }
