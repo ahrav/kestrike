@@ -244,6 +244,108 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("build-command");
+    let help = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let command = help.split_once("```sh\n").unwrap().1;
+    let command = command.split_once("```").unwrap().0;
+    assert!(
+        command.ends_with(
+            "\nKESTRIKE_SOURCE_REVISION=\"$revision\" cargo build --locked --release -p kestrike --bin kestrike-bind\n"
+        ),
+        "{command}"
+    );
+    let (bin, given) = (dir.join("bin"), dir.join("given"));
+    fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
+            .unwrap();
+    let tool = |program: &str, args: &[&str], at: &std::path::Path| {
+        Command::new(program)
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", &dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIVEN", &given)
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap()
+    };
+    let git = |args: &[&str], at: &std::path::Path| {
+        let output = tool("git", args, at);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?}: {stderr}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let built = |at: &std::path::Path| {
+        let _ = fs::remove_file(&given);
+        let output = tool("sh", &["-c", command], at);
+        (output.status.code(), fs::read_to_string(&given).ok())
+    };
+    let with = |revision: &str| (Some(0), Some(revision.to_owned()));
+    let (repo, linked) = (dir.join("repo"), dir.join("linked"));
+    fs::create_dir(&repo).unwrap();
+    git(&["init", "-q"], &repo);
+    fs::write(repo.join("tracked"), "a\n").unwrap();
+    git(&["add", "tracked"], &repo);
+    let author = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let commit = ["commit", "-q", "-m", "The case's one tracked file."];
+    git(&[&author[..], &commit[..]].concat(), &repo);
+    let head = git(&["rev-parse", "HEAD"], &repo);
+    assert!(kestrike::version::is_revision(&head), "{head}");
+    assert_eq!(built(&repo), with(&head), "a clean checkout");
+    fs::write(repo.join("untracked"), "").unwrap();
+    assert_eq!(built(&repo), with(&head), "an untracked file");
+    git(&["worktree", "add", "-q", "--detach", "../linked"], &repo);
+    assert_eq!(built(&linked), with(&head), "a linked worktree");
+    let archive = repo.join("archive");
+    fs::create_dir(&archive).unwrap();
+    assert_eq!(
+        git(&["rev-parse", "HEAD"], &archive),
+        head,
+        "a read that searches upward finds the repository around the archive"
+    );
+    assert_eq!(built(&archive), with(""), "an archive in a work tree");
+    let (plain, unborn) = (dir.join("plain"), dir.join("unborn"));
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(built(&plain), with(""), "a directory with no .git");
+    fs::create_dir(&unborn).unwrap();
+    git(&["init", "-q"], &unborn);
+    assert_eq!(built(&unborn), with(""), "a repository with no commit");
+    fs::write(repo.join("tracked"), "b\n").unwrap();
+    assert_eq!(
+        built(&repo),
+        with(&format!("{head}-dirty")),
+        "a changed tracked file"
+    );
+    fs::write(repo.join(".git/index"), b"no index").unwrap();
+    let (status, given) = built(&repo);
+    assert_ne!(status, Some(0), "a status read that fails ends the command");
+    assert_eq!(given, None, "and starts no build");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[track_caller]
 fn assert_usage_lines(stderr: &str) {
     let lines: Vec<&str> = stderr.lines().collect();
