@@ -346,7 +346,9 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Pin each replay to the Python source that produced its expected values.
+/// `derive_recorded.json` names `BEFORE_WRITER` for `scripts/judge-quint.py` because the script at
+/// `BLOB` lists the files of `WRITER` under its own checkout, which Git refuses beside the scratch
+/// checkouts the derive recorder judges.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
     const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";

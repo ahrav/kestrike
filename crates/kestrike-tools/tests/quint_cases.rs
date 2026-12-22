@@ -16,7 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "1f7b97a9f28ec5f5eecf8862cbf952b3ca0a4902d0a4c50174de2ccf9ac8ed9d";
+const RECORD_SHA256: &str = "1ae7fe370d181e02c3fbba3a9f86ffab8efc7fc3efcbb96e9d3b99bdcc43a0d1";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -79,6 +79,23 @@ fn pair(row: &Value) -> (&str, &str) {
         Value::Array(pair) if pair.len() == 2 => (text(&pair[0]), text(&pair[1])),
         other => panic!("a row holds a name and a digest: {other:?}"),
     }
+}
+
+pub(crate) fn added() -> Vec<String> {
+    let document = include_str!("../src/quint_check/added_cases.json");
+    let Ok(Value::Object(document)) = json::parse_unique(document) else {
+        panic!("the added cases are a JSON object");
+    };
+    let Some(Value::Array(cases)) = document.get("cases") else {
+        panic!("the added cases hold an array of cases");
+    };
+    cases
+        .iter()
+        .map(|case| match case {
+            Value::Object(case) => text(case.get("name").expect("an added case's name")).to_owned(),
+            other => panic!("an added case is an object: {other:?}"),
+        })
+        .collect()
 }
 
 /// For a listed directed reach twin whose `trace` is its recipe's length plus one, `untraced` returns the
@@ -179,14 +196,7 @@ fn the_unfloored_text_is_a_session_reach_case_s_at_its_recorded_floor_and_change
 /// a null `after` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
-    let listing = cases(&tree(), &[]);
-    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
-    assert!(listing.stderr.is_empty(), "{listing:?}");
-    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
-    let Ok(Value::Array(listed)) = json::parse_unique(text) else {
-        panic!("the listing is an array");
-    };
-    let listed = recorded_only(listed);
+    let listed = without_added(recorded_only(listed(&cases(&tree(), &[]))));
     let recorded = rows("rows");
     assert_eq!(recorded.len(), 2723);
     assert_eq!(listed.len(), recorded.len());
@@ -194,10 +204,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let (mut twins, mut floored) = (0, 0);
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
-        let Value::Object(members) = case else {
-            panic!("{name}: a listed case is an object");
-        };
-        assert_eq!(members.get("name").map(self::text), Some(name));
+        assert_eq!(text(member(case, "name")), name);
         if digest_of(&json::text(case)) == digest {
             continue;
         }
@@ -312,6 +319,26 @@ fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
     }
 }
 
+fn without_added(listed: Vec<Value>) -> Vec<Value> {
+    let mut added = added();
+    added.sort_unstable();
+    let (mut found, mut recorded) = (Vec::new(), Vec::new());
+    for case in listed {
+        let name = text(member(&case, "name"));
+        if added
+            .binary_search_by(|held| held.as_str().cmp(name))
+            .is_ok()
+        {
+            found.push(name.to_owned());
+        } else {
+            recorded.push(case);
+        }
+    }
+    found.sort_unstable();
+    assert_eq!(found, added);
+    recorded
+}
+
 fn recorded_only(listed: Vec<Value>) -> Vec<Value> {
     let born = crate::quint_starts::born_in_rust();
     let own = |case: &Value| {
@@ -329,7 +356,7 @@ fn recorded_only(listed: Vec<Value>) -> Vec<Value> {
 #[test]
 fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
     let recorded = rows("rows");
-    let fields = recorded_only(listed(&cases(&tree(), &["--fields"])));
+    let fields = without_added(recorded_only(listed(&cases(&tree(), &["--fields"]))));
     assert_eq!(fields.len(), recorded.len());
     for (case, row) in fields.iter().zip(&recorded) {
         let (name, _) = pair(row);
@@ -380,7 +407,7 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
     let top = copied("tenure.qnt");
     let place = top.0.to_str().expect("the scratch path is text");
     let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
-    let fields = recorded_only(listed(&cases(&top.0, &["--fields"])));
+    let fields = without_added(recorded_only(listed(&cases(&top.0, &["--fields"]))));
     assert_eq!(fields.len(), rows("rows").len());
     let tenure = fields
         .iter()

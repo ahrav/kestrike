@@ -618,7 +618,7 @@ fn run(case: Case) -> Ran {
             let got = c.finish(id);
             surfaced_none(&got.1).unwrap_or_else(|violated| panic!("{name}: {violated}"));
             println!("{name}: C's GET of object {object} ended {:?}", got.0);
-            c.record(world, object, &[super::first(object)], got);
+            c.record(world, object, &[super::first(object)], got, None);
         };
         if let Some(id) = waiting {
             ended(world, c, id, 3);

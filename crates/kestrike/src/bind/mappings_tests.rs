@@ -166,6 +166,45 @@ fn scratch(name: &str) -> std::path::PathBuf {
     )
 }
 
+/// Takes the owner's write bit from the mode a create asks for, through the process's mask, and establishes
+/// that the mask narrows a create in `dir`. A directory's default ACL sets each new entry's mode in the mask's
+/// place, and a scratch directory inherits one from the base it is made under, so the default ACL of `dir` is
+/// removed first. A file then created in `dir` at mode 0600, with no change of mode behind its create, must
+/// read mode 0400. Returns the earlier mask. The caller runs in a child of its own, since the mask is the
+/// whole process's.
+///
+/// # Panics
+///
+/// If `dir` holds a NUL byte, if the removal of the default ACL fails otherwise than by finding none
+/// (`ENODATA`, or `ENOTSUP` on a file system with no ACLs), or if the file created under the mask does not
+/// read mode 0400.
+pub(crate) fn narrowing_mask(dir: &std::path::Path) -> libc::mode_t {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
+    let earlier = unsafe { libc::umask(0o200) };
+    let probe = dir.join("unadjusted");
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe)
+        .unwrap();
+    let mode = created.metadata().unwrap().mode() & 0o7777;
+    fs::remove_file(&probe).unwrap();
+    assert_eq!(
+        mode, 0o400,
+        "a create at mode 0600 under the mask, with no change of mode behind it"
+    );
+    earlier
+}
+
 #[test]
 fn a_written_file_reads_back_identically_and_leaves_no_temporary() {
     let dir = scratch("round-trip");
@@ -1328,9 +1367,8 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
 /// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
 /// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
 /// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
-/// left, which shows that the mask took the bit. Under a mask that takes both of the owner's bits the
-/// staging file opens for a privileged caller alone: the form then publishes mode 0600 as well, and for any
-/// other caller it ends with the open's refusal and publishes nothing. The body runs in a child of its own,
+/// left, which shows that the mask took the bit. Under a mask that removes both owner read and write
+/// permissions, each form publishes a file with mode 0600. The body runs in a child of its own,
 /// since the mask is the whole process's.
 #[test]
 fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
@@ -1372,25 +1410,13 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                     "mask {mask:o}: the mask takes its bits at the staging file's creation"
                 );
                 for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
-                    match created {
-                        Ok(()) => {
-                            assert_eq!(
-                                mode(name),
-                                Some("600".to_owned()),
-                                "mask {mask:o}, {name}: the published file's mode"
-                            );
-                            assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
-                        }
-                        // A staging file with neither of its owner's bits opens for no unprivileged caller.
-                        Err(refused) => {
-                            assert_eq!(
-                                (mask, refused.kind()),
-                                (0o600, std::io::ErrorKind::PermissionDenied),
-                                "{name}: {refused}"
-                            );
-                            assert_eq!(mode(name), None, "{name}: nothing is published");
-                        }
-                    }
+                    created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
+                    assert_eq!(
+                        mode(name),
+                        Some("600".to_owned()),
+                        "mask {mask:o}, {name}: the published file's mode"
+                    );
+                    assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
                 }
                 let left = names(&dir);
                 let staged = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".tmp");
@@ -1407,7 +1433,8 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
 
 /// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
 /// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
-/// create asks for, a change of mode that returns success and changes nothing (`MODE_KEPT`) refuses
+/// create asks for, which each round establishes on its own directory (`narrowing_mask`), a change of mode
+/// that returns success and changes nothing (`MODE_KEPT`) refuses
 /// `write_private` and `write_kept_over` with `PermissionDenied` and no cause of the writer's: the record keeps
 /// its bytes and its inode, and no staging entry stands. Under the same mask and without the seam each form
 /// publishes a file of mode 0600. The body runs in a child of its own, since the mask is the whole process's.
@@ -1439,12 +1466,11 @@ fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_st
                     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
                     let read = fs::File::open(&path).unwrap();
                     let stood = read.metadata().unwrap().ino();
-                    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
-                    // the changed mask.
-                    let earlier = unsafe { libc::umask(0o200) };
+                    let earlier = narrowing_mask(&dir);
                     MODE_KEPT.set(kept);
                     let written = write(&path, &read);
-                    // SAFETY: as above.
+                    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                    // the changed mask.
                     unsafe { libc::umask(earlier) };
                     assert!(
                         !MODE_KEPT.take(),

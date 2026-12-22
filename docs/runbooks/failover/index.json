@@ -220,6 +220,11 @@
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn rooted",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -632,6 +637,10 @@
     }
    ],
    "alarms": [
+    "fresh-refused",
+    "metadata-unsupported",
+    "owner-ended-fault",
+    "owner-stalled",
     "recovery-stuck",
     "shard-blocked"
    ],
@@ -1781,9 +1790,10 @@
     }
    ],
    "alarms": [
-    "retirement-requested",
     "fence-foreign",
-    "fence-overdue"
+    "fence-overdue",
+    "retirement-parked-fresh",
+    "retirement-requested"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2255,6 +2265,11 @@
     {
      "path": "crates/kestrike/src/storage/volume/warm.rs",
      "symbol": "pub(super) fn stage_warm",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     }
    ],

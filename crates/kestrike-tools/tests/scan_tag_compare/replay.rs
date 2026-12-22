@@ -1,9 +1,11 @@
 //! The replay checks the tools binary against `scripts/scan-tag-compare.py` at [`BASE`]. Each case of
 //! `replay_recorded.json` holds the script's words, standard input, environment and files, and the
-//! standard output, standard error, exit code and written files that `recorder` recorded from the
-//! script under `python3 -B`. The replay starts the binary as the last line of `scripts/tool.sh` starts
-//! it, `<binary> <root> scan-tag-compare <words>`, for each case in a fresh top with the recorder's
-//! layout, and checks the binary's results against the recorded ones.
+//! standard output, standard error, exit code and written files that were recorded from the script
+//! under `/usr/bin/python3 -B`, in a top whose `root/` held the script's files at [`BASE`]. No code of
+//! the tree records the file again: a row that must change takes an expectation worked by hand, and
+//! that change states the difference. The replay starts the binary as the last line of
+//! `scripts/tool.sh` starts it, `<binary> <root> scan-tag-compare <words>`, for each case in a fresh
+//! top with the recording's layout, and checks the binary's results against the recorded ones.
 //!
 //! The comparison replaces the top's path with `{top}` in each stream and file. For a receipt, the
 //! comparison filters digests for the paths in `COMMITTED` from `inputs` and `judges` from `tool`.

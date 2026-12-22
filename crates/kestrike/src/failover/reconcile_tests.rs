@@ -3374,6 +3374,8 @@ fn a_standby_attach_refuses_a_volume_the_fresh_path_did_not_leave() {
         );
         assert_eq!(commits(&store, Key::Volume(active)), before, "{name}");
     }
+    // HOLD-UNDER-NAMED-SHARD: the attach refuses an active volume whose record names another shard.
+    a_standby_attach_refuses_an_active_volume_whose_record_names_another_shard(&gate);
 }
 
 /// The standby gate's enrollment refuses `E = 0`, the owner's host, an unactivated owner and a missing attach before
@@ -3754,6 +3756,8 @@ fn the_records_part_of_the_standby_precondition_is_false_only_where_the_enrollme
             "{name}"
         );
     }
+    // HOLD-UNDER-NAMED-SHARD: the records' part is false for a volume whose record names another shard.
+    a_standby_enrollment_refuses_an_active_volume_whose_record_names_another_shard(&gate);
 }
 
 /// KEY-PER-ATTACH's replay half: a pair the volume record pins for the standby's live attach under a key that attach
@@ -4060,6 +4064,8 @@ fn a_standby_attach_retry_needs_a_serving_volume() {
         );
         assert_eq!(commits(&store, Key::Volume(active)), before, "{name}");
     }
+    // HOLD-UNDER-NAMED-SHARD: a volume whose record came to name another shard serves no retry.
+    a_replayed_standby_step_refuses_once_the_active_volume_s_record_names_another_shard(&gate);
 }
 
 /// A standby attach retry requires the attach write's binding invariants: every live entry binds an instance, and
@@ -4961,6 +4967,12 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
             .map(|read| read.value().standby),
         Ok(Some(host(first))),
         "the owner's pair on its detached format-2 attach still serves the volume"
+    );
+    // HOLD-UNDER-NAMED-SHARD: neither the designation nor the reservation accepts a volume whose record
+    // names another shard.
+    a_designation_refuses_an_active_volume_whose_record_names_another_shard(&gate);
+    a_reservation_refuses_an_active_volume_whose_record_names_another_shard_before_any_census_write(
+        &gate,
     );
 }
 
@@ -12403,6 +12415,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         "the earlier witness against the later gone entry"
     );
     assert_eq!(commits(&store, Key::Volume(active)), gone);
+    // HOLD-UNDER-NAMED-SHARD: no step on an attach entry acts on a volume whose record names another shard.
+    the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard(&gate);
 }
 
 /// A gone mark of unknown outcome, retried by a second reconciler with the same witness, leaves one gone entry.
@@ -13117,4 +13131,405 @@ fn ended_successors_fill_the_pair_cap_and_the_next_attach_refuses() {
     );
     assert_eq!(commits(&store, Key::Volume(active)), before);
     bounded(&store, generation);
+}
+
+/// The names the cases of HOLD-UNDER-NAMED-SHARD plant on the active volume's record, each with whether a standby
+/// step passes over it: none, as a shard's first volume has it, the shard's own, and another shard's.
+fn names_on_the_active_volume() -> [(Option<Shard>, bool); 3] {
+    [(None, true), (Some(sid()), true), (another_shard(), false)]
+}
+
+/// Names `named` on the stored record of the active volume, as another writer does; `None` writes nothing. The
+/// stored record then names `named`.
+fn name_the_active_volume(store: &Shared, named: Option<Shard>) {
+    if named.is_some() {
+        edit_volume(store, record().active, |held| VolumeRecord {
+            shard: named,
+            ..held.clone()
+        });
+    }
+    assert_eq!(stored_volume(store, record().active).shard, named);
+}
+
+/// The commit counts of the active volume's record and of the shard record.
+fn pair_commits(store: &Shared) -> (usize, usize) {
+    (
+        commits(store, Key::Volume(record().active)),
+        commits(store, Key::Shard(sid())),
+    )
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the standby's attach step, over one shard record and one active volume whose owner
+/// serves. Where the volume record names another shard, the readiness read is false before the step and after it and
+/// `record_standby` refuses `Conflict`, with both records at their commit counts and no entry of the standby. Where
+/// it names no shard or its own, the readiness read is true and the step writes the standby's live attach entry at
+/// its era, bound to its instance.
+fn a_standby_attach_refuses_an_active_volume_whose_record_names_another_shard(gate: &StandbyGate) {
+    let (active, standby) = (record().active, host(SPARE + 1));
+    for (named, passes) in names_on_the_active_volume() {
+        let store = standby_world(&[], &[]);
+        name_the_active_volume(&store, named);
+        let before = pair_commits(&store);
+        let ready_before = reconciler(&store).standby_ready(sid(), active, standby);
+        let attached = (reconciler(&store).record_standby(
+            gate,
+            sid(),
+            active,
+            standby,
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(standby),
+        ))
+        .map(drop);
+        let ready = reconciler(&store).standby_ready(sid(), active, standby);
+        let (attach, written) = match passes {
+            true => (Ok(()), (before.0 + 1, before.1)),
+            false => (Err(ReconcileError::Conflict), before),
+        };
+        assert_eq!(
+            (ready_before, attached, ready, pair_commits(&store)),
+            (Ok(passes), attach, Ok(passes), written),
+            "naming {named:?}"
+        );
+        let held = stored_volume(&store, active);
+        let entry = (held.live(standby))
+            .and_then(|seq| held.event(seq))
+            .map(|event| (event.era, event.instance));
+        let bound = Some(crate::failover::sim::instance_of_host(standby));
+        assert_eq!(
+            entry,
+            passes.then_some((ERA, bound)),
+            "naming {named:?}: the standby's live entry"
+        );
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the standby's enrollment, over one shard record and one active volume that holds the
+/// standby's attach. Where the volume record names another shard, `records_admit_standby` is false and
+/// `enroll_standby` refuses `Tenure` after its volume read and its shard read, with no `persist` and both records
+/// at their commit counts. Where it names no shard or its own, the enrollment persists the local record and writes
+/// the pair.
+fn a_standby_enrollment_refuses_an_active_volume_whose_record_names_another_shard(
+    gate: &StandbyGate,
+) {
+    use crate::failover::poll::Holder;
+    use crate::failover::reconcile::{StandbyRefusal, enroll_standby, records_admit_standby};
+    use crate::storage::store::sim::{Recorder, Request};
+    let active = record().active;
+    let holder = Holder {
+        volume: active,
+        host: host(SPARE + 1),
+        instance: crate::failover::sim::instance_of_host(host(SPARE + 1)),
+    };
+    for (named, passes) in names_on_the_active_volume() {
+        let store = standby_world(&[SPARE + 1], &[]);
+        name_the_active_volume(&store, named);
+        let held = stored_volume(&store, active);
+        let own = attach_pair(&held, SPARE + 1);
+        let admitted = records_admit_standby(&stored(&store).1, &held, holder.host);
+        let recorder = Recorder::new(&store);
+        let persisted = std::cell::Cell::new(false);
+        let before = pair_commits(&store);
+        let enrolled = enroll_standby(
+            gate,
+            sid(),
+            &holder,
+            &wide(),
+            &mut Client::open(recorder.clone(), MemLog::default()).unwrap(),
+            |key| {
+                assert_eq!(key, own.key, "naming {named:?}");
+                persisted.set(true);
+                Ok(standby_record(holder.instance.as_str(), own))
+            },
+        );
+        let requests = recorder.take();
+        let (pair, written) = match passes {
+            true => (Ok(own), (before.0 + 1, before.1)),
+            false => (Err(StandbyRefusal::Tenure), before),
+        };
+        assert_eq!(
+            (admitted, enrolled, persisted.get(), pair_commits(&store)),
+            (passes, pair, passes, written),
+            "naming {named:?}"
+        );
+        match passes {
+            true => assert_eq!(
+                stored_volume(&store, active).enrolled(holder.host),
+                Some(own),
+                "naming {named:?}"
+            ),
+            false => assert_eq!(
+                requests,
+                [
+                    Request::Read(Key::Volume(active)),
+                    Request::Read(Key::Shard(sid()))
+                ],
+                "the refusal follows the two record reads"
+            ),
+        }
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the designation, over one shard record, one active volume that enrolls the standby's
+/// pair and a census that lists the standby's slot. Where the volume record names another shard, `designate`
+/// refuses `Conflict` with both records at their commit counts. Where it names no shard or its own, the
+/// designation names the host standby by its one shard write.
+fn a_designation_refuses_an_active_volume_whose_record_names_another_shard(gate: &StandbyGate) {
+    let active = record().active;
+    for (named, passes) in names_on_the_active_volume() {
+        let store = standby_world(&[SPARE + 1], &[SPARE + 1]);
+        let slot = slot_for(&store, SPARE + 1);
+        name_the_active_volume(&store, named);
+        let (before, prior) = (pair_commits(&store), shard_held(&store));
+        let designated =
+            (reconciler(&store).designate(gate, &slot, active)).map(|read| *read.value());
+        let (designation, stored_now, written) = match passes {
+            true => {
+                let next = ShardRecord {
+                    standby: Some(host(SPARE + 1)),
+                    ..prior
+                };
+                (Ok(next), next, (before.0, before.1 + 1))
+            }
+            false => (Err(ReconcileError::Conflict), prior, before),
+        };
+        assert_eq!(
+            (designated, shard_held(&store), pair_commits(&store)),
+            (designation, stored_now, written),
+            "naming {named:?}"
+        );
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the census reservation (FEASIBLE-SLOT), over one shard record and one active volume that
+/// enrolls the candidate's pair. Where the volume record names another shard, `reserve` refuses `Conflict` before
+/// any census write: the AZ holds no census behind the refusal, so it takes no place under the population cap of
+/// one, and both records stand at their commit counts. Where it names no shard or its own, the reservation writes
+/// the census with the candidate's slot at the record's `(g, owner, E)`.
+fn a_reservation_refuses_an_active_volume_whose_record_names_another_shard_before_any_census_write(
+    gate: &StandbyGate,
+) {
+    let candidate = SPARE + 1;
+    for (named, passes) in names_on_the_active_volume() {
+        let store = standby_world(&[candidate], &[candidate]);
+        name_the_active_volume(&store, named);
+        let target = crate::storage::store_tests::target_now(&store, sid());
+        let before = pair_commits(&store);
+        let reserved = (reconciler(&store).reserve(
+            gate,
+            &Population { cap: 1 },
+            &wide(),
+            ZONE,
+            sid(),
+            target,
+            &roomy(host(candidate)),
+            |_| None,
+            |_| false,
+        ))
+        .map(|slot| (slot.target(), slot.host()));
+        let reservation = match passes {
+            true => Ok((target, host(candidate))),
+            false => Err(ReconcileError::Conflict),
+        };
+        let census = commits(&store, Key::Standbys(ZONE));
+        assert_eq!(
+            (reserved, census > 0, pair_commits(&store)),
+            (reservation, passes, before),
+            "naming {named:?}: {census} census commits"
+        );
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at a standby step's replay, over one shard record and one active volume. Each step first
+/// completes over a record that names no shard. Another shard's name then lands on the record, and the same call
+/// refuses with both records at their commit counts: `record_standby` over its recorded attach and `designate` over
+/// its written designation refuse `Conflict`, where a replay returns its witness with no write, and `enroll_standby`
+/// over its enrolled pair refuses `Tenure` with no `persist`.
+fn a_replayed_standby_step_refuses_once_the_active_volume_s_record_names_another_shard(
+    gate: &StandbyGate,
+) {
+    use crate::failover::poll::Holder;
+    use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
+    let (active, standby) = (record().active, host(SPARE + 1));
+
+    let store = standby_world(&[], &[]);
+    let attach = || {
+        (reconciler(&store).record_standby(
+            gate,
+            sid(),
+            active,
+            standby,
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(standby),
+        ))
+        .map(drop)
+    };
+    assert_eq!(attach(), Ok(()), "the attach over no name");
+    name_the_active_volume(&store, another_shard());
+    let before = pair_commits(&store);
+    assert_eq!(
+        (attach(), pair_commits(&store)),
+        (Err(ReconcileError::Conflict), before),
+        "the attach replayed"
+    );
+
+    let store = standby_world(&[SPARE + 1], &[]);
+    let holder = Holder {
+        volume: active,
+        host: standby,
+        instance: crate::failover::sim::instance_of_host(standby),
+    };
+    let own = attach_pair(&stored_volume(&store, active), SPARE + 1);
+    let persists = std::cell::Cell::new(0);
+    let enroll = || {
+        enroll_standby(gate, sid(), &holder, &wide(), &mut client(&store), |key| {
+            assert_eq!(key, own.key);
+            persists.set(persists.get() + 1);
+            Ok(standby_record(holder.instance.as_str(), own))
+        })
+    };
+    assert_eq!(
+        (enroll(), persists.get()),
+        (Ok(own), 1),
+        "the enrollment over no name"
+    );
+    name_the_active_volume(&store, another_shard());
+    let before = pair_commits(&store);
+    assert_eq!(
+        (enroll(), persists.get(), pair_commits(&store)),
+        (Err(StandbyRefusal::Tenure), 1, before),
+        "the enrollment replayed"
+    );
+
+    let store = standby_world(&[SPARE + 1], &[SPARE + 1]);
+    let slot = slot_for(&store, SPARE + 1);
+    let designate =
+        || (reconciler(&store).designate(gate, &slot, active)).map(|read| read.value().standby);
+    assert_eq!(
+        designate(),
+        Ok(Some(standby)),
+        "the designation over no name"
+    );
+    name_the_active_volume(&store, another_shard());
+    let before = pair_commits(&store);
+    assert_eq!(
+        (designate(), pair_commits(&store)),
+        (Err(ReconcileError::Conflict), before),
+        "the designation replayed"
+    );
+}
+
+/// HOLD-UNDER-NAMED-SHARD at the steps on an attach entry of the active volume, a row of
+/// `an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_listings`. A third host's entry stands
+/// live, then ended with its pair dropped and its detach witness taken, then gone; each state is made over a
+/// record that names no shard, and the name is planted behind it. Where the volume record names another shard,
+/// `end_attach` refuses `ForeignVolume` for the live entry and for the ended one, `detachable` gives no witness,
+/// `release_attach` marks nothing gone over the earlier witness and two settled listings, and `relisted` gives no
+/// witness for the gone entry, each with no write. Where it names no shard or its own, the live entry ends, the
+/// ended one returns its end with no write, the witness is the earlier one, the entry turns gone, and the gone
+/// entry has its witness.
+fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard(
+    gate: &StandbyGate,
+) {
+    let active = record().active;
+    let third = host(SPARE);
+    let clean = owner_listing();
+    let settled = [
+        Listing {
+            at: 400,
+            instances: &clean,
+        },
+        Listing {
+            at: 700,
+            instances: &clean,
+        },
+    ];
+    let kind =
+        |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
+    let written = |store: &Shared| commits(store, Key::Volume(active));
+    let foreign: Result<(), ReconcileError> = Err(ReconcileError::ForeignVolume);
+    for (named, passes) in names_on_the_active_volume() {
+        let live = standby_world(&[SPARE], &[SPARE]);
+        let seq = latest_seq(&live, SPARE);
+        let end = |store: &Shared| {
+            (reconciler(store).end_attach(gate, sid(), active, third, seq)).map(drop)
+        };
+        name_the_active_volume(&live, named);
+        let before = written(&live);
+        let (ended, state, commits_after) = match passes {
+            true => (Ok(()), EventKind::Ended, before + 1),
+            false => (foreign, EventKind::Attach, before),
+        };
+        assert_eq!(
+            (end(&live), kind(&live), written(&live)),
+            (ended, Some(state), commits_after),
+            "naming {named:?}: the live entry"
+        );
+
+        let ended = standby_world(&[SPARE], &[SPARE]);
+        end(&ended).unwrap();
+        drop_ended_pair(&ended, SPARE);
+        let witness = reconciler(&ended)
+            .detachable(&shard_held(&ended), active, third, &[])
+            .unwrap();
+        name_the_active_volume(&ended, named);
+        let before = written(&ended);
+        let again = end(&ended);
+        let given = reconciler(&ended).detachable(&shard_held(&ended), active, third, &[]);
+        let unreleased = written(&ended);
+        let released = reconciler(&ended).release_attach(
+            gate,
+            &shard_held(&ended),
+            &witness,
+            &settled,
+            SETTLE,
+            &[],
+        );
+        let expected = match passes {
+            true => (Ok(()), Ok(witness), Ok(()), EventKind::Gone, before + 1),
+            false => (
+                foreign,
+                Err(ReconcileError::ForeignVolume),
+                foreign,
+                EventKind::Ended,
+                before,
+            ),
+        };
+        assert_eq!(unreleased, before, "naming {named:?}: the ended entry");
+        assert_eq!(
+            (
+                again,
+                given,
+                released,
+                kind(&ended).unwrap(),
+                written(&ended)
+            ),
+            expected,
+            "naming {named:?}: the ended entry"
+        );
+
+        let gone = standby_world(&[SPARE], &[SPARE]);
+        end(&gone).unwrap();
+        drop_ended_pair(&gone, SPARE);
+        let witness = reconciler(&gone)
+            .detachable(&shard_held(&gone), active, third, &[])
+            .unwrap();
+        reconciler(&gone)
+            .release_attach(gate, &shard_held(&gone), &witness, &settled, SETTLE, &[])
+            .unwrap();
+        name_the_active_volume(&gone, named);
+        let before = written(&gone);
+        let relisted =
+            (reconciler(&gone).relisted(&shard_held(&gone), active, third, &[])).map(drop);
+        let expected = match passes {
+            true => Ok(()),
+            false => foreign,
+        };
+        assert_eq!(
+            (relisted, written(&gone)),
+            (expected, before),
+            "naming {named:?}: the gone entry"
+        );
+    }
 }

@@ -51,7 +51,8 @@
 //!   returns, so under a supervisor that parks it does not return. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
-//!   client's dataplane through that composition, held until the service
+//!   client through [`hosted::start`]'s own path over that composition,
+//!   with the program's own client and a transport that sends nothing, held until the service
 //!   manager's stop, with the free hugepages read ahead of the start, with
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.
