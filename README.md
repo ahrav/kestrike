@@ -23,8 +23,9 @@ takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 is the file of `kestrike-owner`. Of these programs, `kestrike-record` alone
 answers `--help`, with the text of `crates/kestrike/help/kestrike-record.txt`.
 Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2. `kestrike-soak` reads environment variables and no
-argument, so `--help` does not stop a run whose variables are set. The header
+its usage and exits 2; `kestrike-soak` does so while its variables are unset.
+It reads environment variables and no argument, so `--help` does not stop a
+run whose variables are set. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -42,7 +43,7 @@ A build needs 64-bit Linux and, on the host:
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
 - `cc`, `ar`, `nm` and `pkg-config`, which the build script of `spdk-sys`
-  starts, beside the shell and the text tools of a base system.
+  starts, along with Bash and the standard utilities of a base system.
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
 SPDK and builds it. Before the command, the host needs the programs and
@@ -52,10 +53,10 @@ package `pyelftools`): without it the command ends in a Python traceback that
 names the module. Run the command as the user who owns `PREFIX`. `PREFIX` is
 an absolute path to a directory that is absent or empty before the command
 runs; [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install)
-states the whole rule of `PREFIX`. A build takes an install only where a
-record under `crates/spdk-sys/src/generated/installs/` names its target and
-core, and the command ends by recording the install's lineage in that record,
-a tracked file.
+states the whole rule of `PREFIX`. A build accepts an install only where a
+record under `crates/spdk-sys/src/generated/installs/` names the install's
+target and core. The command ends by recording the install's lineage in that
+record, which is a tracked file.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
@@ -98,8 +99,8 @@ directory and prints one `RESULT` line. `DIR` is an absolute path to a
 directory that exists. Root or the calling user owns `DIR` and each directory
 above it, none of them is writable by its group or by others, and each stands
 on a local file system type, which `crates/kestrike/src/bind/local_fs.rs`
-lists. For a new directory of the calling user's own with mode 0700, in which
-`check` leaves its lock file `bind.lock`:
+lists. For a new directory with mode 0700 that the calling user owns, `check`
+prints the line below and leaves its lock file `bind.lock` in the directory:
 
 ```sh
 target/release/kestrike-client check --state DIR
