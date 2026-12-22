@@ -2667,7 +2667,8 @@ fn a_root_that_cargo_infers_under_src_is_refused_on_each_road() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let root = "fn main() {}\n";
     let named = "[package]\nname = \"kestrike-tools\"\n";
-    let own = format!("{named}[[bin]]\nname = \"kestrike-tools\"\ntest = false\n");
+    let own =
+        format!("{named}edition = \"2024\"\n[[bin]]\nname = \"kestrike-tools\"\ntest = false\n");
     let off = format!("{named}autobins = false\n");
     let other = format!("{off}[[bin]]\nname = \"probe\"\n");
     let bench = format!("{named}[[bench]]\nname = \"bench\"\n");
