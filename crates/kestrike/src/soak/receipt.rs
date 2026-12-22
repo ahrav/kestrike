@@ -25,7 +25,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
+use std::time::Duration;
 
+use super::output::{Descriptor, Sink as _, Threaded};
 use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
@@ -63,14 +65,79 @@ impl Locked<'_> {
     ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
-    pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
-        opened(path, self, self.store())
+    pub fn open_receipt(&self, path: &Path, first: String) -> Result<Receipt, String> {
+        let file = opened(path, self, self.store())?;
+        Ok(Receipt::over(file, first, super::SMOKE.patience))
     }
 }
 
 #[cfg(test)]
 fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
-    Locked::under(state).open_receipt(path)
+    let state = Locked::under(state);
+    opened(path, &state, state.store())
+}
+
+pub struct Receipt {
+    stage: Stage,
+    record: Vec<u8>,
+    patience: Duration,
+}
+
+enum Stage {
+    Untouched { file: File, first: String },
+    Writing(Threaded),
+    Ended,
+}
+
+impl Receipt {
+    pub(crate) fn over(file: File, first: String, patience: Duration) -> Self {
+        Self {
+            stage: Stage::Untouched { file, first },
+            record: Vec::new(),
+            patience,
+        }
+    }
+
+    fn delivered(&mut self) -> io::Result<()> {
+        if self.record.is_empty() {
+            return Ok(());
+        }
+        let record = String::from_utf8(std::mem::take(&mut self.record))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mut writer = match std::mem::replace(&mut self.stage, Stage::Ended) {
+            Stage::Untouched { file, first } => {
+                if file.metadata()?.is_file() {
+                    file.set_len(0)?;
+                }
+                let mut writer = Threaded::new(Descriptor::new(file), self.patience)?;
+                writer.print(first)?;
+                writer
+            }
+            Stage::Writing(writer) => writer,
+            Stage::Ended => {
+                return Err(io::Error::other(
+                    "the receipt's first line was not written whole",
+                ));
+            }
+        };
+        let printed = writer.print(record);
+        self.stage = Stage::Writing(writer);
+        printed
+    }
+}
+
+impl io::Write for Receipt {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.record.extend_from_slice(bytes);
+        if bytes.ends_with(b"\n") {
+            self.delivered()?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.delivered()
+    }
 }
 
 fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
@@ -165,12 +232,10 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 Err(look) => return Err(may_stand(&look)),
             }
         }
-    } else if own.is_file() {
-        if let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
-            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
-        }
-        file.set_len(0)
-            .map_err(|error| format!("receipt: {error}"))?;
+    } else if own.is_file()
+        && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
+    {
+        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
     Ok(file)
 }

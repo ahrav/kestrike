@@ -1522,7 +1522,7 @@ fn another_spelling_of_the_store_s_name_admits_an_outside_receipt_where_it_names
             Ok(()),
             "{case}: a receipt outside the directory opens"
         );
-        assert_eq!(left, b"", "{case}: and is truncated");
+        assert_eq!(left, b"an earlier receipt", "{case}: and keeps its bytes");
         assert_eq!(
             refused.as_deref(),
             Some("KESTRIKE_SOAK_RECEIPT names the Soak-Store/shard-0 record"),
@@ -1831,8 +1831,8 @@ fn an_outside_symbolic_link_to_a_record_moved_aside_around_the_scan_is_refused_a
                 );
                 assert_eq!(
                     kept.as_deref(),
-                    Some(&b""[..]),
-                    "{shown}: the open truncates it"
+                    Some(&b"a record"[..]),
+                    "{shown}: the open keeps its bytes"
                 );
             }
         }
@@ -1899,18 +1899,18 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
         let refused = open_receipt(&inside, &lock).err();
         let kept = fs::read(&inside).ok();
         let opened = open_receipt(&beside, &lock).map(drop);
-        let truncated = fs::read(&beside).ok();
+        let left = fs::read(&beside).ok();
         if let Some(store) = &store {
             fs::remove_dir(store).unwrap();
         }
         fs::remove_file(&inside).unwrap();
         fs::remove_file(&beside).unwrap();
-        results.push((name, apart, refused, kept, opened, truncated));
+        results.push((name, apart, refused, kept, opened, left));
     }
     drop(lock);
     fs::remove_dir(&outside).unwrap();
     remove(&state);
-    for (name, apart, refused, kept, opened, truncated) in results {
+    for (name, apart, refused, kept, opened, left) in results {
         assert_eq!(
             apart,
             Some(std::io::ErrorKind::NotFound),
@@ -1932,9 +1932,9 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
             "{name}: the same name outside the state opens"
         );
         assert_eq!(
-            truncated.as_deref(),
-            Some(&b""[..]),
-            "{name}: and is truncated"
+            left.as_deref(),
+            Some(&b"an existing file"[..]),
+            "{name}: and keeps its bytes"
         );
     }
 }
@@ -2679,7 +2679,7 @@ fn an_existing_receipt_whose_parent_was_opened_in_a_stand_in_opens_where_its_pat
     })));
     let opened = open_receipt(&state.join("receipt"), &lock).map(drop);
     let restored = BEHIND_PARENT.take().is_none();
-    let truncated = fs::read(state.join("receipt")).unwrap();
+    let left = fs::read(state.join("receipt")).unwrap();
     drop(lock);
     fs::remove_dir_all(&stand_in).unwrap();
     remove(&state);
@@ -2688,7 +2688,7 @@ fn an_existing_receipt_whose_parent_was_opened_in_a_stand_in_opens_where_its_pat
         "premise: the path named the locked directory again behind the parent's open"
     );
     assert_eq!(opened, Ok(()));
-    assert!(truncated.is_empty(), "the open truncated the one file");
+    assert_eq!(left, b"an earlier receipt", "the open keeps the one file");
 }
 
 #[test]
@@ -2912,6 +2912,76 @@ fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
     );
 }
 
+fn receipt(path: &Path, patience: Duration) -> Receipt {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    Receipt::over(file, "the first line\n".to_owned(), patience)
+}
+
+#[test]
+fn a_receipt_keeps_an_earlier_receipt_until_its_first_record_and_opens_with_its_first_line() {
+    let state = state("receipt-first-record");
+    let path = state.join("receipt");
+    let earlier = b"an earlier receipt, longer than both lines of the next one";
+    fs::write(&path, earlier).unwrap();
+    drop(receipt(&path, Duration::from_secs(20)));
+    let undriven = fs::read(&path).unwrap();
+    let mut file = receipt(&path, Duration::from_secs(20));
+    file.flush().unwrap();
+    let flushed = fs::read(&path).unwrap();
+    writeln!(file, "{} {}", "record", 1).unwrap();
+    let first = fs::read_to_string(&path).unwrap();
+    writeln!(file, "record 2")
+        .and_then(|()| file.flush())
+        .unwrap();
+    drop(file);
+    let ended = fs::read_to_string(&path).unwrap();
+    remove(&state);
+    assert_eq!(undriven, earlier, "a receipt with no record");
+    assert_eq!(flushed, earlier, "a flush with no record");
+    assert_eq!(first, "the first line\nrecord 1\n");
+    assert_eq!(ended, "the first line\nrecord 1\nrecord 2\n");
+}
+
+#[test]
+fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record() {
+    let state = state("receipt-first-line-refused");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let mut filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    while filler.write(&[b'.'; 4096]).is_ok() {}
+    let patience = Duration::from_millis(200);
+    let mut stalled = receipt(&fifo, patience);
+    let begun = Instant::now();
+    let first = writeln!(stalled, "record 1").map_err(|error| error.kind());
+    let waited = begun.elapsed();
+    let mut held = vec![0; 1 << 20];
+    let read = reader.read(&mut held).unwrap();
+    let second = writeln!(stalled, "record 2").map_err(|error| error.to_string());
+    let rest = reader.read(&mut held[read..]).unwrap_or(0);
+    let mut full = receipt(Path::new("/dev/full"), Duration::from_secs(20));
+    let refused = writeln!(full, "record 1").map_err(|error| error.raw_os_error());
+    let behind = writeln!(full, "record 2").map_err(|error| error.to_string());
+    remove(&state);
+    assert_eq!(first, Err(std::io::ErrorKind::TimedOut));
+    assert!(
+        waited >= patience && waited < Duration::from_secs(20),
+        "{waited:?}"
+    );
+    assert!(held[..read + rest].iter().all(|&byte| byte == b'.'));
+    assert_eq!(refused, Err(Some(libc::ENOSPC)));
+    let ended = Err("the receipt's first line was not written whole".to_owned());
+    assert_eq!((second, behind), (ended.clone(), ended));
+}
+
 fn write_only(path: &Path) -> Result<(), Option<i32>> {
     (fs::OpenOptions::new().write(true))
         .custom_flags(libc::O_NONBLOCK)
@@ -3067,7 +3137,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
 }
 
 #[test]
-fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
+fn an_existing_regular_receipt_opens_with_blocking_writes_and_keeps_its_bytes() {
     let state = state("receipt-regular");
     let receipt = state.join("receipt");
     let link = state.join("link");
@@ -3078,7 +3148,7 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
             let length = file.metadata().map(|own| own.len()).ok();
-            let written = file.write_all(b"a line\n").is_ok();
+            let written = file.write_all(b"THE").is_ok();
             (flags, length, written)
         });
         (opened, fs::read(&receipt).ok())
@@ -3093,16 +3163,16 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
             "the receipt opens write-only"
         );
         assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
-        assert_eq!(length, Some(0), "the open truncates the previous bytes");
-        assert!(written, "the line is written");
-        assert_eq!(kept, Some(b"a line\n".to_vec()));
+        assert_eq!(length, Some(32), "the open keeps the previous bytes");
+        assert!(written, "the receipt takes a write at its start");
+        assert_eq!(kept, Some(b"THE previous run's receipt lines".to_vec()));
     }
 }
 
 /// While a descriptor holds an unlinked regular file, `canonicalize` returns `NotFound` for its `/proc/self/fd`
 /// path. `open` reopens and truncates the same file through that path and through a symbolic link to it.
 #[test]
-fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_truncated() {
+fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_keeps_its_bytes() {
     let state = state("receipt-unlinked");
     let named = state.join("sink");
     fs::write(&named, b"").unwrap();
@@ -3118,7 +3188,7 @@ fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_i
         let opened = open(receipt, &state).map(|mut file| {
             let opened = file.metadata().ok();
             let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
-            (opened, file.write_all(b"a line\n").is_ok())
+            (opened, file.write_all(b"THE").is_ok())
         });
         (opened, fs::read(&through).ok())
     });
@@ -3133,10 +3203,10 @@ fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_i
     for (opened, kept) in seen {
         assert_eq!(
             opened,
-            Ok((Some((own.dev(), own.ino(), 0)), true)),
-            "the open returns the held file, truncated, and the line is written"
+            Ok((Some((own.dev(), own.ino(), 32)), true)),
+            "the open returns the held file with its bytes, and it takes a write"
         );
-        assert_eq!(kept, Some(b"a line\n".to_vec()));
+        assert_eq!(kept, Some(b"THE previous run's receipt lines".to_vec()));
     }
 }
 

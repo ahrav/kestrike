@@ -1399,6 +1399,8 @@
           "(`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a period of 100,000, a clock error of 0)",
           "no run on a device has measured a pass under them",
           "A name within two edits of one of the soak's fourteen inputs",
+          "at most 262,144 bytes, which holds 4,094 registrants",
+          "a run refused before that record keeps an earlier receipt's bytes",
           "Both of its checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports",
           "(SECTOR-ATOMIC in `docs/storage-assumptions.md`, whose party is the deployment)",
           "four 2 MiB hugepages on NUMA node 0",

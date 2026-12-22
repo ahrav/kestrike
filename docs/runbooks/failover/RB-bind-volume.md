@@ -158,7 +158,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 
 - Its eight required inputs: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
   of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
-  volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
+  volume record's pairs (the attach of an `ebs` volume also refuses a Report above the device's largest
+  transfer, at most 262,144 bytes, which holds 4,094 registrants); `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
   `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
   `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
@@ -171,8 +172,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   under them.
 - A name within two edits of one of the soak's fourteen inputs, and `KESTRIKE_DEVICE_ACCEPTANCE` beside one of
   the soak run's own inputs, are usage errors that exit 2 ahead of every input and every file. A run past its
-  owner lock prints `inputs in force:` with each input marked `given` or `default` and writes the same keys
-  as its receipt's first line, of section `inputs`.
+  owner lock prints `inputs in force:` with each input marked `given` or `default`. The same keys are its
+  receipt's first line, of section `inputs`, written ahead of the soak's first record, so a run refused before
+  that record keeps an earlier receipt's bytes. A receipt line that takes longer than 30 seconds fails as a
+  receipt write, exit 1.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
