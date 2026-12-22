@@ -303,6 +303,8 @@ pub enum Reason {
     /// host's live entry binds no instance and the end has none to bind to it, because the directory lists no
     /// entry for the host or an attach or ended entry of the record binds the instance it lists (END-BINDS). The
     /// plan refuses such an end and holds no step for it (`Plan::refused`).
+    /// BIND-LISTED: `ZoneLoop::end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns
+    /// `ReconcileError::RowUnlisted`.
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
     Era,

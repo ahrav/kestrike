@@ -270,6 +270,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(Some(row.instance))
     }
 
+    /// When `Self::binding` returns `Ok(Some(_))` and the volume listing is missing, `end` returns `Wait(Unlisted)`.
+    /// For `Ok(Some(_))` with a volume listing, `end` passes `Reconciler::end_attach_bound` the survey data that
+    /// `Zone::end_unlisted` passes to `end_refused`.
+    /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -51,15 +51,22 @@ for the entry and names its host instead
 (`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the
 outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
 `failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
-other steps run as they do without it. The listing refuses the rows where it omits an instance that a row
-gives a live entry that binds none and shows an instance that no attach or ended entry binds once those
-entries hold their rows' instances (BIND-LISTED, `bind_listed` in `failover/reconcile.rs`): the listed
-instance may be the host's own attachment under a row that names another instance, and the detach behind
-the end would go to the row's instance. The end's write asks the same function of the record it reads
-(`Reconciler::end_attach_bound`), so an end step that meets that state over a record that moved behind its
-survey alarms `Binding` as well and writes nothing. On a tick whose volume listing did not read whole
-(`complete.volumes` false in `status.json`) the end step of an entry that binds no instance waits
-`Unlisted` and writes nothing. Under warm-up the plan withholds every line, this one included, and
+other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
+census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
+three cases (BIND-LISTED, `bind_listed` in `failover/reconcile.rs`): it omits an instance that a row gives
+a live entry that binds none and shows an instance that no attach or ended entry binds once those entries
+hold their rows' instances; the rows cannot fill the record, a live entry that binds none having no single
+row or two entries taking one instance, and the listing shows an instance that no stored attach or ended
+entry binds; or the listing shows the instance that the row gives the entry that ends while another live
+entry that binds none has no row, or a row whose instance the listing omits. In each case the listed
+instance may be another host's attachment, and the detach behind the end would go to it. The listing shows
+a contradiction with the rows and does not prove which host an instance belongs to: rows that exchange the
+instances of two hosts pass while the listing shows both. The end's write asks the same function of the
+record it reads (`Reconciler::end_attach_bound`), so an end step that meets that state over a record that
+moved behind its survey alarms `Binding` as well and writes nothing. On a tick with no listing of the
+volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
+follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
+zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and
 `status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
 that no live attach holds and no retained detach or force-detach event carries (`VolumeRecord::spent_key`). A
 shard whose candidates all read closed reads `Closed` with the blocker `AttachClosed` and the bound in `closed`:
@@ -229,22 +236,29 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
-      the instance it lists, or the volume's listing omits an instance that the directory gives a live entry
-      of the record that binds none and shows an instance that no attach or ended entry binds once those
-      entries hold their rows' instances (BIND-LISTED), the end is refused: the plan holds no step for it
+      the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the three
+      cases above), the end is refused: the plan holds no step for it
       (`Zone::ends`), on every tick
       outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
       attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
       shows `holds.warm_up`. The refusal holds back no other step of the shard: the detach and the release of
       another host's ended entry, the shard's reservation and the capacity end run as they do without it. No
-      loop step ends an attach whose end is refused so, or an attach whose pair carries another key that is
-      not spent, while the record stands so, and no operator act frees it on this tree; escalate to
-      `{escalation_owner}` with the record. An end that the listing refuses also ends once the listing
-      admits the rows: the listed instance that no entry binds detaches, or a restarted process that runs
-      the gated actuation admits a directory whose row names the attached instance
+      field of `status.json` names a refused end or its cause. Tell the three causes apart in this order,
+      from the volume record, `{directory_file}` and the volume's attachment listing under
+      `{ec2_read_role}`: the directory lists no entry for the host; else an attach or ended entry of the
+      record binds the instance the directory lists for it; else the listing refuses the rows. No loop step
+      ends an attach whose end is refused for the first or the second cause, or an attach whose pair
+      carries another key that is not spent, while the record stands so, and no operator act frees it on
+      this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
+      hosts and the listing. An end that the listing refuses is planned again once the listing admits the
+      rows: the listed instance that no entry binds detaches, another unbound entry whose instance the
+      listing omits ends first, or a restarted process that runs the gated actuation admits a directory
+      whose row names the attached instance
       ([the reconciler guide](../../agents/reconciler.md) states which instance a row names and how a
-      corrected row is admitted). Verify whose attachment a listed instance is, from a source other than
-      the directory and that listing, before a row changes to name it. This build writes neither form: `record_standby` binds an instance
+      corrected row is admitted). No process on this tree runs that end. The read that shows whose
+      attachment a listed instance is, from a source other than the directory and that listing, and the
+      row correction with its restart: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
+      the same three reads. This build writes neither form: `record_standby` binds an instance
       to every live entry in the write that records a standby attach, and `VolumeRecord::enroll` admits a pair
       only under its entry's key. A record retained from format 2 can hold an attach with no instance
       (`failover/records.rs`).

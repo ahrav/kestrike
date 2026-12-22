@@ -301,21 +301,63 @@ host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
 it goes to that instance. That write asks the function that the standby
 attach record asks (`bind_listed`) of the volume record it read, every row
-of the directory and the tick's listing of the volume. Where the listing
-omits an instance that a row gives an unbound live entry and shows an
-instance that the check counts for no entry, the plan holds no `End` step
-for the entry and names its host instead: on every tick outside warm-up the
-outcomes read `Alarm(Binding)` on an `End` of that host, with no store
-write and no detach, and the entry stays live and unbound. An end step
-that meets the same state over a record that moved behind its survey
-returns the same alarm. On a survey with no listing of the volume the end
-step of an unbound entry waits `Unlisted`: `complete.volumes` of
-`status.json` reads false on such a tick, and no alarm row fires on the
-volume listing alone. Every other answer of the check leaves the end as it
-was: an unbound live entry of a host that the directory does not list
-leaves the listing unread for the ends of the record's other entries.
-Under a row that names the host's
-attached instance, the wait ends once the other listed instance detaches.
+of the directory and the tick's listing of the volume.
+
+The function refuses in three cases:
+
+1. The listing omits an instance that a row gives an unbound live entry and
+   shows an instance that the check counts for no entry.
+2. The rows cannot fill the record, because an unbound live entry has no
+   single row or two entries would take one instance, and the listing shows
+   an instance that no stored attach or ended entry binds. An empty listing
+   refuses nothing.
+3. The listing shows the instance that a row gives one unbound live entry
+   while another unbound live entry has no row, or a row whose instance the
+   listing omits.
+
+For an end, the third case reads the entry that ends: the end of the other
+entry, whose row's instance the listing omits, stays admitted. Of two such
+entries the one whose attachment is gone ends first, and the listed one ends
+on the next tick. The first standby record binds every unbound live entry in
+one write, so the third case refuses it whichever entry the listing shows. A
+volume whose only unbound entry is its owner's first attach is recorded as
+before. Two rows that name different instances for one host account for no
+listed instance.
+
+The listing shows a contradiction with the rows. It does not prove which
+host an instance belongs to: rows that exchange the instances of two hosts
+pass while the listing shows both. An independent source of each host's
+instance is separate work.
+
+The two writers read different rows. The end reads every row of the
+directory: the entry's host can be one that the directory places in another
+zone, and the end takes that host's instance from its row. The first standby
+record reads the rows of the loop's own zone, the hosts whose reports and
+instances the loop surveys. A row of another zone can therefore account for a
+listed instance at the end and not at the first record, and an unbound entry
+of a host in another zone refuses the first record under the second case
+while its own end stays admitted.
+
+Where the function refuses an end, the plan holds no `End` step for the
+entry and names its host instead: on every tick outside warm-up the outcomes
+read `Alarm(Binding)` on an `End` of that host, with no store write and no
+detach, and the entry stays live and unbound. While the plan refuses the end
+of a slot's host, the slot holds no in-flight unit and takes no `Attach`
+step. It keeps its census place and asks for a unit again on the first
+survey whose plan refuses the end no longer. An end step that meets the same
+state over a record that moved behind its survey returns the same alarm and
+returns its write to the tick. On a survey with no listing of the volume the
+end step of an unbound entry waits `Unlisted` and returns its write. The
+wait follows the volume's own row of the listing: `complete.volumes` of
+`status.json` reads false where the zone's listing failed, and it reads true
+where that one row is absent, holds an unreadable attachment ID or shows the
+volume in use with no attachment. The `End`'s `Wait(Unlisted)` outcome is the
+signal in each case, and no alarm row fires on the volume listing alone. An
+entry that binds its instance ends with no listing.
+
+Under a row that names the host's attached instance, the record step's
+`RowUnlisted` wait and the end's `Binding` alarm end once the other listed
+instance detaches.
 A row that names another instance takes a corrected directory: a later
 version keeps each host's instance, so a corrected row is admitted only as
 the first directory of a restarted process that runs the gated actuation.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -73,7 +73,8 @@
   host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
   no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
   `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
-  instance (`Zone::ends`; [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
+  instance and the volume's attachment listing admits the directory's rows (`Zone::ends`;
+  [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
   designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
   names standby keeps that role and its census entry while it holds a live attach. That step's later passes
   still record and escalate a standby role the host gained. And a standby role the host holds can become an
