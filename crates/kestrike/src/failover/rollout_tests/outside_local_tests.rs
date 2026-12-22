@@ -674,3 +674,69 @@ fn under_the_probe_rule_an_owner_that_resumes_for_its_standby_halts_the_wave_at_
         [Some(OLD); 2]
     );
 }
+
+fn complete_toward(world: &mut World, action: &Action) {
+    world.complete(action);
+    if let ActionKind::Restart { digest, .. } = action.kind {
+        world.hosts.get_mut(&action.host).unwrap().digest = Some(digest);
+    }
+}
+
+#[test]
+fn under_the_probe_rule_a_rollback_restarts_each_host_but_the_one_whose_start_is_held() {
+    let script = Script {
+        held: Some(5),
+        ..Script::default()
+    };
+    let (mut world, mut gate) = (zone(small(2, 2, 0)), gate());
+    let (decisions, order, last) = under(Form::Stated, || {
+        let run = wave(&mut world, &mut gate, 20, 20, script);
+        assert_eq!(run.last(), (State::Halted, Some(Reason::RestartRefused)));
+        let authorization = Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: u64::MAX,
+        };
+        let release = release(2, OLD);
+        let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        let refused = tick(
+            &mut gate,
+            &mut world,
+            vec![rollback(release.clone(), authorization)],
+        );
+        assert_eq!(refused.decisions, [Decision::Refused(Reason::Busy)]);
+        let abandon = held.iter().map(|&id| Command::Abandon { id });
+        let mut commands: Vec<Command> =
+            abandon.chain([rollback(release, authorization)]).collect();
+        let (mut decisions, mut order) = (Vec::new(), Vec::new());
+        let mut pending: Vec<Action> = Vec::new();
+        let mut last = (State::Idle, None);
+        for _ in 0..40 {
+            world.later(20);
+            for action in pending.drain(..) {
+                complete_toward(&mut world, &action);
+            }
+            let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            decisions.extend(outcome.decisions.iter().copied());
+            order.extend(admitted_pairs(&outcome));
+            pending.extend(outcome.admitted.iter().copied());
+            last = (outcome.state, outcome.reason);
+        }
+        (decisions, order, last)
+    });
+    assert_eq!(decisions, [Decision::Accepted; 2]);
+    assert_eq!(order, [(1, 1), (2, 2), (6, 6)]);
+    assert_eq!(last, (State::Held, Some(Reason::OwnerNotServing)));
+    let builds = [1, 2, 5, 6].map(|number| digest_of(&world, number));
+    assert_eq!(builds, [Some(OLD), Some(OLD), Some(NEW), Some(OLD)]);
+}
+
+fn rollback(release: Release, authorization: Authorization) -> Command {
+    Command::Rollback {
+        authorization,
+        release,
+    }
+}
