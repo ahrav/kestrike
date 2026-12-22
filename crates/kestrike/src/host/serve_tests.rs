@@ -80,7 +80,7 @@ pub(crate) fn warm_volume_holding(
     } else {
         suffix_block
     };
-    warm_volume_encoded((certified, end), records, &[encode])
+    warm_volume_encoded(region(), (certified, end), records, &[encode])
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
@@ -93,7 +93,12 @@ pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Sha
         "the suffix holds one block or more, within one lap"
     );
     assert!(certified <= end, "the certified end lies within the suffix");
-    warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
+    warm_volume_encoded(
+        region(),
+        (certified, end),
+        |replace, _| vec![replace],
+        blocks,
+    )
 }
 
 #[test]
@@ -121,7 +126,17 @@ fn warm_volume_from_refuses_a_certified_end_past_the_suffix() {
     warm_volume_from(2, &[suffix_block as SuffixEncoder]);
 }
 
+/// The fixture uses undamaged blocks and places both the recorded suffix's start and the record's cut at `start`.
+pub(crate) fn warm_volume_at(
+    start: u64,
+    (certified, end): (u64, u64),
+    records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
+) -> (Shared, Media, u32) {
+    warm_volume_encoded(start, (certified, end), records, &[suffix_block])
+}
+
 fn warm_volume_encoded(
+    start: u64,
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
     blocks: &[SuffixEncoder],
@@ -132,16 +147,15 @@ fn warm_volume_encoded(
         tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
     let replace = replace.expect("the replacement's record");
     let new_unit = replacement_unit(&replace);
-    let lap = region();
     let recorded = [Suffix {
         session: before,
-        start: lap,
-        certified: lap + certified,
-        end: lap + end,
+        start,
+        certified: start + certified,
+        end: start + end,
     }];
     let records = records(replace, &a.entries);
-    let store = shard_store_with(a.named, false, 4, (lap, &recorded));
-    let encoded: Vec<Vec<u8>> = (lap..)
+    let store = shard_store_with(a.named, false, 4, (start, &recorded));
+    let encoded: Vec<Vec<u8>> = (start..)
         .zip(blocks)
         .map(|(lsn, encode)| encode(before, lsn, &records))
         .collect();
@@ -149,7 +163,7 @@ fn warm_volume_encoded(
         (encoded.windows(2)).all(|pair| pair[0][16..24] != pair[1][16..24]),
         "blocks in a row differ in encoding, since each stores the same records"
     );
-    for (lsn, block) in (lap..).zip(&encoded) {
+    for (lsn, block) in (start..).zip(&encoded) {
         let at = block_unit(lsn) as usize * IO_UNIT;
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(block);
     }
