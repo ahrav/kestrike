@@ -107,8 +107,9 @@ only root or the service's user can replace an entry.
 at any place on the command line, and `version` as its first word, answer
 ahead of every check above and read no file. The answer is
 `kestrike-reconciler <revision>` on standard output, then one line for each
-format the binary reads or writes, `format <name> reads <versions> writes
-<versions>` with `reads` or `writes` absent for a format it only writes or
+format the binary reads or writes,
+`format <name> reads <versions> writes <versions>`,
+with `reads` or `writes` absent for a format it only writes or
 only reads: the store records its survey decodes, the watermark, and its
 own configuration, directory, `status.json` and `status.sealed`. It exits
 0. A build whose command gave no `KESTRIKE_SOURCE_REVISION` prints
