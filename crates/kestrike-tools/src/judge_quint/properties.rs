@@ -16,7 +16,7 @@ use crate::text::{is_space, strip_str};
 
 const SOURCE_BYTES: u64 = 8 << 20;
 
-pub(super) fn read(top: &Path, model: &str) -> Result<Value, Error> {
+pub(super) fn read(top: &Path, admits: &dyn Fn(&str) -> bool, model: &str) -> Result<Value, Error> {
     let path = Path::new(model);
     let mut parts = path.components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
@@ -43,7 +43,8 @@ pub(super) fn read(top: &Path, model: &str) -> Result<Value, Error> {
     let mut copies = HashMap::from([(model.to_owned(), Some(text))]);
     for case in cases {
         let f = case.fields();
-        if f.expected != Expected::Ok
+        if !admits(&f.name)
+            || f.expected != Expected::Ok
             || !f.mutations.is_empty()
             || !matches!(f.command, Command::Tlc | Command::Simulate)
             || !(f.family == stem || (f.family == "join" && model == "joins.qnt"))
