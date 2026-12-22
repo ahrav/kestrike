@@ -558,13 +558,16 @@ fn stalled() -> (std::io::PipeReader, std::io::PipeWriter) {
     (reader, writer)
 }
 
-/// Both commands exercise the usage-line exit path.
-fn usage_rows() -> [(&'static str, Command); 2] {
+/// The commands exercise the usage-line exit path of each run and of a command line that holds an argument.
+fn usage_rows() -> [(&'static str, Command); 3] {
     let mut soak = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     soak.env_clear();
+    let mut argument = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
+    argument.arg("--help");
     [
         ("acceptance", acceptance_command("2", None)),
         ("soak", soak),
+        ("argument", argument),
     ]
 }
 
