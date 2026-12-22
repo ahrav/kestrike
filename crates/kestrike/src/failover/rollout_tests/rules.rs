@@ -2392,8 +2392,11 @@ fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slo
 /// refuses and reruns. The host's report then holds the final entry of that refusal for the record's active
 /// volume: the role `owner`, no tenure, the kind `fresh` and the outcome `refused`. That entry states nothing of
 /// the restart the gate admitted on the volume before it, so the action grades `Inconclusive`, as an action does
-/// whose record left its generation with nothing unhealthy read, and the gate latches no halt on it. The same
-/// entry under the kind `restart` is a refused restart, and the gate halts `RestartRefused` on it.
+/// whose record left its generation with nothing unhealthy read, and the gate latches no halt on it. The kind
+/// `fresh` alone is left out: the same refusal under the kind `lineage`, under the kind `takeover`, which is no
+/// takeover of this action's on a record of another generation, and under no kind grades `RestartRefused`, and so
+/// does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused restart, and the
+/// gate halts `RestartRefused` on it.
 #[test]
 fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart() {
     use crate::failover::flip::flipped;
@@ -2440,6 +2443,30 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
         (None, 1),
         "no halt is latched and the restart stands unreleased"
     );
+
+    let refused_restart = Grade::Unhealthy(Reason::RestartRefused);
+    for kind in [RecoveryKind::Lineage, RecoveryKind::Takeover] {
+        world.entry(1).recovery.kind = Some(kind);
+        assert_eq!(
+            grade(&restart, &world.observation(), &bounds()),
+            refused_restart,
+            "the same refusal of kind {kind:?}"
+        );
+    }
+    world.entry(1).recovery.kind = None;
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        refused_restart,
+        "the same refusal with no kind"
+    );
+    world.entry(1).recovery.kind = Some(RecoveryKind::Fresh);
+    world.entry(1).hold = Some(crate::failover::report::Hold::Held);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        refused_restart,
+        "a hold beside the fresh refusal"
+    );
+    world.entry(1).hold = None;
 
     world.later(1);
     world.entry(1).recovery.kind = Some(RecoveryKind::Restart);
