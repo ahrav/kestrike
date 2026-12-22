@@ -7,7 +7,7 @@
 //! - HELD IN REACH, NO RETURN: a start returns a refused stage's number only where the hosted client's own rule does not read the release behind it as held in the device's reach, which is held behind the port's attach with the port's stop unproven. Where the rule reads it so, the start holds its calling thread for the life of the process and returns nothing, as the client program's start does.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
 
-use super::super::runtime::{HELD_IN_REACH, held_in_reach};
+use super::super::runtime::HELD_IN_REACH;
 use super::super::{Config, Counters, Runtime, StartError, StopReport};
 use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_RECORD};
 use super::{checks, configuration, tables};
@@ -114,14 +114,10 @@ pub(super) unsafe fn start_over(
 
 /// The number of a start error, for a start that returns.
 ///
-/// HELD IN REACH, NO RETURN: a stage's number says nothing of the release behind it, so a release held in the device's reach would read as one that ran to its end. Where the hosted client's own rule, [`held_in_reach`], reads the refusal's release so, this does not return: it holds the calling thread for the life of the process, behind the one notice [`hold`] attempts on the error stream, with nothing written through the start's result. The hosted start has joined its polling thread by then, so the caller's thread is the one left to hold.
+/// HELD IN REACH, NO RETURN: a stage's number says nothing of the release behind it, so a release held in the device's reach would read as one that ran to its end. Where the hosted client's own rule, [`StageRefusal::held_unproven`](super::super::StageRefusal::held_unproven), reads the refusal's release so, this does not return: it holds the calling thread for the life of the process, behind the one notice [`hold`] attempts on the error stream, with nothing written through the start's result. The hosted start has joined its polling thread by then, so the caller's thread is the one left to hold.
 fn refused(error: &StartError) -> i32 {
     match error {
-        StartError::Stage(refusal)
-            if held_in_reach(Some(refusal.stage), &refusal.times, &refusal.release) =>
-        {
-            hold(HELD_IN_REACH)
-        }
+        StartError::Stage(refusal) if refusal.held_unproven() => hold(HELD_IN_REACH),
         StartError::Stage(_) | StartError::Config(_) | StartError::Started => {
             abi::start_error(error)
         }

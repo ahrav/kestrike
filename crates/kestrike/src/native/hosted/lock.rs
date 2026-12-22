@@ -88,6 +88,24 @@ pub struct Refused {
     pub attempted_us: u64,
 }
 
+/// The refusal as one line for a log: the cause by its name and what it says of the call. A refused call queued no request, so a service hands the refusal up or submits again.
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = match self.cause {
+            Refusal::Busy => "the completion table holds no free entry",
+            Refusal::Invalid => {
+                "the deadline is not after the call, the versions are out of order, a length is above its cap, the time to live is zero, or a put's lengths differ from the bytes written on its loan"
+            }
+            Refusal::Stopped => {
+                "admission is closed: the runtime's stop began, or its polling thread has ended"
+            }
+        };
+        write!(f, "the call is refused as {:?}: {said}", self.cause)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What the polling thread publishes at the end of a turn, for the request it holds under `started`, the key the request's start carried.
 #[derive(Debug)]
 pub(crate) enum Report {

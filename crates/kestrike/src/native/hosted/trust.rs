@@ -35,10 +35,16 @@ fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
 }
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
+/// write it and every directory above it, each on a local file system
+/// type, and unless its path reads no entry of a proc file system of
+/// `host`'s mount table: such an entry, as `/proc/self/cwd`, names another
+/// directory to each process that reads it. Returns the admitted
+/// directory's canonical path.
+///
+/// The refusal of an entry outside a proc file system is one sentence for
+/// every part of the rule that entry can fail: that it stands, its file
+/// system's type, its owner and who can write it. Both starts print that
+/// one sentence, behind their own name for the directory.
 pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
@@ -49,7 +55,9 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
+        format!(
+            "{entry:?} is to stand on a local file system type, owned and writable by root and this user alone"
+        )
     })
 }
 

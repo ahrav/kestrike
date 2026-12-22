@@ -22,9 +22,11 @@
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
+//! - A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: [`StartError`], [`StageRefusal`] and [`StopReport`] each print as one line for a log, and the two that hold a release end it in one of three ways, by one reading, `held_unproven`: the release ran to its end; it is held with the port's stop unproven, so the device may still reach the memory it kept and the process is to stay alive until the host or the device is confirmed contained from outside; or it is held with no device left to reach that memory, and the process may end. The reading is the one the client program and the C boundary park by, so a line never tells a process it may end where a start would have parked. The port's stop stage among the stages that ran shows a proof given and none accepted, and a hold behind a start refused ahead of the port's attach leased no device. The line is for a reader of the log: a service's code decides by the typed value.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
+use std::fmt;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::sync::{Arc, mpsc};
@@ -40,6 +42,7 @@ use super::super::bringup::{
 #[cfg(test)]
 use super::super::burst::BurstReport;
 use super::super::burst::{Burst, Port};
+use super::super::dataplane::DataplaneError;
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
@@ -49,7 +52,8 @@ use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
-use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
+use super::worded::Worded;
+use crate::bind::{Host, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
@@ -103,7 +107,7 @@ pub enum Failure {
 pub enum StartError {
     /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
-    /// The process already started a runtime, running or stopped, or a start is under way; the call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
+    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way. The call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
     /// A stage refused. The polling thread is joined and the bring-up's release ran.
     Stage(Box<StageRefusal>),
@@ -119,6 +123,54 @@ pub struct StageRefusal {
     /// The microseconds between the completions of the bring-up's stages, in the start's order: each stage's time runs from the completion of the stage before it to its own, so it is no time of that stage's call alone. The first, the arena's, runs from the start of the polling thread's bring-up and holds the bring-up's own steps ahead of the arena's stage, its check of the inventory among them.
     pub times: Vec<(bringup::Stage, u64)>,
 }
+
+impl StageRefusal {
+    /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused. A release held behind a start refused ahead of the attach keeps memory no device was given, and reads `false`, as a release that ran to its end does.
+    pub fn held_unproven(&self) -> bool {
+        let attach = bringup::Stage::PortAttach;
+        let attempted = self.stage == Stage::Dataplane(attach)
+            || self.times.iter().any(|(stage, _)| *stage == attach);
+        held_unproven(attempted, &self.release)
+    }
+}
+
+/// The refusal as one line for a log, under A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the stage, its cause, and how the release behind it ended. The cause of a stage of the bring-up is the bring-up's own error in its `Debug` form; every other cause is worded. The line leaves out the stages' times, the stages the release ran and the cause of a hold, which the refusal's fields hold.
+impl fmt::Display for StageRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the stage {:?} refused: ", self.stage)?;
+        let budget = "the budget, `dataplane.engine_bytes`, does not hold the client's memory";
+        match &self.cause {
+            Failure::Spawn(kind) => {
+                write!(f, "the operating system gave no polling thread: {kind}")
+            }
+            Failure::Dataplane(error) => write!(f, "{error:?}"),
+            Failure::Budget(exceeded) => write!(f, "{budget}: {}", Worded(exceeded)),
+            Failure::Sources(refused) => write!(f, "{}", Worded(refused)),
+            Failure::Driver(refused) => write!(f, "{}", Worded(refused)),
+            #[cfg(test)]
+            Failure::Awaited => f.write_str("the planted start gave up its wait for a READY"),
+        }?;
+        f.write_str("; the ")?;
+        ended(f, &self.release, self.held_unproven())
+    }
+}
+
+impl std::error::Error for StageRefusal {}
+
+/// The refusal as one line for a log. A refused configuration reads as [`ConfigError`]'s own line, which opens with the field to correct, and a refused stage as [`StageRefusal`]'s; the already-started line says which earlier starts leave a process so.
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(refused) => fmt::Display::fmt(refused, f),
+            Self::Started => f.write_str(
+                "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way; this call took no native step",
+            ),
+            Self::Stage(refusal) => fmt::Display::fmt(refusal, f),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
 
 impl StartError {
     /// A refused stage with what its start left.
@@ -144,6 +196,21 @@ pub struct StopReport {
     pub outcome: Option<driver::Outcome>,
     /// The bring-up's release: its stages in order where each completed, or the stage it is held at, with its cause and the stages that ran ahead of it. Nothing is held only where this reads a complete release.
     pub release: Release<Infallible>,
+}
+
+impl StopReport {
+    /// Whether the stop's release is held with the port's stop unproven, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. A stop's report stands behind a start that came up, and so behind the port's attach. A release held behind the port's proven stop, and one that ran to its end, read `false`.
+    pub fn held_unproven(&self) -> bool {
+        held_unproven(true, &self.release)
+    }
+}
+
+/// The report as one line for a log: how the stop's release ended, in the words a refused stage's line ends with.
+impl fmt::Display for StopReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the stop's ")?;
+        ended(f, &self.release, self.held_unproven())
+    }
 }
 
 /// One started hosted client: the one owner of its polling thread, not `Clone`. Dropping it stops it as [`stop`](Self::stop) does and discards the report: a service that wants to read the report calls `stop`.
@@ -243,20 +310,30 @@ pub(super) fn proven(release: &Release<Infallible>) -> bool {
     }
 }
 
-/// The one line a start writes on the error stream ahead of holding its thread where [`held_in_reach`] says it must not return: the client program's start and a start through the C boundary pass the same text, so the one state reads as one line.
+/// The one line a start writes on the error stream ahead of holding its thread where its refused stage reads [`held_unproven`](StageRefusal::held_unproven), or its stop's report does: the client program's start and a start through the C boundary pass the same text, so the one state reads as one line.
 pub(super) const HELD_IN_REACH: &str =
     "the release of the client's dataplane held with its port's stop unproven";
 
-/// Whether a start with `release` behind it must not return: the release is held in the device's reach. The port's attach was attempted, the release is held, and it shows no proven stop of the port ([`proven`]), so the device may still reach the memory that release kept. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused, `refused`. This parks nothing: the client program's start and the C boundary's start each hold their own thread where it says so, and both ask this, so the rule has one copy.
-pub(super) fn held_in_reach(
-    refused: Option<Stage>,
-    times: &[(bringup::Stage, u64)],
-    release: &Release<Infallible>,
-) -> bool {
-    let attach = bringup::Stage::PortAttach;
-    let attempted = refused == Some(Stage::Dataplane(attach))
-        || times.iter().any(|(stage, _)| *stage == attach);
-    attempted && release.is_err() && !proven(release)
+/// Whether `release` is held with the port's stop unproven behind an attempted attach of the port, `attached`: the release is held and shows no proven stop of the port ([`proven`]), so the device may still reach the memory that release kept. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the reading stands from the attach and not from the port's start. This parks nothing and prints nothing: [`StageRefusal::held_unproven`] and [`StopReport::held_unproven`] each say whether their attach was attempted and ask this, and the client program's park, the C boundary's and the two printed lines read those two methods, so the rule has one copy.
+fn held_unproven(attached: bool, release: &Release<Infallible>) -> bool {
+    attached && release.is_err() && !proven(release)
+}
+
+/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `. A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the release ran to its end; or it is held with the port's stop unproven, `unproven`, and the process is to stay alive; or it is held with no device left to reach the memory it keeps, and the process may end.
+fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>, unproven: bool) -> fmt::Result {
+    match release {
+        Ok(_) => f.write_str("release ran to its end"),
+        Err(held) if unproven => write!(
+            f,
+            "release is held at {:?} with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside",
+            held.stage
+        ),
+        Err(held) => write!(
+            f,
+            "release is held at {:?} with no device left to reach the memory it keeps, and the process may end",
+            held.stage
+        ),
+    }
 }
 
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
@@ -391,8 +468,8 @@ where
             "is to be a regular file that root or this user owns and no other user can write";
         return Err(refused(format!("{:?} {rule}", config.mappings)));
     }
-    let mappings =
-        mappings.map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
+    let mappings = mappings
+        .map_err(|error| refused(format!("{:?}: {error}; {BIND_WRITES}", config.mappings)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
     client_inventory(&mappings)
         .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
@@ -496,6 +573,20 @@ where
     spawn(shell, move |shell, tell| {
         polling(&charged, reservation, shell, tell, rig)
     })
+}
+
+/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read, and one of another host or another boot.
+const BIND_WRITES: &str =
+    "`kestrike-bind` writes this file when it binds this host's network device";
+
+/// The bring-up's refusal of an inventory as a sentence about the file. Its check of the running host names one of three states: the file was written on another instance, or during another boot, which read as the mappings' own refusals of the two, or the running host's own instance ID or boot ID cannot be read, so no file can be held to this host and this boot. Any other refusal keeps the bring-up's own form.
+fn unheld(error: &DataplaneError) -> String {
+    match error {
+        DataplaneError::Inventory("instance") => MappingsError::Instance.to_string(),
+        DataplaneError::Inventory("boot") => MappingsError::Boot.to_string(),
+        DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot".to_owned(),
+        other => format!("the bring-up refused the inventory: {other:?}"),
+    }
 }
 
 /// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind.
@@ -621,7 +712,8 @@ where
         }
         // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
-            let refusal = format!("{:?}: {error:?}", charged.config.mappings);
+            let path = &charged.config.mappings;
+            let refusal = format!("{path:?}: {}; {BIND_WRITES}", unheld(&error));
             tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
             None
         }

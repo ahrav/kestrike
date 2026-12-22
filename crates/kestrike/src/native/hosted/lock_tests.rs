@@ -1499,3 +1499,31 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         prober.join().unwrap();
     }
 }
+
+/// A refused call prints as one line: its cause by name, and what that cause says of the call, for each of the three causes a handle answers.
+///
+/// The case rejects a line that prints the cause's name alone, and one that gives two causes one sentence.
+#[test]
+fn a_refused_call_s_line_names_its_cause_and_what_it_says_of_the_call() {
+    let rows = [
+        (
+            Refusal::Busy,
+            "the call is refused as Busy: the completion table holds no free entry",
+        ),
+        (
+            Refusal::Invalid,
+            "the call is refused as Invalid: the deadline is not after the call, the versions are out of order, a length is above its cap, the time to live is zero, or a put's lengths differ from the bytes written on its loan",
+        ),
+        (
+            Refusal::Stopped,
+            "the call is refused as Stopped: admission is closed: the runtime's stop began, or its polling thread has ended",
+        ),
+    ];
+    for (cause, line) in rows {
+        let refused = Refused {
+            cause,
+            attempted_us: 7,
+        };
+        assert_eq!(refused.to_string(), line);
+    }
+}

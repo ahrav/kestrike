@@ -2,6 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
+use std::convert::Infallible;
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,10 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
+use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
+use super::super::env::EnvError;
 use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
@@ -3443,6 +3446,209 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     );
 }
 
+/// The bring-up's refusal of an inventory reads as a sentence behind the file's path, in each of its three states: a file written on another instance, one written during another boot, and a running host whose own boot ID cannot be read. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
+///
+/// The case rejects a start that prints the bring-up's error by its `Debug` form, one that reads an unreadable host as a file of another boot, and one that names the file in none of the three.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_sentence_behind_the_path()
+{
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("stale");
+    let scene = Scripted::new();
+    let file = bound.root.join("mappings");
+    let said = |started: Result<Runtime, StartError>| match started.err() {
+        Some(StartError::Config(ConfigError::Mappings(said))) => said,
+        other => panic!("refused as the mappings': {other:?}"),
+    };
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    let mut earlier = mappings(false);
+    earlier.boot = "earlier".into();
+    let stale = [
+        (other, "the file was written on another instance"),
+        (earlier, "the file was written during another boot"),
+    ];
+    for (inventory, sentence) in stale {
+        let written = inventory.write(&file);
+        written.expect("the case writes its own inventory");
+        assert_eq!(
+            said(scene.public(bound.config()).0),
+            format!("{file:?}: {sentence}; {BIND_WRITES}")
+        );
+    }
+    let written = mappings(false).write(&file);
+    written.expect("the case writes its own inventory");
+    let unread = hosted_public_start(bound.config(), scene.latch, |script, _| {
+        script.plant.set(Some(bringup_tests::Plant::Unidentified));
+        Box::new(|_| {})
+    });
+    assert_eq!(
+        said(unread),
+        format!(
+            "{file:?}: the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot; {BIND_WRITES}"
+        )
+    );
+}
+
+/// The times of a start whose bring-up completed every stage.
+fn came_up() -> Vec<(bringup::Stage, u64)> {
+    bringup_tests::UP.iter().map(|stage| (*stage, 1)).collect()
+}
+
+/// A release held at `stage` behind the release stages `ran`.
+fn held_at(stage: ReleaseStage, ran: &[ReleaseStage]) -> bringup::Release<Infallible> {
+    Err(bringup::Held {
+        stage,
+        cause: bringup::Cause::Expired,
+        ran: ran.to_vec(),
+    })
+}
+
+/// The two endings of a held release's line: the port's stop unproven, and no device left to reach the memory.
+const UNPROVEN: &str = "with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside";
+const OUT_OF_REACH: &str =
+    "with no device left to reach the memory it keeps, and the process may end";
+
+/// A refused stage's line names its stage and its cause and ends by what the process owes, and `held_unproven` answers the same reading: a release that ran to its end; a release held with the port's stop unproven behind an attempted attach, where the process is to stay alive; and a release held with no device left to reach its memory, where the process may end. The rows are refusals formed here, so each reading is the case's own: the port's stop stage among the stages that ran is a proof given and none accepted, the registration's undo among them is the proof accepted, the attach counts as attempted where it is the stage that refused, and a hold behind a start refused ahead of the attach leased no device.
+///
+/// The case rejects a reading that takes the port's stop stage among the stages that ran for the proof, one that reads every hold with no undo as the device's, and a line that leaves out the stage's cause.
+#[test]
+fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process_owes() {
+    let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
+        data_cap: 24,
+        boxes: 16,
+        reserve: 8,
+        ring: 16,
+        batch: 8,
+        data_room: 16_048,
+    }));
+    let short = "the stage Driver refused: the engine client refused its build: the reserve of 8 buffers, `dataplane.reserve`, is below the transport's receive ring of 16 plus one batch, `clients.batch`, of 8";
+    let attach = bringup::Stage::PortAttach;
+    let no_interface = bringup::StartError::PortAttach(DataplaneError::NoEni);
+    let initialization = bringup::StartError::Environment(EnvError::Init(-1));
+    let behind_the_driver = |release| StageRefusal {
+        stage: Stage::Driver,
+        cause: pool.clone(),
+        release,
+        times: came_up(),
+    };
+    let rows = [
+        (
+            behind_the_driver(Ok(ReleaseReport {
+                stages: RELEASE.to_vec(),
+            })),
+            false,
+            format!("{short}; the release ran to its end"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::ReceivePool, &RELEASE[..2])),
+            true,
+            format!("{short}; the release is held at ReceivePool {UNPROVEN}"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::Undo, &RELEASE[..5])),
+            true,
+            format!("{short}; the release is held at Undo {UNPROVEN}"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::PortClose, &RELEASE[..6])),
+            false,
+            format!("{short}; the release is held at PortClose {OUT_OF_REACH}"),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(attach),
+                cause: Failure::Dataplane(no_interface),
+                release: held_at(ReleaseStage::Undo, &[]),
+                times: came_up()[..4].to_vec(),
+            },
+            true,
+            format!(
+                "the stage Dataplane(PortAttach) refused: PortAttach(NoEni); the release is held at Undo {UNPROVEN}"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(bringup::Stage::Environment),
+                cause: Failure::Dataplane(initialization),
+                release: held_at(ReleaseStage::EnvironmentFinish, &[]),
+                times: came_up()[..1].to_vec(),
+            },
+            false,
+            format!(
+                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at EnvironmentFinish {OUT_OF_REACH}"
+            ),
+        ),
+    ];
+    let (read, held): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .map(|(refusal, unproven, line)| {
+            let read = (refusal.held_unproven(), refusal.to_string());
+            let start = StartError::Stage(Box::new(refusal)).to_string();
+            assert_eq!(start, read.1, "a start's line of a stage is the stage's");
+            (read, (unproven, line))
+        })
+        .unzip();
+    assert_eq!(read, held);
+}
+
+/// A stop's report reads the same three endings and answers `held_unproven` by the same reading, behind its start's attach: a release that ran to its end, one held short of the registration's undo, and one held behind it.
+///
+/// The case rejects a report that reads a hold behind the port's proven stop as the device's, and one whose line of an unproven stop lets the process end.
+#[test]
+fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
+    let report = |outcome, release| StopReport { outcome, release };
+    let whole = Ok(ReleaseReport {
+        stages: RELEASE.to_vec(),
+    });
+    let rows = [
+        (
+            report(Some(Outcome::Stopped), whole),
+            false,
+            "the stop's release ran to its end".to_owned(),
+        ),
+        (
+            report(None, held_at(ReleaseStage::PortStop, &RELEASE[..1])),
+            true,
+            format!("the stop's release is held at PortStop {UNPROVEN}"),
+        ),
+        (
+            report(
+                Some(Outcome::Stopped),
+                held_at(ReleaseStage::ArenaRelease, &RELEASE[..10]),
+            ),
+            false,
+            format!("the stop's release is held at ArenaRelease {OUT_OF_REACH}"),
+        ),
+    ];
+    for (report, unproven, line) in rows {
+        assert_eq!(report.held_unproven(), unproven, "{line}");
+        assert_eq!(report.to_string(), line);
+    }
+}
+
+/// The already-started line says which earlier starts leave a process so, and a refused configuration's line under a start is the configuration's own, which opens with its field.
+///
+/// The case rejects an already-started line that names a runtime that ran alone, and a start's line that puts words ahead of a refused configuration's field.
+#[test]
+fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configuration_keeps_its_own_line()
+ {
+    assert_eq!(
+        StartError::Started.to_string(),
+        "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way; this call took no native step"
+    );
+    let refused = StartError::Config(ConfigError::Recovery);
+    assert_eq!(
+        refused.to_string(),
+        "dataplane.recovery: the deadline of an in-place recovery of the port is zero, and a watched deadline is above zero"
+    );
+}
+
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));
@@ -3636,7 +3842,10 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let bytes: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, bytes).expect("the case's own entry");
-    refused("neither device", "Format(\"device\")");
+    refused(
+        "neither device",
+        &format!("the file's `device` is missing, repeated or malformed; {BIND_WRITES}"),
+    );
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
         0,

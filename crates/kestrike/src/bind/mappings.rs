@@ -402,6 +402,25 @@ pub enum MappingsError {
     Boot,
 }
 
+/// The refusal as one sentence about the file, a sentence a variant. The sentence names no path: a caller that prints it writes the file's path ahead of it. A `Format` names what the reader found wrong as the reader names it: a field by its key, and `device`, `line` and `key` for a file that records no device, a line with no `=` and a key outside the format.
+impl std::fmt::Display for MappingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "the file cannot be read: {error}"),
+            Self::Format(field) => {
+                write!(f, "the file's `{field}` is missing, repeated or malformed")
+            }
+            Self::Version => {
+                f.write_str("the file holds no line of the format this build reads and writes")
+            }
+            Self::Instance => f.write_str("the file was written on another instance"),
+            Self::Boot => f.write_str("the file was written during another boot"),
+        }
+    }
+}
+
+impl std::error::Error for MappingsError {}
+
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the

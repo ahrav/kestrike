@@ -125,6 +125,8 @@ pub(super) enum Plant {
     NoWatchdog,
     /// The calling thread's core is unreadable.
     Coreless,
+    /// The scratch host's boot ID is unreadable where the inventory is checked against the host.
+    Unidentified,
     /// The header pool's release returns its proof and leaves its kind served.
     KeptPool,
     /// The receive pool's release takes effect behind the arena's release.
@@ -378,6 +380,10 @@ fn occupy(state: &OpsState, refused: u64, out: u32) {
 
 impl Stages<TestPlatform> for Scripted {
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        if self.script.plants(Plant::Unidentified) {
+            let identity = self.host.1.join("proc/sys/kernel/random/boot_id");
+            std::fs::remove_file(identity).expect("the scratch host's boot ID");
+        }
         current(&self.host.0, mappings)
     }
 

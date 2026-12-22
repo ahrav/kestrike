@@ -269,6 +269,9 @@ pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
 mod trust;
+mod worded;
+#[cfg(all(test, not(loom)))]
+mod worded_tests;
 
 pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
 pub use handle::{
@@ -1487,6 +1490,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         })
     };
     let mut unready = None;
+    // Whether the release held from the port's attach on with the port's stop unproven, by the reading of the value this start holds: its stop's report, or its refused stage.
+    let mut parks = false;
     let (ready, refused, release, times) = match runtime::start_over(words.hosted(), reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
@@ -1509,11 +1514,16 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 ready.is_ok()
             };
             // The stop returns behind the release, which its polling thread runs.
-            (ready, None, runtime.stop().release, times)
+            let report = runtime.stop();
+            parks = report.held_unproven();
+            (ready, None, report.release, times)
         }
         Err(refused) => {
             let (release, times) = match &refused {
-                StartError::Stage(refusal) => (refusal.release.clone(), refusal.times.clone()),
+                StartError::Stage(refusal) => {
+                    parks = refusal.held_unproven();
+                    (refusal.release.clone(), refusal.times.clone())
+                }
                 // A start refused ahead of every stage acquired nothing.
                 StartError::Config(_) | StartError::Started => {
                     (Ok(ReleaseReport::default()), Vec::new())
@@ -1542,11 +1552,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let record = end.record(&times);
     let published = record.publish(state, END);
     // RECORDS: the attempt at the end record comes first, so the exercise reads which stage held where that attempt published the record. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back.
-    let refused_at = match &refused {
-        Some(StartError::Stage(refusal)) => Some(refusal.stage),
-        Some(StartError::Config(_) | StartError::Started) | None => None,
-    };
-    if runtime::held_in_reach(refused_at, &times, &release) {
+    if parks {
         hold(runtime::HELD_IN_REACH);
     }
     let mut unsaid: Vec<String> = unready.into_iter().collect();
