@@ -111,10 +111,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   health, the alarm record carries none, and the read of the sealed status is `TBD - BLOCKS EXECUTION`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   `read-defect` fires on a rise of its count, and the count rises once for each failed read, a read of an
-  object that fails its header or chunk check: a record that its caller refilled behind a miss counts once, and
-  a damaged record counts at each read of it. A count that stands still across two readings of one tenure
-  (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it counted stand; go to
-  step G2.
+  object that fails its header or chunk check: each such read adds one, so a record that fails its check counts
+  at each read of it, and neither an index miss nor a refill adds one. A count that stands still across two
+  readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
+  counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field and the EC2 reply.
