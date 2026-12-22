@@ -2494,6 +2494,11 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
+    );
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
