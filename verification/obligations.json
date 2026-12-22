@@ -8845,7 +8845,7 @@
           "violation": "a blocker was recorded with no typed refusal behind it"
         }
       ],
-      "reference": "the fleet's sealed reports and statuses (Report::alarm_log) and failover/report/alarms.json"
+      "reference": "the fleet's sealed reports and statuses (Report::alarm_log) and failover/report/alarms.json; the sets of the volume-fault histories rest on two steps of the harness, its injector's drop of the serving tenure with no quiesce (fleet::volumes, Fleet::fail_volume) and a held entry that it builds in the hosts' reports (fleet::hosts, Fleet::statuses; fleet::alarms::expected states the sets) in the place of a status that the product does not write for a restart held at a device check (host::recover::held_status returns none for that end), and no production path takes either step"
     },
     {
       "id": "fleet-attach-closed-reclaims-the-third-attach-to-gone",
