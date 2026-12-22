@@ -18,13 +18,18 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RUN: Duration = Duration::from_secs(60);
 
 /// `probed` runs the tool with `words` behind its name, from the checkout's top as a tool's top
-/// level, and returns its ending.
+/// level, and returns its ending. The commands of these cases are `bash` programs, which take the
+/// tool's environment: the variables by which an environment gives a noninteractive `bash` a
+/// startup file or a trace are taken out of it, so each line on standard error is the program's.
 fn probed(words: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .arg("lane-probe")
         .args(words);
+    for name in ["BASH_ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"] {
+        command.env_remove(name);
+    }
     bounded(command, RUN)
 }
 
