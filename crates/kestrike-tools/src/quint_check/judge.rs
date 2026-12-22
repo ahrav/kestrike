@@ -419,16 +419,10 @@ fn summary<'l>(lines: &[Line<'l>]) -> Result<Option<(usize, regex::Captures<'l>)
     whole.map(|whole| Some((at, whole))).ok_or(line)
 }
 
-/// `stray_header` returns the first line of `log` that opens as a state header does in another form than
-/// `State <label>: ` at the line's start. A line opens as one where, behind spaces or tabs or none,
-/// `State` and spaces or tabs stand ahead of one of three: a label and a colon, with spaces or tabs
-/// between them or none; a colon with no label, where a space, a tab or the line's end follows it; or a
-/// number with no colon behind it. So the strays are an indented header, a header with no label, a
-/// header that lost its colon, a header whose colon no space follows, and a header whose label stands
-/// behind a tab or a second space or ahead of either. A line that opens with `State = ` or `State :>`
-/// opens as no header. `stray_header` returns the line through the character behind the colon, or behind
-/// the number where no colon follows the number. Neither [`blocks`] nor the labels of [`violated`] count
-/// such a line, so a trace that holds one would be read as shorter than it is.
+/// `stray_header` returns the first `HEADING` match on a line that `LABEL` does not match.
+/// The match spans the line prefix through the colon and one following character, if present.
+/// For a number with no colon, the match spans the line prefix through the number and one following character, if present.
+/// A stray header causes `blocks` and the label count in `violated` to understate the trace length.
 fn stray_header<'l>(lines: &[Line<'l>]) -> Option<&'l str> {
     let stray = |line: &Line<'l>| {
         HEADING
