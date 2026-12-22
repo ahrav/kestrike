@@ -1624,6 +1624,41 @@
           "It ran 0 times as root, 0 times on a cache host and 0 times behind a refused bind: no row pairs the script's span with a bind's answer, and the rule's rows used another sampler than the script."]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"row": "Entry conditions"}],
+   "in": [
+          "A bind that takes the ENI reads the instance metadata service from the shell it runs in, through a session of IMDSv2 (`Imds::connect`), so it needs three things of the instance: the service's endpoint enabled, an answer to the `PUT` that asks the service for a session token, and a hop limit of that answer that reaches the shell, which is 1 for a shell in the host's own network namespace and one more for each routed hop between the two, as a container's network adds. Step 1 reads the three ahead of the bind."
+         ]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+          "Then, for a bind that takes the ENI too, read the metadata service from the same shell, as the tool's session does: `t=$(curl -sS -f -m 6 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) && curl -sS -m 6 -o /dev/null -w '%{http_code}\\n' -H \"X-aws-ec2-metadata-token: $t\" http://169.254.169.254/latest/meta-data/network/interfaces/macs/; echo \"exit $?\"; unset t`. The first request asks for a session token of 60 seconds, and the second reads with it the listing of the instance's interfaces, which the tool reads first; the command prints the second request's status and prints no token."
+         ]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "1", "field": "Expected invariant"}],
+   "in": [
+          "For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it answered the request for a token, and that answer reached this shell."
+         ]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+          "The metadata read, for a bind that takes the ENI: any other output than `200` and `exit 0`: make no bind that takes the ENI.",
+          "A `curl: (22)` line that names the status `403`, with `exit 22`: the service refused the request for a token, as it does where the instance's metadata endpoint is disabled.",
+          "A `curl: (28)` line, with `exit 28`: no answer came within 6 seconds, as where the hop limit of the instance's metadata options is under the count of hops to this shell, or where this shell's network namespace has no route to the service;",
+          "take a root shell in the host's own network namespace, run this step again from its first block there, and where the line stays, the hop limit or the route is the cause.",
+          "A status of `401` or another than `200` beside `exit 0`: the service did not take the token it gave, or does not serve that listing.",
+          "The endpoint, the tokens and the hop limit are the instance's metadata options, which the provider holds and no line of this runbook changes: escalate to `{escalation_owner}` with the read's output."
+         ]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": [
+          "- `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open its session with the instance metadata service, ahead of the bind's checks and of every device write. `kestrike-bind: Eni(Metadata(\"<path>\"))`: the session stood, and the service gave no answer for that path. Run step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs."
+         ]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Evidence"}],
    "in": ["the command as run and its start time, the tool's output and exit status, the `driver` link read after it, the read of the record with its output, and at the timeout its reads."]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",

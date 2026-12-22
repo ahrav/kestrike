@@ -74,7 +74,7 @@
   {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "1", "field": "Timeout"}],
-   "equals": "none; the two blocks' reads return at once. No wait stands in for the line of the volume's read: while that line is not printed, the Deviation holds."},
+   "equals": "none; the two blocks' reads return at once, and each request of the metadata read ends at 6 seconds. No wait stands in for the line of the volume's read: while that line is not printed, the Deviation holds."},
   {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "1", "field": "Deviation"}, {"before": " The second block:"}],
