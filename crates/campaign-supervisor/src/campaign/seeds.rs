@@ -3096,9 +3096,10 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
     let Some(file) = crate::store::opened_host(&path)? else {
         return Ok((Vec::new(), 0));
     };
-    file.shared(crate::store::LIST_WAIT, &path)
+    let end = file
+        .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
         .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
-    let mut file = BufReader::new(file);
+    let mut file = BufReader::new(Read::take(file, end));
     let mut suspects = Vec::new();
     let mut lines = 0;
     let mut bytes = Vec::new();

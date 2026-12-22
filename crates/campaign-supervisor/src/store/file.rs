@@ -144,6 +144,26 @@ impl Opened {
         }
     }
 
+    pub(crate) fn settled(
+        &self,
+        wait: std::time::Duration,
+        path: &Path,
+        bound: u64,
+    ) -> io::Result<u64> {
+        self.shared(wait, path)?;
+        let measured = step::call(Step::Sync, || self.file.sync_all()).and_then(|()| {
+            let length = step::call(Step::Stat, || self.file.metadata())?.len();
+            let newline = super::host::last_newline(&self.file, length, bound)?;
+            Ok(match newline {
+                Some(at) => at.saturating_add(1),
+                None if length <= bound => 0,
+                None => length,
+            })
+        });
+        let released = self.file.unlock();
+        measured.and_then(|end| released.map(|()| end))
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors

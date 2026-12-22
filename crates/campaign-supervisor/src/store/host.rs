@@ -1716,6 +1716,23 @@ pub(super) fn locked(
     }
 }
 
+pub(super) fn last_newline(file: &fs::File, length: u64, bound: u64) -> io::Result<Option<u64>> {
+    use std::os::unix::fs::FileExt;
+    let floor = length.saturating_sub(bound.saturating_add(1));
+    let mut scanned = length;
+    let mut bytes = [0; 1 << 16];
+    while scanned > floor {
+        let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
+        let read = &mut bytes[..(scanned - start) as usize];
+        file.read_exact_at(read, start)?;
+        if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(Some(start + at as u64));
+        }
+        scanned = start;
+    }
+    Ok(None)
+}
+
 pub(super) fn gives(path: &Path, file: &fs::File) -> io::Result<bool> {
     let opened = file.metadata()?;
     let named = step::call(Step::Check, || match path.symlink_metadata() {
@@ -1863,22 +1880,9 @@ impl<'a> ListFile<'a> {
     /// `trim` returns `InvalidData` when the trailing partial record holds
     /// more than `bound` bytes; the list keeps every byte.
     pub fn trim(&mut self, bound: u64) -> io::Result<()> {
-        use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
-        let floor = length.saturating_sub(bound.saturating_add(1));
-        let mut scanned = length;
-        let mut bytes = [0; 1 << 16];
-        let mut newline = None;
-        while newline.is_none() && scanned > floor {
-            let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
-            let read = &mut bytes[..(scanned - start) as usize];
-            file.read_exact_at(read, start)?;
-            let found = read.iter().rposition(|&byte| byte == b'\n');
-            newline = found.map(|at| start + at as u64);
-            scanned = start;
-        }
-        let end = match newline {
+        let end = match last_newline(file, length, bound)? {
             Some(at) => at + 1,
             None if length <= bound => 0,
             None => {

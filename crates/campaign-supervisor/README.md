@@ -280,8 +280,10 @@ suspect listed twice as one job. A suspect line that a kill cut short has
 no newline: `confirm` does not read it, and the next sweep of the root
 removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
-away again, and `confirm` reads the list under its shared lock, so
-`confirm` counts only lines that outlasted their append. Each waits up
+away again. `confirm` takes the list's shared lock, syncs the list and
+measures its whole lines, then releases the lock and reads those lines,
+so `confirm` counts only lines that outlasted their append and are
+synced, and its read of a long list keeps no sweep's append waiting. Each waits up
 to five seconds for the other's lock and then ends held. Once it holds
 the lock, each requires `suspects.jsonl` to give the file it opened and
 ends held where the name gives another file. A run in progress at the kill whose
