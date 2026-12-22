@@ -11,10 +11,10 @@ use super::super::ops::{TRIES, budget};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const UNIT: u64 = IO_UNIT as u64;
-const JOIN_SEED: u64 = 23;
+pub(super) const JOIN_SEED: u64 = 23;
 const WAITS: u32 = 256;
 
-fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
+pub(super) fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
     match std::env::var(name) {
         Ok(text) => text.parse().unwrap_or_else(|_| panic!("{name}: {text}")),
         Err(std::env::VarError::NotPresent) => default,
@@ -23,59 +23,62 @@ fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Window {
-    requests: u64,
-    hits: u64,
-    misses: u64,
-    acked: u64,
-    refused: u64,
-    failed: u64,
-    dropped: u64,
-    commands: u64,
-    members: u64,
-    metadata: u64,
-    device_writes: u64,
-    payload_writes: u64,
-    bytes: u64,
-    adjacent: u64,
-    longest: u64,
-    evicted: u64,
-    turns: u64,
-    failed_commands: u64,
-    failed_units: u64,
-    failed_longest: u64,
-    failed_most: u64,
-    failed_turns: u64,
-    widened: u64,
-    widened_units: u64,
+pub(super) struct Window {
+    pub(super) requests: u64,
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+    pub(super) acked: u64,
+    pub(super) refused: u64,
+    pub(super) failed: u64,
+    pub(super) dropped: u64,
+    pub(super) commands: u64,
+    pub(super) members: u64,
+    pub(super) metadata: u64,
+    pub(super) device_writes: u64,
+    pub(super) payload_writes: u64,
+    pub(super) bytes: u64,
+    pub(super) adjacent: u64,
+    pub(super) longest: u64,
+    pub(super) evicted: u64,
+    pub(super) turns: u64,
+    pub(super) failed_commands: u64,
+    pub(super) failed_units: u64,
+    pub(super) failed_longest: u64,
+    pub(super) failed_most: u64,
+    pub(super) failed_turns: u64,
+    pub(super) widened: u64,
+    pub(super) widened_units: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Law {
+pub(super) enum Law {
     Fresh,
     Recent { fresh: u64, span: u64, skew: i32 },
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Phase {
-    name: &'static str,
-    law: Law,
-    fills: u64,
-    place: Option<f64>,
+pub(super) struct Phase {
+    pub(super) name: &'static str,
+    pub(super) law: Law,
+    pub(super) fills: u64,
+    pub(super) place: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
-struct Probe {
-    mib: u64,
-    record: Option<String>,
-    flight: usize,
-    classes: Vec<Class>,
-    headroom: bool,
-    seed: u64,
-    batch: usize,
-    slot_units: u64,
-    every: u64,
-    widen: u64,
+pub(super) struct Probe {
+    pub(super) mib: u64,
+    pub(super) record: Option<String>,
+    pub(super) flight: usize,
+    pub(super) classes: Vec<Class>,
+    pub(super) headroom: bool,
+    pub(super) seed: u64,
+    pub(super) batch: usize,
+    pub(super) slot_units: u64,
+    pub(super) every: u64,
+    pub(super) widen: u64,
+    pub(super) later: Vec<usize>,
+    pub(super) deadlines: Option<(u64, u64)>,
+    pub(super) capture: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,12 +89,12 @@ struct Flying {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Readback {
-    acked: [u64; 3],
-    failed: [u64; 3],
+pub(super) struct Readback {
+    pub(super) acked: [u64; 3],
+    pub(super) failed: [u64; 3],
 }
 
-fn record_of(buffer_bytes: u32, depth: u16, (reads, flight): (u32, usize), write_join: u32) -> String {
+pub(super) fn record_of(buffer_bytes: u32, depth: u16, (reads, flight): (u32, usize), write_join: u32) -> String {
     format!(
         "{{\"read_ops\":{},\"read_commands\":{reads},\"read_ahead\":0,\"buffer_bytes\":{buffer_bytes},\
          \"table_depth\":{depth},\"metadata_commands\":1,\"write_join\":{write_join}}}",
@@ -99,7 +102,7 @@ fn record_of(buffer_bytes: u32, depth: u16, (reads, flight): (u32, usize), write
     )
 }
 
-fn mix(bodies: &str) -> Vec<Class> {
+pub(super) fn mix(bodies: &str) -> Vec<Class> {
     bodies
         .split(',')
         .map(|body| Class {
@@ -199,18 +202,22 @@ fn widened(
 }
 
 #[derive(Debug, Clone, Default)]
-struct Ran {
-    windows: Vec<Window>,
-    readback: Readback,
-    payload: u64,
-    bootstrap_writes: usize,
-    stop_writes: Option<usize>,
-    places: Vec<(u64, u64)>,
-    device_failed: u64,
+pub(super) struct Ran {
+    pub(super) windows: Vec<Window>,
+    pub(super) readback: Readback,
+    pub(super) payload: u64,
+    pub(super) bootstrap_writes: usize,
+    pub(super) stop_writes: Option<usize>,
+    pub(super) places: Vec<(u64, u64)>,
+    pub(super) device_failed: u64,
+    pub(super) entries: Vec<crate::storage::CaptureEntry>,
+    pub(super) filled: HashMap<[u8; 32], usize>,
 }
 
-fn run(probe: &Probe, phases: &[Phase]) -> Ran {
+pub(super) fn run(probe: &Probe, phases: &[Phase]) -> Ran {
     owner::HEADROOM.with(|headroom| headroom.set(probe.headroom.then_some((1, 1))));
+    let deadlines = probe.deadlines.map(|(first, step)| (first, step, 0));
+    super::super::ops::DEADLINES.with(|next| next.set(deadlines));
     UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
     let bytes = probe.mib << 20;
     let record = probe.record.as_deref().map(|text| {
@@ -230,21 +237,74 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
     let arena = shape.cell_arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let mut rig = Sim::shaped(&arena, &shape);
+    let mut carried = Carried {
+        draws: SplitMix64::new(probe.seed ^ 0x0010_1ea5),
+        next: 0,
+        versions: HashMap::new(),
+        busy: HashSet::new(),
+        ends: HashMap::new(),
+        id: 0,
+        last_end: None,
+    };
+    let mut ran = Ran {
+        payload,
+        ..Ran::default()
+    };
+    let mut cuts: Vec<usize> = probe.later.clone();
+    cuts.retain(|&at| at > 0 && at < phases.len());
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut sim = Sim::shaped(&arena, &shape);
+    let mut from = 0;
+    for end in cuts.into_iter().chain([phases.len()]) {
+        let places = (&shape, dir, prefix);
+        let tenure = (&phases[from..end], end == phases.len());
+        (sim, carried) = tenure_of(probe, places, (sim, carried), tenure, &mut ran);
+        from = end;
+    }
+    owner::HEADROOM.with(|headroom| headroom.set(None));
+    super::super::ops::DEADLINES.with(|next| next.set(None));
+    ran
+}
+
+struct Carried {
+    draws: SplitMix64,
+    next: u64,
+    versions: HashMap<u64, u64>,
+    busy: HashSet<u64>,
+    ends: HashMap<u64, bool>,
+    id: u64,
+    last_end: Option<u64>,
+}
+
+/// Each tenure but the last must stop cleanly before the next tenure opens.
+fn tenure_of<'a>(
+    probe: &Probe,
+    (shape, dir, prefix): (&Shape, &std::path::Path, u64),
+    (mut rig, carried): (Sim<'a>, Carried),
+    (phases, last): (&[Phase], bool),
+    ran: &mut Ran,
+) -> (Sim<'a>, Carried) {
+    let Carried {
+        mut draws,
+        mut next,
+        mut versions,
+        mut busy,
+        mut ends,
+        mut id,
+        mut last_end,
+    } = carried;
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
     let control = rig.control().cloned().expect("an attached disk");
-    let bootstrap_writes = control.accepted(Operation::Write);
+    match ran.windows.is_empty() {
+        true => ran.bootstrap_writes = control.accepted(Operation::Write),
+        false => assert_eq!(record.open, Opened::Warm, "{record:?}"),
+    }
     let storage = tenure.volume().storage();
     let classes = probe.classes.len() as u64;
     let mut ops = Local::new(&mut rig, &mut tenure, probe.seed, &probe.classes).expect("a reader");
-    let mut draws = SplitMix64::new(probe.seed ^ 0x0010_1ea5);
-    let mut next = 0u64;
-    let mut versions: HashMap<u64, u64> = HashMap::new();
-    let mut busy = HashSet::new();
-    let mut ends: HashMap<u64, bool> = HashMap::new();
-    let (mut id, mut last_end) = (0u64, None);
     let mut windows = Vec::new();
     control.clear_capture();
     for phase in phases {
@@ -254,7 +314,7 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
         let mut place = phase
             .place
             .filter(|&share| share <= 1.0)
-            .map(|share| prefix + (payload as f64 * share) as u64 / UNIT * UNIT);
+            .map(|share| prefix + (ran.payload as f64 * share) as u64 / UNIT * UNIT);
         if let Some(place) = place {
             UNWRITABLE.with(|unwritable| unwritable.borrow_mut().places.push((place, 0)));
         }
@@ -352,6 +412,8 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
                     (true, Outcome::Acked) => {
                         window.acked += 1;
                         ends.insert(key, true);
+                        let phase = ran.windows.len() + windows.len();
+                        ran.filled.insert(super::super::ops::key_bytes(key), phase);
                         busy.remove(&key);
                     }
                     (true, Outcome::Error) => {
@@ -390,6 +452,7 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
     let mut readback = Readback::default();
     let mut keys: Vec<(u64, bool)> = ends.iter().map(|(&key, &acked)| (key, acked)).collect();
     keys.sort_unstable();
+    keys.truncate(if last { keys.len() } else { 0 });
     for (key, acked) in keys {
         let request = Request {
             op: Op::Get,
@@ -425,25 +488,40 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
             false => readback.failed[slot] += 1,
         }
     }
+    let mut entries = Vec::new();
+    if probe.capture && last {
+        let counter = storage.start_capture(1 << 30, true, 1 << 30).expect("a capture pass");
+        let mut copy = |entry: &crate::storage::CaptureEntry| entries.push(entry.clone());
+        while storage.capture_visit(counter, 1 << 16, &mut copy).expect("a visit") > 0 {}
+        entries.extend(storage.capture_saved(counter).expect("the side list"));
+        crate::storage::finish_test_capture(storage, counter).expect("a finished pass");
+    }
     drop(ops);
     let written = control.accepted(Operation::Write);
-    let (places, device_failed) = UNWRITABLE.with(|unwritable| {
-        let unwritable = std::mem::take(&mut *unwritable.borrow_mut());
-        (unwritable.places, unwritable.failed)
-    });
     let mut tight = Tight::<{ 1 << 30 }>::over(rig);
     let stopped = clean_stop(&mut tight, tenure).is_ok();
-    let stop_writes = stopped.then(|| control.accepted(Operation::Write) - written);
-    owner::HEADROOM.with(|headroom| headroom.set(None));
-    Ran {
-        windows,
-        readback,
-        payload,
-        bootstrap_writes,
-        stop_writes,
-        places,
-        device_failed,
+    ran.windows.extend(windows);
+    if last {
+        let (places, device_failed) = UNWRITABLE.with(|unwritable| {
+            let unwritable = std::mem::take(&mut *unwritable.borrow_mut());
+            (unwritable.places, unwritable.failed)
+        });
+        ran.readback = readback;
+        ran.stop_writes = stopped.then(|| control.accepted(Operation::Write) - written);
+        (ran.places, ran.device_failed, ran.entries) = (places, device_failed, entries);
+    } else {
+        assert!(stopped, "a clean stop ahead of a later tenure");
     }
+    let carried = Carried {
+        draws,
+        next,
+        versions,
+        busy,
+        ends,
+        id,
+        last_end,
+    };
+    (tight.sim, carried)
 }
 
 #[test]
@@ -470,6 +548,9 @@ fn a_closed_load_joins_adjacent_fills_into_fewer_commands_and_every_key_reads_ba
             slot_units: 6,
             every: 1,
             widen: 0,
+            later: Vec::new(),
+            deadlines: None,
+            capture: false,
         };
         let phase = Phase {
             name: "load",
@@ -524,6 +605,9 @@ fn outside_probe_prints_the_payload_commands_of_a_load_and_of_a_full_pool() {
         slot_units: setting("OUTSIDE_JOIN_SLOT_UNITS", 6),
         every: setting("OUTSIDE_JOIN_POLL_EVERY", 1),
         widen: setting("OUTSIDE_JOIN_WIDEN", 0),
+        later: Vec::new(),
+        deadlines: None,
+        capture: false,
     };
     let charge = |class: &Class| ((class.metadata + class.body + 600) as u64).div_ceil(UNIT);
     let mean = probe.classes.iter().map(charge).sum::<u64>() * UNIT / probe.classes.len() as u64;

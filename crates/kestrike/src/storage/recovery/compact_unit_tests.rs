@@ -2170,3 +2170,30 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
         }
     }
 }
+
+#[test]
+fn a_compact_slot_whose_entries_stand_out_of_slot_order_loads_its_form_0_twin_s_entries() {
+    for write in BOTH {
+        let entries = three_tenures(200, 1);
+        let mut ordered = entries.clone();
+        ordered.sort_by_key(|entry| (entry.session, std::cmp::Reverse(entry.allocation)));
+        let falls = |pair: &[CaptureEntry]| pair[0].allocation > pair[1].allocation;
+        assert!(ordered.windows(2).filter(|pair| falls(pair)).count() > 190);
+        let twin = whole(twin_load(write, &entries, &twin(write, &entries)));
+        assert_eq!(
+            twin,
+            GuardedLoad::Warm(canonical(entries.clone())),
+            "{write:?}"
+        );
+        let stated = |plan: &[(u8, usize)]| plan.iter().filter(|&&(mask, _)| mask & 1 == 1).count();
+        let plan = widened(write, &rows_of(&ordered));
+        assert_eq!(stated(&widened(write, &rows_of(&entries))), 0, "{write:?}");
+        assert_eq!(stated(&plan), 3, "{write:?}: {plan:?}");
+        let slot = Slot::whole(write, &ordered, &plan);
+        let loaded = match whole(slot.load()) {
+            GuardedLoad::Warm(loaded) => canonical(loaded),
+            other => panic!("{write:?}: {other:?}"),
+        };
+        assert_eq!(loaded, canonical(entries.clone()), "{write:?}");
+    }
+}

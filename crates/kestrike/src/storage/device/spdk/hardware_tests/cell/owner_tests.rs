@@ -11991,6 +11991,8 @@ mod reach;
 
 mod outside_joined_fills_tests;
 
+mod outside_checkpoint_row_tests;
+
 /// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
 #[test]
 fn a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries() {

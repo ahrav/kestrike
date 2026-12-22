@@ -15,6 +15,22 @@ pub(crate) const TRIES: usize = 2;
 pub(crate) const SHARDS: usize = 1;
 pub(crate) const STAGED_LIMIT: usize = 1 << 30;
 
+#[cfg(test)]
+thread_local! {
+    /// The tuple stores the first deadline in ticks, the interval in ticks and the number of deadlines issued.
+    pub(crate) static DEADLINES: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Returns `u64::MAX`, or the next deadline of [`DEADLINES`] while a test has set it.
+fn next_deadline() -> u64 {
+    #[cfg(test)]
+    if let Some((first, step, count)) = DEADLINES.with(std::cell::Cell::get) {
+        DEADLINES.with(|deadlines| deadlines.set(Some((first, step, count.saturating_add(1)))));
+        return first.saturating_add(step.saturating_mul(count));
+    }
+    u64::MAX
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Get,
@@ -540,7 +556,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 ended.push((id, Outcome::Error));
                 continue;
             }
-            match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
+            match fill.publish(self.volume, next_deadline(), TRIES, &mut budget()) {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);

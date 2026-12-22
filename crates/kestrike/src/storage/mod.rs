@@ -1285,6 +1285,10 @@ pub(crate) use recovery::checkpoint::{
     WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint_tests::checkpoint as test_checkpoint;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::compact_unit_tests::compact_slot as compact_test_slot;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
