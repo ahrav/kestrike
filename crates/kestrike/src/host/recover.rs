@@ -25,7 +25,8 @@
 //!   sequence's tenure is built, and `lineage` only when that tenure's restart went through its lineage arm or the
 //!   refusal names the arm's own hold. A role or a view period that runs no sequence marks nothing, and so does an
 //!   end with neither a refusal nor a tenure: a sequence that unwound, and one that succeeded while its fencer kept
-//!   a command, leave the attempt running. The status confers nothing: no sequence, exit or authority reads it
+//!   a command or beside a lent closure whose drop unwound, leave the attempt running. The status confers nothing:
+//!   no sequence, exit or authority reads it
 //!   (`ReportsConferNoAuthority`).
 //! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: [`stand_by`] starts a takeover only from a witness that names its
 //!   shard and has yet to expire, and the takeover's own step 1 and compare-and-swap decide.
@@ -33,6 +34,17 @@
 //!   enrollment write. Its wait and its enrollment issue no Register; a standby's pair is registered at the
 //!   device only by its takeover, at the takeover's own step, when the first Report lists none.
 //!   A named standby makes its local record durable before writing the pair enrollment for its live attach.
+//! - EARLY-END: three ends of an incarnation ahead of serving hand the host a final status with the report entry of
+//!   what the incarnation observed: a fresh first acquisition's refusal that asks no retirement and reruns
+//!   (`fresh_rerun_status`, which `incarnation::begin` hands over), a setup fault of a bring-up
+//!   (`setup_fault_status`, which [`bring_up`](super::serve::bring_up) hands over) and a bring-up that holds short
+//!   of `Live` over a root of an unsupported version (`unsupported_status`, which `serve::ended_short` hands
+//!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
+//!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
+//!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
+//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
+//!   `Announce::ended` in `incarnation`.
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -61,11 +73,13 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, RecoveryKind, RecoveryNext, RecoveryRefusal,
-    RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
+    held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::serving::State;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -73,7 +87,8 @@ use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BufferArena, Disk, OpenReason, Platform, ServingAuthority, ServingClock, Session, contain,
+    BufferArena, Disk, MetadataOutcome, OpenReason, Platform, ServingAuthority, ServingClock,
+    Session, contain,
 };
 
 /// What the records say this host is for its volume. A role selects a sequence and licenses no write, device
@@ -357,23 +372,25 @@ impl<P: Platform, D> Tenure<'_, P, D> {
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
 /// waiting role was given a fencer that had connected. Where what the end left unused, the serving clock no
-/// authority took or the authority of a success whose fencer held a command, unwound as it dropped, the exit is
-/// [`Rerun::Unwound`] in the place of any of these. The caller ends a returned driver or table through the proven
-/// stop.
+/// authority took, a closure the caller lent the fencer or the authority of a success whose fencer held a
+/// command, unwound as it dropped, the exit is [`Rerun::Unwound`] in the place of any of these. A success whose
+/// fencer released its driver beside a lent closure that unwound as it dropped ends here too, [`Rerun::Unwound`]
+/// with that driver. The caller ends a returned driver or table through the proven stop.
 pub struct Ended<'a, D: Disk> {
     pub exit: Exit,
     pub device: Release<'a, D>,
     /// The class of the sequence's own refusal that `exit` maps: the restart's, the fresh path's, or the standby
     /// takeover's whose next step reruns the incarnation. `None` for the exits no sequence refusal made: a retired
     /// role, an unwound sequence, a waiting role given a connected fencer, a failed role read, a changed role, a stop,
-    /// and the hold of a success whose fencer still held a command.
+    /// the hold of a success whose fencer still held a command, and a success that a lent closure's drop ended.
     pub refusal: Option<RecoveryRefusal>,
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
     /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, except an end whose
-    /// unused clock or authority unwound as it dropped: it keeps the exit it had ahead of that drop here, as
-    /// [`Cause::Exit`], where it carried no cause.
+    /// unused clock, lent closure or authority unwound as it dropped: it keeps the exit it had ahead of that drop
+    /// here, as [`Cause::Exit`], where it carried no cause, and a success that such a closure ended carries its
+    /// exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
@@ -421,12 +438,20 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
 /// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
-/// success. Every end with no tenure drops it inside an unwind boundary, behind the sequence's mapping of its
-/// refusal and ahead of the fencer's release, and a connector that was never called is taken from the fencer
-/// and drops inside a boundary of its own. A drop of either that unwinds changes the end's exit to
-/// [`Rerun::Unwound`] and keeps its refusal, its cause and its device ([`Ended::cause`]), and a waiting role
-/// where either unwinds as it drops ends [`Rerun::Unwound`] with [`Release::Unconnected`] and no cause in the
-/// place of [`Recovery::Waits`].
+/// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
+/// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a
+/// waiting role and a single-reach sequence refuse, is one of them. One end releases first: a success that
+/// takes no tenure, since its fencer kept a command or a closure the caller lent
+/// unwound as it dropped, releases first and drops the clock inside the authority it discards, behind the end
+/// that holds what the fencer released. Each
+/// release takes the closures the caller lent the fencer out of it and drops each once, with no call of it,
+/// inside a boundary of its own: a connector that was never called, and then the admission closure of a
+/// single-reach fencer, whether or not the sequence called it (LENT-DROPS in [`super`]). A drop of any of the
+/// three that unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its
+/// device ([`Ended::cause`]); a waiting role where one unwinds ends [`Rerun::Unwound`] with
+/// [`Release::Unconnected`] and no cause in the place of [`Recovery::Waits`]; and a success beside a closure
+/// whose drop unwinds takes no tenure: it ends [`Rerun::Unwound`] with the driver its fencer released, for the
+/// caller's stop, and what the sequence built drops inside an unwind boundary.
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
 /// and [`Role::Fresh`] the single-reach fresh sequence, and `single_exit` maps each refusal to one [`Exit`]. The
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
@@ -465,11 +490,11 @@ where
         plane,
         refusals,
     } = sources;
-    if matches!(role, Role::Restart | Role::Fresh) && reached.single().is_some() {
-        fencer = match deviceless(fencer, "a single-reach sequence") {
-            Ok(fencer) => fencer,
-            Err(ended) => return Recovery::Ended(discarded(clock, ended)),
-        };
+    if matches!(role, Role::Restart | Role::Fresh)
+        && reached.single().is_some()
+        && fencer.holds_device()
+    {
+        return Recovery::Ended(connected(fencer, clock, "a single-reach sequence"));
     }
     match role {
         Role::Restart => recovery.start(RecoveryKind::Restart, now_us),
@@ -557,26 +582,23 @@ where
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
-            return match deviceless(fencer, "a waiting role") {
-                Ok(fencer) => {
-                    // A waiting role ends through no exit. Where the clock it never used or the connector that
-                    // was never called unwinds as it drops, that unwind is the role's end, with nothing
-                    // connected. The clock drops ahead of the fencer's release, and the connector inside a
-                    // boundary of its own.
-                    let sour = soured(clock);
-                    let (device, burst) = released(fencer);
-                    match sour || burst {
-                        false => Recovery::Waits,
-                        true => Recovery::Ended(Box::new(Ended {
-                            exit: Exit::Rerun(Rerun::Unwound),
-                            device,
-                            refusal: None,
-                            cause: None,
-                            bumped: false,
-                        })),
-                    }
-                }
-                Err(ended) => Recovery::Ended(discarded(clock, ended)),
+            if fencer.holds_device() {
+                return Recovery::Ended(connected(fencer, clock, "a waiting role"));
+            }
+            // A waiting role ends through no exit. Where the clock it never used or the connector that was
+            // never called unwinds as it drops, that unwind is the role's end, with nothing connected. The
+            // clock drops ahead of the fencer's release, and the connector inside a boundary of its own.
+            let sour = soured(clock);
+            let (device, burst) = released(fencer);
+            return match sour || burst {
+                false => Recovery::Waits,
+                true => Recovery::Ended(Box::new(Ended {
+                    exit: Exit::Rerun(Rerun::Unwound),
+                    device,
+                    refusal: None,
+                    cause: None,
+                    bumped: false,
+                })),
             };
         }
     };
@@ -604,11 +626,13 @@ where
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
 /// leave `recovery` as it is. The end's cause is the sequence's check, except that the attach error the fencer
 /// kept stands for a check that refused behind the failed connect and names no cause of its own: the ready step of
-/// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause. The authority
-/// and the fencing of a success whose fencer kept a command drop here through `discarded`, behind the end that
-/// holds the fencer's table. A sequence that refused ahead of its connect never called its connector, which
-/// drops here inside an unwind boundary of its own (`released`): a drop that unwinds changes the end's exit to
-/// [`Rerun::Unwound`], and the refusal, its cause and the unconnected release stand.
+/// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause. Each arm
+/// releases the fencer through `released`, behind the drops of the closures the caller lent it, each inside an
+/// unwind boundary of its own: a connector the sequence never called, and a single-reach fencer's admission
+/// closure. Behind a refusal, a drop that unwinds changes the end's exit to [`Rerun::Unwound`], and the refusal,
+/// its cause and the released device stand. Behind a success it ends the recovery [`Rerun::Unwound`] with the
+/// released driver in the place of the tenure. The authority and the fencing of that success, and of one whose
+/// fencer kept a command, drop here through `discarded`, behind the end that holds what the fencer released.
 fn finish<'a, P, D, C>(
     acquired: Result<Taken, Unacquired>,
     fencer: Fencer<'a, P, D, C>,
@@ -627,8 +651,8 @@ where
             lineage,
             enrolled,
             named,
-        }) => match fencer.release() {
-            Release::Driver(disk) => {
+        }) => match released(fencer) {
+            (Release::Driver(disk), false) => {
                 if lineage {
                     recovery.lineage();
                 }
@@ -644,17 +668,28 @@ where
                 }))
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
+            // A success whose fencer released its driver beside a lent closure that unwound as it dropped
+            // takes no tenure either: its end carries the driver for the caller's stop.
             // No tenure takes what the sequence built, so it drops here, inside an unwind boundary, with the
             // released device in the end outside it.
-            device => {
-                let target = authority.session().target();
-                let held = Box::new(Ended {
-                    exit: Exit::Held { recovery: target },
+            (device, burst) => {
+                let exit = match device {
+                    Release::Driver(_) => Exit::Rerun(Rerun::Unwound),
+                    Release::Outstanding(_) | Release::Unconnected => Exit::Held {
+                        recovery: authority.session().target(),
+                    },
+                };
+                let held = Ended {
+                    exit,
                     device,
                     refusal: None,
                     cause: None,
                     bumped: false,
-                });
+                };
+                let held = match burst {
+                    true => unwound(held),
+                    false => Box::new(held),
+                };
                 Err(discarded((authority, fencing, enrolled, named), held))
             }
         },
@@ -675,9 +710,10 @@ where
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
-            // A sequence that refused ahead of its connect never called its connector, which `released` drops
-            // inside a boundary of its own: an unwind of that drop changes the exit as the clock's does, and the
-            // refusal, its cause and the unconnected release stand.
+            // A sequence that refused ahead of its connect never called its connector, and the admission
+            // closure of a single-reach fencer stays the caller's whether the sequence called it or not.
+            // `released` drops each inside a boundary of its own: an unwind of either drop changes the exit as
+            // the clock's does, and the refusal, its cause and the released device stand.
             let (device, burst) = released(fencer);
             let ended = Ended {
                 exit,
@@ -694,21 +730,37 @@ where
     }
 }
 
-/// Releases `fencer` behind the drop of a connector that was never called. The connector is the caller's value,
-/// as the serving clock is, and its drop runs inside an unwind boundary of its own, apart from the clock's.
-/// Returns what the fencer released and whether that drop unwound.
+/// Releases `fencer` behind the drops of the closures its caller lent it ([`disposed`]). Returns what the
+/// fencer released and whether one of those drops unwound.
 fn released<'a, P, D, C>(mut fencer: Fencer<'a, P, D, C>) -> (Release<'a, D>, bool)
 where
     P: Platform,
     D: Disk,
     C: Connect<D>,
 {
-    let burst = soured(fencer.uncalled());
+    let burst = disposed(&mut fencer);
     (fencer.release(), burst)
 }
 
+/// Drops the closures the caller lent `fencer`, and calls neither: a connector that was never called, and
+/// then the admission closure of a single-reach fencer, whether or not its sequence called it. Each is the
+/// caller's value, as the serving clock is, and drops once, inside an unwind boundary of its own, apart from
+/// the clock's and from the other's. What the fencer holds beside them stays in it, a connected driver among
+/// it. Returns whether one of the drops unwound.
+fn disposed<P, D, C>(fencer: &mut Fencer<'_, P, D, C>) -> bool
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
+    let connect = soured(fencer.uncalled());
+    let admission = soured(fencer.admission());
+    connect || admission
+}
+
 /// Drops what an end with no tenure leaves unused, inside an unwind boundary: the serving clock no authority
-/// took, or the authority and the fencing of a success whose fencer kept a command. `ended` stands outside the
+/// took, a connect no fencer was built over, or the authority and the fencing of a success that takes no
+/// tenure. `ended` stands outside the
 /// boundary with the device its fencer released, so that device reaches the caller's stop whatever the drop
 /// does (an incarnation ends through one exit). A drop that unwinds changes the end's exit to
 /// [`Rerun::Unwound`] and nothing else of it: the cause it carried stays, and an end that carried none keeps
@@ -748,31 +800,40 @@ fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
     })
 }
 
-/// A waiting role requires a deviceless fencer. If the fencer holds a device, `deviceless` returns the released
-/// device with [`Exit::Fault`].
-fn deviceless<'a, P, D, C>(
+/// The end of a role that takes no connected fencer and was given one, a waiting role or a single-reach
+/// sequence: [`Exit::Fault`] with the device the fencer released. `unused`, the serving clock no sequence took,
+/// drops first inside its unwind boundary, and then the admission closure a single-reach fencer still holds
+/// (`released`), in the order of every end whose sequence took no clock. A drop of either that unwinds changes
+/// the exit to [`Rerun::Unwound`] and keeps the fault as the end's cause, and the device stands.
+fn connected<'a, P, D, C, U>(
     fencer: Fencer<'a, P, D, C>,
+    unused: U,
     taker: &str,
-) -> Result<Fencer<'a, P, D, C>, Box<Ended<'a, D>>>
+) -> Box<Ended<'a, D>>
 where
     P: Platform,
     D: Disk,
     C: Connect<D>,
 {
-    if !fencer.holds_device() {
-        return Ok(fencer);
-    }
-    Err(Box::new(Ended {
+    let sour = soured(unused);
+    let (device, burst) = released(fencer);
+    let ended = Ended {
         exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
-        device: fencer.release(),
+        device,
         refusal: None,
         cause: None,
         bumped: false,
-    }))
+    };
+    match sour || burst {
+        true => unwound(ended),
+        false => Box::new(ended),
+    }
 }
 
 /// What a waiting host is told: the stop flag, the view period, the nominations its host agent sends and the time
-/// they expire on, and the status cell it publishes to.
+/// they expire on, and the status cell it publishes to. The three closures are the caller's values, and
+/// [`stand_by`] drops them in its frame outside every unwind boundary, as it returns or as an unwind of the
+/// caller's code passes them: each drops without unwinding (LENT-DROPS in [`super`]).
 pub struct Signals<'w, W, N, T> {
     pub stop: &'w AtomicBool,
     /// Waits until the view period passed or `bound_us` microseconds of it passed, whichever comes first, on the
@@ -882,12 +943,18 @@ pub struct Signals<'w, W, N, T> {
 /// If `fencer` holds a device at entry, the arm returns that device with [`Exit::Fault`] before the first view
 /// period.
 ///
-/// `clock` goes into the authority of a takeover's tenure. Every return with no tenure drops it inside an
-/// unwind boundary, ahead of the fencer's release, and a connector that was never called drops inside a
-/// boundary of its own: a drop of either that unwinds changes the exit of the end that holds what the fencer
-/// released to [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]). An unwind of the
-/// caller's code inside the wait is caught at the wait's call: the clock and then the fencer, which holds no
-/// disk there, drop inside unwind boundaries, and the unwind goes on with its own payload.
+/// `clock` goes into the authority of a takeover's tenure. A return with no tenure whose takeover took no clock
+/// drops it inside an unwind boundary ahead of the fencer's release, the return of a fencer that held a device
+/// at entry among them. One return releases first, as [`recover`] states for its ends: a
+/// takeover that succeeded and takes no tenure releases first and drops the clock inside the authority it
+/// discards. The closures the caller lent the fencer drop as [`recover`] states, each inside a boundary of its
+/// own: a drop of any of them that unwinds changes the exit of the end that holds what the fencer released to
+/// [`Rerun::Unwound`] and keeps its cause and its device ([`Ended::cause`]), and a takeover that acquired its
+/// tenure beside a lent closure whose drop unwinds ends as a success of [`recover`] does, with its driver. An
+/// unwind of the caller's code inside the wait is caught at the wait's call: the clock, each closure the caller
+/// lent the fencer and then the rest of the fencer, which holds no disk there, drop inside unwind boundaries of
+/// their own, and the unwind goes on with its own payload, past the wait's other values, which LENT-DROPS in
+/// [`super`] holds to a drop that does not unwind.
 ///
 /// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
@@ -902,7 +969,7 @@ pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
     client: &mut Client<S, L>,
     local: &R,
     mut persist: impl FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
-    fencer: Fencer<'a, P, D, C>,
+    mut fencer: Fencer<'a, P, D, C>,
     clock: Box<dyn ServingClock>,
     signals: Signals<'_, W, N, T>,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
@@ -917,12 +984,11 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
-    // The fault's end holds the driver or the table the fencer released, so the clock no wait will use drops
-    // inside an unwind boundary ahead of the return.
-    let mut fencer = match deviceless(fencer, "a waiting role") {
-        Ok(fencer) => fencer,
-        Err(ended) => return Err(discarded(clock, ended)),
-    };
+    // A waiting role takes no connected fencer. The fault's end holds the driver or the table the fencer
+    // released, so the clock no wait will use drops inside an unwind boundary ahead of that release.
+    if fencer.holds_device() {
+        return Err(connected(fencer, clock, "a waiting role"));
+    }
     let Signals {
         stop,
         mut period,
@@ -1025,10 +1091,11 @@ where
     };
     // The caller's code that the wait calls outside its boundary may unwind through this call: the view period,
     // the witness clock, the persist step, a store request of the enrollment, the lookup a takeover asks. The
-    // clock would then drop in this frame as that unwind passes it, and the fencer with its connector that was
-    // never called, where a drop that unwinds is a second panic and aborts the process. So the unwind is caught
-    // with its payload kept, the clock and then the fencer are dropped, each inside an unwind boundary, and the
-    // same payload resumes; the fencer holds no disk on that path.
+    // clock would then drop in this frame as that unwind passes it, and the fencer with the closures its caller
+    // lent it, where a drop that unwinds is a second panic and aborts the process. So the unwind is caught with
+    // its payload kept; the clock, each lent closure (`disposed`) and then the rest of the fencer are dropped,
+    // each inside an unwind boundary of its own; and the same payload resumes. The fencer holds no disk on
+    // that path.
     let waited = catch_unwind(AssertUnwindSafe(|| {
         wait_with(
             host,
@@ -1043,6 +1110,7 @@ where
         Ok(waited) => waited,
         Err(payload) => {
             let _ = contain(move || drop(clock));
+            let _ = disposed(&mut fencer);
             let _ = contain(move || drop(fencer));
             resume_unwind(payload)
         }
@@ -1183,6 +1251,107 @@ pub fn held_load_status(
         entry: Some(entry),
         ended: Some(Exited::Held),
         ..Status::idle(shard, holder.volume, run, Phase::Held)
+    })
+}
+
+/// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
+/// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
+/// label are the status's, and which holds `metadata` and the recovery part `recovery`. Every other field of the
+/// entry is absent or unavailable (NO-INVENTED-VALUES), so the entry has none of the held shapes.
+fn early_end(
+    (holder, shard, run): (&Holder, Shard, Run),
+    (phase, exit): (Phase, &Exit),
+    target: Option<Target>,
+    (metadata, recovery): (Option<Metadata>, RecoveryPart),
+) -> Status {
+    let ended = Some(Exited::from(exit));
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        metadata,
+        recovery,
+        phase: Some(phase),
+        ended,
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    Status {
+        target,
+        entry: Some(entry),
+        ended,
+        ..Status::idle(shard, holder.volume, run, phase)
+    }
+}
+
+/// The final status of an incarnation whose fresh first acquisition refused with no retirement request and reruns
+/// (EARLY-END): `exit` is [`Rerun::Records`] or [`Rerun::Unactivated`], and the last attempt `recovery` reads is a
+/// refused one of kind `fresh`, as [`recover`] left it for the incarnation that ended with `exit`. The status has
+/// the phase `Starting`, the phase of the one status that incarnation published, and no target: the refusal names
+/// no `(g, owner, E)`. Its entry holds the role `Owner`, as the role read gave it, and the recovery part `recovery`
+/// reads at `now_us`: kind `fresh`, outcome `refused`, the refusal's check and its next step.
+///
+/// `None` for every other end. A refusal that ends [`Exit::Deposed`] found a later tenure, so the role no longer
+/// stands. A refusal that parks keeps the `Starting` status of its process, which still runs, and a request to
+/// retire parks on a status of its own. An end with no refused fresh attempt has no refusal to state: a restart's
+/// end, an attempt that still runs, as after a sequence that unwound, and no attempt. A refusal whose end unwound
+/// as its clock or its connector dropped ends [`Rerun::Unwound`], which states the unwind.
+pub(super) fn fresh_rerun_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let part = recovery.recovery(now_us);
+    let refused =
+        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
+    let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
+    (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+/// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
+/// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
+/// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind
+/// whose wait it replaces the wait's last `Standby` status in the agent's table once the agent takes it. Its
+/// entry holds the role
+/// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
+/// it has no reading to date one at. `None` for every other exit.
+pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+    let unobserved = (None, RecoveryPart::UNAVAILABLE);
+    matches!(exit, Exit::Fault(_))
+        .then(|| early_end(key, (Phase::Starting, exit), None, unobserved))
+}
+
+/// The final status of an incarnation whose bring-up held short of `Live` over a root of an unsupported version
+/// (EARLY-END): `exit` is [`Exit::Held`] and `metadata` is [`MetadataOutcome::Unsupported`], an outcome under which
+/// the owner reports no refused load. The
+/// status has the phase the serving duties' publication states for `state`, the owner's authority state
+/// (`Recovering` for an authority that stands, `Withdrawn` or `Closing`), the exit label `held` and `target` the
+/// `(g, owner, E)` of the tenure the incarnation's own sequence acquired. Its entry holds the role `Owner`, metadata
+/// `unsupported` and the recovery part `recovery` reads at `now_us`. `None` for every other end: another exit,
+/// every other metadata outcome, a refused load's `Unloadable` among them, whose final status [`held_load_status`]
+/// builds, and an authority that serves, which no rise that held short of `Live` reads.
+///
+/// The label `held` reads the process held to the agent's host-health rule from the turn in which the agent takes
+/// this status, where the `Starting` status of the volume's next incarnation has not replaced it in the cell
+/// first. Without this status the first status to read so is that `Starting` status, which carries the label of
+/// this exit.
+pub(super) fn unsupported_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, MetadataOutcome),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Held { recovery: target } = *exit else {
+        return None;
+    };
+    let phase = match state {
+        State::PreBoundary | State::Recovering => Phase::Recovering,
+        State::Withdrawn => Phase::Withdrawn,
+        State::Closed => Phase::Closing,
+        State::Serving => return None,
+    };
+    matches!(metadata, MetadataOutcome::Unsupported { .. }).then(|| {
+        let observed = (Some(Metadata::Unsupported), recovery.recovery(now_us));
+        early_end(key, (phase, exit), Some(target), observed)
     })
 }
 

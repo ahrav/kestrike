@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use super::measure::StepEnds;
-use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
+use super::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
     open, stop, warm_reads_peak, zero, zero_held,
@@ -54,6 +54,8 @@ pub(crate) struct Ran {
     pub(crate) peaks: Vec<Option<u32>>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `written` records per-phase counts of submitted payload write commands and the members they carried, in execution order.
+    pub(crate) written: Vec<(&'static str, Written)>,
     /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
@@ -98,6 +100,11 @@ impl Ran {
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn written_in(&self, phase: &str) -> Written {
+        let ran = self.written.iter().find(|(name, _)| *name == phase);
+        ran.map_or(Written::default(), |&(_, written)| written)
     }
 
     pub(crate) fn busy_in(&self, phase: &str) -> Option<Busy> {
@@ -176,6 +183,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     peaks: Vec<Option<u32>>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    written: Vec<(&'static str, Written)>,
     restart_wait_us: Option<u64>,
     busy: Vec<(&'static str, Busy)>,
 }
@@ -648,8 +656,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         );
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
+        let written = ops.written();
         drop(ops);
         self.drained.push((span.phase, drained));
+        self.written.push((span.phase, written));
         let ended = match ran {
             Ok((end_us, turns)) => {
                 let closed = match span.phase {
@@ -900,6 +910,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             opens,
             peaks: Vec::new(),
             drained: Vec::new(),
+            written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
             cut: Some(Cut::new("concurrency")),
@@ -916,6 +927,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         peaks: Vec::new(),
         step,
         drained: Vec::new(),
+        written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
     };
@@ -927,6 +939,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         opens: runner.opens,
         peaks: runner.peaks,
         drained: runner.drained,
+        written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
         cut,

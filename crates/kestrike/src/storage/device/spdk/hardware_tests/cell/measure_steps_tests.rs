@@ -1841,93 +1841,6 @@ fn the_measure_cuts_its_own_unresolved_claim_and_refuses_another_run_s() {
 }
 
 #[test]
-fn the_measure_refuses_a_tmpfs_state_directory_ahead_of_its_device_probe() {
-    let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let inputs = inputs(dir);
-    std::fs::write(dir.join("cell-samples"), "samples\n").unwrap();
-    let admitted = |kind: libc::c_long| {
-        let _typed = super::binding::typed_as(dir, Ok(kind));
-        let probed = Cell::new(false);
-        let probe = |_: &OwnerLock| {
-            probed.set(true);
-            Err("probed".to_owned())
-        };
-        let admitted = admit_by(&inputs.base(), owner(dir), probe, claimed).map(drop);
-        (admitted, probed.get(), entries(dir))
-    };
-    let left = vec!["bind.lock".into(), "cell-samples".into()];
-    assert_eq!(
-        [admitted(libc::TMPFS_MAGIC), admitted(libc::XFS_SUPER_MAGIC)],
-        [
-            (
-                Err(format!(
-                    "KESTRIKE_CELL_STATE: {}: StateDirectory",
-                    super::measure::HELD_STATE
-                )),
-                false,
-                left.clone()
-            ),
-            (Err("KESTRIKE_CELL_DEVICE: probed".to_owned()), true, left),
-        ],
-        "(the admission, the probe run, the entries left) with the state directory read as tmpfs, then as XFS"
-    );
-    let kept = state::read(dir, "cell-samples").unwrap();
-    assert_eq!(kept.as_deref(), Some("samples\n"));
-}
-
-/// A volatile root that is a symlink includes the state directories beneath its target.
-#[test]
-fn the_measure_refuses_a_state_directory_below_a_volatile_root_s_link_target_ahead_of_its_device_probe()
- {
-    use std::os::unix::fs::DirBuilderExt;
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
-    }
-    let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let target = scratch.path().join("target");
-    let state = target.join("state");
-    let made = std::fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&state);
-    made.unwrap();
-    let run = scratch.path().join("var-run");
-    symlink(&target, &run).unwrap();
-    std::fs::write(state.join("cell-samples"), "samples\n").unwrap();
-    let inputs = inputs(&state);
-    let admitted = |root: PathBuf| {
-        let _root = super::binding::volatile_at(root);
-        let probed = Cell::new(false);
-        let probe = |_: &OwnerLock| {
-            probed.set(true);
-            Err("probed".to_owned())
-        };
-        let admitted = admit_by(&inputs.base(), owner(&state), probe, claimed).map(drop);
-        (admitted, probed.get())
-    };
-    assert_eq!(
-        [admitted(run), admitted(scratch.path().join("elsewhere"))],
-        [
-            (
-                Err(format!(
-                    "KESTRIKE_CELL_STATE: {}: StateDirectory",
-                    super::measure::HELD_STATE
-                )),
-                false
-            ),
-            (Err("KESTRIKE_CELL_DEVICE: probed".to_owned()), true),
-        ],
-        "(the admission, the probe run) with the volatile root a link to the state directory's parent, then a \
-         root that names no directory"
-    );
-    let kept = state::read(&state, "cell-samples").unwrap();
-    assert_eq!(kept.as_deref(), Some("samples\n"));
-}
-
-#[test]
 fn an_identity_the_admission_refuses_outranks_a_mark_that_alone_reads_left() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -5571,7 +5484,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     let sentences = [
         "place, root and the PID namespace, an ENI, the kind) has no effect.",
         "sync is refused, the levels made ahead of it stay.",
-        "refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its\ncell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record\nleaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.",
+        "its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
         "lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or\nuntil it has handed the device back where no tenure does.",
         "measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds\nnothing.",
     ];

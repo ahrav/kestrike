@@ -56,6 +56,12 @@
 //!   manager's stop, with the free hugepages read ahead of the start, with
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.
+//! - [`Handoff`] is the process side of a line writer that an owner's thread
+//!   is given: it takes a line whole or refuses it, without a wait, and a
+//!   thread of its own writes each taken line to the descriptor.
+//!   [`ignore_write_signals`] sets ignored the three signals a write to a
+//!   descriptor can be answered with, whose default actions end or stop the
+//!   process with its custody held.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:
@@ -86,7 +92,8 @@
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
 //!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
 //!     reset flag, which stays allocated for the process's life, each
-//!     watchdog's thread and each
+//!     watchdog's thread, each [`Handoff`]'s drain thread with the lines its
+//!     queue holds and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
@@ -130,6 +137,7 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
+mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
@@ -180,6 +188,7 @@ pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
+pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
