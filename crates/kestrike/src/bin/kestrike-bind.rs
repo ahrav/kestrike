@@ -547,8 +547,9 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                     "give the --volume, and for an instance storage disk the --serial, of a \
                      volume attached to this instance; or, where a bind under another state \
                      directory holds the volume, that bind stands, and kestrike-bind --release \
-                     --state-dir <that directory>, once its dataplane has stopped, returns the \
-                     controller to nvme{others}"
+                     --state-dir <that directory>, with --other-state-dir for each other owner's \
+                     state directory, once its owner confirms the binding and its dataplane has \
+                     stopped, returns the controller to nvme{others}"
                 ),
             )
         }
@@ -665,12 +666,15 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "where it records this boot's binding of the device meant and that binding's \
-                 dataplane has stopped, release it with {}; where this bind belongs to another \
-                 directory, give that one as --state-dir; where that release refuses it as \
-                 Mappings(Boot), a record of an earlier boot, or where the binding or its stop \
-                 cannot be confirmed, escalate with this output to the owner of the host's \
-                 bindings, and leave the file in place",
+                "a release restores every device the record names, so compare the record with \
+                 the devices this bind meant as RB-bind-volume step 3 states, and keep every \
+                 other bind, release and client start off the directory from that compare until \
+                 the release takes its lock; where the record names those devices and no other \
+                 and their dataplane has stopped, release it with {}; where this bind belongs to \
+                 another directory, give that one as --state-dir; where that release refuses the \
+                 record, or where the record, the binding or its stop cannot be confirmed, \
+                 escalate with this output to the owner of the host's bindings, and leave the \
+                 file in place",
                 arguments.release_command()
             ),
         ),
@@ -753,13 +757,18 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
          otherwise escalate with this output to the owner of the host's bindings, and leave the \
          record {record} in place"
     );
+    let unconfirmed = "where what wrote a record, its binding or its dataplane's stop cannot be \
+                       confirmed, escalate with this output to the owner of the host's bindings";
+    let others_too = "--other-state-dir for each other owner's state directory";
     match error {
         MappingsError::Version => match (release, arguments.others.is_empty()) {
             (true, true) => Slip::of(
                 format!("the record {record} {format}"),
                 format!(
-                    "run the release with the kestrike-bind build that made the binding, which \
-                     reads its record, as that build's {}; leave the record {record} in place",
+                    "leave the record {record} in place and have the binding's owner state \
+                     what wrote it; a binding that another kestrike-bind build made is released \
+                     with that build, once its dataplane has stopped, as that build's {} and \
+                     {others_too}; {unconfirmed}",
                     arguments.release_command()
                 ),
             ),
@@ -768,31 +777,39 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                     "the record {record}, or the mappings record of an --other-state-dir \
                      ({others}), {format}"
                 ),
-                "release each such binding with the kestrike-bind build that made it, as that \
-                 build's kestrike-bind --release --state-dir with the binding's directory; leave \
-                 each record in place",
+                format!(
+                    "leave each record in place and have each binding's owner state what wrote \
+                     it; a binding that another kestrike-bind build made is released with that \
+                     build, once its dataplane has stopped, as that build's kestrike-bind \
+                     --release --state-dir for the binding's directory and {others_too}; \
+                     {unconfirmed}"
+                ),
             ),
             (false, false) => Slip::of(
                 format!("the mappings record of an --other-state-dir {format}: {others}"),
-                "release that directory's binding with the kestrike-bind build that made it, as \
-                 that build's kestrike-bind --release --state-dir <that directory>, and run the \
-                 bind again; leave the record in place",
+                format!(
+                    "leave the record in place and have the owner of that --other-state-dir \
+                     state what wrote it; a binding that another kestrike-bind build made is \
+                     that owner's to release with that build, once its dataplane has stopped, as \
+                     that build's kestrike-bind --release --state-dir <that directory> and \
+                     {others_too}, and this bind is run again behind it; {unconfirmed}"
+                ),
             ),
             (false, true) => None,
         },
         MappingsError::Instance if release => Slip::of(
             format!(
                 "the record {record} holds another instance ID than \
-                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host: a bind on \
-                 another instance wrote it"
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                 written on another instance does"
             ),
             kept,
         ),
         MappingsError::Boot if release => Slip::of(
             format!(
                 "the record {record} holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads: a bind of an earlier boot of this \
-                 instance wrote it, and the state directory kept it through the reboot"
+                 /proc/sys/kernel/random/boot_id reads, as a record that a bind of an earlier \
+                 boot wrote and the state directory kept does"
             ),
             kept,
         ),
@@ -2193,9 +2210,11 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "where it records this boot's binding of the device meant and that binding's dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
+                "a release restores every device the record names, so compare the record with the devices this bind meant as RB-bind-volume step 3 states",
+                "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
+                "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
                 "where this bind belongs to another directory, give that one as --state-dir",
-                "refuses it as Mappings(Boot), a record of an earlier boot, or where the binding or its stop cannot be confirmed, escalate",
+                "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
         );
         for word in ["remove", "delete", "rm ", "unlink"] {
@@ -2311,9 +2330,9 @@ mod tests {
             first,
             &["the record /run/kb/mappings holds no format= line of the format this build writes"],
             &[
-                "run the release with the kestrike-bind build that made the binding",
-                "--release --state-dir /run/kb",
-                "leave the record /run/kb/mappings in place",
+                "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
+                "a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
@@ -2325,9 +2344,9 @@ mod tests {
                  (/run/b, /run/c), holds no format= line of the format this build writes",
             ],
             &[
-                "the kestrike-bind build that made it",
-                "--release --state-dir",
-                "leave each record in place",
+                "leave each record in place and have each binding's owner state what wrote it",
+                "as that build's kestrike-bind --release --state-dir for the binding's directory and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         let bound = bind_lines(&version(), &bind_request(&others), None);
@@ -2339,9 +2358,9 @@ mod tests {
                  this build writes: /run/b, /run/c",
             ],
             &[
-                "the kestrike-bind build that made it",
-                "--release --state-dir <that directory>",
-                "leave the record in place",
+                "leave the record in place and have the owner of that --other-state-dir state what wrote it",
+                "is that owner's to release with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir <that directory> and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         assert!(!bound[1].contains("/run/kb/mappings"), "{bound:#?}");
@@ -2353,8 +2372,8 @@ mod tests {
             "kestrike-bind: Mappings(Instance)",
             &[
                 "the record /run/kb/mappings holds another instance ID than \
-                 /sys/devices/virtual/dmi/id/board_asset_tag reads",
-                "a bind on another instance wrote it",
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                 written on another instance does",
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as --state-dir",
@@ -2367,11 +2386,9 @@ mod tests {
         assert_slip(
             &boot,
             "kestrike-bind: Mappings(Boot)",
-            &[
-                "the record /run/kb/mappings holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads",
-                "a bind of an earlier boot of this instance wrote it",
-            ],
+            &["the record /run/kb/mappings holds another boot ID than \
+                 /proc/sys/kernel/random/boot_id reads, as a record that a bind of an earlier \
+                 boot wrote and the state directory kept does"],
             &[
                 "where the binding meant belongs to another directory, give that one as --state-dir",
                 "escalate with this output to the owner of the host's bindings",
@@ -2398,8 +2415,10 @@ mod tests {
             &'a [&'a str],
         );
         let nvme = "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries the serial";
-        let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, once its \
-                       dataplane has stopped, returns the controller to nvme";
+        let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, with \
+                       --other-state-dir for each other owner's state directory, once its owner \
+                       confirms the binding and its dataplane has stopped, returns the controller \
+                       to nvme";
         let cases: [Case<'_>; 8] = [
             (
                 IdentityError::NotFound,

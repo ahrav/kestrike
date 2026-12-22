@@ -584,8 +584,11 @@ the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
 `--state-dir`, a file the approving deployment installs again, the
-release by the build that made a binding, or the escalation that leaves
-the record in place.
+release of a binding that its owner has confirmed, or the escalation
+that leaves the record in place. A remedy that names a release names
+`--other-state-dir` for each other owner's state directory beside the
+binding's own `--state-dir`: a release reads another owner's records
+only in the directories its command names.
 
 Each line on standard error opens with `kestrike-bind: `. Ahead of a bind
 or a release the tool prints these lines:
