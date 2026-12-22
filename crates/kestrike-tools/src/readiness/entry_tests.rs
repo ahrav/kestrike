@@ -2307,3 +2307,88 @@ fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refuse
     ];
     assert_eq!(paged(&planted, unheaded, "DRAFT"), Ok(None));
 }
+
+const HEADED: &str =
+    "| Row | Content |\n| --- | --- |\n| Owner | x |\n| Revision | x |\n| Status | x |";
+
+fn page_refused(planted: &Planted, edit: [&str; 2], cell: &str, stored: &str) {
+    let refusal = paged(planted, edit, stored).expect_err("the page is refused");
+    assert_eq!(refusal.kind(), Kind::Refused, "{edit:?} over {stored}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "malformed runbook index: runbook RB-hold-device's page states the status {cell} and \
+             its index entry stores {stored}"
+        ),
+        "{edit:?}"
+    );
+}
+
+#[test]
+fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank() {
+    let planted = planted();
+    for loose in ["Note | x |", " | Note | x |", "| Note | x", "Note | x"] {
+        let rows = format!("{loose}\n| Status | VERIFIED |");
+        page_refused(&planted, [STATUS_ROW, &rows], "VERIFIED", "DRAFT");
+    }
+    for row in [
+        "Status | VERIFIED |",
+        " | Status | VERIFIED |",
+        "Status | VERIFIED",
+        "| Status | VERIFIED | x |",
+    ] {
+        page_refused(&planted, [STATUS_ROW, row], "VERIFIED", "DRAFT");
+    }
+    for rows in [
+        "| Status \\| VERIFIED |",
+        "| Status | | VERIFIED |",
+        "| Status |",
+        "\n| Status | VERIFIED |",
+        " \t\n| Status | VERIFIED |",
+        "~~~\n| Status | VERIFIED |\n~~~",
+        "   ```\n| Status | VERIFIED |\n   ```",
+    ] {
+        let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
+        assert_eq!(read, Ok(None), "{rows:?}");
+    }
+}
+
+#[test]
+fn each_status_row_of_the_header_is_compared_with_the_entry() {
+    let planted = planted();
+    let second = "| Status | DRAFT |\n| Status | VERIFIED |";
+    page_refused(&planted, [STATUS_ROW, second], "VERIFIED", "DRAFT");
+    let first = "| Status | VERIFIED |\n| Status | DRAFT |";
+    page_refused(&planted, [STATUS_ROW, first], "DRAFT", "VERIFIED");
+    let other = "| Status | x |\n| Status | VERIFIED |";
+    page_refused(&planted, [STATUS_ROW, other], "VERIFIED", "DRAFT");
+    let equal = "| Status | DRAFT |\n| Status | x |\n| Status | DRAFT |";
+    assert_eq!(paged(&planted, [STATUS_ROW, equal], "DRAFT"), Ok(None));
+}
+
+#[test]
+fn a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table() {
+    let planted = planted();
+    for header in [
+        "| Row | Content\n| --- | --- |",
+        "| Row | Content | \n| --- | --- |",
+        "| Row | Content |\n| --- | --- |\t",
+        "Row | Content\n--- | ---",
+        " | Row | Content |\n | :-- | --: |",
+    ] {
+        let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
+        page_refused(&planted, [HEADED, &page], "VERIFIED", "DRAFT");
+    }
+    for header in [
+        "| Row |\n| --- |",
+        "| Row | Content |\n| --- |",
+        "| Row | Content |\n| Owner | x |",
+    ] {
+        let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
+        assert_eq!(
+            paged(&planted, [HEADED, &page], "DRAFT"),
+            Ok(None),
+            "{header:?}"
+        );
+    }
+}

@@ -385,9 +385,8 @@ pub fn check_entry(
     need_index(among(status, &STATUSES), || {
         text!("runbook ", name, " status is none of ", listed(STATUSES))
     })?;
-    if let Some(cell) =
-        stated_status(&content).filter(|cell| STATUSES.contains(cell) && !among(status, &[*cell]))
-    {
+    let differs = |cell: &&str| STATUSES.contains(cell) && !among(status, &[*cell]);
+    if let Some(cell) = stated_status(&content).into_iter().find(differs) {
         return Err(refused_index(text!(
             "runbook ",
             name,
