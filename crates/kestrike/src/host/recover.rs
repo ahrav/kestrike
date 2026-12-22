@@ -832,14 +832,8 @@ where
             let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
             publisher.publish(standing, now());
         }
-        match read {
-            Err(_) => {
-                publisher.again(now());
-                None
-            }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
-            Ok((Role::Retired, ..)) => None,
-            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
+        let read = match read {
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
                 if unenrolled(&volume, &shard) =>
             {
                 // A refusal keeps the wait. The call may have committed its enrollment or withdrawn the client, so
@@ -854,13 +848,31 @@ where
                     client,
                     &mut persist,
                 );
-                match enrolled {
-                    Ok(_) => unsettled.set(false),
-                    Err(StandbyRefusal::Write(_)) => unsettled.set(true),
-                    Err(_) => {}
+                let settled = match enrolled {
+                    Ok(_) => {
+                        unsettled.set(false);
+                        true
+                    }
+                    Err(StandbyRefusal::Write(_)) => {
+                        unsettled.set(true);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                if settled || volume.enrolled(holder.host).is_none() {
+                    return None;
                 }
+                Ok((role, volume, shard))
+            }
+            read => read,
+        };
+        match read {
+            Err(_) => {
+                publisher.again(now());
                 None
             }
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, shard)) => {

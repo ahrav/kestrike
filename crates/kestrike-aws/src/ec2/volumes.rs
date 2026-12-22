@@ -205,13 +205,14 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
                 let volume = volume_id(item)?;
                 let state = item.text_of("status").and_then(volume_state);
                 let entries = attachment_entries(item);
-                if let Ok(entries) = &entries {
-                    let unread = entries.is_empty() && state == Some(ListedVolumeState::InUse);
-                    match unread {
-                        true => sighted.push((volume, vec![String::new()])),
-                        false if !entries.is_empty() => sighted.push((volume, entries.clone())),
-                        false => {}
+                let unread = state == Some(ListedVolumeState::InUse)
+                    && !matches!(&entries, Ok(entries) if !entries.is_empty());
+                match (&entries, unread) {
+                    (_, true) => sighted.push((volume, vec![String::new()])),
+                    (Ok(entries), false) if !entries.is_empty() => {
+                        sighted.push((volume, entries.clone()));
                     }
+                    _ => {}
                 }
                 let row = Row {
                     state: state.ok_or(Unlisted)?,

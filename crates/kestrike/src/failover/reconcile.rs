@@ -1934,6 +1934,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if mark.is_some_and(|mark| mark.volume != witness.volume) {
             return Err(ReconcileError::Conflict);
         }
+        if mark.is_some() && !crate::failover::loss::marks_written() {
+            return Err(ReconcileError::Store(StoreError::Successor(SuccessorRule::State)));
+        }
         let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
         shared(read.value())?;
         if read.version() != witness.shard_version {
@@ -1965,12 +1968,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<(), ReconcileError> {
-        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
-        if read.version() != witness.shard_version {
-            return Err(ReconcileError::Conflict);
-        }
         let receipt = self.receipt(witness.shard)?;
         if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
+            return Err(ReconcileError::Conflict);
+        }
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        if read.version() != witness.shard_version {
             return Err(ReconcileError::Conflict);
         }
         Ok(())
@@ -2372,11 +2375,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let current = read.value();
                     let latch = hold && !current.released && !current.held;
                     if !latch {
-                        return if current.layout == layout {
-                            Ok(Some(read.clone()))
-                        } else {
-                            Err(ReconcileError::Conflict)
-                        };
+                        if current.layout != layout {
+                            return Err(ReconcileError::Conflict);
+                        }
+                        let created = matches!(current.phase, Phase::Created(_));
+                        if current.held && !current.released && created {
+                            self.hold_barrier(shard)?;
+                        }
+                        return Ok(Some(read.clone()));
                     }
                     Receipt {
                         held: true,
@@ -2610,6 +2616,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         if current.held {
+            if !current.released && matches!(current.phase, Phase::Created(_)) {
+                *wrote = true;
+                self.hold_barrier(shard)?;
+            }
             return Err(ReconcileError::Held);
         }
         if others > 0 && !current.released {
