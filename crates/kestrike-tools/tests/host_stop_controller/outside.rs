@@ -1,0 +1,137 @@
+//! The judge reserves the evidence directory for its prescribed layout, so `run` requires the
+//! operator file and the snapshot to resolve outside it.
+
+use std::fs;
+use std::path::Path;
+
+use super::plane::string;
+use super::{Case, listing, set};
+use crate::host_stop_support::linked;
+
+const INSIDE: &str = " lies inside the evidence directory, where the judge admits no file outside \
+                      its layout; keep it outside";
+
+fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
+    case.write_operator();
+    let before = listing(&case.evidence);
+    let code = case.run();
+    let output = case.output();
+    assert_eq!(code, 2, "{output}");
+    assert_eq!(case.ops(), Vec::<String>::new(), "{output}");
+    assert_eq!(listing(&case.evidence), before, "{output}");
+    assert_eq!(case.stdout(), "", "{output}");
+    let stderr = case.stderr();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let line = format!("host-stop-controller: refused: {starts}");
+    assert!(stderr.starts_with(&line), "{stderr}");
+    assert!(
+        stderr.ends_with(&format!("{ends}; nothing written\n")),
+        "{stderr}"
+    );
+}
+
+fn copy_snapshot(case: &Case, to: &Path) {
+    fs::create_dir_all(to).expect("the snapshot's directory is made");
+    for name in ["hosts.jsonl", "shards.jsonl"] {
+        fs::copy(case.scratch.0.join("snapshot").join(name), to.join(name))
+            .expect("the snapshot is copied");
+    }
+}
+
+fn snapshot_at(case: &mut Case, path: &Path) {
+    let path = path.to_str().expect("a case's path is UTF-8");
+    set(&mut case.operator, &["snapshot"], string(path));
+}
+
+#[test]
+fn an_operator_file_inside_the_evidence_directory_is_refused_with_no_call() {
+    for inside in ["operator.json", "kept/deep/operator.json"] {
+        let mut case = Case::new("operator-inside");
+        let path = case.evidence.join(inside);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        let snapshot = case.scratch.0.join("snapshot");
+        snapshot_at(&mut case, &snapshot);
+        case.operator_at = Some(path);
+        refused_with_no_call(&mut case, "the operator file", INSIDE);
+    }
+
+    let mut case = Case::new("operator-linked");
+    let kept = case.evidence.join("kept");
+    fs::create_dir(&kept).expect("the directory is made");
+    let link = case.scratch.0.join("link");
+    if !linked(&kept, &link) {
+        return;
+    }
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(link.join("operator.json"));
+    refused_with_no_call(&mut case, "the operator file", INSIDE);
+}
+
+#[test]
+fn a_snapshot_inside_the_evidence_directory_or_equal_to_it_is_refused_with_no_call() {
+    let mut case = Case::new("snapshot-inside");
+    let inside = case.evidence.join("snapshot");
+    copy_snapshot(&case, &inside);
+    snapshot_at(&mut case, &inside);
+    refused_with_no_call(&mut case, "the snapshot", INSIDE);
+
+    let mut case = Case::new("snapshot-relative");
+    copy_snapshot(&case, &case.evidence.join("snapshot"));
+    set(
+        &mut case.operator,
+        &["snapshot"],
+        string("evidence/snapshot"),
+    );
+    refused_with_no_call(&mut case, "the snapshot", INSIDE);
+
+    let mut case = Case::new("snapshot-equal");
+    let evidence = case.evidence.clone();
+    copy_snapshot(&case, &evidence);
+    snapshot_at(&mut case, &evidence);
+    refused_with_no_call(&mut case, "the snapshot", INSIDE);
+
+    let mut case = Case::new("snapshot-linked");
+    let inside = case.evidence.join("snapshot");
+    copy_snapshot(&case, &inside);
+    let link = case.scratch.0.join("link");
+    if !linked(&inside, &link) {
+        return;
+    }
+    snapshot_at(&mut case, &link);
+    refused_with_no_call(&mut case, "the snapshot", INSIDE);
+}
+
+#[test]
+fn a_snapshot_path_that_cannot_be_resolved_is_refused_with_no_call() {
+    let mut case = Case::new("snapshot-loop");
+    let (one, other) = (case.scratch.0.join("one"), case.scratch.0.join("other"));
+    if !(linked(&other, &one) && linked(&one, &other)) {
+        return;
+    }
+    snapshot_at(&mut case, &one);
+    refused_with_no_call(
+        &mut case,
+        "the snapshot cannot be resolved: symlink loop from ",
+        "",
+    );
+}
+
+#[test]
+fn an_operator_file_and_a_snapshot_beside_the_evidence_directory_run_to_the_end() {
+    let mut case = Case::new("beside");
+    let beside = case.scratch.0.join("evidence-snapshot");
+    fs::rename(case.scratch.0.join("snapshot"), &beside).expect("the snapshot is renamed");
+    set(
+        &mut case.operator,
+        &["snapshot"],
+        string("evidence-snapshot"),
+    );
+    case.operator_at = Some(case.scratch.0.join("evidence-operator.json"));
+    assert_eq!(case.run(), 0, "{}", case.output());
+    assert!(
+        case.evidence.join("injection/stopped.json").is_file(),
+        "{}",
+        case.output()
+    );
+}

@@ -91,16 +91,7 @@ pub fn check_reviewed(
             abort_path, steps, now, stop, limit,
         )));
     };
-    let root = resolved(evidence, "the evidence directory")?;
-    need(
-        !resolved(reviewed, "the reviewed record")?.starts_with(&root),
-        || {
-            sentence!(
-                "the reviewed record lies inside the evidence directory, where the judge admits no file \
-             outside its layout; keep it outside"
-            )
-        },
-    )?;
+    kept_outside(evidence, &[(reviewed, "the reviewed record")])?;
     let raw = read_bytes(reviewed, &Text::from("the reviewed record"), limit)?;
     let abort_raw = read_bytes(abort_path, &Text::from("abort.json"), limit)?;
     let record = parsed(&raw, &Text::from("the reviewed record"))?;
@@ -278,6 +269,20 @@ fn same_request(one: &Object, stop: &Request) -> bool {
     text_at(one, "instance") == stop.instance()
         && text_at(one, "identity") == stop.identity()
         && number_at(one, "time") == stop.time()
+}
+
+pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refusal> {
+    let root = resolved(evidence, "the evidence directory")?;
+    for (path, what) in files {
+        need(!resolved(path, what)?.starts_with(&root), || {
+            sentence!(
+                *what,
+                " lies inside the evidence directory, where the judge admits no file outside its \
+                 layout; keep it outside"
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// `resolved` follows the links of `path` and returns it absolute. For a path with a NUL byte it

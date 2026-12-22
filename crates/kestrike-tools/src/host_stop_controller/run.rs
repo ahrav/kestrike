@@ -26,8 +26,9 @@ use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
     DETAIL_MAX, Files, LockError, Number, ProbeError, Run, SKEW_SECONDS, STEPS_LINE, Seam,
-    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, lock, posix_seconds, probe,
-    read_bytes, read_json, read_operator, read_snapshot, steps_tail, sync_directory,
+    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, kept_outside, lock,
+    posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot, steps_tail,
+    sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -308,6 +309,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 " exists: a run's marks are written once",
             )));
         }
+        let inputs = [
+            (self.operator.path(), "the operator file"),
+            (self.operator.snapshot(), "the snapshot"),
+        ];
+        kept_outside(&root, &inputs)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
         let copy = beside(&root, "package.json");
         if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {

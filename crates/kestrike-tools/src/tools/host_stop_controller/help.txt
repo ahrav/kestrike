@@ -56,7 +56,10 @@ The snapshot directory, written by the store's reader:
      steps that are empty or have no UTF-8 form; a GD-2 prerequisite that holds the catalog's mark of one not met
      (`TBD` of `crates/kestrike-tools/src/gameday/constants.rs`); an evidence directory that is unnamed, missing, a
      link, holds an entry `injection`, takes no unnamed file it can link, or whose `package.json` is no regular file
-     of the `--package` bytes; a snapshot path or alarm name with a control character or no UTF-8 form.
+     of the `--package` bytes; an operator file or a snapshot that lies inside the evidence directory once each path is
+     resolved with its links, compared component by component, a snapshot that is the directory itself included, or
+     one of those paths that cannot be resolved; a snapshot path or alarm name with a control character or no UTF-8
+     form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
   3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (the judge

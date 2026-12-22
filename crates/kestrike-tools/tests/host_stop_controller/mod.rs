@@ -18,6 +18,7 @@ mod link_states;
 mod linked;
 mod locks;
 mod marks;
+mod outside;
 mod plane;
 mod refusals;
 mod restore;
@@ -161,6 +162,7 @@ pub(crate) struct Case {
     pub(crate) scratch: Scratch,
     pub(crate) operator: Value,
     pub(crate) operator_text: Option<String>,
+    pub(crate) operator_at: Option<PathBuf>,
     pub(crate) package: PathBuf,
     pub(crate) evidence: PathBuf,
     pub(crate) catalog: PathBuf,
@@ -212,6 +214,7 @@ impl Case {
             scratch,
             operator: o,
             operator_text: None,
+            operator_at: None,
             evidence,
             catalog,
             plane: Rc::new(RefCell::new(state)),
@@ -244,7 +247,13 @@ impl Case {
             .operator_text
             .clone()
             .unwrap_or_else(|| format!("{}\n", json(&self.operator)));
-        write(&self.scratch, "operator.json", text.as_bytes())
+        match &self.operator_at {
+            Some(path) => {
+                fs::write(path, text).expect("the operator file is written");
+                path.clone()
+            }
+            None => write(&self.scratch, "operator.json", text.as_bytes()),
+        }
     }
 
     pub(crate) fn plant(&self, plant: Plant) {
