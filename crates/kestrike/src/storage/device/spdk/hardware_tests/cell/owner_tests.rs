@@ -4375,6 +4375,31 @@ fn drained<'a>(
     all
 }
 
+/// After a get starts, `failed_behind_its_first` drains `ops`. It lets the sole command ready at `Stage::Execute` complete and faults each later command at that stage with `Kernel(-5)`.
+///
+/// # Panics
+///
+/// `failed_behind_its_first` panics unless one command is ready at the call and at least one later command is faulted.
+fn failed_behind_its_first<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    control: &SimControl,
+) -> Vec<(u64, Outcome)> {
+    use crate::storage::device::sim::{Fault, Stage};
+    let first = control.ready(Stage::Execute);
+    assert_eq!(first.len(), 1, "the get's first command");
+    let mut later = 0;
+    let ended = drained(ops, || {
+        for token in control.ready(Stage::Execute) {
+            if token != first[0] {
+                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                later += 1;
+            }
+        }
+    });
+    assert!(later > 0, "a command behind the first failed");
+    ended
+}
+
 #[test]
 fn a_granted_fill_revoked_in_flight_returns_its_record_to_the_same_seam() {
     failed_in_flight(true);
@@ -5102,7 +5127,6 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 #[test]
 fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
  {
-    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5159,18 +5183,7 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     for (seed, get, outcome) in rows {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
         assert_eq!(ops.start(0, get), None);
-        let first = control.ready(Stage::Execute);
-        assert_eq!(first.len(), 1, "the get's first command");
-        let mut later = 0;
-        let ended = drained(&mut ops, || {
-            for token in control.ready(Stage::Execute) {
-                if token != first[0] {
-                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                    later += 1;
-                }
-            }
-        });
-        assert!(later > 0, "seed {seed}: a command behind the first failed");
+        let ended = failed_behind_its_first(&mut ops, &control);
         assert_eq!(ended, [(0, outcome)], "seed {seed} class {}", get.class);
     }
     let hit = drive(
@@ -5189,7 +5202,6 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
 
 #[test]
 fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_max() {
-    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5212,18 +5224,7 @@ fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_
         ..request(Op::Get, 1)
     };
     assert_eq!(ops.start(0, get), None);
-    let first = control.ready(Stage::Execute);
-    assert_eq!(first.len(), 1, "the get's first command");
-    let mut later = 0;
-    let failed = drained(&mut ops, || {
-        for token in control.ready(Stage::Execute) {
-            if token != first[0] {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                later += 1;
-            }
-        }
-    });
-    assert!(later > 0, "a command behind the first failed");
+    let failed = failed_behind_its_first(&mut ops, &control);
     assert_eq!(
         failed,
         [(0, Outcome::Error)],
