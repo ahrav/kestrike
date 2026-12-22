@@ -2552,7 +2552,7 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
     }
 }
 
-/// Neither the admission nor the rule reads the expected outcomes through a link. Behind a link
+/// Neither the admission nor the rule reads the expected outcomes through a link below the top. Behind a link
 /// at the file, the admission's own read of the declaration, which the catalog's lookup asks
 /// for over the fixture's Quint record, ends the run in the crash of an unreadable declaration
 /// that names the link: with no credit, beside a held status with and without a gate in the

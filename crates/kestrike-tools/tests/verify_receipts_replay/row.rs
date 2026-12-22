@@ -1595,7 +1595,7 @@ pub(super) fn ran(case: &Case) -> Ran {
     let credited = tool(&top, &step);
     let receipt = within("receipt.json");
     if case.standin == "linked-pins" {
-        // The admission ahead of a credit reads the Quint declaration through no link: over a
+        // The admission ahead of a credit reads the Quint declaration through no link below the top: over a
         // commit that holds a link there and this fixture's catalog, whose Quint records are
         // shape-valid, `credit` ends in the crash that names the link and
         // leaves no entry at the receipt's name, so the evidence directory holds no receipt.
@@ -3002,7 +3002,7 @@ const QUINT: &[Case] = &[
         row: MODEL_ROW, standin: "untracked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit holds as a link",
-        shows: "one full commit: a link at the declaration's path compares equal by its text; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt. The evidence directory that the run names holds no receipt of the lane: the admission ahead of a credit reads the declaration through no link and ends the credit in its crash",
+        shows: "one full commit: a link at the declaration's path compares equal by its text; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt. The evidence directory that the run names holds no receipt of the lane: the admission ahead of a credit reads the declaration through no link below the top and ends the credit in its crash",
         row: MODEL_ROW, standin: "linked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
