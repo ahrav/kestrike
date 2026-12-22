@@ -336,6 +336,28 @@ statements, and what does not:
   2 with one line on standard error and printed nothing. It ran 0 times as root, 0 times under dash, 0 times beside
   a running bind and 0 times for a device whose lock a driver write held, so no run shows an override line that is
   absent above the count.
+- The series of starts and its rule (step 3's Deviation): the rule's rows are the crate's two readings,
+  `Host::registered_through` and `Host::opened_through`, in a test build, called in the order of
+  `Host::check_unused`, on one aarch64 host (Graviton4 with 32 vCPUs, Amazon Linux 2023, Linux 6.12), over a planted
+  table of 400 sleeping processes with 8,800 descriptors in a PID namespace made for each row, where a ring
+  reading's window lasts 146 to 148 ms. No row is a bind, and none ran as root: the capability test was planted to
+  pass. A sampler that starts no task read the `processes` line each 10 ms over 20 s ahead of each of 12 rows, with
+  other work on the host beside 3 of them. With a longest span with no start of 290 ms and above the check answered,
+  2 rows of 2; below 140 ms it was refused, 2 of 2; between them it answered in 7 rows of 8, in 2 to 38 s. So the
+  rule decides 4 of its 12 rows. The share of readings 100 ms apart with no start sorted none of them: the three
+  refused rows read 0.015, 0.175 and 0.185, and answered rows read 0.000, 0.035, 0.055 and 0.140; beside 10 starts
+  at once each 200 ms the share read 0 of 200, and the check answered in 2.1 to 3.5 s, 3 rows of 3. One check moved
+  the host's count of starts by 388 to 490 on that table with no starter beside it. The script,
+  `scripts/bind-starts.sh`, ran 7 times on one aarch64 host (Linux 6.12, bash 5.2) as an unprivileged user, beside
+  that host's own starts. Over 5 seconds it took 453 readings in each of 5 runs, and over its 20 seconds 1,811 in 1
+  run. Alone, in 4 runs, it counted 85 to 431 starts in 5 seconds and 1,021 in 20, and printed longest spans of 651
+  to 994 ms and `span: at twice the window or above` against a window of 147 ms. Beside a shell loop that started a
+  task each 130 ms it printed 121 ms and `span: below the window`, 2 runs of 2, and beside one each 250 ms, 243 ms
+  and `span: between the window and twice the window`, 1 run. Its cases ran there over a scratch file in the place
+  of `/proc/stat`: for a file that stood unchanged it printed 0 starts and a span of the series' whole length, and
+  for a file whose count rose each 250 ms, a count of starts that is a multiple of each rise and a span under the
+  series' length. It ran 0 times as root, 0 times on a cache host and 0 times behind a refused bind: no row pairs
+  the script's span with a bind's answer, and the rule's rows used another sampler than the script.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -1021,16 +1043,28 @@ What the read does not see:
     reading the check tests the tool's capability and user namespace, so a tool without them prints the
     capability's label and no reading's.
   - `kestrike-bind: identity: unverifiable what=processes-moving` and
-    `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the
-    reading's 300 windows. Run step 2 and this step again once the starts have stopped; where the host's
-    ordinary load keeps starting tasks, escalate to `{escalation_owner}` with the output, the time the refused
-    command ran and a series of readings of the `processes` line of `/proc/stat` taken 100 ms apart, the wait
-    behind each pass, over a stated span. A window of the check is one pass and the wait behind it, so it lasts
-    100 ms and the pass's time: the share of the series' intervals with no start is an upper bound on the share
-    of the check's windows with no start, and the time the command ran, divided by the 300 windows of the
-    reading that refused, is an upper bound on a window's mean length. The check judges each window and ends at
-    the first with no start, so two readings a span apart, which give a mean rate alone, cannot tell a host
-    whose starts come in clusters, which passes, from a host with a start in every window, which never does.
+    `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the reading's
+    300 windows. A window of the check is one pass and the wait behind it, so it lasts 100 ms and the pass's time,
+    and the time the refused command ran, divided by the 300 windows of the reading that refused, is an upper bound
+    on a window's mean length. Note the time the refused command ran, in seconds. Then take a series of the host's
+    starts, with no bind running and nothing else started on `{bind_host}` meanwhile, since a bind's own check
+    starts tasks, which a series taken beside it counts: where `sha256sum {bind_checkout}/scripts/bind-starts.sh`
+    prints `ce32c5cf611c3658a52dd7cad6859e9b3a05ca975535cfd59d7059a2a873a00c`, run
+    `bash {bind_checkout}/scripts/bind-starts.sh <seconds>` with that time, and where it prints another digest or an
+    error, run no script and escalate with the tool's output and that time. The script reads the `processes` line of
+    `/proc/stat` each 10 ms for 20 seconds, starts no task while it reads, and prints the longest span with no
+    start, the window, which is that time over 300, and one `span:` line that holds the two against each other.
+    `span: at twice the window or above`: a span of that length holds a whole window wherever the windows fall; run
+    step 2 and this step again. `span: below the window`: no span of the series holds a window, and the check cannot
+    answer while the host starts tasks so; run no bind again, and escalate to `{escalation_owner}` with the tool's
+    output, the time the refused command ran and the series' output. What can change it is a host that starts fewer
+    tasks or holds fewer processes and open descriptors, which shortens the window (What has been run), and that is
+    `{escalation_owner}`'s to order, by the procedure of the service that makes the starts or holds the descriptors.
+    `span: between the window and twice the window`: the check may answer; run step 2 and this step again, with a
+    wait for that run of at least the time the refused command ran, so that the wait holds a refusal, and where it
+    refuses again, escalate to `{escalation_owner}` with both outputs and the series' output. The rule is measured
+    on 12 rows, of which it decided 4 (What has been run), and the share of the series' readings with no start
+    bounds nothing: a host whose starts come in clusters passes, and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
     allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;

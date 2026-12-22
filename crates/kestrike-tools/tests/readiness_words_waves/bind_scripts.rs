@@ -1,5 +1,8 @@
 use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use kestrike_tools::python::hexdigest;
 
@@ -9,6 +12,7 @@ use crate::readiness_words::top;
 
 const RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
 const TIMEOUT_READS: &str = "scripts/bind-timeout-reads.sh";
+const STARTS: &str = "scripts/bind-starts.sh";
 const BOOT: &str = "11111111-2222-3333-4444-555555555555";
 const VOLUME: &str = "vol-0123456789abcdef0";
 const CONTROLLER: &str = "0000:00:1f.0";
@@ -115,6 +119,7 @@ fn named_by_digest(runbook: &str, script: &str) {
 fn the_bind_runbook_names_each_script_of_step_3_by_the_sha_256_of_its_bytes() {
     let runbook = joined(&read(RUNBOOK));
     named_by_digest(&runbook, TIMEOUT_READS);
+    named_by_digest(&runbook, STARTS);
 }
 
 #[test]
@@ -259,4 +264,135 @@ fn the_timeout_read_reads_nothing_for_an_argument_outside_its_form() {
         assert_eq!(ran.out, "", "{arguments:?}");
         assert_eq!(ran.err, format!("bind-timeout-reads.sh: {said}\n"));
     }
+}
+
+fn series(text: &str, arguments: &[&str]) -> Ran {
+    shell(
+        "exec bash -c \"$0\" bind-starts.sh \"$@\"",
+        &[&[text], arguments].concat(),
+        &[],
+    )
+}
+
+fn span(ran: &Ran) -> (u64, String) {
+    assert_eq!(ran.err, "");
+    assert_eq!(ran.code, Some(0));
+    let lines = ran.lines();
+    assert_eq!(lines.len(), 4, "{}", ran.out);
+    let longest = lines[1]
+        .strip_prefix("longest span with no start: ")
+        .and_then(|rest| rest.strip_suffix(" ms"))
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("{}", ran.out));
+    (longest, lines[0].to_owned())
+}
+
+#[test]
+fn the_start_series_holds_its_longest_span_with_no_start_against_the_window() {
+    let tree = Tree::new();
+    let root = tree.path().to_str().expect("the scratch path is UTF-8");
+    let stat = format!("{root}/stat");
+    written(
+        &stat,
+        "cpu  1 2 3\nintr 7\nprocesses 4242\nprocs_running 1\n",
+    );
+    let text = fs::read_to_string(top().join(STARTS)).expect("the script is read");
+    let text = rewritten(&text, "/proc/stat", &stat);
+    for (seconds, window) in [("44.1", 147), ("450", 1500), ("900", 3000)] {
+        let ran = series(&text, &[seconds, "2"]);
+        let (longest, first) = span(&ran);
+        assert!(first.ends_with(", 0 starts"), "{first}");
+        assert!(longest >= 2000, "{}", ran.out);
+        let ran_ms = if seconds == "44.1" {
+            44100
+        } else {
+            window * 300
+        };
+        let said = if longest >= 2 * window {
+            "span: at twice the window or above"
+        } else if longest < window {
+            "span: below the window"
+        } else {
+            "span: between the window and twice the window"
+        };
+        assert_eq!(
+            ran.lines()[2..],
+            [
+                format!("window: {window} ms, the {ran_ms} ms the command ran over 300").as_str(),
+                said,
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_start_series_ends_a_span_at_each_reading_that_finds_the_count_moved() {
+    let tree = Tree::new();
+    let root = tree.path().to_str().expect("the scratch path is UTF-8");
+    let stat = format!("{root}/stat");
+    let staged = format!("{root}/stat.next");
+    written(&stat, "processes 100\n");
+    let text = fs::read_to_string(top().join(STARTS)).expect("the script is read");
+    let text = rewritten(&text, "/proc/stat", &stat);
+    let done = AtomicBool::new(false);
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut count = 100;
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+                count += 3;
+                written(&staged, &format!("processes {count}\n"));
+                fs::rename(Path::new(&staged), Path::new(&stat)).expect("the count is published");
+            }
+        });
+        let ran = series(&text, &["44.1", "3"]);
+        done.store(true, Ordering::Relaxed);
+        ran
+    });
+    let (longest, first) = span(&ran);
+    let seen: u64 = first
+        .rsplit_once(", ")
+        .and_then(|(_, rest)| rest.strip_suffix(" starts"))
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("{first}"));
+    assert!(seen >= 6 && seen.is_multiple_of(3), "{first}");
+    assert!(longest <= 1500, "{}", ran.out);
+}
+
+#[test]
+fn the_start_series_reads_nothing_for_an_argument_outside_its_form_or_a_table_with_no_count() {
+    let tree = Tree::new();
+    let root = tree.path().to_str().expect("the scratch path is UTF-8");
+    let stat = format!("{root}/stat");
+    written(&stat, "cpu  1 2 3\nprocesses many\n");
+    let text = fs::read_to_string(top().join(STARTS)).expect("the script is read");
+    for (arguments, said) in [
+        (&[][..], "usage: bind-starts.sh SECONDS [SPAN]"),
+        (&["44.1", "2", "3"], "usage: bind-starts.sh SECONDS [SPAN]"),
+        (
+            &["44,1"],
+            "SECONDS is no decimal number of seconds, as 44.1",
+        ),
+        (&["0.000"], "SECONDS is 0"),
+        (
+            &["44.1", "0"],
+            "SPAN is no whole number of seconds from 1 to 9999",
+        ),
+        (
+            &["44.1", "2.5"],
+            "SPAN is no whole number of seconds from 1 to 9999",
+        ),
+    ] {
+        let ran = series(&text, arguments);
+        assert_eq!(ran.code, Some(2), "{arguments:?}");
+        assert_eq!(ran.out, "", "{arguments:?}");
+        assert_eq!(ran.err, format!("bind-starts.sh: {said}\n"));
+    }
+    let ran = series(&rewritten(&text, "/proc/stat", &stat), &["44.1", "2"]);
+    assert_eq!(ran.code, Some(2));
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        format!("bind-starts.sh: {stat} holds no processes line that could be read\n")
+    );
 }
