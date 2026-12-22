@@ -128,7 +128,7 @@
   {"case": "a_committed_control_plane_runbook_gives_no_leave_in_step_1_to_restart_a_unit_held_by_step_r1",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["it gives no leave to restart a unit held by [RB-store-degraded step R1]"],
+   "in": ["it gives no leave to restart a unit held by [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)"],
    "out": ["under the hold of step 3"]},
   {"case": "a_committed_restart_reads_step_r1_s_evidence_again_ahead_of_each_start_a_responder_issues",
    "document": "docs/runbooks/failover/RB-control-plane.md",
