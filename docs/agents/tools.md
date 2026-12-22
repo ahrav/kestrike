@@ -1341,20 +1341,54 @@ and its harnesses, so the lane lists and runs the package's library target alone
 the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
 such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
 the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
+The recorded listings name every harness under the one file key `crates/kestrike/src/lib.rs`, a
+form no build of the recorded checkout writes. The replay gives each of them the two sources of
+that checkout that spell `kani::proof` as its file keys, with the first name under the first and
+the others under the second, and a row that reads such a listing, or a blob that holds its
+SHA-256, takes stated difference 17.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
 
-The judge's source rule (`check_surface` of `crates/kestrike-tools/src/kani/surface.rs`) holds the
-declared sources to the library target by path: a `kani::` path in a declared source is refused where
-the source stands outside `crates/kestrike/src`, under its `bin` directory, at its `main.rs`, or at the
-`path` of a `[[bin]]`, `[[test]]`, `[[example]]` or `[[bench]]` table of the package's manifest. A
-target path in that manifest that is absolute or climbs above the checkout is refused by the target's
-name and the path. The rule reads the source's path and the manifest. It reads no module tree and no
-`cfg`, and it takes Cargo's default layout, a library rooted at `src/lib.rs` and binaries found under
-`src/bin`. So a file under `src` passes it where no module of the library declares the file, where
-only a module that the Kani build leaves out declares it, and where only another target's root
-includes it.
+The judge reads the local packages that a build of `kestrike` compiles: `PACKAGES` of
+`crates/kestrike-tools/src/kani/surface.rs` names `crates/kestrike`, `crates/spdk-sys` and
+`crates/kept-threads`. It scans the tracked Rust sources of each for Kani spellings, checks the
+manifest of each for Kani configuration, and binds each tracked file of each in a receipt. The list is
+held to the checkout in two directions. `packages` walks the manifests from `crates/kestrike`: each
+entry with a `path` in a `dependencies` or `build-dependencies` table, at top level or under a
+`target`, reaches a package, an entry with `workspace = true` takes its `path` from the workspace's
+`dependencies`, and a `patch` or `replace` entry of the workspace's manifest with a `path` counts as
+reached. A reached package outside the list is refused by the manifest, the entry and the package, so a
+further package is named and not passed over. `build_sources` then refuses a listed package that Git
+tracks files of and that no entry reaches. A listed package that the checkout holds no tracked file of
+is not read: the recorded checkout of the replay reaches `crates/spdk-sys` alone, and its rows keep the
+two packages they were recorded with. The walk leaves `dev-dependencies` out, since the lane's build,
+`cargo kani --lib`, compiles none: a listing and a batch of Kani 0.68.0 on this tree compiled
+`kestrike`, `spdk-sys` and `kept-threads` and no dev-dependency. An entry whose form does not say
+whether it names a local package is refused by name.
+
+Two rules hold a declared source to the library target, and each decides what the other cannot.
+
+- The path rule (`check_surface`) decides for every `kani::` path of a declared source, a harness or
+  not. The path is refused where the source stands outside `crates/kestrike/src`, under its `bin`
+  directory, at its `main.rs`, or at the `path` of a `[[bin]]`, `[[test]]`, `[[example]]` or
+  `[[bench]]` table of the package's manifest. A target path in that manifest that is absolute, climbs
+  above the checkout or passes through a symbolic link is refused by the target's name and the path.
+  The rule reads the source's path and the manifest. It reads no module tree and no `cfg`, and it takes
+  Cargo's default layout, a library rooted at `src/lib.rs` and binaries found under `src/bin`.
+- The listing rule (`check_listed`, in the judgment) decides whether the build compiles a harness
+  source. Kani 0.68.0 keys `standard-harnesses` of `kani-list.json` by the checkout path of the file in
+  which a harness's item stands: the module's file, also under `#[path]`; an included file for an item
+  that `include!` brings in; the file that defines a macro for a harness whose item stands in the
+  macro's body; and the calling file for an item the call hands to a macro. That is the file in which
+  the source rule reads the spelling `kani::proof`. So each declared source that spells `kani::proof`
+  must be a file key with a harness under it, or the judgment refuses by the source's name, and each
+  such key must be one of those sources, or the judgment refuses by the key. A file under `src` that
+  no module declares, or that only a module the Kani build leaves out declares, has no key.
+
+The path rule alone decides for a declared source that spells no `kani::proof`, such as one that
+holds symbolic constructors: the listing holds no key for it. The command `inventory` compares the
+listing's harness names with the declaration and runs neither rule.
 
 ## The bounded start
 

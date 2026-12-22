@@ -6,7 +6,9 @@ use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::surface::{ended, exited, listed};
-use super::{COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, build_sources, compiled_sources};
+use super::{
+    COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, PACKAGES, build_sources, compiled_sources,
+};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::genmc::refusal::{Code, Error};
@@ -320,37 +322,83 @@ fn a_listing_that_names_no_file_is_a_tool_failure() {
     assert_eq!((code, reason.as_str()), (Code::ToolFailure, empty));
 }
 
-/// The listing the surface check and the committed list read holds a file of each compiled
-/// package and the file from outside them. A listing of the outside file alone, of one package
-/// with it, and of the two packages without it each name a file, so the refusal of an empty
-/// listing passes them: each is refused by the sentence of what it lacks, and the whole listing
-/// is given as [`compiled_sources`] gives it.
+fn manifested(top: &Path, reached: &[&str]) {
+    let entries: String = reached
+        .iter()
+        .map(|package| {
+            let name = package.rsplit('/').next().expect("a package has a name");
+            format!("{name} = {{ path = \"../{name}\" }}\n")
+        })
+        .collect();
+    let package = format!("[package]\nname = \"x\"\n\n[dependencies]\n{entries}");
+    fs::write(top.join("Cargo.toml"), "[workspace]\n").expect("the workspace's manifest");
+    for (directory, text) in std::iter::once((PACKAGES[0], package.as_str())).chain(
+        reached
+            .iter()
+            .map(|package| (*package, "[package]\nname = \"y\"\n")),
+    ) {
+        fs::create_dir_all(top.join(directory)).expect("the package is made");
+        fs::write(top.join(directory).join("Cargo.toml"), text).expect("the manifest");
+    }
+}
+
 #[test]
 fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_failure() {
     let outside = INCLUDED[0];
-    let [package, dependency] = COMPILED;
+    let [package, dependency, further] = PACKAGES;
     let lacks =
         |package: &str| format!("git ls-files lists no file of the compiled package {package}");
     let unlisted = format!(
         "git ls-files does not list {outside}, which a build of the compiled packages includes"
     );
+    let unreached = |package: &str| {
+        format!(
+            "git ls-files lists files of {package}, a package the judge reads, and no path \
+             dependency reaches it from {}: the judge's list names a package the build does not \
+             compile",
+            PACKAGES[0]
+        )
+    };
     let files = [
         format!("{package}/src/lib.rs"),
         format!("{dependency}/build.rs"),
         outside.to_owned(),
+        format!("{further}/src/lib.rs"),
     ];
-    // A path that opens with a package's name and is no path under it is no file of the package.
     let beside = format!("{package}-tools/src/lib.rs");
-    let rows: [(Vec<&str>, Option<String>); 6] = [
-        (vec![outside], Some(lacks(package))),
-        (vec![&files[0], outside], Some(lacks(dependency))),
-        (vec![&files[1], outside], Some(lacks(package))),
-        (vec![&beside, &files[1], outside], Some(lacks(package))),
-        (vec![&files[0], &files[1]], Some(unlisted)),
-        (vec![&files[0], &files[1], outside], None),
+    let two = [dependency];
+    let three = [dependency, further];
+    let rows: [(&[&str], Vec<&str>, Option<String>); 10] = [
+        (&two, vec![outside], Some(lacks(package))),
+        (&two, vec![&files[0], outside], Some(lacks(dependency))),
+        (&two, vec![&files[1], outside], Some(lacks(package))),
+        (
+            &two,
+            vec![&beside, &files[1], outside],
+            Some(lacks(package)),
+        ),
+        (
+            &two,
+            vec![package, &files[1], outside],
+            Some(lacks(package)),
+        ),
+        (&two, vec![&files[0], &files[1]], Some(unlisted)),
+        (&two, vec![&files[0], &files[1], outside], None),
+        (
+            &two,
+            vec![&files[0], &files[1], outside, &files[3]],
+            Some(unreached(further)),
+        ),
+        (
+            &three,
+            vec![&files[0], &files[1], outside],
+            Some(lacks(further)),
+        ),
+        (&three, vec![&files[0], &files[1], outside, &files[3]], None),
     ];
-    for (number, (listing, refusal)) in rows.into_iter().enumerate() {
+    for (number, (reached, listing, refusal)) in rows.into_iter().enumerate() {
         let scratch = Scratch::new("surface");
+        manifested(&scratch.0, reached);
         let printed: String = listing.iter().map(|name| format!("{name}\\0")).collect();
         let environ = stand_in(&scratch, &format!("printf '{printed}'"));
         let sources = build_sources(&scratch.0, &environ);
@@ -359,11 +407,18 @@ fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_fail
                 let (code, reason) = refused(sources);
                 assert_eq!((code, reason), (Code::ToolFailure, refusal), "row {number}");
             }
-            None => assert_eq!(
-                sources.expect("the whole listing"),
-                compiled_sources(&scratch.0, &environ, &INCLUDED).expect("the stand-in lists"),
-                "row {number}"
-            ),
+            None => {
+                let mut wanted = vec![PathBuf::from("Cargo.toml")];
+                wanted.extend(
+                    std::iter::once(package)
+                        .chain(reached.iter().copied())
+                        .map(|package| Path::new(package).join("Cargo.toml")),
+                );
+                let mut tracked: Vec<PathBuf> = listing.iter().map(PathBuf::from).collect();
+                tracked.sort();
+                wanted.extend(tracked);
+                assert_eq!(sources.expect("the whole listing"), wanted, "row {number}");
+            }
         }
     }
 }
