@@ -360,12 +360,6 @@ set -eu
 case " $* " in
   *" config "*) echo '{}' ; exit 0 ;;
 esac
-if [ -n "${STUB_GATED:-}" ] && [ "$1" = kani ]; then
-    case " $* " in
-        *" --lib "*) ;;
-        *) printf 'error: %s\n' "$STUB_GATED" >&2; exit 101 ;;
-    esac
-fi
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
     exit 0
