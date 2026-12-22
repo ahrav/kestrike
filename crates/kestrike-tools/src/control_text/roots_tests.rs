@@ -881,23 +881,32 @@ fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declarat
     assert!(declares("known::t").unwrap());
 }
 
-/// A rename behind the hold changes the package path. In a case-folding directory, the caller's
-/// spelling can differ from the stored entry name.
+/// On a case-folding directory the kernel can spell a package otherwise than its caller does.
+/// The rename models the difference between the held package's path and the caller's spelling.
+/// The caller's spelling is vacant after the rename when `taken` is false and names a
+/// replacement directory when `taken` is true.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_spliced() {
-    let scratch = Scratch::new("sibling-respelled");
-    let package = scratch.0.join("package");
-    let source = package.join("src");
-    fs::create_dir_all(&source).unwrap();
-    let inside = source.join("inside");
-    fs::write(&inside, "body").unwrap();
-    let moved = scratch.0.join("moved");
-    let respelled = || fs::rename(&package, &moved).unwrap();
-    assert_eq!(
-        sibling_with(&inside, &package, respelled).as_deref(),
-        Some("body")
-    );
+    for taken in [false, true] {
+        let scratch = Scratch::new("sibling-respelled");
+        let package = scratch.0.join("package");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let inside = source.join("inside");
+        fs::write(&inside, "body").unwrap();
+        let respelled = || {
+            fs::rename(&package, scratch.0.join("moved")).unwrap();
+            if taken {
+                fs::create_dir(&package).unwrap();
+            }
+        };
+        assert_eq!(
+            sibling_with(&inside, &package, respelled).as_deref(),
+            Some("body"),
+            "a directory at the caller's spelling: {taken}"
+        );
+    }
 }
 
 /// The held package is the directory the caller's path named at the hold, so an include is judged
