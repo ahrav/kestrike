@@ -1259,11 +1259,12 @@ impl<'a> Zone<'a> {
 
     fn undated(&self, view: &HostView, records: &ShardRecords) -> bool {
         let record = &records.record;
-        if records.active.live(view.entry.host).is_none() || self.protected(records) {
+        if records.active.enrolled(view.entry.host).is_none() || self.protected(records) {
             return false;
         }
         let open_us = self.exposure.of(record.shard, self.now_us).unwrap_or(0);
-        let opened_us = self.now_us.saturating_sub(open_us);
+        let owned_us = (self.exposure).owned_us(record.shard, record.owner, self.now_us);
+        let opened_us = self.now_us.saturating_sub(open_us).max(owned_us);
         let answered = (view.preceded_us).is_some_and(|read_us| read_us >= opened_us);
         view.advanced_us.is_some_and(|advanced_us| {
             advanced_us < opened_us || (advanced_us > opened_us && !answered)
@@ -3227,6 +3228,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             plan.shards = held.shards().iter().map(unobserved).collect();
             plan.holds.operator = held.zone_hold();
+        }
+        if let Ok(view) = &observation.zone {
+            let read =
+                (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+            for ShardRecords { record, .. } in read {
+                memory.exposure.own(record.shard, record.owner, now_us);
+            }
         }
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {

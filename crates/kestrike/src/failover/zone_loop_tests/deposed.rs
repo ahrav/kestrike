@@ -6,7 +6,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Population;
-use crate::failover::zone_loop::directory::Color;
+use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -472,29 +472,57 @@ fn a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover() 
 }
 
 #[test]
-fn the_dated_reading_s_limit_a_last_report_passes_where_the_exposure_clock_stood_open_at_the_takeover()
- {
-    for shape in 0..4 {
-        let mut cell = protected(6);
+fn a_deposed_owner_is_not_named_where_the_exposure_clock_stood_open_at_the_takeover() {
+    let cells = [6, 2]
+        .into_iter()
+        .flat_map(|hosts| (0..4).map(move |shape| (hosts, shape)));
+    for (hosts, shape) in cells {
+        let mut cell = protected(hosts);
         let record = cell.shard(1);
         let last = shapes(&record)[shape].clone();
         cell.fixture.world.faults.instances = true;
         let survey = seal(&mut cell, record.owner, &last);
         let standby = record.standby.expect("a named standby");
-        assert_eq!(verdict(&survey, standby), HostEvidence::Unknown, "{shape}");
+        assert_eq!(
+            verdict(&survey, standby),
+            HostEvidence::Unknown,
+            "{hosts} hosts, {shape}"
+        );
         cell.fixture.world.faults.instances = false;
         let (deposed, _) = take_over(&mut cell);
         cell.silent.push(deposed.get());
-        let first = round(&mut cell, &[]);
-        assert_eq!(verdict(&first, deposed), HostEvidence::Live, "{shape}");
-        let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
-        assert!(
-            first.plan().steps.iter().any(reserves),
-            "{shape}: {:?}",
-            first.plan()
-        );
-        round(&mut cell, &[]);
-        assert_eq!(cell.shard(1).standby, Some(deposed), "{shape}");
+        for tick in 1..=3 {
+            let survey = round(&mut cell, &[]);
+            if tick == 1 {
+                assert_eq!(
+                    verdict(&survey, deposed),
+                    HostEvidence::Live,
+                    "{hosts} hosts, {shape}"
+                );
+            }
+            let steps = &survey.plan().steps;
+            assert!(
+                !steps.iter().any(|step| names(step, deposed)),
+                "{hosts} hosts, shape {shape}, tick {tick}: {steps:?}"
+            );
+            assert_ne!(
+                cell.shard(1).standby,
+                Some(deposed),
+                "{hosts} hosts, {shape}, tick {tick}"
+            );
+        }
+        if hosts == 2 {
+            cell.silent.clear();
+            let waits = waiting(&cell, deposed);
+            let next = round(&mut cell, &[(deposed, waits)]);
+            let reserves =
+                |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+            assert!(
+                next.plan().steps.iter().any(reserves),
+                "shape {shape}: {:?}",
+                next.plan()
+            );
+        }
         cell.clean();
     }
 }
@@ -637,4 +665,146 @@ fn a_former_owner_whose_held_report_the_opening_survey_reads_again_is_a_candidat
     let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
     assert!(next.plan().steps.iter().any(reserves), "{:?}", next.plan());
     cell.clean();
+}
+
+#[test]
+fn a_reserved_host_that_stops_ahead_of_its_attach_request_is_ended_by_the_stuck_clock() {
+    let retire = |cell: &mut Cell, host: Host| {
+        let mut listing = cell.fixture.listing.clone().unwrap();
+        listing.version += 1;
+        let at = listing.hosts.iter().position(|entry| entry.host == host);
+        listing.hosts[at.unwrap()].state = DirectoryState::Retired;
+        cell.fixture.listing = Some(listing);
+    };
+    let scene = || {
+        let mut cell = protected(7);
+        let closed = round(&mut cell, &[]);
+        assert_eq!(closed.plan().shards[0].state, ShardState::Protected);
+        cell
+    };
+    let reserved = |survey: &Survey| {
+        survey.plan().steps.iter().find_map(|step| match *step {
+            Step::Reserve { host, .. } => Some(host),
+            _ => None,
+        })
+    };
+    let mut probe = scene();
+    let standby = probe.shard(1).standby.expect("a named standby");
+    retire(&mut probe, standby);
+    let stopped = reserved(&round(&mut probe, &[])).expect("a reservation behind the retirement");
+    let mut cell = scene();
+    retire(&mut cell, standby);
+    cell.silent.push(stopped.get());
+    cell.unenrolled.push(stopped.get());
+    let (shard, host, target) = (shard(1), stopped, Target::of(&cell.shard(1)));
+    let mut history = Vec::new();
+    let mut protected = None;
+    for tick in 1..=39 {
+        let survey = round(&mut cell, &[]);
+        let plan = survey.plan();
+        let ends = |step: &Step| matches!(*step, Step::End { host, .. } if host == stopped);
+        let own = plan
+            .steps
+            .iter()
+            .filter(|step| names(step, stopped) || ends(step));
+        history.extend(own.map(|step| (tick, *step)));
+        if plan.shards[0].state == ShardState::Protected {
+            protected.get_or_insert(tick);
+        }
+    }
+    let expected = [
+        (
+            1,
+            Step::Reserve {
+                shard,
+                host,
+                target,
+            },
+        ),
+        (
+            2,
+            Step::RecordAttach {
+                shard,
+                host,
+                target,
+            },
+        ),
+        (
+            3,
+            Step::Attach {
+                shard,
+                host,
+                target,
+            },
+        ),
+        (34, Step::End { shard, host }),
+    ];
+    assert_eq!(history, expected);
+    assert_eq!(protected, Some(39));
+    let named = cell.shard(1).standby;
+    assert!(
+        named.is_some_and(|named| named != stopped && named != standby),
+        "{named:?}"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_deposed_owner_is_dated_against_the_first_survey_that_reads_the_new_owner() {
+    let cells = [6, 2]
+        .into_iter()
+        .flat_map(|hosts| (0..4).map(move |shape| (hosts, shape)));
+    for (hosts, shape) in cells {
+        let mut cell = Cell::new(hosts, 1);
+        let record = cell.shard(1);
+        let last = shapes(&record)[shape].clone();
+        let mut read = None;
+        for _ in 0..40 {
+            if cell.shard(1).standby.is_some() {
+                break;
+            }
+            read = Some(seal(&mut cell, record.owner, &last));
+        }
+        let read = read.expect("a round that designates");
+        assert_ne!(
+            read.plan().shards[0].state,
+            ShardState::Protected,
+            "{hosts} hosts, {shape}"
+        );
+        let (deposed, _) = take_over(&mut cell);
+        cell.silent.push(deposed.get());
+        for tick in 1..=3 {
+            let survey = round(&mut cell, &[]);
+            if tick == 1 {
+                assert_eq!(
+                    verdict(&survey, deposed),
+                    HostEvidence::Live,
+                    "{hosts} hosts, {shape}"
+                );
+            }
+            let steps = &survey.plan().steps;
+            assert!(
+                !steps.iter().any(|step| names(step, deposed)),
+                "{hosts} hosts, shape {shape}, tick {tick}: {steps:?}"
+            );
+            assert_ne!(
+                cell.shard(1).standby,
+                Some(deposed),
+                "{hosts} hosts, {shape}, tick {tick}"
+            );
+        }
+        if hosts == 2 {
+            cell.silent.clear();
+            let waits = waiting(&cell, deposed);
+            let next = round(&mut cell, &[(deposed, waits)]);
+            let reserves =
+                |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+            assert!(
+                next.plan().steps.iter().any(reserves),
+                "shape {shape}: {:?}",
+                next.plan()
+            );
+        }
+        cell.clean();
+    }
 }

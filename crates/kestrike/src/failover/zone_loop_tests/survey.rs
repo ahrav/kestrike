@@ -4451,9 +4451,9 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
  {
     let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
     let mut scene = Scene::standby_needs(2);
-    live_attach(&mut scene.shards[0].active, 12, false);
+    live_attach(&mut scene.shards[0].active, 12, true);
     scene.census = census_of(&[(scene.shards[0].record, 12)]);
-    let attach = Step::Attach {
+    let designate = Step::Designate {
         shard: shard(1),
         host: host(12),
         target: Target::of(&scene.shards[0].record),
@@ -4462,7 +4462,7 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     scene.advanced.insert(12, Some(START));
     let plan = scene.plan_under(&bounds);
     assert_eq!(plan.shards[0].unit, Unit::Held);
-    assert_eq!(plan.steps, [attach]);
+    assert_eq!(plan.steps, [designate]);
     assert!(reserved(&plan).is_empty());
     scene.advanced.insert(12, Some(START - 1));
     let plan = scene.plan_under(&bounds);
@@ -4475,7 +4475,7 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     );
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
-        phase: EnrollPhase::Recorded,
+        phase: EnrollPhase::Enrolled,
         host: host(12),
     };
     let held = (enrolling, Some(Blocker::NoEligibleHost));
@@ -4498,19 +4498,21 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
  {
     let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
     let mut scene = Scene::standby_needs(2);
-    live_attach(&mut scene.shards[0].active, 12, false);
+    live_attach(&mut scene.shards[0].active, 12, true);
     scene.census = census_of(&[(scene.shards[0].record, 12)]);
     let mut exposure = Exposure::default();
     exposure.observe(shard(1), false, START);
     exposure.observe(shard(2), false, START);
-    let planned = |scene: &Scene| {
+    let unowned = exposure.clone();
+    exposure.own(shard(1), host(OWNER), START);
+    let planned = |scene: &Scene, exposure: &Exposure| {
         let context = Context {
             bounds: &bounds,
             now_us: START + 10 * S,
             tick: 2,
             warming: false,
             starts: &BTreeMap::new(),
-            exposure: &exposure,
+            exposure,
             stuck: &BTreeSet::new(),
             overdue: &BTreeSet::new(),
             units: &counted(&scene.observation()),
@@ -4523,11 +4525,14 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     };
     let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
     scene.advanced.insert(12, Some(START));
-    let opening = planned(&scene);
+    let opening = planned(&scene, &exposure);
     assert_eq!(opening.shards[0].unit, Unit::Held);
     assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
+    let changed = planned(&scene, &unowned);
+    assert_eq!(changed.shards[0].unit, Unit::Absent);
+    assert_eq!(reserved(&changed), [2]);
     scene.advanced.insert(12, Some(START - 1));
-    let older = planned(&scene);
+    let older = planned(&scene, &exposure);
     assert_eq!(older.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&older), [2]);
 }
