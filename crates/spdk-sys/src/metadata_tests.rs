@@ -20,7 +20,7 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
-    check_spdk_version, link_plan, modules_link_from,
+    check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -635,6 +635,67 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     assert_eq!(
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
+    );
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
+#[test]
+fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let handler = |records: &str| member("sigbus_handler.o", records);
+    let pci = member(
+        "pci.o",
+        "sigbus_range_add U         \nspdk_pci_device_map_bar T 0 1c0\n",
+    );
+    let patched = handler(
+        "sigbus_fault_sighandler t 0 204\nsigbus_range_add T 204 c4\nsigbus_range_remove T 2c8 74\n",
+    );
+    for admitted in [
+        std::format!("{pci}{patched}"),
+        std::format!("{patched}{pci}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a defines no sigbus_range_add, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch \
+                 and its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it \
+                 with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or \
+                 empty prefix";
+    let unpatched = handler("g_sigbus_handler d 0 10\nsigbus_fault_sighandler t 0 54\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{pci}{unpatched}"),
+        handler("sigbus_range_add t 204 c4\n"),
+        handler("sigbus_range_add D 204 c4\n"),
+        handler("sigbus_range_add U         \n"),
+        handler("sigbus_range_add_all T 204 c4\n"),
+        handler("a_sigbus_range_add T 204 c4\n"),
+        handler("sigbus_range_remove T 2c8 74\n"),
+        handler("T sigbus_range_add 204 c4\n"),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_sigbus_chain(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
     );
 }
 

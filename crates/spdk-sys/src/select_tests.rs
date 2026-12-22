@@ -4088,15 +4088,23 @@ struct Warm {
 const ONE_PATCH: &str =
     "libspdk_env_dpdk.a's member init.o defines spdk_env_init and names ERR_print_errors_fp";
 
+/// The build requires `libspdk_env_dpdk.a` to define `sigbus_range_add`.
+#[cfg(not(spdk_sys_asan))]
+const CHAINED: &str = "int sigbus_range_add(void) { return 0; }\n";
+
 #[cfg(not(spdk_sys_asan))]
 fn one_patch_archive(scratch: &Path, archive: &Path) {
+    let init = "void ERR_print_errors_fp(void *);\nint spdk_env_init(void *opts) { ERR_print_errors_fp(opts); return 0; }\n";
+    stand_in_archive(scratch, archive, &std::format!("{init}{CHAINED}"));
+}
+
+/// `stand_in_archive` replaces `archive` with a single-member archive containing `init.o` compiled
+/// from `text`. The new archive's modification time is one day after the epoch.
+#[cfg(not(spdk_sys_asan))]
+fn stand_in_archive(scratch: &Path, archive: &Path, text: &str) {
     use std::time::{Duration, SystemTime};
     let (source, object) = (scratch.join("init.c"), scratch.join("init.o"));
-    std::fs::write(
-        &source,
-        "void ERR_print_errors_fp(void *);\nint spdk_env_init(void *opts) { ERR_print_errors_fp(opts); return 0; }\n",
-    )
-    .unwrap();
+    std::fs::write(&source, text).unwrap();
     match std::fs::remove_file(archive) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             std::panic!("{}: {error}", archive.display())
@@ -4563,10 +4571,58 @@ fn a_link_reads_the_checked_copy_behind_an_earlier_search_path_that_holds_the_ar
     let linked = warm.cargo(&["test", "--lib", "--no-run"], "measured", Some(&searched));
     assert!(
         linked.passed,
-        "the link read {}, which defines spdk_env_init alone and which no check read:\n{}",
+        "the link read {}, which defines spdk_env_init and sigbus_range_add alone and which no \
+         check read:\n{}",
         archive.display(),
         linked.stderr
     );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_build_refuses_an_install_whose_environment_archive_defines_no_sigbus_range_add() {
+    let warm = Warm::new("unchained-sigbus");
+    let archive = warm.lib.join("libspdk_env_dpdk.a");
+    let prefix = warm.lib.parent().unwrap().display().to_string();
+    let logged = "int spdk_env_init(void *opts) { return opts ? 0 : 1; }\n";
+    stand_in_archive(&warm.tree.0, &archive, logged);
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = std::format!(
+        "{} defines no sigbus_range_add, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch and \
+         its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive that defines no sigbus_range_add ended with no `{line}`:\n{}",
+        refused.stderr
+    );
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{logged}{CHAINED}"));
+    let admitted = warm.cargo(&["build"], "measured", None);
+    assert!(
+        admitted.passed,
+        "the build refused the same archive with sigbus_range_add defined:\n{}",
+        admitted.stderr
+    );
+}
+
+#[test]
+fn the_patch_the_sigbus_check_names_alone_defines_sigbus_range_add() {
+    let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut defining = Vec::new();
+    for entry in std::fs::read_dir(&patches).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let (_, handler) = patch
+            .split_once("\n+++ b/lib/env_dpdk/sigbus_handler.c\n")
+            .unwrap_or_default();
+        if handler.contains("\n+int\n+sigbus_range_add(const void *addr, size_t len)\n+{\n") {
+            defining.push(name);
+        }
+    }
+    assert_eq!(defining, [crate::metadata::SIGBUS_CHAIN_PATCH]);
 }
 
 #[cfg(not(spdk_sys_asan))]

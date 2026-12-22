@@ -1,7 +1,8 @@
 //! The build derives the link plan from the install's static pkg-config
 //! metadata, checks the SPDK release against the installed header, and checks
 //! the environment archive's symbols for evidence that initialization bypasses
-//! SPDK's log.
+//! SPDK's log and for `sigbus_range_add`, which the `SIGBUS` chaining patch
+//! defines.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -450,4 +451,26 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
         )),
         Some((_, false)) => Ok(()),
     }
+}
+
+/// The patch file that defines `sigbus_range_add` in SPDK's environment layer.
+pub const SIGBUS_CHAIN_PATCH: &str = "0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch";
+
+pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let defined = symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        (fields.next(), fields.next()) == (Some("sigbus_range_add"), Some("T"))
+    });
+    if defined {
+        return Ok(());
+    }
+    let prefix = String::from_utf8_lossy(prefix);
+    let prefix = prefix.trim_end_matches('\n');
+    Err(std::format!(
+        "{} defines no sigbus_range_add, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{SIGBUS_CHAIN_PATCH} and its SIGBUS handler returns to a \
+         fault outside every mapped BAR; rebuild it with crates/spdk-sys/native/install.sh build \
+         {prefix}, which takes an absent or empty prefix",
+        archive.display()
+    ))
 }

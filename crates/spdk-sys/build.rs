@@ -324,7 +324,10 @@ fn main() {
     check_nvme_listener(&archive("spdk_nvme")).unwrap_or_else(|reason| fail(&reason));
     let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
-        .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .and_then(|symbols| {
+            metadata::check_env_init_log(&env_archive.installed, &symbols)?;
+            metadata::check_sigbus_chain(&env_archive.installed, &prefix, &symbols)
+        })
         .unwrap_or_else(|reason| fail(&reason));
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
