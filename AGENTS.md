@@ -563,7 +563,8 @@ names, read `docs/agents/tools.md`.
 Before you read, change or validate a file under `chaos/`, or report what a
 chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.
 
-Before you link the hosted client into a service, or change a file under
+Before you link the hosted client into a service, or change
+`crates/kestrike/src/native/hosted.rs` or a file under
 `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
 read `docs/agents/hosted-client.md`.
 

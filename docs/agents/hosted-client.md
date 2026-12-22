@@ -1,6 +1,6 @@
 # Hosted client
 
-Read this before you link the hosted client into a service, or change a file under `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`. It states what a service may rely on: the calls, each outcome, the instants, the buffers and copies, each field of `Config`, and what production use still needs from outside this code.
+Read this before you link the hosted client into a service, or change `crates/kestrike/src/native/hosted.rs` or a file under `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`. It states what a service may rely on: the calls, each outcome, the instants, the buffers and copies, each field of `Config`, and what production use still needs from outside this code.
 
 ## What the hosted client is
 
