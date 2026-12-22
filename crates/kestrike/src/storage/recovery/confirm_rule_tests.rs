@@ -1,13 +1,10 @@
 use super::checkpoint::*;
 use super::checkpoint_tests::{SESSION, canonical, checkpoint, entries, settle};
-use super::confirm_read_tests::{
-    Unit, chunk_torn, fallback, issued, issued_by_read, suffix_decode, torn_at,
-};
+use super::confirm_read_tests::{Unit, chunk_torn, issued, issued_by_read, suffix_decode, torn_at};
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at, wide};
 use super::{CaptureEntry, LoadCause};
-use crate::host::fallback::{Held, Verdict};
 use crate::storage::record::{Crc32c, HeaderMismatch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +117,7 @@ struct Expected {
     tails: Vec<(u64, Kind)>,
     other: Vec<u64>,
     loaded: Vec<Option<Image>>,
+    installs: bool,
 }
 
 fn expected(order: &[Issue], blocks: usize, certified: u64) -> Expected {
@@ -159,9 +157,13 @@ fn expected(order: &[Issue], blocks: usize, certified: u64) -> Expected {
     let crossed =
         |at: &usize| settled[*at] == Ruled::Classed(Image::Crossed) && *at as u64 >= certified;
     let unread = (0..blocks).filter(|&at| settled[at] == Ruled::Unread);
+    let unread: Vec<u64> = unread.map(|at| at as u64).collect();
+    let other: Vec<u64> = (0..blocks).filter(crossed).map(|at| at as u64).collect();
+    let damaged = hole.is_some_and(|hole| hole.1);
     Expected {
         issues,
-        unread: unread.map(|at| at as u64).collect(),
+        installs: unread.is_empty() && other.is_empty() && !damaged,
+        unread,
         damage: hole
             .filter(|hole| hole.1)
             .map(|hole| hole.0)
@@ -172,7 +174,7 @@ fn expected(order: &[Issue], blocks: usize, certified: u64) -> Expected {
             .map(|hole| hole.0)
             .into_iter()
             .collect(),
-        other: (0..blocks).filter(crossed).map(|at| at as u64).collect(),
+        other,
         loaded: (settled.iter())
             .map(|ruled| match ruled {
                 Ruled::Loads(image) => Some(*image),
@@ -318,8 +320,11 @@ fn held_to_the_rule(firsts: &[Issue], values: &[Issue], blocks: usize) -> usize 
                             "{row}: block {at} loses its removal"
                         );
                     }
-                    let dropped = fallback(&load, report.damage_cause()) == Verdict::Drop;
-                    assert!(!dropped || report.unread.is_empty(), "{row}");
+                    assert_eq!(
+                        (load.verdict, load.installable()),
+                        (Ok(()), want.installs),
+                        "{row}"
+                    );
                     rows += 1;
                 }
             }
@@ -397,14 +402,7 @@ fn unread_and_held(load: &SlotLoad, unread: &[u64], what: &str) {
         "{what}"
     );
     assert!(!load.installable(), "{what}");
-    let cause = report.damage_cause();
-    let held = matches!(fallback(load, cause), Verdict::Hold(_));
-    assert!(held, "{what}: the fallback holds");
-    assert_eq!(
-        fallback(load, Some(LoadCause::Saved)),
-        Verdict::Hold(Held::Unread),
-        "{what}: the fallback holds on the unread block"
-    );
+    assert_eq!(load.verdict, Ok(()), "{what}: the slot passes its rules");
 }
 
 fn no_hole_at(load: &SlotLoad, lsn: u64, what: &str) {
@@ -655,8 +653,8 @@ fn a_record_check_that_fails_over_a_block_read_once_asks_for_that_block_s_read_a
             "{what}: each block of the failed check returned its bytes twice"
         );
         assert_eq!(
-            fallback(&rest, rest.suffix.damage_cause()),
-            Verdict::Drop,
+            (rest.verdict, rest.installable()),
+            (Ok(()), false),
             "{what}"
         );
     }
@@ -717,8 +715,8 @@ fn a_block_that_opens_and_fails_its_records_on_its_first_and_third_read_takes_it
             "{what}: the second read opens no block"
         );
         assert_eq!(
-            fallback(&damaged, damaged.suffix.damage_cause()),
-            Verdict::Drop,
+            (damaged.verdict, damaged.installable()),
+            (Ok(()), false),
             "{what}"
         );
 
@@ -838,8 +836,8 @@ fn a_block_that_one_read_shows_sealed_and_malformed_takes_no_class_from_reads_th
             "{what}: each read returns the malformed block alike"
         );
         assert_eq!(
-            fallback(&alike, alike.suffix.damage_cause()),
-            Verdict::Drop,
+            (alike.verdict, alike.installable()),
+            (Ok(()), false),
             "{what}"
         );
     }

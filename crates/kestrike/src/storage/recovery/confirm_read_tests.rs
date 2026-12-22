@@ -10,9 +10,6 @@ use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
-use crate::failover::serving::State;
-use crate::host::fallback::{Account, Held, Verdict, decide};
-use crate::storage::MetadataOutcome;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
 
@@ -535,19 +532,6 @@ fn a_misread_of_the_second_issue_of_the_read_that_holds_the_suffix_end_loads_at_
     );
 }
 
-pub(super) fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
-    decide(&Account {
-        outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
-        cause,
-        unread_units: 0,
-        unread_blocks: load.suffix.missed,
-        authority: State::Serving,
-        identity: true,
-        covered: true,
-        cold_root: true,
-    })
-}
-
 #[test]
 fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_records_is_unread()
 {
@@ -561,7 +545,6 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
         lsn: 0,
         cause: BlockHole::Content,
     };
-    let verdict = fallback;
     for certified in [0, 1] {
         let alike = issued(&units, (certified, 2), &[&replaced, &replaced]);
         let cause = alike.suffix.damage_cause();
@@ -571,9 +554,9 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             "certified {certified}, control: two reads that return the same bytes fail the insert's limits"
         );
         assert_eq!(
-            verdict(&alike, cause),
-            Verdict::Drop,
-            "certified {certified}, control: a limits failure that two equal reads confirm drops the checkpoint"
+            (alike.verdict, alike.installable()),
+            (Ok(()), false),
+            "certified {certified}, control: a limits failure that two equal reads confirm does not install"
         );
 
         let disputed = issued(&units, (certified, 2), &[&medium, &replaced]);
@@ -582,19 +565,15 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             (&[0][..], 1),
             "certified {certified}: a block that two reads opened with different bytes is unread after its second read"
         );
-        assert!(!disputed.installable(), "certified {certified}");
-        let cause = disputed.suffix.damage_cause();
         assert_eq!(
-            cause, None,
-            "certified {certified}: no damage of a read block"
+            (disputed.verdict, disputed.installable()),
+            (Ok(()), false),
+            "certified {certified}: the slot passes its rules and the load does not install"
         );
         assert_eq!(
-            (
-                verdict(&disputed, cause),
-                verdict(&disputed, Some(LoadCause::Limit))
-            ),
-            (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
-            "certified {certified}: the fallback holds on the load's cause and on its unread block"
+            disputed.suffix.damage_cause(),
+            None,
+            "certified {certified}: no damage of a read block"
         );
     }
 }
@@ -613,17 +592,13 @@ pub(super) fn unread_and_held(load: &SlotLoad, what: &str) {
         (&[1][..], 1),
         "{what}: a block that one read verified takes no class from two reads that fail its records"
     );
-    assert!(!load.installable(), "{what}");
+    assert_eq!(
+        (load.verdict, load.installable()),
+        (Ok(()), false),
+        "{what}: the slot passes its rules and the load does not install"
+    );
     let cause = load.suffix.damage_cause();
     assert_eq!(cause, None, "{what}: no damage of a read block");
-    assert_eq!(
-        (
-            fallback(load, cause),
-            fallback(load, Some(LoadCause::Limit))
-        ),
-        (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
-        "{what}: the fallback holds on the load's cause and on its unread block"
-    );
 }
 
 #[test]

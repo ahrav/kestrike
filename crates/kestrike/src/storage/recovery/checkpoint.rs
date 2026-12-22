@@ -2647,7 +2647,7 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
-    reread_units: u32,
+    second: Vec<u32>,
     /// The whole entries the stitched windows routed.
     found: u64,
     /// Per destination: its guard while no job holds it, the facts of the stitched windows it has not taken, and the
@@ -2769,7 +2769,7 @@ impl SlotDecode {
             unread: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
-            reread_units: 0,
+            second: Vec::new(),
             found: 0,
             reads: 0,
             replayed: None,
@@ -2989,7 +2989,8 @@ impl SlotDecode {
                             let again = |unit: u32| out.damage.iter().any(|held| held.0 == unit);
                             let verified =
                                 |held: &&(u32, Seen)| held.1.0.is_some() && !again(held.0);
-                            self.reread_units += first.iter().filter(verified).count() as u32;
+                            let second = first.iter().filter(verified).map(|held| held.0);
+                            self.second.extend(second);
                         }
                         self.landed.entry(out.first).or_insert(out);
                     }
@@ -3461,11 +3462,18 @@ impl SlotDecode {
             (true, Some(top)) => top as usize,
             _ => last,
         };
-        let doubted = inconsistent && !unit_0 && self.reread_units > 0;
+        let sum = |count: fn(&DestGuard) -> u64| guards.iter().map(count).sum::<u64>();
+        let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
+        let entries = found - sum(|g| g.gone.dropped) + live;
+        let units = sum(|g| g.units).saturating_add(suffix);
+        let unchecked = self.context.checked.is_err();
+        let guarded = verdict(&self.context, self.tally, (found, entries, units), &guards);
+        let refused = !unchecked && matches!(guarded, Err((_, _, false)));
+        let mut second = self.second;
+        second.sort_unstable();
+        let doubted = (inconsistent || refused) && !second.is_empty();
         if doubted {
-            let counts = (contradicts || past_room).then_some(0);
-            let units = short.into_iter().chain(mixed).chain(broken).chain(counts);
-            for unit in units.map(|unit| unit as u32) {
+            for &unit in &second {
                 if !(failed.contains(&unit) || unread.contains(&unit)) {
                     unread.push(unit);
                 }
@@ -3484,22 +3492,16 @@ impl SlotDecode {
             _ => held.or(shows.map(content)).or(broken.map(content)),
         }
         .or((inconsistent && !doubted).then(|| content(counted_at)));
-        let sum = |count: fn(&DestGuard) -> u64| guards.iter().map(count).sum::<u64>();
-        let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
-        let entries = found - sum(|g| g.gone.dropped) + live;
-        let units = sum(|g| g.units).saturating_add(suffix);
-        let unchecked = self.context.checked.is_err();
-        let (verdict, cause, final_set) =
-            match verdict(&self.context, self.tally, (found, entries, units), &guards) {
-                _ if doubted => (Err(LoadRefusal::Unreadable), None, false),
-                _ if inconsistent => (
-                    Err(LoadRefusal::StaleWrite),
-                    (!unchecked).then_some(LoadCause::Saved),
-                    false,
-                ),
-                Err((refusal, cause, final_set)) => (Err(refusal), cause, final_set),
-                Ok(()) => (Ok(()), None, false),
-            };
+        let (verdict, cause, final_set) = match guarded {
+            _ if doubted => (Err(LoadRefusal::Unreadable), None, false),
+            _ if inconsistent => (
+                Err(LoadRefusal::StaleWrite),
+                (!unchecked).then_some(LoadCause::Saved),
+                false,
+            ),
+            Err((refusal, cause, final_set)) => (Err(refusal), cause, final_set),
+            Ok(()) => (Ok(()), None, false),
+        };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
         let other = !failed.is_empty() && !self.tally.damaged;
@@ -3526,7 +3528,7 @@ impl SlotDecode {
             slot_superseded,
             slot_withheld,
             slot_found: found,
-            reread_units: self.reread_units,
+            reread_units: second.len() as u32,
             reread_tails,
             patch,
         })

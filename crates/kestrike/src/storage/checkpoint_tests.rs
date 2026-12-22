@@ -4937,8 +4937,8 @@ fn a_reread_of_a_pending_read_s_range_stays_queued_until_that_read_s_terminal() 
         }
     }
     assert_eq!(
-        failed, 2,
-        "the later suffix's range fails on its second and third issue"
+        failed, 1,
+        "the later suffix's range fails on its second issue, and a range that an issue left without bytes is not issued again"
     );
     let slot = reader.load();
     let damage = Hole {
