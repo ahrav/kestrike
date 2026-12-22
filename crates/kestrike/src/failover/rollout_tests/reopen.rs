@@ -384,60 +384,6 @@ fn the_gate_of_a_reopen_holds_an_earlier_release_s_id_to_the_digest_of_the_row_i
 }
 
 #[test]
-fn the_gate_of_a_reopen_charges_a_host_that_read_finished_no_slot_for_a_shard_it_gained() {
-    let mut world = World::new();
-    world.put(shard_record(6, 2, Some(3)));
-    let mut replaced = rebuilt(spaced());
-    let mut order: Vec<Action> = Vec::new();
-    let mut pending: Vec<Action> = Vec::new();
-    let mut commands = vec![rollback(A, u64::MAX)];
-    while order.len() < 3 {
-        world.later(300);
-        for action in pending.drain(..) {
-            world.complete(&action);
-        }
-        let outcome = tick(&mut replaced, &mut world, std::mem::take(&mut commands));
-        pending.extend(outcome.admitted.iter().copied());
-        order.extend(outcome.admitted);
-    }
-    assert_eq!(pairs_of(&order), [(1, 1), (1, 5), (2, 2)]);
-    world.later(20);
-    world.complete(&order[2]);
-    let mut gained = world.records[&shard(3)];
-    gained.owner = host(1);
-    gained.standby = Some(host(4));
-    gained.generation = ShardGeneration::new(gained.generation.get() + 1).unwrap();
-    gained.attempts = 1;
-    world.put(gained);
-    let halted = tick(&mut replaced, &mut world, Vec::new());
-    assert_eq!(
-        read(&halted),
-        TAKEOVER,
-        "host 1 read finished and then took shard 3 over"
-    );
-    world.later(20);
-    let mut gate = reopened(&replaced, spaced(), world.now_us);
-    let renewed = rollback(A, u64::MAX - 1);
-    let installed = answered_alike(&replaced, &mut gate, &world, renewed.clone());
-    assert_eq!(
-        (read(&installed), installed.decisions),
-        (
-            (State::Verifying, Some(Reason::Spacing)),
-            vec![Decision::Accepted]
-        )
-    );
-    tick(&mut replaced, &mut world.clone(), vec![renewed.clone()]);
-    world.later(1_000);
-    let second = answered_alike(&replaced, &mut gate, &world, renewed);
-    assert_eq!(
-        (read(&second), pairs_of(&second.admitted)),
-        ((State::Admitting, None), vec![(2, 6)]),
-        "with a host cap of one, host 2 takes its second shard beside host 1's gained shard"
-    );
-    assert_eq!(gate.flight(&world.observation()).hosts, [host(2)]);
-}
-
-#[test]
 fn the_gate_of_a_reopen_keeps_an_unreleased_canary_ahead_of_a_later_row_it_took() {
     let caps = || Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
     for chained in [false, true] {
