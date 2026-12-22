@@ -506,9 +506,10 @@ fn a_fault_ahead_of_the_sequence_seals_no_entry() {
     assert_eq!(sealed.missing, MISSING);
 }
 
-/// A process that a signal ends publishes nothing behind its `Starting` status. The case scripts that death as
-/// the `Starting` status alone: the link side takes the status the cell holds at the restart's connect, and the
-/// agent is handed nothing else of the run. The report holds no entry of the volume.
+/// An agent handed an incarnation's `Starting` status alone seals no entry of the volume. The link side takes the
+/// status the cell holds at the restart's connect, which carries no entry and no exit label, and the agent is
+/// handed nothing else of the run: the report holds no entry of the volume, and the gauge counts the volume
+/// missing.
 #[test]
 fn a_process_that_ended_behind_its_starting_status_alone_seals_no_entry() {
     let world = World::warm(false);
