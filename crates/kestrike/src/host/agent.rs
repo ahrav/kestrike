@@ -671,7 +671,20 @@ impl Agent {
             .take(MAX_ENTRIES)
             .collect();
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
-        // produce no owned role's entry.
+        // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
+        // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
+        // `Standby`, `Parked` and `Held`.
+        #[cfg(test)]
+        let credited = tests::early_credit();
+        #[cfg(not(test))]
+        let credited = false;
+        let ended_early = |entry: &VolumeEntry| {
+            let stands = matches!(
+                entry.phase,
+                Some(Phase::Standby | Phase::Parked | Phase::Held)
+            );
+            entry.tenure.is_none() && !stands && !credited
+        };
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
@@ -680,6 +693,7 @@ impl Agent {
                         && !entry.held_restart()
                         && !entry.held_unsent()
                         && !entry.held_load()
+                        && !ended_early(entry)
                 })
             }))
         });

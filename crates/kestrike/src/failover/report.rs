@@ -733,8 +733,8 @@ pub struct VolumeEntry {
     pub coverage: Coverage,
     /// Held INVALIDATEs awaiting their coverage write, of the hold bound.
     pub invalidations: Gauge,
-    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch, a key mismatch of the first extent
-    /// excepted, which the owner answers missing.
+    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch. A key mismatch of the first extent,
+    /// which the owner answers missing, counts among them, and a fingerprint's collision counts as one.
     pub read_defects: Option<u64>,
     /// Reads of the tenure that completed.
     pub served: Option<u64>,

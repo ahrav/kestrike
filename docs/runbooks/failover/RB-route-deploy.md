@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -54,7 +54,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   waiting process (`standing` in `host/recover.rs`) are each built on `VolumeEntry::unobserved`
   (`failover/report.rs`), so `entries.roll_due`, `entries.captures.refused` and `entries.checkpoint` read
   unavailable there whatever the ended tenure's duties held, and a held restart's `entries.tenure` can equal the
-  earlier tenure's. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
+  earlier tenure's. The final status of an incarnation that ended ahead of serving is built on the same form and
+  names no `entries.tenure` (EARLY-END in `host/recover.rs`): `fresh_rerun_status` and `setup_fault_status` build
+  its entry in phase `starting`, for a fresh first acquisition that refused and reruns and for a bring-up's setup
+  fault, and `unsupported_status` builds it in phase `recovering`, `withdrawn` or `closing`, with
+  `entries.metadata` `unsupported` and `entries.ended` `held`, for a bring-up that held over a root of an
+  unsupported version. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
   the reconciler reads an owner's entry of that phase as class `blocked` (`entry_class` in
   `failover/report/status/build.rs`); record it and open
   [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard. If its row is missing,
@@ -63,8 +68,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   steps 2 and 3 if the pass continues there. Phase `standby`: this host's process waits and holds no
   tenure of the shard; record the entry, read whether a fresh report holds an entry of the shard that reads
   `entries.serving` `serving`, as the `exit-stuck` row does, and escalate to `{escalation_owner}` when none does.
-  Phase `starting`: read the next report. The readings below are of an entry that a tenure's duties published,
-  of phase `recovering`, `serving`, `withdrawn` or `closing` (`publish` in `host/duties_status.rs`).
+  Phase `starting`: the entry is the final one of an incarnation that ended ahead of serving; read the next
+  report. Phase `recovering`, `withdrawn` or `closing` with no `entries.tenure`, or with `entries.metadata`
+  `unsupported`: read this ahead of `entries.captures.refused`, which reads unavailable on such an entry
+  whatever capture policy the owner holds; record the entry and open the section of
+  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) on a volume whose stored format
+  this build refuses. The readings below are of an entry that names an `entries.tenure` and reads no
+  `entries.metadata` `unsupported`, one that a tenure's duties published, of phase `recovering`, `serving`,
+  `withdrawn` or `closing` (`publish` in `host/duties_status.rs`).
   Read `entries.captures.refused`, `entries.tenure` and `entries.checkpoint` on the report, and compare the last
   two with those recorded from the first report read for the ticket that still read the flag true, as the row's
   "Read first" says; a later checkpoint reads a higher `entries.checkpoint.session`, or the same session with a
