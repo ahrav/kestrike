@@ -23,7 +23,7 @@ fn excludes(page: &FloorPage, key: &[u8; 32], version: u64) -> bool {
     page.excludes(key, CacheVersion(version))
 }
 
-/// While the exact entries fit the cap, the page's entry bytes are `merged`'s, it holds no cell, and it excludes
+/// While the exact entries fit the cap, the page holds them alone, in `merged`'s bytes, and it excludes
 /// the versions the exact coverage of `merged`'s page excludes, version 0 among them. Each run's cap is the most
 /// entries its merges hold at once, so the page reaches its cap, and a fold at the cap, one entry early, changes
 /// the bytes.

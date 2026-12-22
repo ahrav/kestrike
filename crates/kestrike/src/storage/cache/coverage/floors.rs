@@ -2,7 +2,7 @@
 //!
 //! A [`FloorPage`] holds exact entries, as a page under [`merged`] holds them, and cells. A cell `(index, high)`
 //! blocks the versions `0..=high` of every key whose [`mark`] has `index` as its top [`FloorPage::bits`] bits. A
-//! page holds no cell until its exact entries pass `Limits::page_bytes`. A merge that passes the cap folds the
+//! page holds exact entries alone while they fit `Limits::page_bytes`. A merge that passes the cap folds the
 //! entries of lowest `high` first: each raises its key's cell to its `high` and leaves the page, at most
 //! [`CELL_LEN`] bytes of cell for [`ENTRY_LEN`] of entry. Once no exact entry is left and the cells alone pass the
 //! cap, the page drops the lowest bit of its indices, one bit at a time, and joins the cells that then share an
@@ -15,12 +15,12 @@
 //! - GROWS: the value [`folded`] returns blocks every `(key, version)` its page blocked and every version of the
 //!   merged entry. A fold replaces `[low, high]` of a key by `[0, high]` of the key's cell, and a join replaces two
 //!   cells by one of the larger `high`.
-//! - EXACT-UNDER-CAP: while each merge's exact entries fit the cap, the page holds no cell and its entry bytes are
-//!   the ones `merged` writes for the same merges.
+//! - EXACT-UNDER-CAP: while each merge's exact entries fit the cap, the page holds exact entries alone, and their
+//!   bytes are the ones `merged` writes for the same merges.
 //! - FITS: the value's [`FloorPage::len`] is at most `Limits::page_bytes` wherever that cap holds the empty page
 //!   and one cell.
-//! - OPEN-ABOVE: a cell's `high` is the highest `high` folded into it, so a page's cells block no version above
-//!   the highest `high` the page folded.
+//! - OPEN-ABOVE: a cell's `high` is the highest `high` folded into it, so every version a page's cells block is at
+//!   most the highest `high` the page folded.
 
 use super::{
     ENTRY_LEN, Entry, Limits, bounds, decode_entries, encode_entries, entry_key, merged, page_len,
@@ -34,8 +34,8 @@ pub(super) const CELL_LEN: usize = 12;
 /// The bits of a [`mark`], and the bits a cell's index holds on a page that never joined cells.
 pub(super) const MARK_BITS: u32 = 32;
 
-/// The word of `key` that selects its cell: bytes 8 to 11, little-endian, which [`page_of`](super::page_of) does
-/// not read, so the marks of one page's keys spread as the keys' bytes do.
+/// The word of `key` that selects its cell: bytes 8 to 11, little-endian, behind the 8 bytes
+/// [`page_of`](super::page_of) reads, so the marks of one page's keys spread as the keys' bytes do.
 pub(super) fn mark(key: &[u8; 32]) -> u32 {
     u32::from_le_bytes([key[8], key[9], key[10], key[11]])
 }
@@ -76,7 +76,7 @@ impl FloorPage {
     }
 
     /// The bytes the cap bounds: the page of the exact entries, then [`CELL_LEN`] for each cell. The index width
-    /// counts as no byte.
+    /// stands outside the count.
     pub(super) fn len(&self) -> usize {
         page_len(self.exact.entries.len() / ENTRY_LEN) + self.cells.len() * CELL_LEN
     }
