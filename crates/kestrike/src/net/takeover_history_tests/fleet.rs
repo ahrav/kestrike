@@ -2384,13 +2384,21 @@ fn judge(
             let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
             Verdict::Fail(oracles::RETENTION_ROWS, at)
         }
-        judged => match evidence.retention.iter().find(|row| !swept(row)) {
-            Some(row) => Verdict::Fail(
-                oracles::RETENTION_BACKING,
-                format!("shard {}", row.shard.get()),
-            ),
-            None => judged,
-        },
+        judged => {
+            let unbacked = evidence.retention.iter().find(|row| !swept(row));
+            let mut placed = shards.iter().map(|shard| shard.placement.shard.get());
+            let unretained = placed.find(|shard| !rostered.contains(shard));
+            match (unbacked, unretained) {
+                (Some(row), _) => Verdict::Fail(
+                    oracles::RETENTION_BACKING,
+                    format!("shard {}", row.shard.get()),
+                ),
+                (None, Some(shard)) => {
+                    Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
+                }
+                (None, None) => judged,
+            }
+        }
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
         .map(|row| row.shard.get())

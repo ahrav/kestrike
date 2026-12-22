@@ -1266,6 +1266,27 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
         report.shards[0].unserved.push((unlisted, 2));
     };
 
+    let beyond = restarts.config.shape.shards + 1;
+    let unlisted_shard = crate::net::ownership::Shard::new(beyond).expect("a shard id");
+    let stray_row: Edit<'_> = &|report| {
+        let mut again = report.shards[0].clone();
+        again.placement.shard = unlisted_shard;
+        report.shards.push(again);
+    };
+    let unnamed_row = Verdict::Fail(
+        "a shard row names a shard that no retention row names",
+        format!("shard {beyond}"),
+    );
+    assert_eq!(unnamed_row.rule(), Some(oracles::UNRETAINED_ROW));
+    let stray_beside_unbacked: Edit<'_> = &|report| {
+        stray_row(report);
+        report.shards[1].recoveries[0].sweep = Some((9, 9));
+    };
+    let stray_beside_unswept: Edit<'_> = &|report| {
+        stray_row(report);
+        unswept_boot(report);
+    };
+
     let cleared = super::fallback_tests::committed_drop();
     let late = &cleared.shards[hosts::FAULTED];
     let ([warm, behind], [recorded]) = (&late.recoveries[..], &cleared.evidence.drops[..]) else {
@@ -1340,7 +1361,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     };
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 30] = [
+    let arms: [Arm<'_>; 33] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1466,6 +1487,24 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             &restarts,
             stray_beside_a_planted_drop,
             unbacked(1),
+        ),
+        (
+            "a copy of the first shard row under an id that no retention row names",
+            &restarts,
+            stray_row,
+            (unnamed_row.clone(), unnamed_row.clone()),
+        ),
+        (
+            "that copy beside a recovery of other sweep counts than its row",
+            &restarts,
+            stray_beside_unbacked,
+            unbacked(2),
+        ),
+        (
+            "that copy in a planned run beside a skipped sweep",
+            &planned,
+            stray_beside_unswept,
+            (unnamed_row.clone(), unnamed_row),
         ),
         (
             "an unserved object listed under the warm boot tenure ahead of a recorded drop, beside its full sweep",
