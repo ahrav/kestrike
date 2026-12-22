@@ -132,6 +132,18 @@ pub(crate) fn conditional(text: &str, entries: &[Entry], tops: &[usize]) -> Opti
     Some(entries[tops[place]].line())
 }
 
+/// A `use` that `<` follows is the precise-capturing bound `use<..>` of an `impl Trait` type,
+/// specifying which generic parameters the opaque type captures.
+pub(crate) fn declares(text: &str, entries: &[Entry], at: usize) -> bool {
+    let entry = &entries[at];
+    let keyword =
+        matches!(entry.kind(), Kind::Ident { raw: false }) && &text[entry.range()] == "use";
+    let next = entries
+        .get(at + 1)
+        .filter(|next| next.group() == entry.group());
+    keyword && next.is_none_or(|next| spelled(text, next) != "<")
+}
+
 /// `imported` returns the line and the spelling of the first token inside a top-level `use`
 /// declaration of `text` that is one of `names` or the glob `*`. `tops` is the `top_level` of
 /// `entries`. An import binds its name for the whole module, so the declaration counts on either
@@ -146,11 +158,7 @@ fn imported<'t>(
         tops.get(place)
             .map_or("", |at| spelled(text, &entries[*at]))
     };
-    let declares = |place: &usize| {
-        let entry = &entries[tops[*place]];
-        let keyword = matches!(entry.kind(), Kind::Ident { raw: false });
-        keyword && &text[entry.range()] == "use" && word(place + 1) != "<"
-    };
+    let declares = |place: &usize| declares(text, entries, tops[*place]);
     (0..tops.len()).filter(declares).find_map(|place| {
         let end = (place..tops.len()).find(|end| word(*end) == ";");
         let end = end.map_or(entries.len(), |end| tops[end]);

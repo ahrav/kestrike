@@ -76,7 +76,7 @@ pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bo
                 parameters.push((word(next).to_owned(), entry.range().start..item_end()));
             }
         }
-        if word(at) != "use" || !ident(at) {
+        if !above::declares(text, entries, at) {
             continue;
         }
         let end = (at + 1..entries.len())

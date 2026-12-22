@@ -1690,6 +1690,9 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use {super::reader, std::io};",
         "use super::{reader, sha256};",
         "fn f() {\n    #![cfg(test)]\n}",
+        "fn f() -> impl Sized + use<> {}\nconst W: u8 = write(0);",
+        "fn r#use() {}\nlet out = r#use();\nconst W: u8 = write(0);",
+        "fn f() -> impl Sized + use<> {}\nuse std::io;\nlet out = io::stdout();",
     ] {
         assert_eq!(scanned(visible, TAPE), Ok(()), "{visible}");
     }
@@ -1727,6 +1730,11 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("mod sha2 { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 1 holds a module with a body"),
         ("use std::io as sha2;\nmod inner { fn f() { let _ = sha2::Sha256::new(); } }", "line 2 holds a module with a body"),
         ("pub use std::io as sha2;\nmod inner { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 2 holds a module with a body"),
+        ("fn f() -> impl Sized + use<> {}\ntype Hasher = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f<'a, T>(x: &'a T) -> impl Sized + use<'a, T> { x }\nlet d = sha2::Sha256::new();", "line 2 names sha2"),
+        ("fn r#use() {}\ntype Hasher = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f() -> impl Sized + use<> {}\nuse regex::Regex;", "line 2 names regex"),
+        ("fn r#use() {}\nuse crate::measure as vec;", "line 2 binds vec as an alias"),
     ]
     .into_iter()
     .filter(|(planted, refusal)| {
