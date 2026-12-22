@@ -53,7 +53,7 @@ fn the_pool_s_sentence_names_each_bound_that_failed_with_the_values_it_read() {
 
 /// A budget's refusal reads as the bytes its refused charge needed in all, the use and the charge together, beside the limit, under each error that carries one, and each names what the budget does not hold.
 ///
-/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110. It rejects one error's sentence printed for another's, and a budget's refusal that drops its bytes.
+/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110. It rejects one error's sentence printed for another's, a budget's refusal that drops its bytes, and a sentence that prints a sum past a count of bytes as a total: 60 charged and a charge of `usize::MAX` state no number of bytes needed.
 #[test]
 fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     let exceeded = EngineBudgetExceeded {
@@ -63,6 +63,15 @@ fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     };
     let needed = "110 bytes are needed, 60 charged and 50 more, and the limit is 100";
     assert_eq!(Worded(&exceeded).to_string(), needed);
+    // A charge of `usize::MAX`, the mark of a count that cannot be formed, over 60 bytes charged: the sum passes a count of bytes, so the sentence states no total.
+    let uncounted = EngineBudgetExceeded {
+        requested: usize::MAX,
+        ..exceeded
+    };
+    assert_eq!(
+        Worded(&uncounted).to_string(),
+        "the bytes needed pass what a count of bytes holds, with 60 charged, and the limit is 100"
+    );
     let limit = "the budget, `dataplane.engine_bytes`, does not hold";
     let client = "the engine client refused its build";
     let rows = [
@@ -102,7 +111,7 @@ fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
 
 /// A validator's refusal reads as a sentence with the value it carries and the number of the constant that states its bound, and prints no kind's name alone.
 ///
-/// The case rejects a sentence that copies a bound's number in place of its constant's, and one that prints the refusal's `Debug` form.
+/// The case rejects a sentence whose number differs from the number its constant holds, and one that prints the refusal's `Debug` form. It compares printed numbers, so a number written out that equals its constant's passes.
 #[test]
 fn a_validator_s_sentence_holds_its_value_and_its_constant_s_number() {
     let short = EndpointConfigError::ReceiveRoom { data_room: 2048 };
@@ -128,14 +137,14 @@ fn a_validator_s_sentence_holds_its_value_and_its_constant_s_number() {
     );
 }
 
-/// The two refusals of the fetch boxes that a start's driver stage reaches beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, and the engine client's, of boxes below one fetch window.
+/// The two refusals of the fetch boxes that a start's driver stage reaches beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, with the two fields that form that capacity, and the engine client's, of boxes below one fetch window.
 ///
-/// The case rejects a sentence of the one printed for the other.
+/// The case rejects a sentence of the one printed for the other, and a driver's sentence that names the capacity by no field of the configuration.
 #[test]
 fn the_two_refusals_of_the_fetch_boxes_each_read_as_their_own_bound() {
     assert_eq!(
         Worded(&DriverError::Boxes).to_string(),
-        "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view"
+        "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`"
     );
     let below = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
     assert_eq!(
