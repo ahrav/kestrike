@@ -123,6 +123,9 @@ struct StoodIn {
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
 /// and the text it prints on its standard error.
 fn stand_ins(listings: &[(Read, &str)]) -> Vec<(Read, Box<dyn Started>)> {
+    if listings.is_empty() {
+        return Vec::new();
+    }
     let quiet = spawn_quiet();
     let started = (listings.iter())
         .map(|&(read, text)| {
@@ -575,8 +578,9 @@ fn failure(ended: &[(Read, Ended)], property: &str) -> String {
     }
     format!(
         "premise: each stand-in ends inside a tool run's deadline of {:?} from its start, and the \
-         runner stopped the stand-ins for {late:?} at it. The host ran the case that slowly, as a \
-         host under heavy load does, and the case shows nothing of its property: {property}",
+         runner stopped the stand-ins for {late:?} at it. A host under heavy load can hold a case \
+         that long between a stand-in's start and its listing run, and so can a stand-in that stays \
+         open once it is fed. The case shows nothing of its property: {property}",
         LIMITS.total
     )
 }
@@ -666,10 +670,16 @@ impl Fed for Late {
 fn a_bind_whose_capture_stand_in_is_stopped_at_its_deadline_fails_the_case_on_its_premise() {
     let seen = bound_with(vec![(Read::Capture, Box::new(Late))]);
     assert_eq!(
-        (&seen.answer, seen.wrote, seen.recorded, &seen.unused[..]),
-        (&unverifiable("ip"), false, false, &[][..]),
-        "(the answer, a driver write, a record, the stand-ins no run took) of the bind whose capture \
-         was stopped"
+        (
+            &seen.answer,
+            seen.wrote,
+            seen.recorded,
+            seen.driver.as_deref(),
+            &seen.unused[..]
+        ),
+        (&unverifiable("ip"), false, false, Some("ena"), &[][..]),
+        "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took) of the \
+         bind whose capture was stopped"
     );
     refused_on_the_flag(Read::Capture, &seen);
 }
@@ -684,6 +694,7 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
     assert_eq!(
         (
             seen.answer,
+            seen.wrote,
             seen.recorded,
             seen.driver.as_deref(),
             &seen.unused[..],
@@ -692,6 +703,7 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
         (
             unverifiable("neighbors"),
             false,
+            false,
             Some("ena"),
             &[][..],
             &[(Read::Neighbors, Ended::Flagged)][..]
@@ -699,7 +711,8 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
         "{}",
         failure(
             &seen.ended,
-            "(the answer, a record, the ENI's driver, the stand-ins no run took, each stand-in's run)"
+            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, each \
+             stand-in's run)"
         )
     );
 }
