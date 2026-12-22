@@ -15,6 +15,11 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
+//! Cleanup attempts `SIGKILL` if the supervisor is unsettled.
+//! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup waits up to [`GRACE`] for the child to exit.
+//! Cleanup moves a child that it leaves unreaped to [`UNREAPED`], and
+//! [`ExactChild::finish`] returns [`Outcome::Unreaped`] for that child.
+//!
 //! A start creates its child through a [`Launch`], which takes the child's
 //! process descriptor from the word that `clone3` writes at the child's
 //! creation, so the descriptor names that child whatever its process ID
