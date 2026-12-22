@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -115,8 +115,8 @@ pending receipt step 2 admits, does not wait for it.
 - **Timeout:** none.
 - **Deviation:** The shard's row reads `RetirementRequested` and step 3 of
   [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds its request at its first decision, a
-  `foreign-format` request whose root version reads `0x8005`, is unread in either slot, or is a newer build's
-  while a rollback is open: steps 1 and 2 read and record for that shard, release nothing, and escalate to
+  `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds:
+  steps 1 and 2 read and record for that shard, release nothing, and escalate to
   `{escalation_owner}` with the receipt, the record and the request. The hold of one shard stops no release of
   another shard's receipt that passes step 4's target proof. An owner entry that is missing or unread does not
   show the hold resolved: such a shard stays held until its entry and its root version are read.
@@ -197,8 +197,8 @@ pending receipt step 2 admits, does not wait for it.
   incomplete, or the diagnosis changed, keep the hold and return to step 3.
   One more read applies only to a shard whose row reads `RetirementRequested`, or last read it, with a
   `foreign-format` request that step 3 of [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its
-  first decision (a root version of `0x8005`, one unread in either slot, or a newer build's while a rollback is
-  open): read its owner entry again now, before this attempt and before every retry, release nothing while the
+  first decision (the hold of [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal)): read its
+  owner entry again now, before this attempt and before every retry, release nothing while the
   entry still raises that request, and escalate to `{escalation_owner}`; a missing or unread owner entry of
   such a shard keeps its receipt held. For every other shard this target proof is the list above alone.
 - **Action:** `TBD - BLOCKS EXECUTION`. The release is `Reconciler::release_hold(&OperatorRelease, request)`

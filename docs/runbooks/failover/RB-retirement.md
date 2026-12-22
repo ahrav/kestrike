@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
-| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
+| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
 | Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), an owner entry that reads `entries.metadata` `foreign-format` on a shard of shared reach while `entries.serving` reads a state other than `withdrawn` or `closed`, whether or not its `entries.ended` `retire` is published yet, or a shard row whose state reads `RetirementRequested`. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. |
@@ -188,11 +188,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     Step 3 takes exit B only
     after [RB-unsupported-volume step M1](RB-blocker.md#step-m1-recognise-the-refusal) and
     [step M2](RB-blocker.md#step-m2-list-the-reach) ran for the shard, under the bounds of
-    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the checks this procedure lacks. It
-    keeps from exit B, with a rollback open or without, a root of this build's sealed encoding (`0x8005`) on a
-    device whose attach now admits it as atomic, which an attach that admits the device as sealed reads again, and
-    a root whose version is unread; it keeps a newer build's volume from exit B while a rollback is open. Such an
-    entry stands with its request and the volume retained, and step M1 escalates it. A
+    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the checks this procedure lacks: an
+    entry its rule holds takes no exit B and stands with its request and the volume retained, and step M1
+    escalates it. A
     `foreign-format` entry whose `entries.serving` reads `withdrawn` or `closed` with `entries.flip` false held and
     is no request; step M1 routes it. On a shard of single reach (`Reach::Instance` or `Reach::Attached`), the same
     label is no request: a bring-up whose authority stands ended as a fault with no flip (`short_of_live` in `host/serve.rs`),
@@ -298,9 +296,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   The hold reads both root slots: a root of `0x8005` in slot B beside an admitted older root in slot A holds
   the request, and so does a slot B whose version is unread behind an outcome that names slot A
   ([RB-blocker step M3](RB-blocker.md#step-m3-retire-the-refused-volume), its precondition).
-  A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as `0x8005`,
+  A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as `0x8005`
+  in either slot,
   a newer build's root, takes no exit while a rollback is open, also where the loop reads its active volume
-  lost: the request stands, the volume is retained, and the operator escalates to `{escalation_owner}`. Once
+  lost: the request stands, the volume is retained, and the operator escalates to `{escalation_owner}`. An
+  earlier build's version in slot A beside a newer build's root in slot B is held so. Once
   no rollback is open such a request leaves the hold and takes its exit by the rules below.
   The zone's list of impaired and lost volumes, a provider's diagnosis and a receipt's release each leave a
   held request held. Every other request takes its exit by the rules below.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -220,10 +220,9 @@ shared reach a bring-up whose serving machine stands parks with a retirement req
 either reach a bring-up whose authority withdrew with no flip request, or closed, holds with no request. On a shard
 of shared reach the tenure that next attaches the volume raises it; on a shard of single reach that tenure ends as
 the fault above while its authority stands, and raises none. Open RB-blocker at step 1 for the shard the same way: its step M1 tells the two
-apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md). A root of this
-build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic reads `foreign-format` too,
-and an attach that admits the device as sealed reads it again: step M1 holds such an entry, and one whose root
-version is unread, with any request it raised standing and the volume retained, and escalates it; step M3 serves neither.
+apart, and its step M3 serves a request that stands through [RB-retirement](RB-retirement.md).
+[Step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds the `foreign-format` entries its rule names, with any
+request standing and the volume retained, and escalates them; step M3 serves none of them.
 
 An entry that reads `entries.metadata` `format-mismatch` holds a volume a cold attach refused for its recorded
 layout: a root slot records another block length or prefix than the attach derived, or the two slots hold roots of
