@@ -1119,9 +1119,7 @@ fn misread(legal: &Report, arms: &[Arm<'_>]) -> Vec<(String, Judgment)> {
 }
 
 fn unbacked(shard: u32) -> Judgment {
-    let backing = "a retention row holds other sweeps than its shard's recoveries, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
-    assert_eq!(backing, oracles::RETENTION_BACKING);
-    let failed = Verdict::Fail(backing, format!("shard {shard}"));
+    let failed = Verdict::Fail(oracles::RETENTION_BACKING, format!("shard {shard}"));
     (failed.clone(), failed)
 }
 
@@ -1171,9 +1169,7 @@ fn add_a_seventh_shard_row(report: &mut Report) {
 }
 
 fn unretained_seventh() -> Judgment {
-    let rule = "a shard row names a shard that no retention row names";
-    assert_eq!(rule, oracles::UNRETAINED_ROW);
-    let failed = Verdict::Fail(rule, "shard 7".to_string());
+    let failed = Verdict::Fail(oracles::UNRETAINED_ROW, "shard 7".to_string());
     (failed.clone(), failed)
 }
 
@@ -1530,6 +1526,10 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
 
 #[test]
 fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit() {
+    let backing = "a retention row holds other sweeps than its shard's recoveries, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
+    assert_eq!(backing, oracles::RETENTION_BACKING);
+    let unretained = "a shard row names a shard that no retention row names";
+    assert_eq!(unretained, oracles::UNRETAINED_ROW);
     let hosted = passing(&Config::host_loss(1));
     let taken = &hosted.evidence.retention[0];
     assert_eq!(taken.sweeps, [Some((8, 8)), Some((7, 7))]);

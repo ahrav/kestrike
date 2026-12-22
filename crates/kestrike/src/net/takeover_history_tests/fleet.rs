@@ -2387,8 +2387,8 @@ fn judge(
         }
         judged => {
             let unbacked = evidence.retention.iter().find(|row| !swept(row));
-            let mut placed = shards.iter().map(|shard| shard.placement.shard.get());
-            let unretained = placed.find(|shard| !rostered.contains(shard));
+            let mut named = shards.iter().map(|shard| shard.placement.shard.get());
+            let unretained = named.find(|shard| !rostered.contains(shard));
             match (unbacked, unretained) {
                 (Some(row), _) => Verdict::Fail(
                     oracles::RETENTION_BACKING,
