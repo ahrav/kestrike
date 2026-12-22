@@ -43,7 +43,8 @@ pub enum Exit {
     /// [`Exit::Fault`]. On `Retire`, the process parks and retains the volume, leaving the flip request pending.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
-    /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
+    /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
+    /// beside recorded registrants, or a coverage page that fails
     /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
     /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its

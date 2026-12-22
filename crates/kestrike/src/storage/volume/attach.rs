@@ -95,6 +95,7 @@ struct Plan {
     warm: Option<super::warm::Planned>,
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
+    cells: usize,
     /// Units one checkpoint-unit write carries at most.
     checkpoint_run: u32,
     read_share: ReadShare,
@@ -117,6 +118,8 @@ pub(crate) struct ReadShape {
     pub header_max: u32,
     /// Read operation records: the most reads in flight at once.
     pub read_ops: u32,
+    /// Read operation records a read holds now.
+    pub read_live: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`Volume::can_read_ahead`] checks.
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
@@ -398,6 +401,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             mut charged,
             warm,
             io,
+            cells,
             checkpoint_run,
             read_share,
         } = match checked() {
@@ -455,12 +459,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let table = CommandTable::new(disk, arena, depth, &mut charged)
             .map_err(|(error, disk)| (AttachError::Table(error), disk))?;
         *budget = charged;
-        let mut metadata = Metadata::new(
-            area,
-            storage.metadata_retries,
-            cells(storage.metadata_commands),
-            authority.label,
-        );
+        let mut metadata = Metadata::new(area, storage.metadata_retries, cells, authority.label);
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
         Ok(Self {
@@ -630,6 +629,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = (authority.warm.as_deref())
             .map(|source| Self::warm_limits(storage, arena, geometry, source))
             .transpose()?;
+        let warm_buffers = warm.map(|_| arena.report(PoolKind::Maintenance).free);
+        let cells = cells(storage.metadata_commands, warm_buffers);
         if clock.scale() != storage.clock.scale {
             return Err(AttachError::ClockScale {
                 provider: clock.scale(),
@@ -711,8 +712,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
-            cells(storage.metadata_commands)
-                .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
+            cells.saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             UNIT_LEN,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
@@ -778,6 +778,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             charged,
             warm,
             io,
+            cells,
             checkpoint_run,
             read_share: facts.read_share,
         })
@@ -1766,6 +1767,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_transfer: self.table.geometry().max_transfer(),
             header_max: self.header_max,
             read_ops: self.reads.len(),
+            read_live: self.reads.live(),
             read_ahead: self.read_ahead,
             read_windows: self.read_windows,
         }

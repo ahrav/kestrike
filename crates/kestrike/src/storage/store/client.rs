@@ -770,8 +770,14 @@ pub struct Client<S, L> {
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
     /// [`Watermark::default`] to its log before its first open, and only then. The client takes the watermark from
-    /// [`WatermarkLog::reload`], which makes it durable before the client issues a request, so a record whose
-    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable.
+    /// [`WatermarkLog::reload`], which makes the watermark it returns durable before the client issues a
+    /// request: behind a record whose directory sync was unconfirmed, or a raise whose sync did not return,
+    /// each mark the reload read is durable at the value it read, its value before or after that write. The
+    /// open promises nothing of the interrupted record or raise itself. A sync that reported a
+    /// failed writeback stands outside that, as [`WatermarkLog::reload`] states: behind one, an open that
+    /// succeeds is no proof that the log's bytes and its directory entry reached the device, and a caller that
+    /// saw the failure does not take the next open's success for a repair. The failure is held by the process
+    /// that saw it alone: no opener carries it across a restart.
     ///
     /// # Errors
     ///
