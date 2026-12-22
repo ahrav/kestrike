@@ -135,10 +135,10 @@ patterns! {
     EDGE = r"\A\s*Back\s+to\s+state(?:\d|[^\w]|\z)";
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
-    CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
-    CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
-    LENGTHS = r"(?m)^Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
-    WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
+    CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
+    CONNECT = r"\Aq1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all\z";
+    LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
+    WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = r"\A\s*(?:[^\s]+\s+)?states\s+generated";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -684,7 +684,7 @@ fn error_word(log: &str) -> bool {
 type Facts = Result<Object, Refused>;
 
 fn reported<'l>(pattern: &Regex, log: &'l str, passed: bool) -> Option<regex::Captures<'l>> {
-    let report = pattern.captures(log);
+    let report = lines(log).find_map(|line| pattern.captures(line.text));
     report.filter(|_| passed && marked(log, "test result: ok. 1 passed;"))
 }
 
@@ -736,9 +736,9 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if !passed || !settled(log, PASSED, VIOLATED) {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
-    let lengths = LENGTHS.captures(log);
+    let lengths = lines(log).find_map(|line| LENGTHS.captures(line.text));
     let mut counts = BTreeMap::new();
-    for found in WITNESSED.captures_iter(log) {
+    for found in lines(log).filter_map(|line| WITNESSED.captures(line.text)) {
         let (_, [witness, hit, total]) = found.extract();
         counts.insert(witness, (number(hit)?, number(total)?));
     }

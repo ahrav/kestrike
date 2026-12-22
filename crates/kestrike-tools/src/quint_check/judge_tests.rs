@@ -2717,3 +2717,39 @@ fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
     let named = "note |-> \"peer |-> \"c9\" \", peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
     assert_eq!(lasso(&log.replace(repeated, named)), looped);
 }
+
+#[test]
+fn a_simulation_s_and_a_replay_s_report_lines_start_behind_any_line_break() {
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let lengths = "Trace length statistics: ";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let witnessed = |line: &&str| line.contains(" was witnessed in ");
+    let witness = log.lines().find(witnessed).unwrap();
+    let foreign = format!("foreign{witness}");
+    let other = "simulation: the simulation reported no trace lengths or other witnesses";
+    let replay = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let replayed = text(get(replay, "log"));
+    let counted = rejudged(replay, replayed);
+    assert!(counted.is_ok(), "{counted:?}");
+    let (report, agreed) = ("core replay: ", "agreement=all\n");
+    for held in [report, agreed] {
+        assert_eq!(replayed.matches(held).count(), 1, "{held}");
+    }
+    for ahead in breaks() {
+        let moved = log.replace(lengths, &format!("note{ahead}{lengths}"));
+        assert_eq!(rejudged(simulation, &moved), whole, "{ahead:?}");
+        let added = log.replace(witness, &format!("{witness}{ahead}{foreign}"));
+        assert_eq!(
+            rejudged(simulation, &added),
+            Err(Refused::Mismatch(other.into())),
+            "{ahead:?}"
+        );
+        let moved = replayed.replace(report, &format!("note{ahead}{report}"));
+        assert_eq!(rejudged(replay, &moved), counted, "{ahead:?}");
+        let ended = replayed.replace(agreed, &format!("agreement=all{ahead}note\n"));
+        assert_eq!(rejudged(replay, &ended), counted, "{ahead:?}");
+    }
+}
