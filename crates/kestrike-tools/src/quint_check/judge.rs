@@ -212,8 +212,10 @@ fn quoted(line: &str) -> String {
     }
 }
 
+static FORMAT: LazyLock<classes::Class> = LazyLock::new(|| classes::Class::new(r"\p{Cf}"));
+
 fn bare(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c.is_control())
+    text.trim_matches(|c: char| c.is_whitespace() || c.is_control() || FORMAT.contains(c))
 }
 
 /// TLC prints the header `State N: Stuttering` after the last state of a behavior that stutters.

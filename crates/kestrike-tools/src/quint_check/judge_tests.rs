@@ -2753,3 +2753,38 @@ fn a_simulation_s_and_a_replay_s_report_lines_start_behind_any_line_break() {
         assert_eq!(rejudged(replay, &ended), counted, "{ahead:?}");
     }
 }
+
+#[test]
+fn a_format_character_is_no_text_of_a_state_and_no_part_of_the_stuttering_marker() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let marker =
+        "stray: the trace of an invariant's violation holds the stuttering marker of state 3";
+    for format in ['\u{ad}', '\u{200b}', '\u{2060}', '\u{feff}'] {
+        for under in [
+            format!("{format}\n"),
+            format!("\n{format}\n"),
+            format!(" {format} \n{format}\n"),
+        ] {
+            let states = format!("{FIRST}State 2: <step>{under}{COUNTS}");
+            assert_eq!(traced(&stray(true), &states), empty(2), "{under:?}");
+        }
+        let assigned = format!("{FIRST}State 2: <step>{format}\n/\\ x = 1{format}\n{COUNTS}");
+        assert_eq!(traced(&stray(true), &assigned), length(2), "{format:?}");
+        for stuttering in [
+            format!("State 3: Stuttering{format}\n"),
+            format!("State 3: {format}Stuttering\n"),
+        ] {
+            let states = format!("{FIRST}{second}{stuttering}{COUNTS}");
+            assert_eq!(
+                traced(&stray_of(true, 3), &states),
+                Err(Refused::Mismatch(marker.into())),
+                "{stuttering:?}"
+            );
+            assert_eq!(
+                traced(&stray_of(false, 2), &states),
+                length(2),
+                "{stuttering:?}"
+            );
+        }
+    }
+}
