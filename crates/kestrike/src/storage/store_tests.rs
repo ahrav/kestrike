@@ -3441,7 +3441,7 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
 }
 
 /// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
-/// pages: the fourth receives no request, the three results return in key order, and one log write records the
+/// pages: the fourth receives no request, the results of the three keys read return, and one log write records the
 /// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
 /// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
 /// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second

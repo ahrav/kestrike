@@ -20,10 +20,11 @@
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
-//!   and writes it saturated. A read page above `C_page` is refused at its read: the fence checks each page as its
-//!   read returns, with the length compare ahead of the pass over the page's keys, and reads no later page behind a
-//!   refusal, and a re-read builds no [`KeyIndex`] of such a page. The in-memory coverage applies the same hull
-//!   and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
+//!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
+//!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
+//!   re-read builds no [`KeyIndex`] of such a page, which its check refuses when the reply is applied. The in-memory
+//!   coverage applies the same hull and page bounds, so the entries it holds for a page encode within `C_page`
+//!   whatever the store's outcomes.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -47,6 +48,7 @@
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
 //!   of the build, the reply carries the index as the request held it, and the re-read's check refuses the page.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroU16;
@@ -1774,22 +1776,9 @@ impl Fencing {
         }
     }
 
-    /// The read of page `page` once it passed [`Fencing::check`]; a read that returned no value yields `Ok(None)`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Fencing::check`].
-    fn checked(
-        &self,
-        page: u16,
-        read: Result<Read<CoveragePage>, StoreError>,
-    ) -> Result<Option<Read<CoveragePage>>, Withdraw> {
-        self.check(page, read.as_ref().map_err(|&error| error))?;
-        Ok(read.ok())
-    }
-
-    /// Checks a read of page `page` by reference: the fence calls it as the client shows each page's read, ahead of
-    /// that read's return. A read that returned no value passes.
+    /// The read of page `page` once it passed the check; a read that returned no value yields `Ok(None)`. `read`
+    /// holds the read itself, as a re-read's reply does, or a borrow of it, as the fence holds one while the client
+    /// shows it each page's read; a passing read returns as it was given.
     ///
     /// # Errors
     ///
@@ -1798,16 +1787,17 @@ impl Fencing {
     /// its entries do not decode or hold a key of another page, it holds more intervals per key than
     /// `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can, or it reads saturated
     /// and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other client error.
-    fn check(
+    fn checked<R: Borrow<Read<CoveragePage>>>(
         &self,
         page: u16,
-        read: Result<&Read<CoveragePage>, StoreError>,
-    ) -> Result<(), Withdraw> {
-        let read = match read {
+        read: Result<R, StoreError>,
+    ) -> Result<Option<R>, Withdraw> {
+        let given = match read {
             Ok(read) => read,
-            Err(StoreError::Unavailable) => return Ok(()),
+            Err(StoreError::Unavailable) => return Ok(None),
             Err(error) => return Err(Withdraw::Store(error)),
         };
+        let read: &Read<CoveragePage> = given.borrow();
         let fence = read.value().fence;
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
@@ -1832,7 +1822,7 @@ impl Fencing {
         {
             return Err(Withdraw::Malformed { page });
         }
-        Ok(())
+        Ok(Some(given))
     }
 
     /// Takes `read` as page `page`'s known value, counting the page fenced when it was not, and moves the kept
@@ -1957,9 +1947,9 @@ impl Fencing {
     }
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
-    /// read returns ([`Fencing::check`]), so the first page that withdraws ends the reads and no later page is read;
-    /// then writes each read page back with the tenure's session as its fence by an exact-version compare-and-swap
-    /// on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced.
+    /// read returns ([`Fencing::checked`]), so the first page that withdraws ends the reads and no later page is
+    /// read; then writes each read page back with the tenure's session as its fence by an exact-version
+    /// compare-and-swap on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced.
     ///
     /// The client's log write for the marks the reads raised follows the last read. Where it fails, the log's error
     /// stands in place of each read whose mark rose and answers in page order, ahead of the withdrawal that ended
@@ -1984,7 +1974,7 @@ impl Fencing {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
-            refusal = self.check(page, read).err();
+            refusal = self.checked(page, read).err();
             refusal.is_some()
         });
         // A read whose mark the client's log write failed to record returns the log's error, which answers here as
