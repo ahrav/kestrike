@@ -1443,6 +1443,27 @@ fn a_name_spelled_above_byte_127_keeps_the_finding_where_its_identity_is_open() 
     let harmless = "const CAF\u{c9}: &str = \"git\";\nconst NAME: &str = \"python3 -V\";\n\nfn run() {\n    \
                     Command::new(CAFE\u{301});\n}\n";
     assert_eq!(launched(harmless), [] as [&str; 0]);
+    // Each of the reader's three tests of a byte above 127 decides one source alone. U+212A,
+    // the Kelvin sign, composes to the letter `K`, so each start here is the interpreter's,
+    // and each line is written by hand: a start spelled so beside a constant `K`, a start by
+    // `K` beside a constant spelled so, and a `use` that spells the name it renames so. A
+    // reader that holds a name spelled so open only at the start passes the second, one that
+    // holds it open only at the constant passes the first, and one that reads the name ahead
+    // of an `as` by its bytes passes the third.
+    let wide_start = "const K: &str = \"python3\";\n\nfn run() {\n    Command::new(\u{212a});\n}\n";
+    assert_eq!(launched(wide_start), ["    Command::new(\u{212a});"]);
+    let wide_constant =
+        "const \u{212a}: &str = \"python3\";\n\nfn run() {\n    Command::new(K);\n}\n";
+    assert_eq!(launched(wide_constant), ["    Command::new(K);"]);
+    let wide_rename = "mod fixture {\n    pub const K: &str = \"python3\";\n}\n\nuse fixture::\u{212a} as \
+                       TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(wide_rename), ["    Command::new(TOOL);"]);
+    // The control of the third: the same `use` in a source where no constant holds the
+    // interpreter's name. A reader that takes a name renamed from one spelled so for the
+    // interpreter's, whatever the source's constants hold, refuses it.
+    let wide_harmless = "mod fixture {\n    pub const K: &str = \"git\";\n}\nconst NAME: &str = \"python3 \
+                         -V\";\n\nuse fixture::\u{212a} as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(wide_harmless), [] as [&str; 0]);
 }
 
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
@@ -1483,6 +1504,21 @@ fn a_fault_shows_a_path_within_its_bound_and_counts_the_bytes_it_leaves_out() {
     assert_eq!(faults(&[Finding::Named(path.into_bytes())], &[]), [fault]);
 }
 
+/// A gained row shows its path within the bound as a fault of the tree does: the path here is
+/// 5,000 letters, of which the row shows the first 4,096 and counts 904 left out. The line is
+/// written by hand. A writer that escapes a gained row's path whole shows all of it.
+#[test]
+fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let list = [("b".repeat(5_000), "python3 x".to_owned())];
+    let fault = format!(
+        "{} [904 more bytes]: the port list holds a row that the first parent's list lacks: \
+         python3 x",
+        "b".repeat(4_096)
+    );
+    let mut room = u64::MAX;
+    assert_eq!(no_python::gained(&list, &[], &mut room), Ok(vec![fault]));
+}
+
 /// The fault lines of a run are charged to one room as they are written: a line takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. The two
 /// lines here are written by hand, and a room of their charges holds both, to the byte; with
@@ -1518,7 +1554,8 @@ fn the_fault_lines_of_a_run_are_charged_to_its_room() {
 /// holds the three requests, to the byte, and no list where it does not: a reader that charges
 /// its lists to nothing gives the line at the pieces' own request, and one that charges its
 /// pieces to nothing gives it under any limit. A source that the search does not select needs
-/// no piece and no list.
+/// no piece and no list. A second source asks for the lists of constants, of renamed names
+/// and of names as well.
 #[test]
 fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     let source = b"fn run() {\n    Command::new(\"python3\");\n}\n";
@@ -1532,6 +1569,17 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     assert_eq!(launches(source, first - 1), None);
     assert_eq!(launches(source, 8), None);
     assert_eq!(launches(b"fn run() {}\n", 8), Some(Vec::new()));
+    // A source that asks for each list once: a constant that holds the interpreter's name, a
+    // `use` that renames it and a start by the new name. Its 30 pieces fit the first request,
+    // and beside the offsets and the lines it asks for 32 constants of three words each, 32
+    // renamed pairs of four and 32 names of two. The limit holds the six requests to the byte:
+    // a reader that charges one of its lists to nothing gives the line with one byte less.
+    let renamed =
+        b"const P: &str = \"python3\";\nuse m::P as T;\nfn run() {\n    Command::new(T);\n}\n";
+    let start: &[u8] = b"    Command::new(T);";
+    let all = first + lists + 32 * (3 + 4 + 2) * size_of::<usize>();
+    assert_eq!(launches(renamed, all), Some(vec![start]));
+    assert_eq!(launches(renamed, all - 1), None);
 }
 
 /// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one
