@@ -53,7 +53,8 @@
 //!   While the shard's exposure clock is open, and on the survey that opens it, `Zone::choose` also excludes a host
 //!   that holds a live attach of the active volume until a report of it advances at or behind the clock's opening
 //!   (`Zone::undated`), and `Zone::enroll` withholds the steps of a census entry that names such a host. A takeover
-//!   clears the record's standby, so the clock opens at the first survey that reads the new record: a report that
+//!   clears the record's standby, so where the clock was closed at the takeover it opens at the first survey that
+//!   reads the new record: a report that
 //!   advanced ahead of it shows the host under the tenure it lost, whatever its entries hold.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
@@ -1266,7 +1267,8 @@ impl<'a> Zone<'a> {
     /// report advanced ahead of the opening of the shard's exposure clock. The clock is open while the shard reads
     /// without a protecting standby (EXPOSURE in `zone_loop::status`), and a survey that reads it so with the clock
     /// closed opens it at the survey's own time, so on that survey a report that advanced in it passes. A takeover
-    /// clears the record's standby: the clock opens at the first survey that reads the new record, and a report
+    /// clears the record's standby: where the clock was closed at the takeover, it opens at the first survey that
+    /// reads the new record, and a report
     /// that advanced ahead of it shows the host as it stood under the tenure it lost. A host that has stamped no
     /// advance reads other than live, and the verdict rules hold it.
     fn undated(&self, view: &HostView, records: &ShardRecords) -> bool {

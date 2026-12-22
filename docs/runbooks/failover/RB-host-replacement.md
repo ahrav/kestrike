@@ -303,13 +303,19 @@ For the shard of each role, the named host:
    `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
    (`Zone::crowded`). While the shard stands without a protecting standby, a host that holds a live attach of
    the active volume also waits for a report of its own that the loop accepts in or behind the first survey
-   that read the shard so (`Zone::undated`). Behind a takeover or a handoff that is the first survey that
+   that read the shard so (`Zone::undated`). Behind a takeover or a handoff, where the clock was closed at the
+   takeover (the shard row held no `exposure_us`), that is the first survey that
    reads the new shard record: a report the loop accepted ahead of it shows the host under the tenure it
    lost, whatever its entries read, and a host that stopped behind such a report is counted on no tick.
+   Where the clock stood open at the takeover, as behind a failed instance listing, the wait dates from the
+   survey that opened it, and a report the loop accepted in or behind that survey passes.
    Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
-   `host/recover.rs`). A report that holds no entry for the shard counts the same, and that includes the report
+   `host/recover.rs`). Where the host holds a live attach of the shard's active volume and the shard row holds
+   an `exposure_us`, count it only where the reconciler took that report in no longer before the document's
+   tick than that `exposure_us`, which is the comparison `Zone::undated` makes. A report that holds no entry
+   for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
    process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process

@@ -441,3 +441,31 @@ fn a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover() 
     }
     cell.clean();
 }
+
+#[test]
+fn the_dated_reading_s_limit_a_last_report_passes_where_the_exposure_clock_stood_open_at_the_takeover()
+ {
+    for shape in 0..4 {
+        let mut cell = protected(6);
+        let record = cell.shard(1);
+        let last = shapes(&record)[shape].clone();
+        cell.fixture.world.faults.instances = true;
+        let survey = seal(&mut cell, record.owner, &last);
+        let standby = record.standby.expect("a named standby");
+        assert_eq!(verdict(&survey, standby), HostEvidence::Unknown, "{shape}");
+        cell.fixture.world.faults.instances = false;
+        let (deposed, _) = take_over(&mut cell);
+        cell.silent.push(deposed.get());
+        let first = round(&mut cell, &[]);
+        assert_eq!(verdict(&first, deposed), HostEvidence::Live, "{shape}");
+        let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+        assert!(
+            first.plan().steps.iter().any(reserves),
+            "{shape}: {:?}",
+            first.plan()
+        );
+        round(&mut cell, &[]);
+        assert_eq!(cell.shard(1).standby, Some(deposed), "{shape}");
+        cell.clean();
+    }
+}

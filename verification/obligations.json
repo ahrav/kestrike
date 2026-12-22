@@ -26392,6 +26392,7 @@
         "failover::zone_loop::tests::deposed::a_deposed_owner_whose_last_report_is_older_than_the_takeover_is_not_named_standby",
         "failover::zone_loop::tests::deposed::a_deposed_owner_is_named_standby_on_one_report_behind_the_takeover",
         "failover::zone_loop::tests::deposed::a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover",
+        "failover::zone_loop::tests::deposed::the_dated_reading_s_limit_a_last_report_passes_where_the_exposure_clock_stood_open_at_the_takeover",
         "failover::zone_loop::tests::survey::a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_inflight_unit_to_another_start",
         "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_standing_machine",
         "failover::zone_loop::tests::survey::a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to_another_start",

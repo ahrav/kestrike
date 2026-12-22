@@ -1756,6 +1756,7 @@
             "failover::zone_loop::tests::deposed::a_fixed_deposed_owner_is_reserved_again_only_once_its_report_shows_no_standing_machine",
             "failover::zone_loop::tests::deposed::a_reserved_deposed_owner_is_designated_only_once_its_report_shows_no_standing_machine",
             "failover::zone_loop::tests::deposed::a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover",
+            "failover::zone_loop::tests::deposed::the_dated_reading_s_limit_a_last_report_passes_where_the_exposure_clock_stood_open_at_the_takeover",
             "failover::zone_loop::tests::detach_guard::each_planted_detach_outside_the_gated_actuation_fails_the_rule",
             "failover::zone_loop::tests::detach_guard::only_the_gated_actuation_calls_attacher_detach",
             "failover::zone_loop::tests::directory::a_later_directory_rises_in_version_and_keeps_each_hosts_instance",
