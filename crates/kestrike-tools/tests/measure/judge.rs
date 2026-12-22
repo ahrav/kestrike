@@ -7719,11 +7719,28 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
          takes the bytes and refuses the sync, and its refusal stands ahead of the link"
     );
     let mut arrived = Vec::new();
-    let ended = reader.read_to_end(&mut arrived);
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let ended = loop {
+        match reader.read_to_end(&mut arrived) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < patience =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            ended => break ended.map(drop).map_err(|error| error.kind()),
+        }
+    };
     assert_eq!(
-        (arrived.as_slice(), ended.map_err(|error| error.kind())),
-        (bytes, Ok(bytes.len())),
-        "the pipe holds the receipt's bytes once, and its writer is closed behind the refusal"
+        (arrived.as_slice(), ended),
+        (bytes, Ok(())),
+        "the pipe holds the receipt's bytes once, and every copy of its writer closes behind the \
+         refusal: a child that another case forks holds one until it starts its program"
+    );
+    assert_eq!(
+        read(&part),
+        b"",
+        "the staging entry of another file stays, with no byte written"
     );
     assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     let (dir, path, part, staged) = room("unsearched");
