@@ -1364,6 +1364,38 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
     assert_eq!(launched(rooted), ["        Command::new(TOOL);"]);
 }
 
+/// A generic list behind `new` runs to the `>` that closes it: the `>` of an arrow and a `>`
+/// inside braces close nothing. Each of the three lists holds such a `>` ahead of its end, the
+/// third behind an alias that uses its parameter, and the start behind each draws its line,
+/// written by hand: a reader that ends the list where the count of `<` and `>` alone ends it
+/// finds no call behind that `>` and passes all three. The same lists ahead of a program that
+/// is no interpreter draw no line, in a source that the reader reads for the name its
+/// constant spells. A list with no such `>` draws its line under either reader. The last
+/// source starts nothing: the count of `<` and `>` alone ends its list inside the braces,
+/// ahead of a literal in parentheses, and the line that this reading draws stays.
+#[test]
+fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
+    let ahead = "type Named<F> = <F as Tool>::Arg;\nconst NOTE: &str = \"python3 -V\";\n\n";
+    for list in [
+        "<<fn() -> () as Tool>::Arg>",
+        "<P<{ 1 > 0 }>>",
+        "<Named<fn() -> ()>>",
+    ] {
+        let start = format!("    Command::new::{list}(\"python3\");");
+        let source = format!("{ahead}fn run() {{\n{start}\n}}\n");
+        assert_eq!(launched(&source), [start.as_str()], "{list}");
+        let harmless = source.replace("(\"python3\")", "(\"git\")");
+        assert_eq!(launched(&harmless), [] as [&str; 0], "{list}");
+    }
+    let plain = "    Command::new::<P<u8>>(\"python3\");";
+    assert_eq!(launched(&format!("fn run() {{\n{plain}\n}}\n")), [plain]);
+    let counted = "    Command::new::<{ a > (\"python3\") }>(x);";
+    assert_eq!(
+        launched(&format!("fn run() {{\n{counted}\n}}\n")),
+        [counted]
+    );
+}
+
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
 /// of it may hold an arrow, parentheses or braces: the last word of the whole qualified path
 /// names the constant. The first six sources start the interpreter, and each line is written

@@ -502,7 +502,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
 ///   behind any word: its last word names the constant. `<Command>::new` is the same start,
-///   and so is one with a generic list behind `new`;
+///   and so is one with a generic list behind `new`, whatever the list holds: the list runs
+///   to the `>` that closes it, and a `>` of an arrow or inside parentheses, brackets or
+///   braces closes nothing;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
@@ -522,8 +524,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
 /// module's `PROGRAM = "python3"`, is refused as well though it starts nothing: its writer
 /// renames one of the two constants and its uses or, where a trait fixes the name, moves one
-/// into another source. A start inside a macro's call is read as the pieces the source holds,
-/// and the reader expands no macro.
+/// into another source. So is a call behind the `>` at which the count of `<` and `>` alone
+/// ends a generic list behind `new`, as `Command::new::<{ a > ("python3") }>(x)` holds one
+/// inside the list's braces. A start inside a macro's call is read as the pieces the source
+/// holds, and the reader expands no macro.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, its renamed
 /// names, the names that hold the interpreter's, the matching of its brackets, which
@@ -652,14 +656,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             Some((behind > 0).then_some(behind))
         };
     // The index behind a generic list `::<..>` that opens at `index`, by the count of `<` and
-    // `>` alone, and `index` where none opens there or the list never closes.
-    let generics = |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize| {
-        let opens = mark(index, b':') && mark(index + 1, b':') && mark(index + 2, b'<');
-        if !opens {
-            return Some(index);
-        }
-        Some(group(groups, room, index + 2, false)?.unwrap_or(index))
-    };
+    // `>` alone or, as `whole`, with the brackets and the arrow read, and `index` where none
+    // opens there or the list never closes.
+    let generics =
+        |groups: &mut Option<Vec<[usize; 2]>>, room: &mut usize, index: usize, whole: bool| {
+            let opens = mark(index, b':') && mark(index + 1, b':') && mark(index + 2, b'<');
+            if !opens {
+                return Some(index);
+            }
+            Some(group(groups, room, index + 2, whole)?.unwrap_or(index))
+        };
     // The names under which a start names the interpreter: the name of each constant or static
     // whose value holds its name and each name that a `use` renames one of them to, a renamed
     // name among them. A rename only adds a name. The compiler compares two names in their
@@ -716,12 +722,17 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             piece = behind + 2;
         }
     };
-    for index in 0..pieces.len() {
+    // Each start is read twice, for the two readings of a generic list behind `new`.
+    for (index, whole) in (0..pieces.len()).flat_map(|index| [(index, false), (index, true)]) {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
         }
         // `<Command>::new` is the plain form with its type in angle brackets, and a generic
-        // list may stand between `new` and the call's parenthesis.
+        // list may stand between `new` and the call's parenthesis. The list ends where the
+        // count of `<` and `>` alone ends it and where the count that reads the brackets and
+        // the arrow ends it, which is behind a `>` of an arrow or inside braces that the first
+        // takes for its end: a start behind either end is a finding. The second reading is
+        // taken where it ends the list at another piece than the first.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -729,8 +740,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         if !opens {
             continue;
         }
-        let open = generics(&mut groups, &mut room, colons + 3)?;
-        if !mark(open, b'(') {
+        let open = generics(&mut groups, &mut room, colons + 3, whole)?;
+        let twice = whole && open == generics(&mut groups, &mut room, colons + 3, false)?;
+        if twice || !mark(open, b'(') {
             continue;
         }
         let mut given = open + 1;
@@ -743,7 +755,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // for the end of a list, an arrow's among them, and so may end at an earlier word than
         // the whole path's last: a start by either word is a finding.
         while let Some(Piece::Word(_)) = at(given) {
-            let behind = generics(&mut groups, &mut room, given + 1)?;
+            let behind = generics(&mut groups, &mut room, given + 1, false)?;
             if !(mark(behind, b':') && mark(behind + 1, b':')) {
                 break;
             }
