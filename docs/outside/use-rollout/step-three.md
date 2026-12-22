@@ -174,7 +174,7 @@ fresh takeover host and no replacement role
 `survey::the_plan_chooses_no_host_under_a_move_as_a_new_standby_a_fresh_host_or_a_replacement_s_host`).
 
 Five ends of the step leave a served loop in that reading with no bound: the closed successor of 086, of 098 to
-103, the gate left in its rebuild wait by 055, 056, 109 and 136, the one left there by 141, and the loop that
+103, the gate left in its rebuild wait by 055, 056 and 136, the one left there by 141, and the loop that
 refused its open `Unserved` (167 to 171). The last names its remedy.
 
 A gate that holds a halt and has rebuilt does not cost the zone its roles. The state is reached by a halt, a
