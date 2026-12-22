@@ -901,12 +901,6 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
     }
 }
 
-/// A device status fault on the read at each position of a warm attach over a three-object checkpoint and one planted
-/// suffix block leaves that unit or block unread: the attempt ends `Unloadable(Unreadable)` with no device write, no
-/// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
-/// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
-/// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
-/// block's read, then one read per slot unit, so the sweep faults each of those reads once.
 #[test]
 fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     let (store, entries, named, layout, session, _) = checkpointed(3);

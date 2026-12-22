@@ -4925,21 +4925,37 @@ fn a_reread_of_a_pending_read_s_range_stays_queued_until_that_read_s_terminal() 
         "the later suffix's reread is issued once the earlier reread ended"
     );
     assert_eq!(reader.decode().pending_reread(), None);
-    reader.complete(last, read(last));
+    reader.fail_read(last);
+    let mut failed = 1;
     while let Some(range) = reader.next_read() {
-        reader.complete(range, read(range));
+        match range == last {
+            true => {
+                reader.fail_read(range);
+                failed += 1;
+            }
+            false => reader.complete(range, read(range)),
+        }
     }
+    assert_eq!(
+        failed, 2,
+        "the later suffix's range fails on its second and third issue"
+    );
     let slot = reader.load();
     let damage = Hole {
         lsn: torn,
         cause: BlockHole::Chunk,
     };
-    assert_eq!(slot.suffix.damage, [damage]);
-    let tails: Vec<u64> = slot.suffix.tails.iter().map(|hole| hole.lsn).collect();
     assert_eq!(
-        (tails, &slot.suffix.unread[..]),
-        (vec![above], &[][..]),
-        "each reread's terminal lands on the LSNs of its own read"
+        slot.suffix.damage,
+        [damage],
+        "the earlier suffix's damage stays at its LSN"
+    );
+    let tails: Vec<u64> = slot.suffix.tails.iter().map(|hole| hole.lsn).collect();
+    let unread: Vec<u64> = (above..above + blocks).collect();
+    assert_eq!(
+        (tails, &slot.suffix.unread[..], slot.suffix.missed),
+        (vec![above], &unread[..], blocks),
+        "each failed terminal lands on the later suffix's LSNs alone"
     );
     assert!(!slot.installable());
 }

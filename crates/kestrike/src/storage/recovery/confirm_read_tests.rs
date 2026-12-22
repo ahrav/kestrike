@@ -16,9 +16,9 @@ use crate::storage::MetadataOutcome;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
 
-type Unit = Box<[u8; UNIT_LEN]>;
+pub(super) type Unit = Box<[u8; UNIT_LEN]>;
 
-fn decode_over(units: usize, prefix: Layout, ancestry: &[Suffix]) -> SlotDecode {
+pub(super) fn decode_over(units: usize, prefix: Layout, ancestry: &[Suffix]) -> SlotDecode {
     SlotDecode::new(
         (Crc32c::detect(), BlockWrite::Atomic),
         checkpoint(5),
@@ -31,23 +31,23 @@ fn decode_over(units: usize, prefix: Layout, ancestry: &[Suffix]) -> SlotDecode 
     .unwrap()
 }
 
-fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
+pub(super) fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
     let job = decode.window(first as u32, units.len() as u32, bytes);
     settle(decode, Some(job));
 }
 
-fn torn_at(unit: &Unit, at: usize) -> Unit {
+pub(super) fn torn_at(unit: &Unit, at: usize) -> Unit {
     let mut torn = unit.clone();
     torn[at] ^= 1;
     torn
 }
 
-fn chunk_torn(unit: &Unit) -> Unit {
+pub(super) fn chunk_torn(unit: &Unit) -> Unit {
     torn_at(unit, UNIT_LEN - 1)
 }
 
-fn header_torn(unit: &Unit) -> Unit {
+pub(super) fn header_torn(unit: &Unit) -> Unit {
     torn_at(unit, 0)
 }
 
@@ -231,7 +231,7 @@ fn a_unit_whose_two_reads_verify_differently_under_the_other_encoding_is_unread(
     }
 }
 
-fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
+pub(super) fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
     let entries = entries(100);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
     let blocks = (0..count).map(|at| {
@@ -247,7 +247,7 @@ fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
     (entries, units, blocks)
 }
 
-fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
+pub(super) fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
     let prefix = Layout {
         units: FIRST_SLOT_UNIT + end,
         ..no_suffix()
@@ -263,7 +263,7 @@ fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
     decode
 }
 
-fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
+pub(super) fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
     decode.blocks(lsn, 1, block.to_vec());
     settle(decode, None);
 }
@@ -276,7 +276,7 @@ fn confirm_rest(decode: &mut SlotDecode, blocks: &[Vec<u8>]) {
 }
 
 /// Each `issues` entry supplies bytes for the same `end` blocks starting at LSN 0.
-fn issued(units: &[Unit], (certified, end): (u64, u64), issues: &[&[u8]]) -> SlotLoad {
+pub(super) fn issued(units: &[Unit], (certified, end): (u64, u64), issues: &[&[u8]]) -> SlotLoad {
     let mut decode = suffix_decode(units, (certified, end));
     let again = Reread::Blocks { lsn: 0, count: end };
     for (at, bytes) in issues.iter().enumerate() {
@@ -295,7 +295,7 @@ fn issued(units: &[Unit], (certified, end): (u64, u64), issues: &[&[u8]]) -> Slo
     decode.finish().expect("no helper failed")
 }
 
-fn misread(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn misread(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|byte| byte ^ 0x5A).collect()
 }
 
@@ -532,7 +532,7 @@ fn a_misread_of_the_second_issue_of_the_read_that_holds_the_suffix_end_loads_at_
     );
 }
 
-fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
+pub(super) fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
     decide(&Account {
         outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
         cause,
@@ -573,11 +573,11 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             "certified {certified}, control: a limits failure that two equal reads confirm drops the checkpoint"
         );
 
-        let disputed = issued(&units, (certified, 2), &[&medium, &replaced, &replaced]);
+        let disputed = issued(&units, (certified, 2), &[&medium, &replaced]);
         assert_eq!(
             (&disputed.suffix.unread[..], disputed.suffix.missed),
             (&[0][..], 1),
-            "certified {certified}: a block that one read verified takes no class from two reads that fail its records"
+            "certified {certified}: a block that two reads opened with different bytes is unread after its second read"
         );
         assert!(!disputed.installable(), "certified {certified}");
         let cause = disputed.suffix.damage_cause();
@@ -597,14 +597,14 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
 }
 
 /// The block at LSN 1 opens, and its insert names a slot past the limits.
-fn past_limits() -> Vec<u8> {
+pub(super) fn past_limits() -> Vec<u8> {
     let past = Record::Insert(super::delta_tests::wide(limits().slot_count, 0, 1));
     let packed = packed_at(block(1), [(1, &past)]);
     assert_eq!(packed.len(), 1, "one block a record");
     packed[0].to_vec()
 }
 
-fn unread_and_held(load: &SlotLoad, what: &str) {
+pub(super) fn unread_and_held(load: &SlotLoad, what: &str) {
     assert_eq!(
         (&load.suffix.unread[..], load.suffix.missed),
         (&[1][..], 1),
@@ -654,7 +654,11 @@ fn a_block_that_fails_its_records_behind_another_block_s_hole_in_its_read_is_unr
 
 /// Each entry of `reads` pairs a read's first LSN with its issues, which supply the first read and each requested
 /// reread in order.
-fn issued_by_read(units: &[Unit], bounds: (u64, u64), reads: &[(u64, &[&[u8]])]) -> SlotLoad {
+pub(super) fn issued_by_read(
+    units: &[Unit],
+    bounds: (u64, u64),
+    reads: &[(u64, &[&[u8]])],
+) -> SlotLoad {
     let mut decode = suffix_decode(units, bounds);
     for (lsn, issues) in reads {
         let count = (issues[0].len() / UNIT_LEN) as u64;
@@ -672,6 +676,13 @@ fn issued_by_read(units: &[Unit], bounds: (u64, u64), reads: &[(u64, &[&[u8]])])
         assert_eq!(count as usize, issue.len() / UNIT_LEN, "read {lsn}");
         decode.blocks(lsn, count, issue.to_vec());
         settle(&mut decode, None);
+    }
+    for (at, (lsn, issues)) in reads.iter().enumerate() {
+        let supplied = issues.len();
+        assert_eq!(
+            next[at], supplied,
+            "read {lsn}: the decode requests each of the {supplied} supplied issues"
+        );
     }
     assert!(decode.done());
     decode.finish().expect("no helper failed")
@@ -694,7 +705,7 @@ fn a_block_that_fails_its_records_behind_a_hole_in_another_read_of_its_round_is_
     let torn = [chunk_torn(&written[0]), torn_at(&written[0], UNIT_LEN - 2)];
     for certified in [0, 1, 2] {
         let first: [&[u8]; 3] = [&torn[0][..], &torn[1][..], &written[0][..]];
-        let second: [&[u8]; 3] = [&medium, &failing, &failing];
+        let second: [&[u8]; 2] = [&medium, &failing];
         let disputed = issued_by_read(&units, (certified, 3), &[(0, &first), (1, &second)]);
         assert_eq!(
             disputed.suffix.other,
@@ -702,6 +713,15 @@ fn a_block_that_fails_its_records_behind_a_hole_in_another_read_of_its_round_is_
             "certified {certified}: block 2's two reads agree"
         );
         unread_and_held(&disputed, &format!("certified {certified}"));
+
+        let agreed: [&[u8]; 2] = [&medium, &medium];
+        let control = issued_by_read(&units, (certified, 3), &[(0, &first), (1, &agreed)]);
+        assert_eq!(
+            (&control.suffix.unread[..], control.suffix.missed),
+            (&[][..], 0),
+            "certified {certified}, control: block 1 loads where its second read returns the right block"
+        );
+        assert_eq!(control.suffix.other, [2], "certified {certified}, control");
     }
 }
 
@@ -798,19 +818,12 @@ fn a_block_that_opens_on_its_second_read_and_fails_its_records_is_settled_by_a_t
         );
 
         let returned = issued(&units, (certified, 1), &[&chunk, &medium, &chunk]);
-        let torn = Hole {
-            lsn: 0,
-            cause: BlockHole::Chunk,
-        };
-        let holes = match certified {
-            0 => &returned.suffix.tails,
-            _ => &returned.suffix.damage,
-        };
         assert_eq!(
-            (&holes[..], returned.suffix.missed),
-            (&[torn][..], 0),
-            "certified {certified}: the first and third reads agree on the bytes that fail the chunk check"
+            (&returned.suffix.unread[..], returned.suffix.missed),
+            (&[0][..], 1),
+            "certified {certified}: a block that its second read opened takes no class from a first and a third read that return the same torn bytes"
         );
+        assert!(!returned.installable(), "certified {certified}");
 
         let other = torn_at(&packed[0], UNIT_LEN - 2).to_vec();
         for (what, third) in [
@@ -853,7 +866,7 @@ fn a_block_that_its_first_read_verified_and_its_second_read_fails_is_settled_by_
     }
 }
 
-fn header_of(bytes: &[u8], lsn: u64) -> crate::storage::record::HeaderMismatch {
+pub(super) fn header_of(bytes: &[u8], lsn: u64) -> crate::storage::record::HeaderMismatch {
     let mut unit = bytes.to_vec();
     let opened = super::delta::open(
         Crc32c::detect(),
@@ -1040,4 +1053,71 @@ fn a_second_read_that_returns_the_first_reads_bytes_keeps_the_first_replay_and_o
         2,
         "control: a block that verifies on its second read is replayed"
     );
+}
+
+#[test]
+fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let entries = entries(100);
+        let members = (&entries[..], Counted::of(&entries));
+        let crc = (Crc32c::detect(), write);
+        let units = encode_counted(crc, checkpoint(5), members, u32::MAX, &mut Vec::new()).unwrap();
+        let prefix = Layout {
+            units: 1,
+            slots: 0,
+            slot_units: u32::MAX,
+            entries: 0,
+        };
+        let read = |first: &Unit, second: &Unit| {
+            let named = units.len() as u32;
+            let routing = routing(4);
+            let slot = (prefix, 0, &[][..]);
+            let mut decode =
+                SlotDecode::new(crc, checkpoint(5), named, SESSION, limits(), routing, slot)
+                    .unwrap();
+            let mut windows = 0;
+            for (at, unit) in units.iter().enumerate() {
+                let unit = if at == 2 { first } else { unit };
+                land(&mut decode, at, std::slice::from_ref(unit));
+                windows += 1;
+                if let Some(again) = decode.take_reread(|_, _| true) {
+                    let first = at as u32;
+                    assert_eq!(again, Reread::Units { first, count: 1 }, "{write:?}");
+                    land(&mut decode, at, std::slice::from_ref(second));
+                    windows += 1;
+                }
+            }
+            let released = decode.released();
+            assert!(decode.done(), "{write:?}");
+            let load = decode.finish().expect("no helper failed");
+            let lost = load.damage.as_ref();
+            let lost = lost.map_or((0, 0), |damage| (damage.failed.len(), damage.unread.len()));
+            let held: usize = load.shards.iter().flatten().map(Chunk::len).sum();
+            let counts = (load.slot_found, held, load.reread_units, load.reread_tails);
+            (counts, lost, (windows, released), load.verdict)
+        };
+        let torn = chunk_torn(&units[2]);
+        let other = torn_at(&units[2], UNIT_LEN - 2);
+        assert_eq!(units.len(), 6, "{write:?}");
+        assert_eq!(
+            read(&units[2], &units[2]),
+            ((100, 100, 0, 0), (0, 0), (6, 6), Ok(())),
+            "{write:?}: each unit read once"
+        );
+        assert_eq!(
+            read(&torn, &units[2]),
+            ((100, 100, 1, 0), (0, 0), (7, 6), Ok(())),
+            "{write:?}: unit 2 misread once"
+        );
+        assert_eq!(
+            read(&torn, &torn),
+            ((78, 78, 0, 0), (1, 0), (7, 6), Ok(())),
+            "{write:?}: unit 2 fails two reads alike"
+        );
+        assert_eq!(
+            read(&torn, &other),
+            ((78, 78, 0, 0), (0, 1), (7, 6), Ok(())),
+            "{write:?}: unit 2 fails two reads on other bytes"
+        );
+    }
 }
