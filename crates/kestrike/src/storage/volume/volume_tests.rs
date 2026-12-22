@@ -1598,7 +1598,7 @@ fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_vo
 }
 
 /// `UnwindingClock` unwinds on the next reading after its flag is set and returns zero otherwise.
-struct UnwindingClock(std::rc::Rc<std::cell::Cell<bool>>);
+pub(super) struct UnwindingClock(pub(super) std::rc::Rc<std::cell::Cell<bool>>);
 
 impl crate::storage::ServingClock for UnwindingClock {
     fn now_us(&self) -> Option<u64> {

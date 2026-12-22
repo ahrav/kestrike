@@ -852,7 +852,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         self.observe_unwound();
+        self.armed.set(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         self.flush_runs();
+        withdrawal.returned();
+        self.armed.set(false);
     }
 
     /// Counts one submitted payload command against the owner turn's allowance.

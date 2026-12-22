@@ -2649,6 +2649,81 @@ fn offered_behind_a_caught_unwind(longer: bool) {
 }
 
 #[test]
+fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volume_lost_and_the_run_unsubmitted()
+ {
+    for unwinds in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let scripted = Rc::new(Cell::new(false));
+        volume.authority.clock =
+            Box::new(super::volume_tests::UnwindingClock(Rc::clone(&scripted)));
+        let sets = adjacent(&storage, &mut volume, &[1, 1]);
+        for (index, (_, set)) in sets.iter().enumerate() {
+            assert_eq!(segment(&mut volume, &arena, *set, index, 1), Ok(()));
+        }
+        assert_eq!(volume.open_runs.len(), 1, "premise: the two members join");
+        control.clear_capture();
+        let ready = volume.readiness();
+        scripted.set(unwinds);
+        let unwound = catch_unwind(AssertUnwindSafe(|| volume.flush_writes())).is_err();
+        assert_eq!(
+            (unwound, scripted.get(), control.gone()),
+            (unwinds, false, false),
+            "premise: unwinds {unwinds}: the flush's admission reading unwound where scripted, on a live device"
+        );
+        assert_eq!(
+            volume.readiness() == ready,
+            !unwinds,
+            "unwinds {unwinds}: the unwound flush withdraws readiness"
+        );
+        assert_eq!(
+            volume.is_lost(),
+            unwinds,
+            "unwinds {unwinds}: the unwound flush leaves the volume lost"
+        );
+        assert_eq!(
+            accepted_writes(&control).len(),
+            usize::from(!unwinds),
+            "unwinds {unwinds}: the flush that returns submits the run"
+        );
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        volume.flush_writes();
+        poll(&mut volume, &mut out);
+        assert_eq!(
+            accepted_writes(&control).len(),
+            usize::from(!unwinds),
+            "unwinds {unwinds}: no later call submits the run"
+        );
+        if unwinds {
+            assert_eq!(volume.open_runs.len(), 0, "the next tick ends the run");
+            every_member_failed(
+                &storage,
+                &volume,
+                &sets,
+                "the tick behind the unwound flush",
+            );
+        }
+        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+        let mut progress = volume.close();
+        for _ in 0..4 {
+            poll(&mut volume, &mut out);
+            progress = volume.close();
+        }
+        assert!(
+            matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+            "unwinds {unwinds}: {progress:?}"
+        );
+        poll(&mut volume, &mut out);
+        assert!(
+            volume.release_driver().is_ok(),
+            "unwinds {unwinds}: release finds no write set outstanding"
+        );
+    }
+}
+
+#[test]
 fn a_segment_short_enough_to_join_offered_behind_a_caught_unwind_is_refused_lost_and_opens_no_run()
 {
     offered_behind_a_caught_unwind(false);
