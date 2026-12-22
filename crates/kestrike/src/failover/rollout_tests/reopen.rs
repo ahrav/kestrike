@@ -1580,14 +1580,8 @@ fn a_rebuild_stops_reading_its_log_at_the_first_row_it_refuses() {
     );
 }
 
-/// Under caps of two, hosts 1 and 2 each hold a verified restart of release 1 and owe another shard when the
-/// halt latches, and no action is unreleased. Both hosts hold a slot, a slot leaves the flight only by its
-/// host's next restart, and no restart is admitted above a cap, so the gate's state fits no host cap below two.
-/// A wider spacing fits no halted gate, since a row dropped under the present spacing spaces no host. The gate's
-/// own bounds, a higher host cap and a narrower spacing fit, and every bound fits a gate with no halt. Over a
-/// halted gate whose installed color is recorded done no host holds a slot, so a host cap of one fits.
 #[test]
-fn a_halted_gate_s_state_fits_no_host_cap_below_its_slots_and_no_wider_spacing() {
+fn a_halted_gate_fits_no_lower_cap_and_no_wider_spacing() {
     let caps = |hosts: u32, spacing_us: u64| {
         Bounds::new(hosts, 2, 10, 10_000, 5_000, 100, spacing_us).unwrap()
     };
@@ -1623,6 +1617,12 @@ fn a_halted_gate_s_state_fits_no_host_cap_below_its_slots_and_no_wider_spacing()
         [Err(Reason::HostCap), Err(Reason::Spacing), Ok(()), Ok(())],
         "a lower host cap, a wider spacing, the gate's own bounds, a higher host cap under a narrower spacing"
     );
+    let fewer = Bounds::new(2, 1, 10, 10_000, 5_000, 100, 5).unwrap();
+    assert_eq!(
+        replaced.fits(&fewer),
+        Err(Reason::HandoffCap),
+        "a lower handoff cap"
+    );
     world.later(5);
     let mut gate = reopened(&replaced, caps(2, 5), world.now_us);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
@@ -1641,8 +1641,8 @@ fn a_halted_gate_s_state_fits_no_host_cap_below_its_slots_and_no_wider_spacing()
     alarmed(&mut done, &mut world);
     assert_eq!(
         [caps(1, 5), caps(2, 6)].map(|to| done.fits(&to)),
-        [Ok(()), Err(Reason::Spacing)],
-        "no host holds a slot of a color recorded done, and the spacing reads rows of every release"
+        [Err(Reason::HostCap), Err(Reason::Spacing)],
+        "a lower host cap fits no halted gate, whatever its wave reads"
     );
 }
 
@@ -1803,5 +1803,106 @@ fn the_first_rebuild_of_a_reopen_takes_a_logged_retry_in_the_place_of_the_row_it
             unreleased_rows(&gate)
         ),
         (Ok(()), retry)
+    );
+}
+
+#[test]
+fn a_halted_gate_fits_its_own_bounds_beside_a_row_that_a_later_rebuild_added() {
+    let mut world = World::new();
+    let mut replaced = gate();
+    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs(&first), [(1, 1)]);
+    alarmed(&mut replaced, &mut world);
+    let added = logged(&world, 9, 2);
+    let later = replaced.rebuild([first[0], added], [], [], None, world.now_us);
+    assert_eq!(
+        (later, pairs(&unreleased_rows(&replaced))),
+        (Ok(()), vec![(1, 1), (2, 2)]),
+        "a later rebuild adds host 2's logged restart beside host 1's, under a host cap of one"
+    );
+    assert_eq!(
+        replaced.fits(&bounds()),
+        Ok(()),
+        "the gate's own bounds fit whatever rows a rebuild added"
+    );
+}
+
+#[test]
+fn a_halted_gate_fits_its_own_bounds_beside_a_verified_restart_of_an_earlier_color() {
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    let next = tick(&mut replaced, &mut world, vec![rollback(B, u64::MAX)]);
+    assert_eq!(
+        (next.decisions.clone(), pairs(&next.admitted)),
+        (vec![Decision::Accepted], vec![(3, 3)]),
+        "the install of color B follows color A's verified restart on one tick and admits host 3"
+    );
+    alarmed(&mut replaced, &mut world);
+    assert_eq!(
+        replaced.fits(&bounds()),
+        Ok(()),
+        "host 1 holds no slot of color B, and the gate's own bounds fit"
+    );
+}
+
+#[test]
+fn a_halted_gate_fits_no_lower_host_cap_beside_a_finished_host_s_abandoned_restart() {
+    let mut world = World::new();
+    world.put(shard_record(6, 2, Some(3)));
+    let mut replaced = rebuilt(pair());
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    world.later(20);
+    world.complete(&canary[0]);
+    let fifth = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    world.later(1);
+    let second = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    assert_eq!(
+        pairs(&[canary[0], fifth[0], second[0]]),
+        [(1, 1), (1, 5), (2, 2)]
+    );
+    world.later(20);
+    world.complete(&fifth[0]);
+    let finished = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(pairs(&finished.admitted), []);
+    world.later(20);
+    world.complete(&second[0]);
+    let mut gained = world.records[&shard(3)];
+    gained.owner = host(1);
+    gained.standby = Some(host(4));
+    gained.generation = ShardGeneration::new(gained.generation.get() + 1).unwrap();
+    gained.attempts = 1;
+    world.put(gained);
+    let taken = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&taken), TAKEOVER);
+    world.later(1);
+    let mut order = tick(&mut replaced, &mut world, vec![Command::Resume]).admitted;
+    world.later(1);
+    order.extend(tick(&mut replaced, &mut world, Vec::new()).admitted);
+    assert_eq!(
+        pairs(&order),
+        [(1, 3), (2, 6)],
+        "behind the resume the wave restarts the shard that finished host 1 gained, then host 2's second"
+    );
+    let abandon = Command::Abandon { id: order[0].id };
+    let abandoned = tick(&mut replaced, &mut world, vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    alarmed(&mut replaced, &mut world);
+    assert_eq!(
+        (
+            replaced.flight(&world.clone().observation()).hosts,
+            pairs(&unreleased_rows(&replaced))
+        ),
+        (vec![host(1), host(2)], vec![(2, 6)]),
+        "host 1 holds its slot by the abandoned restart, beside host 2's unreleased one"
+    );
+    assert_eq!(
+        replaced.fits(&bounds()),
+        Err(Reason::HostCap),
+        "two hosts stand in the flight, so the state fits no host cap of one"
     );
 }

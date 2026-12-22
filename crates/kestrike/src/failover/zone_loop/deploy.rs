@@ -159,10 +159,8 @@ pub enum OpenRefusal {
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
     /// after its admission.
     RetryWindow,
-    /// The open phase's gate holds a latched halt, and the state a reopen keeps does not fit the new bounds
-    /// ([`Gate::fits`]): `HostCap` for a host cap below the hosts that hold a slot of the installed wave, `Spacing`
-    /// for a wider spacing than the gate's. The caller reopens under a host cap and a spacing that fit, the gate's
-    /// own among them, or ends the halt first, since a reopen over a gate with no halt takes any bounds.
+    /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
+    /// across a reopen.
     Unfit(Reason),
 }
 
@@ -281,10 +279,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
     /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
-    /// ([`Gate::fits`]): with `HostCap` where more hosts hold a slot of the installed wave than the new host cap
-    /// lets into the flight, and with `Spacing` for a wider spacing than the gate's. A reopen under a host cap that
-    /// holds those hosts and a spacing no wider than the gate's is accepted, and so is any reopen behind the halt's
-    /// end. A refused open leaves the phase as it stood: a
+    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
