@@ -2633,7 +2633,7 @@ fn checked(
 }
 
 fn text_of(path: &Path) -> Result<String, String> {
-    rust_text::source_text(path).map_err(|refusal| refusal.to_string())
+    rust_text::utf8_text(path).map_err(|refusal| refusal.to_string())
 }
 
 /// `impls_outside` scans only `package/src`.
@@ -2926,6 +2926,9 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         dir.join("src/missing.rs").display()
     );
     let back = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
+    let doubled = "#[path = \"h\r\r\n.inc\"]";
+    let unlexed = above::lexed(&format!("{doubled}\n{lib}")).err();
+    let unlexed = unlexed.expect("a carriage return with no line feed behind it ends the lex");
     let rows = [
         ("#[path = \"helpers.inc\"]", held("src/helpers.inc")),
         (
@@ -2945,6 +2948,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         ("#[path = \"tools/../helpers.inc\"]", Err(back)),
         ("#[path = \"helpers\\x2einc\"]", unplain()),
         ("#[path = \"h\r\n.inc\"]", held("src/h\n.inc")),
+        (doubled, Err(format!("{LIB}: {unlexed}"))),
         (
             "#[path = \"../tests/bytes.rs\"]",
             Err(format!("{LIB}: {}", undecoded("tests/bytes.rs"))),
