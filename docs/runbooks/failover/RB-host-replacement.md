@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -486,7 +486,12 @@ For the shard of each role, the named host:
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
    is shown. Two things show a restart: the unit's `InvocationID` reads another value than the recorded one, or
    the run age `observed_us - started_us` at the closing documents is shorter than the time since the hold began
-   on the operator's own clock. An `InvocationID` that reads as recorded shows one run from the first document
+   on the operator's own clock. Hold the two as counts of seconds. The run age is a difference in microseconds
+   of two readings of the loop's clock, which counts from the run's start and gives no time of day, and
+   `jq '(.observed_us - .started_us) / 1000000'` on a document prints it in seconds. The operator's time is
+   the difference of two readings of `date -u +%s`, which prints seconds since the Unix epoch and reads the
+   same in every time zone, one taken when the hold began and one at each closing document; record beside
+   each reading its time in UTC, which `date -u` prints. An `InvocationID` that reads as recorded shows one run from the first document
    on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
    The hold has run once two documents of one run, told as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
