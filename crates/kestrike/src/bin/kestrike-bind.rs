@@ -56,6 +56,16 @@
 //! root-owned and writable by root only.
 //! The state directory must reside on a local file system type.
 //!
+//! A bind that passed the manifest's checks refuses with `Posture` where
+//! the host's VFIO mode does not fit its IOMMU. On a host with no guest
+//! IOMMU, whose `/sys/class/iommu` lists no unit, a bind needs
+//! `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to read `Y` and
+//! the command to carry `--allow-no-iommu`. On a host with a guest IOMMU it
+//! refuses while that parameter reads `Y`, with the option or without it.
+//! `Posture` is also the answer where `/sys/bus/pci/drivers` holds no
+//! `vfio-pci`, and where the IOMMU class, the parameter or the mount table
+//! does not read.
+//!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A
 //! listing `ip` flags as interrupted, with a warning on its standard error
