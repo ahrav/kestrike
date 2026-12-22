@@ -2482,6 +2482,58 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
     );
 }
 
+/// The exemption of a fresh refusal is the untenured entry's alone. A restart of host 1 on shard 1 completes: the
+/// record stands one attempt above the admitted count and names a checkpoint of its tenure, and host 1's entry
+/// stands at the record's tenure, serving, with a served count of 10, so the tick grades `Healthy` and would release
+/// the restart. The same entry with the kind `fresh` and the outcome `refused` states a refused recovery at the
+/// record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades `RestartRefused`
+/// ahead of basic evidence, the gate halts on it, and the restart keeps its slot.
+#[test]
+fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_keeps_the_slot() {
+    use crate::failover::report::RecoveryKind;
+    let mut world = solo();
+    let mut gate = super::gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(20);
+    world.complete(&restart);
+    let record = world.records[&shard(1)];
+    let entry = *world.entry(1);
+    assert_eq!(
+        (
+            entry.tenure.map(|(at, epoch)| (at, epoch.get())),
+            entry.serving,
+            entry.served
+        ),
+        (
+            Some((record.generation, record.attempts * 2)),
+            Some(Serving::Serving),
+            Some(10)
+        ),
+        "the entry serves at the record's tenure with a served count"
+    );
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Healthy { full: true },
+        "the completed restart's tick is release-ready"
+    );
+    world.entry(1).recovery = Recovery {
+        kind: Some(RecoveryKind::Fresh),
+        outcome: Some(RecoveryOutcome::Refused),
+        ..Recovery::UNAVAILABLE
+    };
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Unhealthy(Reason::RestartRefused),
+        "a fresh refusal at the record's tenure"
+    );
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::RestartRefused))
+    );
+    assert!(gate.unreleased().any(|held| held.id == restart.id));
+}
+
 /// The target took the shard over at the tenure the transfer would have written, on a tick the gate did not read,
 /// and then ran the lineage restart of its own bump: the one history whose record and target's entry read as a
 /// completed transfer's. The owner never reported the action's exit, and that alone keeps the slot.
