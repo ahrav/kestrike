@@ -552,6 +552,15 @@ branch. A coverage page holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
 
+A step takes each outcome of the read by its own text first. Where the step names no other act, it takes these.
+A decoded record: the step's branches. `no item:` and the key: the step's rule for that absence, and where it
+states none, the act for a record that cannot be read. `key refused` and `no decoder`: read the key again from
+its source and read once more, and where the outcome stands, escalate with the printed lines. `read failed` and
+`item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
+operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
+refused the value or ended on another status or a signal, and its message, where it printed one, says why.
+Each escalation goes to the runbook's escalation owner, and the step takes nothing from the record.
+
 ### Reading the clock probe
 
 The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,

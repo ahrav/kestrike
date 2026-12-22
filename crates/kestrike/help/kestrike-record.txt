@@ -86,8 +86,12 @@ example prints the command's fields only where the conversion and the
 command both exit 0, and its exit status is then the command's where the
 command fails, and the conversion's where the conversion alone fails; where
 either ends with another status, or a signal ends it, the example prints
-the item's val in a `val:` line for the record of the value it refused,
-and no field. The value converts twice: once into /dev/null, which shows
+the item's val in a `val:` line, and no field. The `val:` line follows exit
+1, where the command refused the value: it names another shard, volume or
+zone than the key, or it does not decode, and the message says which. It
+follows exit 2, a read or write error, whose message gives the usage. It
+follows a signal, which ends the command with no message. The value
+converts twice: once into /dev/null, which shows
 that the whole of it converts, and once into the command under pipefail,
 so a conversion that fails there ends the example with a status other than
 0. The example calls `command aws`, so an alias or a function named aws

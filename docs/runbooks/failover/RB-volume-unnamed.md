@@ -203,12 +203,23 @@ production command calls, so the operator retires a stranded volume by the steps
   `failover/loss.rs`). The token's namespace must equal the namespace the store's shard record carries; a token of
   another namespace, or one that does not parse, names no shard of this store: stop for that volume and escalate
   to `{escalation_owner}` with the tag value and the volume record. Read the shard, the generation and the attempt
-  from it, each converted to decimal. The token's shard must equal the shard the volume record names; a tag that
+  from it, each converted to decimal: a store key's numbers are decimal with no leading zero, so for the token's
+  eight hexadecimal digits `<shard>`, `printf 'replacement#%d\n' 0x<shard>` prints the receipt's key and
+  `printf 'shard#%d\n' 0x<shard>` the shard record's. The token's shard must equal the shard the volume record names; a tag that
   names another shard is stale or copied: stop for that volume and escalate the same way. Then read that shard
   record (`shard#<shard>`) and that shard's replacement
-  receipt (`replacement#<shard>`), as [reading a store record](README.md#reading-a-store-record) states. A shard
-  with no receipt item has no `Issued` receipt. A failed read, or a record or receipt that does not decode, proves
-  nothing: stop for that volume and escalate the same way. A volume without the tag (a shard's first volume) has
+  receipt (`replacement#<shard>`), as [reading a store record](README.md#reading-a-store-record) states, and hold
+  the decoded receipt's `token:` line to the volume's tag in its namespace and shard fields, the first 32 digits
+  and the eight behind them: a shard field that differs shows a key converted wrongly, so convert and read
+  again, and a namespace field that differs is the token of another namespace above. Each of the two reads ends
+  in one of these outcomes, and each has its act. Decoded fields: go on by them. `no item:` and the key, for the
+  receipt: the shard has no receipt item and so no `Issued` receipt; for the shard record: the shard that the
+  volume record names has no record, which proves nothing: stop for that volume and escalate the same way.
+  `key refused` or `no decoder`: read the key again from its source, the volume record's `shard:` line or the
+  tag's digits, and read once more; where the outcome stands, stop for that volume and escalate with the
+  printed lines. `read failed` or `item unreadable`: stop for that volume and escalate with the output. A `ver:`
+  line with a `val:` line and no field: the decoder refused the value or ended on another status or a signal,
+  and its message, where it printed one, says why; stop for that volume and escalate with the output. A volume without the tag (a shard's first volume) has
   no token and is no product of a replacement create: its record names the shard whose flip displaced it. Read
   that shard record and that shard's receipt the same way.
 - **Expected invariant:** the volume record names a shard; no shard record of the table names the stranded volume

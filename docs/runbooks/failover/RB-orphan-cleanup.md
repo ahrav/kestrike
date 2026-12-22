@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -138,7 +138,12 @@
 - **Target proof:** the token's four fields: the namespace (32 hexadecimal digits), then the shard, generation and
   attempt (eight each; `Receipt::token`). The namespace must equal the `namespace` of the receipt's `request` and of
   the shard record read in this step; a token of another namespace, or one that does not parse, is no candidate:
-  drop that volume. Convert the shard to decimal for the store keys. A retired volume with no create-token tag has
+  drop that volume. Convert the shard to decimal for the store keys, whose numbers are decimal with no leading
+  zero: for the token's eight hexadecimal digits `<shard>`, `printf 'replacement#%d\n' 0x<shard>` prints the
+  receipt's key and `printf 'shard#%d\n' 0x<shard>` the shard record's. The decoded receipt prints its own
+  token in its `token:` line: hold that line to the volume's tag in its namespace and shard fields, the first 32
+  digits and the eight behind them. A shard field that differs shows a key converted wrongly: convert and read
+  again. A namespace field that differs is the token of another namespace above. A retired volume with no create-token tag has
   no token to read, and its proof needs none: its own record reads retired, and this step's scan reads every shard
   record and every receipt of the table, the ones of the shard it belonged to among them.
 - **Action:** read the volume record `volume#<volume id>`, the shard record `shard#<shard>` and the receipt
@@ -195,6 +200,16 @@
 - **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
   - The scan fails, its output is absent or is no JSON object that holds an `Items` array, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
     added: the list proves nothing; stop for every candidate.
+  - A record's read ends otherwise than with the record's fields; each outcome has its act, and a stop of this
+    case takes nothing from the record. `no item:` and the key, for the candidate's volume record: the store
+    holds no volume record, which the orphan's test of the Expected invariant asks; for the shard record or the
+    receipt of the token's shard: the tests of the Expected invariant cannot be made, so stop and escalate to
+    `{escalation_owner}` with the tag value and the read. `key refused` or `no decoder`: read the key again from
+    its source, the listing's volume id or the token's digits converted as the Target proof states, and read
+    once more; where the outcome stands, stop and escalate with the printed lines. `read failed` or
+    `item unreadable`: stop and escalate with the output. A `ver:` line with a `val:` line and no field: the
+    decoder refused the value or ended on another status or a signal, and its message, where it printed one,
+    says why; stop and escalate with the output.
   - The receipt reads `Open` or `Issued` at the candidate's token: its create may still be answered with this
     volume. While EC2 keeps the token, a retry of the create under it gets this volume and records it in the
     receipt (`create_at`). The loop runs that retry only for a pending receipt (`replace` in

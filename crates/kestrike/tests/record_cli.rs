@@ -1143,6 +1143,19 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     );
     let late = "base64() { command base64 \"$@\" || return; \
                 [ ! -e \"$TRACE.b64\" ] || return 1; : > \"$TRACE.b64\"; }";
+    // `bin/ended` forwards the `x` probe to `$REAL`. For payloads, it kills itself with `SIGKILL` when `$END` is
+    // `signal`; otherwise it exits with status 2.
+    let ended = "#!/bin/bash\nvalue=$(base64 -w0)\n\
+                 [ \"$value\" != eA== ] || { printf x | \"$REAL\" \"$@\"; exit; }\n\
+                 [ \"$END\" != signal ] || kill -KILL $$\nexit 2\n";
+    let mut stand_in = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join("ended"))
+        .unwrap();
+    stand_in.write_all(ended.as_bytes()).unwrap();
+    drop(stand_in);
     let top = "18446744073709551615";
     let nineteen = "1000000000000000000";
     let mut cases = vec![
@@ -1211,6 +1224,20 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "shard#7",
             VALID.to_owned(),
             1,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=exit; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            2,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=signal; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            137,
             format!("ver: 5\nval: {b64}\n"),
         ),
         (
@@ -1303,6 +1330,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
         let unasked = matches!(outcome.as_str(), "key refused\n" | "no decoder\n");
+        let decoded = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
@@ -1312,7 +1340,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
-        assert_eq!(decodes(&dir), probes + usize::from(status < 2), "{case}");
+        assert_eq!(decodes(&dir), probes + decoded, "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
