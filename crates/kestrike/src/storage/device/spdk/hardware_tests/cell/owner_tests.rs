@@ -11989,7 +11989,7 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 
 mod reach;
 
-mod outside_warm_windows;
+mod outside_warm_windows_tests;
 
 /// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
 #[test]

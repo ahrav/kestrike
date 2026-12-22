@@ -7,6 +7,7 @@ const WARM_SEED: u64 = 11;
 const KEYS_VARIABLE: &str = "OUTSIDE_WARM_KEYS";
 const RECORD_VARIABLE: &str = "OUTSIDE_WARM_RECORD";
 const RUNS_VARIABLE: &str = "OUTSIDE_WARM_RUNS";
+const ARENA_VARIABLE: &str = "OUTSIDE_WARM_ARENA";
 const UNIT: u64 = crate::storage::IO_UNIT as u64;
 
 fn accepted(control: &SimControl) -> (usize, usize) {
@@ -50,7 +51,14 @@ fn warm_shape(keys: u64, record: Option<&str>) -> Shape {
 
 /// The duration array gives wall times in order: clean stop, then warm open.
 fn restart(shape: &Shape) -> (Restart, [std::time::Duration; 2]) {
-    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    restart_over(shape, false)
+}
+
+fn restart_over(shape: &Shape, one_maintenance_buffer: bool) -> (Restart, [std::time::Duration; 2]) {
+    let arena = match one_maintenance_buffer {
+        true => shape.arena(TestPlatform::heap(4096)),
+        false => shape.cell_arena(TestPlatform::heap(4096)),
+    };
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut sim = Sim::shaped(&arena, shape);
@@ -130,6 +138,9 @@ fn a_warm_open_reads_a_window_a_command_and_a_clean_stop_writes_a_unit_a_command
     assert_eq!((composed.open.0, wide.open.0, joined.open.0), (128, 10, 128));
     assert_eq!((composed.stop.1, wide.stop.1, joined.stop.1), (501, 501, 126));
     assert_eq!((composed.stop.2, wide.stop.2, joined.stop.2), (1002, 1002, 252));
+    let single = restart_over(&warm_shape(KEYS, None), true).0;
+    assert_eq!((single.open.0, single.open.2), (128, 1), "{single:?}");
+    assert!(single.open.3 > composed.open.3, "{single:?} {composed:?}");
 }
 
 fn named(variable: &str) -> Option<String> {
@@ -144,12 +155,17 @@ fn named(variable: &str) -> Option<String> {
 fn outside_probe_prints_the_commands_of_a_clean_stop_and_of_its_warm_open() {
     let keys = named(KEYS_VARIABLE).unwrap_or_else(|| "2000".to_owned());
     let record = named(RECORD_VARIABLE);
+    let one = match named(ARENA_VARIABLE).as_deref() {
+        None | Some("cell") => false,
+        Some("one") => true,
+        Some(other) => panic!("{ARENA_VARIABLE}: {other}"),
+    };
     let runs = named(RUNS_VARIABLE).map_or(1, |runs| runs.parse::<usize>().expect("a run count"));
     for keys in keys.split(',') {
         let keys: u64 = keys.parse().expect("a key count");
         let shape = warm_shape(keys, record.as_deref());
         for run in 0..runs {
-            let (counts, [stopping, opening]) = restart(&shape);
+            let (counts, [stopping, opening]) = restart_over(&shape, one);
             let (stop, open) = (counts.stop, counts.open);
             println!(
                 "keys {keys} run {run} window {} units {} entries {} stop reads {} writes {} polls {} wall_us {} \
