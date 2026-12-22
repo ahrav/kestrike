@@ -1115,11 +1115,13 @@ fn patch_set(krate: &Path, patches: &[(&str, String)]) {
 }
 
 /// `host_git` runs the host's `git` in `tree` with `words` in the lane's environment, which holds
-/// no Git variable of the test process and an empty configuration, and returns the run.
+/// no Git variable of the test process and an empty configuration, under `LC_ALL=C`, and returns
+/// the run. The lane's environment keeps the test process's locale, and a case reads Git's
+/// refusal in English.
 fn host_git(lane: &Lane, git: &Path, tree: &Path, words: &[&OsStr]) -> Run {
     let mut command = lane.command(git);
     let identity = ["user.name=case", "user.email=case@example.invalid"];
-    command.arg("-C").arg(tree);
+    command.env("LC_ALL", "C").arg("-C").arg(tree);
     for setting in identity.into_iter().chain(["advice.addEmbeddedRepo=false"]) {
         command.arg("-c").arg(setting);
     }
