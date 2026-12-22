@@ -645,16 +645,6 @@ impl ZoneBounds {
         STANDBY_WAIT_US.saturating_add(self.fresh_us)
     }
 
-    /// GAUGE-COUNTS (`zone_loop::credit`): how long behind its first reading of a standby's enrolled attach the
-    /// loop takes a report before it reads that report's attachment gauge as counting the attach: the fresh window
-    /// and one report period. A seal's gauge is sampled behind the boot's previous seal, so at most one report
-    /// period ahead of the seal, and the loop reads each host's report once a tick, at most one report period
-    /// apart. A report taken this long behind the reading therefore carries a gauge sampled behind it wherever
-    /// the report reached the loop's source within `fresh_periods - 1` report periods of its seal.
-    pub fn gauge_settle_us(&self) -> u64 {
-        (self.fresh_us).saturating_add(self.config.report_period_us)
-    }
-
     /// The fence's working bound, `FENCE_PERIODS × detach_settle_us`, which fits `u64` by
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {

@@ -1,7 +1,6 @@
 //! The tests require the planner and `Reconciler::reserve` to credit the same standby entries within a tick. A census
 //! entry charges its host one attachment until that host's report lists the entry's shard in the standby role on the
-//! active volume of the shard record the survey read, or until the loop reads the host's gauge as counting its
-//! enrolled attach of that volume (GAUGE-COUNTS in `zone_loop::credit`).
+//! active volume of the shard record the survey read.
 
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeId};
@@ -139,15 +138,8 @@ fn a_census_reread_after_another_reconciler_acted_credits_only_the_surveyed_acti
     for (listed, raised, admitted) in cases {
         let case = format!("{listed:?} raised {raised}");
         let mut fixture = fixture();
-        let listed = [standby(1, listed)];
-        for tick in 0..12 {
-            survey(&mut fixture, START + tick * 10 * S, &listed);
-        }
-        // The planning survey is the loop's first reading of host 1's enrolled attach, so GAUGE-COUNTS credits
-        // nothing yet and the report's entry alone decides.
         designate_attached(&fixture, 1, host(1));
-        let survey = survey(&mut fixture, START + 120 * S, &listed);
-        assert!(!survey.plan().holds.warm_up, "{case}");
+        let survey = warmed(&mut fixture, &[standby(1, listed)]);
         assert_eq!(reserves(&survey), [2], "{case}");
         let entry = entry_of(&fixture, 1, raised);
         written_by_another(&fixture, 1, entry);
@@ -174,14 +166,12 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_on_one_tick() {
     for (listed, unread, admitted) in cases {
         let case = format!("{listed:?} unread {unread}");
         let mut fixture = fixture();
+        designate_attached(&fixture, 1, host(1));
+        written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
         let listed = [standby(1, listed)];
         for tick in 0..12 {
             survey(&mut fixture, START + tick * 10 * S, &listed);
         }
-        // The planning survey is the loop's first reading of host 1's enrolled attach, so GAUGE-COUNTS credits
-        // nothing yet and the report's entry alone decides.
-        designate_attached(&fixture, 1, host(1));
-        written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
         if unread {
             commit(&fixture, Key::Shard(shard(1)), vec![0xff; 8]);
         }
@@ -216,109 +206,4 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_under_any_shard_order
     let descending: Vec<u32> = view.shards.iter().map(|held| held.shard.get()).collect();
     assert_eq!(descending, [2, 1]);
     assert_eq!(actuated(&mut fixture, &survey), [(1, Verdict::Advance)]);
-}
-
-const REFUSED: (ShardState, Option<Blocker>) = (ShardState::NoCandidate, Some(Blocker::Headroom));
-
-/// One survey at `now_us` over reports with an empty entry list, then its actuation: the shards the plan
-/// reserves on host 1, shard 2's row and the reservation verdicts.
-fn round(
-    fixture: &mut Fixture,
-    now_us: u64,
-) -> (Vec<u32>, (ShardState, Option<Blocker>), Vec<Verdict>) {
-    let survey = survey(fixture, now_us, &[]);
-    let gate = StandbyGate::qualified();
-    let outcomes = (fixture.zone).actuate(&gate, &survey, now_us, &mut fixture.world);
-    let reserved = |outcome: &Outcome| matches!(outcome.step, Step::Reserve { .. });
-    let verdicts = outcomes.unwrap().into_iter().filter(reserved);
-    (
-        reserves(&survey),
-        state_of(survey.plan(), 2),
-        verdicts.map(|outcome| outcome.verdict).collect(),
-    )
-}
-
-/// GAUGE-COUNTS: host 1's gauge reads one of two slots used, by its attach of shard 1's volume, and its reports
-/// hold an empty entry list. The loop first reads the attach live and enrolled at 120 s. Shard 1's census entry
-/// is owed on the four surveys whose report it took less than 40 s behind that reading, the fresh window of 30 s
-/// and one report period, and is credited from 160 s, where the plan and the reservation give host 1's free slot
-/// to shard 2.
-#[test]
-fn a_held_standby_attach_with_no_report_entry_leaves_the_last_slot_free_for_a_second_role() {
-    let mut fixture = fixture();
-    for tick in 0..12 {
-        survey(&mut fixture, START + tick * 10 * S, &[]);
-    }
-    designate_attached(&fixture, 1, host(1));
-    written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
-    for at in 12..16 {
-        let owed = round(&mut fixture, START + at * 10 * S);
-        assert_eq!(owed, (vec![], REFUSED, vec![]), "{at}0 s");
-    }
-    let credited = round(&mut fixture, START + 160 * S);
-    assert_eq!(credited.0, [2]);
-    assert_eq!(credited.2, [Verdict::Advance]);
-    assert!(census_of(&fixture.store).unwrap().slot(shard(2)).is_some());
-}
-
-/// A census entry of host 1 whose attach the volume record does not show live and enrolled stays owed, however
-/// long the loop has read it: with no attach entry, and with a live attach whose pair is not enrolled.
-#[test]
-fn a_reservation_whose_attach_is_not_live_and_enrolled_is_still_owed() {
-    for enrolls in [None, Some(false)] {
-        let mut fixture = fixture();
-        for tick in 0..12 {
-            survey(&mut fixture, START + tick * 10 * S, &[]);
-        }
-        if enrolls == Some(false) {
-            super::survey::designate_unenrolled(&fixture, 1, host(1));
-        }
-        written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
-        for at in 12..30 {
-            let owed = round(&mut fixture, START + at * 10 * S);
-            assert_eq!(owed, (vec![], REFUSED, vec![]), "{enrolls:?}: {at}0 s");
-        }
-    }
-}
-
-/// Host 1's limit is one attachment. Its reports read none used for 10 s behind the loop's first reading of its
-/// enrolled attach of shard 1's volume, a gauge sampled ahead of the attachment, and one used from then on. The
-/// entry is owed while the stale gauge stands, so shard 2 takes no reservation on host 1 at any tick.
-#[test]
-fn a_gauge_sampled_before_the_attach_became_live_admits_no_role_too_many() {
-    let mut fixture = fixture();
-    fixture.headroom.attachments = Gauge::known(0, 1);
-    for tick in 0..12 {
-        survey(&mut fixture, START + tick * 10 * S, &[]);
-    }
-    designate_attached(&fixture, 1, host(1));
-    written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
-    for at in 12..30 {
-        if at == 14 {
-            fixture.headroom.attachments = Gauge::known(1, 1);
-        }
-        let full = round(&mut fixture, START + at * 10 * S);
-        assert_eq!(full, (vec![], REFUSED, vec![]), "{at}0 s");
-    }
-    assert_eq!(census_of(&fixture.store).unwrap().slot(shard(2)), None);
-}
-
-#[test]
-fn the_control_that_credits_an_attach_under_a_gauge_of_any_age_admits_one_role_too_many() {
-    use crate::failover::zone_loop::credit::GAUGE_UNORDERED;
-    let mut fixture = fixture();
-    fixture.headroom.attachments = Gauge::known(0, 1);
-    for tick in 0..12 {
-        survey(&mut fixture, START + tick * 10 * S, &[]);
-    }
-    designate_attached(&fixture, 1, host(1));
-    written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
-    GAUGE_UNORDERED.set(true);
-    let planted = round(&mut fixture, START + 120 * S);
-    GAUGE_UNORDERED.set(false);
-    assert_eq!(
-        (planted.0, planted.2),
-        (vec![2], vec![Verdict::Advance]),
-        "the planted credit under a gauge sampled ahead of the attach admits one role too many"
-    );
 }

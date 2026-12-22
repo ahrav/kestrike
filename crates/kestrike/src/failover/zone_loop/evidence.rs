@@ -468,12 +468,6 @@ impl ReportMemory {
         self.hosts.get(&host)?.latest.as_ref()
     }
 
-    /// The loop time at which the memory took the report [`ReportMemory::latest`] returns for `host`.
-    pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
-        let seen = self.hosts.get(&host)?;
-        (seen.latest.as_ref()).map(|_| seen.advanced_us.unwrap_or(seen.baseline_us))
-    }
-
     pub fn unanswered(&mut self, host: Host, now_us: u64) {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.unanswered_us = Some(now_us);
