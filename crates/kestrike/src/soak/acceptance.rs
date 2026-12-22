@@ -209,7 +209,7 @@ pub(super) fn claimed(
     })
 }
 
-fn opened(
+pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
     provenance: Provenance<'_>,

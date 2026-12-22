@@ -881,7 +881,7 @@ fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
         "in IOMMU mode the memlock limit of {short} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes and run again"
     );
     type Case = (fn(&mut State), DmaPolicy, Option<(u64, usize)>, bool);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (|s| s.free_lists = 0, IOMMU, None, true),
         (
             |s| s.memlock = (PAGES * PAGE) as u64 - 1,
@@ -896,6 +896,12 @@ fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
             true,
         ),
         (|s| s.free_lists = 0, ALLOWLISTED, None, true),
+        (
+            |s| (s.free_lists, s.memlock) = (0, (PAGES * PAGE) as u64 - 1),
+            ALLOWLISTED,
+            None,
+            true,
+        ),
     ];
     for (edit, policy, memlock, no_free_list) in cases {
         let fake = if policy == IOMMU {
@@ -930,6 +936,13 @@ fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
     }
     let other = refused_step(RegistrationStep::Mode);
     assert_eq!(other.refusal(), format!("{other:?}"));
+    let (env, arena) = (Environment::detached(), new_arena());
+    let fake = Fake::no_iommu();
+    fake.0.borrow_mut().memlock = short;
+    let registration = register(&env, &arena, &fake, ALLOWLISTED)
+        .expect("outside IOMMU mode a memlock limit below the extent refuses nothing");
+    registration.unregister(&watchdog()).unwrap();
+    assert_eq!(release(arena), Ok(Released::Complete));
 }
 
 fn refused_step(step: RegistrationStep) -> RegistrationError {
