@@ -41,6 +41,9 @@ struct Turns {
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
+    /// The records the polling side's last turn read: its mark at that turn.
+    #[cfg(test)]
+    records_walked: usize,
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
@@ -95,6 +98,20 @@ impl Shell {
     pub(crate) fn returned_starts(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_starts
+    }
+
+    /// Notes the records a polling turn read.
+    #[cfg(test)]
+    pub(crate) fn walked(&self, records: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.records_walked = records;
+    }
+
+    /// The records the polling side's last turn read.
+    #[cfg(test)]
+    pub(crate) fn records_walked(&self) -> usize {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.records_walked
     }
 
     /// Notes the data leases of the receive view as a polling turn left them.

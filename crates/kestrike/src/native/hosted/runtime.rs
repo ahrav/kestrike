@@ -191,6 +191,12 @@ impl Runtime {
         self.shell.returned_starts()
     }
 
+    /// The records the polling thread's last turn read.
+    #[cfg(test)]
+    pub(crate) fn records_walked(&self) -> usize {
+        self.shell.records_walked()
+    }
+
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
@@ -1200,6 +1206,8 @@ impl Polling {
                 outstanding = true;
             }
         }
+        #[cfg(test)]
+        shell.walked(self.mark);
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.

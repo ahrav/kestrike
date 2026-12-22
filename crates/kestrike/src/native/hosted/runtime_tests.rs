@@ -659,6 +659,44 @@ fn negative_control_a_start_that_waits_for_its_first_ready_returns_none_with_eve
     drop(dark_start(&Scripted::new(), Some(Plant::AwaitsReady)));
 }
 
+/// A TURN WALKS BELOW ITS MARK, over the table's WORKING SET: a turn reads the records of the entries the table counted in use at once, and not the table's. Over the scripted stages with every owner dark and a table of sixteen entries, sixty-four gets that are each answered and dropped ahead of the next leave a turn at one record or two: the one request, and an entry whose retirement the polling side reports a turn behind its terminal. With two completions held, the gets behind them leave it at three or four, and it stays there once the two are dropped, since the mark never falls. A turn that walks the table reads sixteen, and so does one over a table that lends its free entries in the order they were freed, from the sixteenth get on.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_reads_the_records_of_the_entries_in_use_at_once_and_not_the_table_s() {
+    let scene = Scripted::new();
+    let mut config = config();
+    config.entries = 16;
+    let runtime =
+        (scene.start(config, None, None)).expect("the start returns with every owner dark");
+    let handle = runtime.handle();
+    let answered = || {
+        let completion = done(handle.wait(get(&handle, KEY)));
+        assert_eq!(completion.outcome(), Outcome::OwnerUnavailable);
+        completion
+    };
+    for _ in 0..64 {
+        drop(answered());
+    }
+    let alone = runtime.records_walked();
+    assert!((1..=2).contains(&alone), "one request at a time: {alone}");
+
+    let held = [answered(), answered()];
+    for _ in 0..64 {
+        drop(answered());
+    }
+    let beside = runtime.records_walked();
+    assert!((3..=4).contains(&beside), "two held and one more: {beside}");
+    drop(held);
+    for _ in 0..64 {
+        drop(answered());
+    }
+    assert_eq!(runtime.records_walked(), beside, "the mark never falls");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// Record `b-start-needs-no-owner-and-runs-once`: a second start in the process reads `Started`, while the first runs and behind its stop, and reaches no stage.
 #[cfg_attr(
     miri,
