@@ -4,8 +4,8 @@
 //! repeated member's name so that it adds no line end to the crash and reads as no other name.
 //! The first case changes what stands at the declaration's path behind the first call and asks
 //! again; the others plant an entry that is no regular file, a link, a file in a directory's
-//! place, or nothing, and repeat members whose names hold line ends, a backslash and characters
-//! that stand as they are.
+//! place, or nothing, repeat members whose names hold line ends, a backslash and characters
+//! that stand as they are, and hand the read each end of a failed walk.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{QUINT_DECLARATION, QuintDeclaration};
+use crate::gameday::test_support::within_deadline;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -47,9 +48,9 @@ fn a_second_call_takes_the_first_read_s_parse_or_its_failure() {
 /// An entry at the path that is no regular file is a declaration that stands and cannot be
 /// read, and no absent one: for a socket, for a FIFO and for a directory both calls return the
 /// crash. The FIFO has no writer, and the read opens it for no data, so it does not wait for
-/// one: the reads of the socket and of the FIFO each run on a thread of their own under a
-/// bound of 30 seconds, so a read that waited for a writer would fail the case and hold no
-/// run. A reader that took an entry it
+/// one: the reads of the socket and of the FIFO each run on a thread of their own under the
+/// bound of [`within_deadline`], so a read that waited for a writer would fail the case and
+/// hold no run. A reader that took an entry it
 /// cannot read for an absent file would hold no `blocked`
 /// mapping of such a checkout to the lane's validation under an upload that lists the
 /// directory of the shard runs.
@@ -62,11 +63,9 @@ fn an_entry_that_is_no_regular_file_is_unreadable_and_not_absent() {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
         mknodat(CWD, &file, kind, Mode::from_raw_mode(0o600), 0).expect("a node at the path");
         let top = node.0.clone();
-        let (sent, received) = std::sync::mpsc::channel();
-        std::thread::spawn(move || sent.send(read(&top)).expect("the case waits for the read"));
-        let ended = received
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("the read returns within 30 seconds");
+        let ended = within_deadline("the read of an entry that is no regular file", move || {
+            read(&top)
+        });
         assert_eq!(ended, crash, "{kind:?}");
     }
     let held = Scratch::new("verify-receipts-quint-declaration");
@@ -100,8 +99,8 @@ fn read(top: &Path) -> Result<bool, String> {
 /// declaration outside the checkout, to no entry or to itself, and a link at the file's
 /// directory to a directory that holds a readable declaration, are each the crash that names
 /// the link by its path below the top. A regular file where the directory stands is the crash
-/// of the failed open. None of them is an absent declaration, which is a path with no entry
-/// at the file or at its directory. A reader that followed a link would return the declaration
+/// of the failed open. None of them is an absent declaration, which by the rule of `unwalked`
+/// is a walk whose lookup finds no entry. A reader that followed a link would return the declaration
 /// behind the first link and behind the directory's, and one that asked a status of the path
 /// would take the two links that do not resolve and the file in the directory's place for an
 /// absent declaration. The boundary is the checkout's top: a link at `verification`, the first
@@ -113,12 +112,10 @@ fn read(top: &Path) -> Result<bool, String> {
 /// links followed and named the link afterwards fails the case as well.
 #[test]
 fn a_link_at_a_component_is_unreadable_and_an_entry_that_is_absent_is_absent() {
-    #[cfg(target_os = "linux")]
     use crate::control_text::roots_tests::{opens, watched};
     let declared = r#"{"tests": ["first"]}"#;
     let outside = Scratch::new("verify-receipts-quint-declaration-outside");
     fs::write(outside.0.join("expected.json"), declared).expect("a declaration outside");
-    #[cfg(target_os = "linux")]
     let mut behind = watched(&outside.0.join("expected.json"));
     let checkout = || {
         let scratch = Scratch::new("verify-receipts-quint-declaration");
@@ -153,7 +150,6 @@ fn a_link_at_a_component_is_unreadable_and_an_entry_that_is_absent_is_absent() {
     symlink(&outside.0, scratch.0.join("verification")).expect("a link at the first component");
     let first = unreadable("'verification' is a symbolic link");
     assert_eq!(read(&scratch.0), first);
-    #[cfg(target_os = "linux")]
     assert_eq!(opens(&mut behind), 0, "the declaration behind the links");
     let scratch = checkout();
     fs::write(folder(&scratch), "a file\n").expect("a file at the directory");
@@ -164,10 +160,8 @@ fn a_link_at_a_component_is_unreadable_and_an_entry_that_is_absent_is_absent() {
     fs::create_dir(folder(&scratch)).expect("the directory is made");
     assert_eq!(read(&scratch.0), Ok(false));
     fs::write(folder(&scratch).join("expected.json"), declared).expect("a declaration");
-    #[cfg(target_os = "linux")]
     let mut standing = watched(&folder(&scratch).join("expected.json"));
     assert_eq!(read(&scratch.0), Ok(true));
-    #[cfg(target_os = "linux")]
     assert_eq!(opens(&mut standing), 1, "a declaration that stands");
     let alias = outside.0.join("alias");
     symlink(&scratch.0, &alias).expect("a link that names the top");
@@ -200,7 +194,7 @@ fn only_a_lookup_that_finds_no_entry_is_an_absent_declaration() {
         Unopened::Linked(PathBuf::from("verification")),
         Unopened::Unnamed,
     ];
-    let read: Vec<_> = standing.map(|failed| unwalked(path, failed)).into();
+    let read = standing.map(|failed| unwalked(path, failed));
     assert!(read.iter().all(|unparsed| !unparsed.absent));
     assert_eq!([&read[0].crash, &read[1].crash], [&lookup.crash; 2]);
 }

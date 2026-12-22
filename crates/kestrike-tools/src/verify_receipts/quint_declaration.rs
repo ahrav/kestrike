@@ -49,6 +49,15 @@ struct Unparsed {
     absent: bool,
 }
 
+/// `stood` is the read of a declaration that is not absent and cannot be read, with `crash` as
+/// its fault.
+fn stood(crash: Crash) -> Unparsed {
+    Unparsed {
+        crash,
+        absent: false,
+    }
+}
+
 /// `unwalked` is the read that a failed walk to the declaration at `path` gives. The walk's own
 /// lookup that ends in `ENOENT` is the one absent declaration: no entry at the file, at a
 /// directory above it or at the checkout's top. Every other end is a declaration that stands
@@ -56,21 +65,17 @@ struct Unparsed {
 /// lookup, and a failed status call or reopen of an entry the walk had found, also where that
 /// error is `ENOENT`.
 fn unwalked(path: &Path, failed: Unopened) -> Unparsed {
-    let stands = |crash| Unparsed {
-        crash,
-        absent: false,
-    };
     match failed {
         Unopened::Linked(link) => {
             let link = Text::from_os(link.as_os_str()).repr();
-            stands(unreadable(path, &format!("{link} is a symbolic link")))
+            stood(unreadable(path, &format!("{link} is a symbolic link")))
         }
-        Unopened::Unnamed => stands(unreadable(path, "it names no file")),
+        Unopened::Unnamed => stood(unreadable(path, "it names no file")),
         Unopened::System(error) => Unparsed {
             crash: unopened(path, &error),
             absent: error.raw_os_error() == Some(libc::ENOENT),
         },
-        Unopened::Status(error) | Unopened::Reopened(error) => stands(unopened(path, &error)),
+        Unopened::Status(error) | Unopened::Reopened(error) => stood(unopened(path, &error)),
     }
 }
 
@@ -100,10 +105,6 @@ impl<'a> QuintDeclaration<'a> {
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
-            let stands = |crash| Unparsed {
-                crash,
-                absent: false,
-            };
             let name = Path::new(QUINT_DECLARATION);
             let opened = walk::open(&spelled(self.top), name, false, &mut |_| {});
             let file = opened.map_err(|failed| unwalked(&path, failed))?;
@@ -111,10 +112,10 @@ impl<'a> QuintDeclaration<'a> {
                 .metadata()
                 .map_err(|error| unwalked(&path, Unopened::Status(error)))?;
             if !found.is_file() {
-                return Err(stands(unreadable(&path, "it is no regular file")));
+                return Err(stood(unreadable(&path, "it is no regular file")));
             }
             let parse = |text: &str| json::try_parse_unique(text).map(|read| read.map_err(refused));
-            read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(stands)
+            read_opened(file, &path, READ_LIMIT, NUMBER_BYTES, parse).map_err(stood)
         })
     }
 
@@ -131,8 +132,8 @@ impl<'a> QuintDeclaration<'a> {
     /// file, a directory among them, `it is no regular file`. A status call on an entry the
     /// walk reached, or the reopen for data of the regular file it holds, that fails gives its
     /// error in the form of a failed open; on Linux the reopen goes through the thread's
-    /// descriptor directory under `/proc`, and where it refuses that directory the refusal's
-    /// words stand in the place of the system's error.
+    /// descriptor directory under `/proc`, and where it refuses that directory or the entry it
+    /// reopens there, the refusal's words stand in the place of the system's error.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())

@@ -1507,7 +1507,8 @@ fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() 
     }
 }
 
-/// The rule reads the cases that the lane withholds from a credited row through no link, as it
+/// The rule reads the cases that the lane withholds from a credited row through no link below
+/// the checkout's top, as it
 /// reads a held property's expected outcomes. A verification ledger's row reads `credited` over
 /// the Quint record `m`. With the expected-outcome file in its place the judgment passes the row
 /// where the file's `blocked` mapping is empty and refuses it where the mapping names the
