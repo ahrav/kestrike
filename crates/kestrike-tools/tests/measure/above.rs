@@ -187,7 +187,7 @@ fn imported<'t>(
     })
 }
 
-fn begins(
+pub(crate) fn begins(
     text: &str,
     entries: &[Entry],
     tops: &[usize],

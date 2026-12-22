@@ -1244,6 +1244,19 @@ const ACCESSORS: &str = "macro_rules! accessors {
 }
 ";
 
+fn defined(
+    text: &str,
+    entries: &[rust_tokens::Entry],
+    tops: &[usize],
+) -> Option<(std::ops::Range<usize>, usize)> {
+    let start = text.find(ACCESSORS)?;
+    let place = tops
+        .iter()
+        .position(|at| entries[*at].range().start == start)?;
+    above::begins(text, entries, tops, place, "macro_rules ! accessors").ok()?;
+    Some((start..start + ACCESSORS.len(), entries[tops[place]].line()))
+}
+
 /// The seal's cases read the tokens of the sealed files through `scan`, the impl headers of the
 /// crate's other source files through `impls::outside`, and each Rust file under the package's
 /// `src` through `above::macro_use`.
@@ -1263,7 +1276,8 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     let shadows = above::shadows(above)?;
     let tokens = above::lexed(text)?;
     let entries = tokens.entries();
-    if let Some(line) = above::conditional(text, entries, &above::top_level(entries)) {
+    let tops = above::top_level(entries);
+    if let Some(line) = above::conditional(text, entries, &tops) {
         return Err(format!("{file}: line {line} holds an inner cfg attribute"));
     }
     let admitted: Vec<&str> = MACROS.into_iter().chain(["cfg"]).collect();
@@ -1272,15 +1286,21 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
         return Err("the accessors macro stands once, in mod.rs".to_owned());
     }
-    let copy = text
-        .find(ACCESSORS)
-        .map(|start| start..start + ACCESSORS.len());
+    let copy = defined(text, entries, &tops).map(|(copy, _)| copy);
     let held = |index: usize| {
         let start = entries[index].range().start;
         copy.as_ref().is_some_and(|held| held.contains(&start))
     };
     let own = |shadow: &above::Shadow<'_>| shadow.name == "accessors" && shadow.path == MODULE;
-    let declared_behind = shadows.iter().any(own);
+    let declared_behind = above.iter().any(|text_above| {
+        let tokens = above::lexed(text_above.text).ok();
+        let line = tokens.and_then(|tokens| {
+            let entries = tokens.entries();
+            defined(text_above.text, entries, &above::top_level(entries)).map(|(_, line)| line)
+        });
+        let ahead = |shadow: &above::Shadow<'_>| own(shadow) && Some(shadow.line) == line;
+        text_above.path == MODULE && shadows.iter().any(ahead)
+    });
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -2388,6 +2408,28 @@ fn a_bare_call_of_accessors_is_refused_outside_the_scope_of_the_module_s_definit
     assert_eq!(own(&format!("{ACCESSORS}{call}\n")), Ok(()));
     assert_eq!(own(&format!("{call}\n{ACCESSORS}")), outside("mod.rs"));
     assert_eq!(own(call), outside("mod.rs"));
+    let beyond = |line: usize| {
+        Err(format!(
+            "mod.rs: line {line} calls accessors outside the scope of the module's definition"
+        ))
+    };
+    let lines = ACCESSORS.lines().count();
+    let commented = format!("/*\n{ACCESSORS}*/\n{call}\n");
+    assert_eq!(own(&commented), beyond(lines + 3));
+    let quoted = format!("const NOTE: &str = r\"{ACCESSORS}\";\n{call}\n");
+    assert_eq!(own(&quoted), beyond(lines + 2));
+    let nested = format!("fn f() {{\n{ACCESSORS}}}\n{call}\n");
+    let gated = format!("#[cfg(test)]\n{ACCESSORS}{call}\n");
+    for text in [&nested, &gated] {
+        assert!(rust_tokens::read(text).is_ok(), "{text} lexes");
+        let refusal = "line 2: macro_rules! accessors {".to_owned();
+        assert_eq!(own(text), Err(refusal), "{text}");
+    }
+    let documented = format!("//! The module.\n/// The macro.\n{ACCESSORS}");
+    assert_eq!(own(&format!("{documented}{call}\n")), Ok(()));
+    assert_eq!(child(lib, &format!("{documented}pub mod tape;\n")), Ok(()));
+    let gated_above = format!("#[cfg(test)]\n{ACCESSORS}pub mod tape;\n");
+    assert_eq!(child(lib, &gated_above), outside("tape.rs"));
 }
 
 #[test]
