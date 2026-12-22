@@ -2988,6 +2988,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         "any-hold",
         "unordered",
         "kept-order",
+        "early-credit",
     ];
     for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
