@@ -11,6 +11,11 @@
 //! The rule reads normal and build dependencies; Cargo builds with
 //! dev-dependencies only for tests, examples and benchmarks.
 //!
+//! The form rule checks dependency declarations against [`OPTIONAL`]. It fails for
+//! a listed key declared with `optional` unset, for any other key declared
+//! with `optional = true`, and for a listed key that a feature other than
+//! its listed one enables.
+//!
 //! The adapter rule reads the sources of every binary target of every
 //! workspace member: each `src/main.rs`, each file under `src/bin/`, each
 //! `path` a `[[bin]]` table names, and, recursively, each file that a
@@ -126,6 +131,9 @@ const DEPENDENCIES: &[(&str, &[&str])] = &[
 /// service constructs it; the module documentation records the controls
 /// over that service's writes.
 const MUTATING_ADAPTERS: &[&str] = &["VolumeActions"];
+
+/// Each pair maps an optional dependency to its enabling feature.
+const OPTIONAL: &[(&str, &str)] = &[("serde", "measure"), ("serde_json", "measure")];
 
 /// The crate whose dependencies the dependency rule pins.
 const GUARDED: &str = "kestrike";
@@ -295,6 +303,123 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
         if !reached.contains(*krate) {
             findings.push(format!(
                 "DEPENDENCIES has a row for {krate}, which is outside the dependencies of {GUARDED}"
+            ));
+        }
+    }
+    findings
+}
+
+fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
+    let mut found = Vec::new();
+    let mut table: Option<Option<String>> = None;
+    let mut entries: Vec<(String, bool)> = Vec::new();
+    let lines = manifest.lines().map(str::trim);
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        if let Some(header) = line.strip_prefix('[') {
+            found.append(&mut entries);
+            let header = header.trim_start_matches('[');
+            let header = header.split(']').next().unwrap_or("").trim();
+            let kept = |table: &str| {
+                let table = table.replace('_', "-");
+                table.ends_with("dependencies") && !table.ends_with("dev-dependencies")
+            };
+            table = match header.rsplit_once("dependencies.") {
+                Some((ahead, key)) if kept(&format!("{ahead}dependencies")) => {
+                    entries.push((key.trim_matches('"').to_owned(), false));
+                    Some(Some(key.trim_matches('"').to_owned()))
+                }
+                Some(_) => None,
+                None => kept(header).then_some(None),
+            };
+            continue;
+        }
+        let (Some(owner), Some((key, _))) = (&table, line.split_once('=')) else {
+            continue;
+        };
+        let key = match owner {
+            Some(key) => key.clone(),
+            None => {
+                let key = key.trim().trim_matches('"');
+                key.split('.').next().unwrap_or(key).to_owned()
+            }
+        };
+        let sets = line.split_whitespace().collect::<String>();
+        let sets = sets.contains("optional=true");
+        match entries.iter_mut().find(|(named, _)| *named == key) {
+            Some((_, optional)) => *optional |= sets,
+            None => entries.push((key, sets)),
+        }
+    }
+    found.append(&mut entries);
+    found
+}
+
+fn feature_entries(manifest: &str) -> BTreeMap<String, Vec<String>> {
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let (mut inside, mut open) = (false, None::<String>);
+    let lines = manifest.lines().map(str::trim);
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        if open.is_none() && line.starts_with('[') {
+            inside = line.split('#').next().unwrap_or("").trim() == "[features]";
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let (name, listed) = match (&open, line.split_once('=')) {
+            (Some(name), _) => (name.clone(), line),
+            (None, Some((name, listed))) => (name.trim().trim_matches('"').to_owned(), listed),
+            (None, None) => continue,
+        };
+        let entries = listed.split('"').skip(1).step_by(2).map(str::to_owned);
+        found.entry(name.clone()).or_default().extend(entries);
+        open = (!listed.contains(']')).then_some(name);
+    }
+    found
+}
+
+fn form_findings(files: &Files, optional: &[(&str, &str)]) -> Vec<String> {
+    let members = match members(files) {
+        Ok(members) => members,
+        Err(finding) => return vec![finding],
+    };
+    let Some(dir) = members.get(GUARDED) else {
+        return vec![format!("{GUARDED} is no workspace member")];
+    };
+    let manifest = format!("{dir}/Cargo.toml");
+    let declared = optional_forms(&files[&manifest]);
+    let features = feature_entries(&files[&manifest]);
+    let mut findings = Vec::new();
+    for (key, set) in &declared {
+        let pinned = optional.iter().find(|(named, _)| named == key);
+        match (pinned, set) {
+            (Some((_, feature)), false) => findings.push(format!(
+                "{manifest} declares {key} without `optional = true`, which OPTIONAL pins behind the feature {feature}"
+            )),
+            (None, true) => findings.push(format!(
+                "{manifest} declares {key} with `optional = true`, which OPTIONAL does not pin"
+            )),
+            _ => {}
+        }
+    }
+    for (key, feature) in optional {
+        if !declared.iter().any(|(named, _)| named == key) {
+            findings.push(format!(
+                "OPTIONAL pins {key}, which {manifest} does not declare"
+            ));
+        }
+        let enables = |entry: &String| {
+            let named = entry.strip_prefix("dep:").unwrap_or(entry);
+            named == *key || named.split_once('/').is_some_and(|(of, _)| of == *key)
+        };
+        let enabling: Vec<&str> = features
+            .iter()
+            .filter(|(_, listed)| listed.iter().any(enables))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if enabling != [*feature] {
+            findings.push(format!(
+                "{manifest}: the features {enabling:?} enable {key}, which OPTIONAL pins behind the feature {feature} alone"
             ));
         }
     }
@@ -479,6 +604,8 @@ fn planted(mut files: Files, plants: &[(&str, &str)]) -> Files {
 fn kestrike_declares_only_its_pinned_dependencies() {
     let findings = dependency_findings(&workspace(), DEPENDENCIES);
     assert!(findings.is_empty(), "{findings:#?}");
+    let findings = form_findings(&workspace(), OPTIONAL);
+    assert!(findings.is_empty(), "{findings:#?}");
 }
 
 /// No binary source of the workspace names a listed mutating adapter. The
@@ -587,6 +714,103 @@ fn a_dependency_added_to_the_manifest_fails_the_dependency_rule() {
         format!("{text}\n[dev-dependencies]\nproptest = \"1\"\n")
     });
     assert_eq!(dependency_findings(&dev_only, DEPENDENCIES), [""; 0]);
+}
+
+#[test]
+fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
+    const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+    const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
+    const JSON: &str = "serde_json = { version = \"1.0\", optional = true }\n";
+    const MEASURE: &str = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
+    let files = workspace();
+    assert_eq!(form_findings(&files, OPTIONAL), [""; 0]);
+    let behind = |key: &str| {
+        format!(
+            "{MANIFEST} declares {key} without `optional = true`, which OPTIONAL pins behind the feature measure"
+        )
+    };
+    let enabled = |features: &str, key: &str| {
+        format!(
+            "{MANIFEST}: the features {features} enable {key}, which OPTIONAL pins behind the feature measure alone"
+        )
+    };
+    let rows: [(&str, &str, Vec<String>); 9] = [
+        (
+            SERDE,
+            "serde = { version = \"1.0\", features = [\"derive\"] }\n",
+            vec![behind("serde")],
+        ),
+        (JSON, "serde_json = \"1.0\"\n", vec![behind("serde_json")]),
+        (
+            JSON,
+            "serde_json = { version = \"1.0\", optional = false }\n",
+            vec![behind("serde_json")],
+        ),
+        (
+            MEASURE,
+            "measure = [\"dep:serde\", \"dep:serde_json\"]\nwide = [\"dep:serde\"]\n",
+            vec![enabled("[\"measure\", \"wide\"]", "serde")],
+        ),
+        (
+            MEASURE,
+            "measure = [\"dep:serde\"]\n",
+            vec![enabled("[]", "serde_json")],
+        ),
+        (
+            MEASURE,
+            "measure = [\n    \"dep:serde\",\n    \"dep:serde_json\",\n]\nderived = [\"serde/derive\"]\n",
+            vec![enabled("[\"derived\", \"measure\"]", "serde")],
+        ),
+        (
+            "subtle = \"2.6.1\"\n",
+            "subtle = { version = \"2.6.1\", optional = true }\n",
+            vec![format!(
+                "{MANIFEST} declares subtle with `optional = true`, which OPTIONAL does not pin"
+            )],
+        ),
+        (
+            "subtle = \"2.6.1\"\n",
+            "subtle = \"2.6.1\"\nserde = \"1.0\"\n",
+            vec![behind("serde")],
+        ),
+        (
+            SERDE,
+            "serde.version = \"1.0\"\nserde.optional = true\n",
+            Vec::new(),
+        ),
+    ];
+    for (from, to, expected) in rows {
+        let plant = edited(files.clone(), MANIFEST, |text| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replacen(from, to, 1)
+        });
+        assert_eq!(form_findings(&plant, OPTIONAL), expected, "{to}");
+        assert_eq!(dependency_findings(&plant, DEPENDENCIES), [""; 0], "{to}");
+    }
+    let tabled = edited(files.clone(), MANIFEST, |text| {
+        let text = text.replacen(JSON, "", 1);
+        format!("{text}\n[dependencies.serde_json]\nversion = \"1.0\"\noptional = true\n")
+    });
+    assert_eq!(form_findings(&tabled, OPTIONAL), [""; 0]);
+    let unpinned: Vec<(&str, &str)> = OPTIONAL.iter().copied().skip(1).collect();
+    assert_eq!(
+        form_findings(&files, &unpinned),
+        [format!(
+            "{MANIFEST} declares serde with `optional = true`, which OPTIONAL does not pin"
+        )]
+    );
+    let absent = [
+        ("serde", "measure"),
+        ("serde_json", "measure"),
+        ("toml", "measure"),
+    ];
+    assert_eq!(
+        form_findings(&files, &absent),
+        [
+            format!("OPTIONAL pins toml, which {MANIFEST} does not declare"),
+            enabled("[]", "toml"),
+        ]
+    );
 }
 
 /// With a list of one made-up adapter name, a binary source that names it
