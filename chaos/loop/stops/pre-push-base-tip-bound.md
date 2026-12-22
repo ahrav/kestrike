@@ -6,6 +6,9 @@ with 34 receipts, for one make of those runs under new run ids behind the sittin
 approves the change's diff. The session that implements the change
 `pre-push-base-tip-bound` wrote this note ahead of the commit that holds the change, as
 step 1 of "When the receipts of record are made again" of `docs/agents/chaos.md` asks.
+That step also asks for a tip that passes the contract check, and this tip does not pass
+it: the check exits 1 on it with the one line that this note reads on `2b4110130379`
+below, `stale-probe` of `ks-no-workflow-file-push`, and with no line beside it.
 The tip that holds this note holds no line of the change. The session extended the list below
 from two files to three, with `hook/mod.rs`, in a second commit that holds the note alone, once
 the change's review asked that the module's comment state where the two new reads start.
@@ -110,16 +113,18 @@ no tip that holds a stale receipt is pushed.
    every receipt written under the changed build stale in turn, and restore the retired
    pairs from the commit before their removal.
 2. **The change waits, and nothing goes stale.** A head that merged its pull request's
-   base, where that base stands more than 200 commits past `main`, stays refused by the
-   count, although the destination holds every commit the base's tip reaches; its author
-   pushes the range in parts or waits for the base to land. Undo: nothing to undo.
+   base stays refused by the count where the merge takes the push past 200 commits that
+   neither of today's two bounds reaches, the line's remote commit and `main`, although
+   the destination holds every commit the base's tip reaches; its author pushes the range
+   in parts or waits for the base to land, and a merge that leaves the push at 200 such
+   commits or fewer passes the count as it does today. Undo: nothing to undo.
 
 ## Recommendation
 
 Option 1. The count then leaves out what the destination itself lists as held, by a tip
 read at the push's own location, and every other push, line and refusal stays as it is.
 The diff is the sitting's to approve, and the fifteen pairs are the owner's to name for
-retirement, or the named delegate's, or a sitting's in the owner's place. Filing this
+retirement, or the named delegate's. Filing this
 note retires no pair, starts no run and lets no session edit a frozen path on a pushed
 tip.
 
@@ -133,7 +138,9 @@ of the change lands with this note. On the tip that lands it, the three files, t
 root under `crates/kestrike-tools/src/tools/pre_push_checks/`, its cases and
 `.githooks/pre-push` read as `main` has them. No run is made again and no pair is retired:
 the fifteen runs above and their 34 receipts stay the runs of record. A head that merged
-its pull request's base, where that base stands more than 200 commits past `main`, stays
-refused by the count; its author pushes the range in parts or waits for the base to land.
+its pull request's base stays refused by the count where the merge takes the push past 200
+commits that neither of today's two bounds reaches, the line's remote commit and `main`;
+its author pushes the range in parts or waits for the base to land, and a merge that
+leaves the push at 200 such commits or fewer passes the count as it does today.
 A later change that brings the further bound writes a stop note of its own ahead of its
 commit.
