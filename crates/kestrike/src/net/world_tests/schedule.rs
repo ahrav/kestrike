@@ -9,9 +9,10 @@
 //! draw therefore leaves the draws behind it naming the events they named,
 //! where a position read in order would hand every later decision its
 //! neighbour's bytes. A decision no draw supplies takes its first candidate
-//! or zero, so a zero tail is no draw at all and every run reads its draws
-//! without that tail. An aligned run of the original's draws must first
-//! record the original's semantic records, digest, decisions and terminal.
+//! or zero, which is what a draw of zeros selected in the run that recorded
+//! it, so every run reads its draws without their zero tail. An aligned run
+//! of the original's draws, read so, must first record the original's
+//! semantic records, digest, decisions and terminal.
 //! Each pass sweeps three edits: dropping the draws from a cut bisection
 //! searches for, deleting one draw at a time, and lowering each index or
 //! bounded-value draw to zero, skipping fills.

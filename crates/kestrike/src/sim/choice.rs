@@ -426,9 +426,10 @@ enum Source {
     /// candidate. A bounded value or a fill takes the next draw of its kind
     /// among those that follow the index draw last taken, up to the next
     /// index draw, or among those ahead of the first index draw while no
-    /// index has been decided: a value modulo the bound, a fill's bytes as
-    /// far as both reach. With none, behind an index no draw supplied
-    /// included, a value is zero and a fill zeros.
+    /// index has been decided, and passes the draws of the other kind ahead
+    /// of it: a value modulo the bound, a fill's bytes as far as both reach.
+    /// With none, behind an index no draw supplied included, a value is zero
+    /// and a fill zeros.
     Aligned {
         draws: Vec<Draw>,
         next: usize,
