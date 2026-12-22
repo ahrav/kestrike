@@ -3465,8 +3465,9 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     };
     let absent = bound.root.join("absent");
     let empty = bound.root.join("empty");
-    // The rule of owner judges the directory's mode and the file's ahead of the file's text, so the case sets both and takes neither from the process's umask.
-    let private = std::fs::DirBuilder::new().mode(0o700).create(&empty);
+    // The rule of owner judges the directory's mode and the file's ahead of the file's text, so the case sets each behind its creation, where the process's umask no longer applies.
+    std::fs::create_dir(&empty).expect("the case's own directory");
+    let private = std::fs::set_permissions(&empty, Permissions::from_mode(0o700));
     private.expect("the case's own directory");
     let file = empty.join("mappings");
     // The system's own words for a file that is not there, read by the case's own open of it.
@@ -3551,7 +3552,7 @@ fn came_up() -> Vec<(bringup::Stage, u64)> {
     bringup_tests::UP.iter().map(|stage| (*stage, 1)).collect()
 }
 
-/// A release held at `stage` behind the release stages `ran`.
+/// A release held at `stage` behind the release stages `ran`. The cause is formed here, `Expired` at every stage, and is not the cause that stage returns: the arena's release, the registration's undo and an environment's finish over a live registration each return a cause of their own. The lines these rows hold read no cause.
 fn held_at(stage: ReleaseStage, ran: &[ReleaseStage]) -> bringup::Release<Infallible> {
     Err(bringup::Held {
         stage,
