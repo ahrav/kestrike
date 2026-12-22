@@ -1242,9 +1242,11 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
 
 /// A direct lookup through a link whose target is no Rust file by its name is refused, and one
 /// `Constants` keeps that refusal behind a link retargeted to a Rust file: for the lookup, and for
-/// an anchor on the same path text, which gets the lookup's problem. A fresh `Constants` resolves
-/// the retargeted link for both. A `kept` that read the anchors' table alone would resolve the
-/// link anew and pass the anchor, where the lookup of the same path is still refused.
+/// an anchor on the same path text, which gets the lookup's problem and starts no lister. A fresh
+/// `Constants` resolves the retargeted link for both. A `kept` that read the anchors' table alone
+/// would resolve the link anew, list the Rust file and pass the anchor, where the lookup of the
+/// same path is still refused; one that resolved and listed the file ahead of the kept refusal
+/// would give the anchor its problem and start the lister.
 #[test]
 fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link() {
     let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
@@ -1275,7 +1277,14 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
         refused_source(&planted, second),
         format!("{LINKED_EXTRA}{problem}")
     );
-    let again = anchored(&mut sources, &mut constants, &asked, &symbol)
+    let starts = planted.starts();
+    let again = anchored(&mut sources, &mut constants, &asked, &symbol);
+    assert_eq!(
+        planted.starts(),
+        starts,
+        "the kept refusal starts no lister"
+    );
+    let again = again
         .expect("a kept refusal is a problem")
         .expect("the anchor keeps the lookup's refusal");
     assert_eq!(word(&planted.shown(&again)), problem);
