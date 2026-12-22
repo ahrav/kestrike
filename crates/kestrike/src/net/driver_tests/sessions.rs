@@ -3331,7 +3331,7 @@ fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     steps
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, and the driver drains.
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms, and the fixtures' silence floor is no longer than that ladder, so the ending that shows silence is past its floor; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, and the driver drains.
 fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
     let sizes = Sizes {
@@ -3356,6 +3356,11 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
                     693_000
                 ),
                 "premise: the fixtures' client runs the shipped ladder of 693 ms"
+            );
+            assert!(
+                POLICY.silence_floor_us <= ladder,
+                "premise: the fixtures' silence floor of {} microseconds is no longer than one ladder, so the ending that shows silence is past its floor and the driver opens in that turn",
+                POLICY.silence_floor_us
             );
             let ack_retries = scene.driver.counters().fetch.ack_retries;
             let in_flight = [(); 2].map(|()| scene.submit(key(1), Request::Get, &[], 3 * ladder));
