@@ -4287,8 +4287,18 @@ fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
     let added = crate::quint_cases::added();
     let added = added.iter().map(String::as_str);
     let beside: Vec<&str> = listed.chain(made).chain(added).collect();
+    let Ok(Value::Object(gated)) = json::parse_unique(&whole) else {
+        panic!("the registry is no JSON object");
+    };
+    let Some(Value::Object(gated)) = gated.get("blocked") else {
+        panic!("the registry holds no blocked map");
+    };
     let mut text = whole.clone();
     for name in &beside {
+        assert!(
+            gated.get(name).is_none(),
+            "{name} stands in `blocked`, which the removal by text leaves in place"
+        );
         let declared = format!(", \"{name}\"");
         assert_eq!(text.matches(&declared).count(), 1, "{name}");
         text = text.replacen(&declared, "", 1);
