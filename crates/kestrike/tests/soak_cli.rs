@@ -888,6 +888,77 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
 
+#[test]
+fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_names_the_release() {
+    use kestrike::bind::{DeviceKind, Host, Mappings, NvmeBinding, WcManifest, WcModule};
+    let Some((instance, boot)) = Host::system().shown_instance_and_boot() else {
+        eprintln!("this host shows no instance ID and boot ID; the check is unexercised here");
+        return;
+    };
+    let earlier = match boot.as_str() {
+        "6f2a9a1c-0000-4000-8000-000000000001" => "6f2a9a1c-0000-4000-8000-000000000002",
+        _ => "6f2a9a1c-0000-4000-8000-000000000001",
+    };
+    let record = |instance: String| Mappings {
+        instance,
+        boot: earlier.to_owned(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: vec![WcModule {
+                name: "vfio_pci".into(),
+                file: "/lib/modules/6.1.0-wc/extra/vfio-pci.ko".into(),
+                sha256: "bb".repeat(32),
+                srcversion: "4C1D2E3F4A5B6C7D8E9F0A1".into(),
+            }],
+        },
+        nvme: Some(NvmeBinding {
+            volume: "vol-0123456789abcdef0".into(),
+            bdf: "0000:00:1f.0".into(),
+            nsid: 1,
+            sector_size: 512,
+            capacity: 64 << 30,
+            original_driver: "nvme".into(),
+            original_override: None,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
+        }),
+        eni: None,
+    };
+    for (case, instance) in [
+        ("boot", instance.clone()),
+        ("instance", format!("{instance}1")),
+    ] {
+        let dir = scratch(&format!("earlier-{case}"));
+        let mappings = dir.join("mappings");
+        record(instance).write(&mappings).unwrap();
+        let bytes = fs::read(&mappings).unwrap();
+        let output = soak(&mappings, &dir.join("receipt"), "1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        let printed: Vec<&str> = stderr.lines().collect();
+        if case == "boot" {
+            let state = fs::canonicalize(&*dir).unwrap();
+            let release = format!(
+                "kestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", ",
+                state.display()
+            );
+            assert_eq!(printed.len(), 2, "{stderr}");
+            assert_eq!(printed[0], "kestrike-soak: mappings: Boot");
+            assert!(printed[1].starts_with(&release), "{stderr}");
+        } else {
+            assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
+        }
+        assert_eq!(fs::read(&mappings).unwrap(), bytes, "{case}");
+        assert!(
+            !dir.join("soak-store").exists(),
+            "{case}: the refusal stands ahead of the soak store"
+        );
+    }
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;

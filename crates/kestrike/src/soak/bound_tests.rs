@@ -2074,6 +2074,48 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
+pub(super) fn another_boot(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", with each \
+         --other-state-dir the bind gave, which clears a record of an earlier boot of this instance whose \
+         devices are on their kernel drivers, then the bind again, and then the soak",
+        state.display()
+    )
+}
+
+#[test]
+fn the_refusal_of_a_record_of_another_boot_keeps_its_first_line_and_names_the_release_of_its_directory()
+ {
+    use crate::bind::authority_tests::Setup;
+    let setup = Setup::new();
+    let file = setup.lock.mappings().unwrap();
+    let refused = |change: fn(&mut crate::bind::Mappings)| {
+        let mut changed = file.clone();
+        change(&mut changed);
+        changed.write(&setup.state.join("mappings")).unwrap();
+        super::bound::recorded(setup.host(), &setup.lock)
+            .map(drop)
+            .unwrap_err()
+    };
+    let boot = refused(|record| record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned());
+    let lines: Vec<&str> = boot.lines().collect();
+    assert_eq!(lines.len(), 2, "{boot}");
+    assert_eq!(lines[0], "mappings: Boot");
+    let state = fs::canonicalize(&setup.state).unwrap();
+    let release = format!(
+        "kestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", ",
+        state.display()
+    );
+    assert!(lines[1].starts_with(&release), "{boot}");
+    assert_eq!(boot, another_boot(&setup.state));
+    assert_eq!(
+        refused(|record| record.instance.push('1')),
+        "mappings: Instance",
+        "a record of another instance names no release"
+    );
+}
+
 #[test]
 fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
     each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
@@ -2106,8 +2148,11 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             called.set(true);
             Ok(())
         });
-        let refusal = if boot { "Boot" } else { "Instance" };
-        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        let refusal = match boot {
+            true => another_boot(&setup.state),
+            false => "mappings: Instance".to_owned(),
+        };
+        assert_eq!(ended.map(drop), Err(refusal));
         assert!(
             called.get(),
             "control: an ebs mapping reaches the receipt first"
