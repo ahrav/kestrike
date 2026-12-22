@@ -2573,7 +2573,7 @@ fn held_over_a_damaged_root_version(change: Option<(usize, Change)>) -> HeldUnsu
                 }
                 _ => {}
             }
-            match turn_up(&gate, &mut owner, None, &mut now) {
+            match stepped(&gate, &mut owner, &mut now) {
                 Rising::Initializing => {}
                 Rising::Live => panic!("the rise over the damaged roots reached Live"),
                 Rising::Short(exit) => break exit,
