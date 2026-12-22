@@ -137,6 +137,8 @@ const OTHERS: &str = "the reviewed record names steps other than those the abort
 const GUARDRAIL: &str = "injection/abort.json names a guardrail without cause guardrail, or none with it, which the \
                          judge refuses";
 
+type Unreviewable = (&'static str, fn(&mut Value), &'static str);
+
 type Refused = (
     &'static str,
     fn(&mut Value),
@@ -419,7 +421,7 @@ fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed()
 
 #[test]
 fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refusal() {
-    let rows: [(&str, fn(&mut Value), &str); 6] = [
+    let rows: [Unreviewable; 6] = [
         (
             "an abort off the layout",
             |a| set(a, &["note"], value(r#""x""#)),
