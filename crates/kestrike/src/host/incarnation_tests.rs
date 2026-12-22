@@ -74,7 +74,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
-    ServingClock, SpdkAttachError,
+    ServingClock, SpdkAttachError, WarmSource,
 };
 
 #[path = "incarnation_standby_tests.rs"]
@@ -2114,6 +2114,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             panic!("the restart acquired no tenure");
         };
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let started = start_up(&gate, *tenure, attached, ended, &mut budget, None);
         let Ok(mut owner) = started else {
             panic!("the bring-up's setup refused");
@@ -2144,7 +2145,15 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let unbrought = ended_short(owner, exit, handover, at);
         let handing = (&link.status, NonZeroU32::MIN);
         let bounded = (&mut ticks, u64::MAX);
-        let settled = settle(&gate, unbrought, &mut client, &mut status, handing, bounded);
+        let settled = settle(
+            &gate,
+            unbrought,
+            &mut client,
+            given,
+            &mut status,
+            handing,
+            bounded,
+        );
         (settled, turned)
     });
     assert!(turned > 1, "the rise took {turned} turns, one a call");
@@ -2416,6 +2425,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
     let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
     let settled = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
             &gate,
             *tenure,
@@ -2443,6 +2453,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             &gate,
             unbrought,
             &mut client,
+            given,
             &mut status,
             handing,
             (now, u64::MAX),
@@ -2463,6 +2474,111 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
         LoadCause::Saved,
     ));
     assert_eq!(settled.cause, cause);
+}
+
+/// [`settle`] hands the fallback the checkpoint its caller gave it and none of its own. A stepped caller reads the
+/// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
+/// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
+/// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
+/// before any store request, the record keeps its checkpoint, the recovery status records no cold fallback, and
+/// the held final status, which the bring-up retained under its verdict of drop, reaches the cell.
+#[test]
+fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
+    use crate::failover::records::NamedCheckpoint;
+    use crate::failover::retire::Stale;
+    // What the caller hands `settle`, as an edit of the checkpoint its tenure's warm source named.
+    type Handed = fn(NamedCheckpoint) -> Option<NamedCheckpoint>;
+    let rows: [(&str, Handed); 3] = [
+        ("the warm source's checkpoint", Some),
+        ("another slot", |named| {
+            let slot = named.slot + 1;
+            Some(NamedCheckpoint { slot, ..named })
+        }),
+        ("no value", |_| None),
+    ];
+    for (row, handed) in rows {
+        let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+        let (disk, control) = world.driver();
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let marks = (&mut status, 0);
+        let recovered = (Role::Restart, &world.store, disk, &arena, &steps);
+        let (role, store, disk, arena, steps) = recovered;
+        let recovery = recovered_on(role, store, disk, arena, steps, Box::new(ZeroClock), marks);
+        let Recovery::Tenure(tenure) = recovery else {
+            panic!("the restart acquired no tenure");
+        };
+        let given = tenure.warm().map(WarmSource::named);
+        let named = given.expect("the restart's record names a checkpoint");
+        let handed = handed(named);
+        let (volume, wire) = (storage(1), Wire::new());
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let mut ticks = turns(&control);
+        let handover = crate::host::serve::tests::unread(&link);
+        let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let asked = || world.store.0.borrow().asked();
+        let (settled, record, at) = inline(|| {
+            let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+            let brought = bring_up(
+                &gate,
+                *tenure,
+                attached,
+                ended,
+                &mut budget,
+                None,
+                &mut ticks,
+                handover,
+            );
+            let Err(unbrought) = brought else {
+                panic!("the damaged suffix loaded");
+            };
+            let record = shard_now(&world.store);
+            let at = asked();
+            let handing = (&link.status, NonZeroU32::MIN);
+            let bounded = (&mut ticks, u64::MAX);
+            let settled = settle(
+                &gate,
+                unbrought,
+                &mut client,
+                handed,
+                &mut status,
+                handing,
+                bounded,
+            );
+            (settled, record, at)
+        });
+        assert!(
+            matches!(settled.exit, Exit::Held { .. }),
+            "{:?}",
+            settled.exit
+        );
+        assert!(settled.unpublished.is_none(), "{row}");
+        let (asked, after) = (asked(), shard_now(&world.store));
+        let handed_over = link.status.take().is_some();
+        // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+        let damaged = crate::failover::report::FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause: LoadCause::Saved,
+        };
+        if handed == given {
+            assert!(
+                matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
+                "{:?}",
+                settled.fallback
+            );
+            assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
+            assert_eq!(status.fallen_back(), Some(damaged), "the clear's record");
+            assert!(!handed_over, "a committed clear hands no status over");
+        } else {
+            let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
+            assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
+            assert_eq!(asked, at, "{row}: the store received no request");
+            assert_eq!(after, record, "{row}: the record as it stood");
+            assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
+            assert!(handed_over, "{row}: the held final status reaches the cell");
+        }
+    }
 }
 
 /// The inputs of the builders `mask` names, in the order capture policy, roll cap, request intake and status

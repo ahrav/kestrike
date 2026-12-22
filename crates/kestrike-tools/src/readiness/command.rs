@@ -393,9 +393,11 @@ fn judged(
         environ.clone(),
     )
     .with_cargo(sources.cargo().to_owned())
-    .with_python(sources.python().to_owned())
     .with_limit(sources.limit())
     .with_blob_limit(sources.blob_limit());
+    if let Some(python) = sources.python() {
+        frame = frame.with_python(python.to_owned());
+    }
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
