@@ -392,6 +392,11 @@ fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
          still runs, waits\nup to 10 seconds more and refuses the run. A process that holds its \
          standard output open 2\nseconds behind its exit refuses the run as well"
     ));
+    assert_eq!(ASKED.term.as_secs() + ASKED.kill.as_secs(), 12);
+    assert!(USAGE.contains(
+        "waits up to 12 seconds for the thread to end it, so the command exits behind that\n\
+         fio's reap or says that it may still run"
+    ));
     assert!(USAGE.contains(
         "120 for each step's supervisor beside its limit (its probe, launch, stop\ngrace and \
          reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the\n\
@@ -498,6 +503,44 @@ fn the_release_the_command_takes_is_the_one_the_judge_takes() {
     let number = RELEASE.strip_prefix("fio-").expect("the release's form");
     assert!(USAGE.contains(&format!("judge takes the output of fio {number} alone")));
     assert!(USAGE.contains(&format!("anything but the one\nline {RELEASE},")));
+}
+
+#[test]
+fn a_shut_asking_admits_no_start_of_fio_and_a_live_one_is_not_shut() {
+    let asking = Arc::new(Asking::default());
+    assert!(asking.begun());
+    assert!(!asking.shut_unless_live(), "a live start holds the command");
+    asking.ended();
+    assert!(asking.shut_unless_live(), "an idle asking is shut");
+    assert!(!asking.begun(), "a shut asking admits no start");
+    let scratch = Scratch::new("measure-raw-run-shut");
+    let (program, mark) = (scratch.0.join("fio"), scratch.0.join("started"));
+    let body = format!("#!/bin/sh\n: > {:?}\necho fio-3.32\n", mark);
+    crate::stand_in::executable(&program, &body);
+    let fio = program.to_str().expect("UTF-8").to_owned();
+    let far = Instant::now() + Duration::from_secs(600);
+    let ask = |asking: Arc<Asking>| {
+        let fio = fio.clone();
+        within(far, &|| false, None, move |watch| {
+            super::released(&fio, watch, &asking)
+        })
+        .expect("the call returns")
+    };
+    assert_eq!(
+        ask(Arc::clone(&asking)),
+        Err(format!(
+            "KESTRIKE_CELL_FIO {fio:?}: the fio that states its release is not started: the \
+             command left the admission"
+        ))
+    );
+    assert!(!mark.exists(), "a shut asking started the program");
+    let open = Arc::new(Asking::default());
+    assert_eq!(ask(Arc::clone(&open)), Ok(()));
+    assert!(mark.exists(), "the program ran for an open asking");
+    assert!(
+        open.shut_unless_live(),
+        "the start is ended behind its answer"
+    );
 }
 
 #[test]

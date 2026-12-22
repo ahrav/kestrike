@@ -28,6 +28,8 @@ type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
 /// What `stopped` returns for a child that ended behind its SIGTERM.
 const TERMED: &str = "it ended behind SIGTERM";
+const KILLED: &str = "its supervisor ended behind the command's SIGKILL, so the supervisor's own \
+                      stop of the step may be unfinished and the step may still run";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Output {
@@ -49,6 +51,7 @@ pub(super) struct Started {
     reader: Option<io::Result<Reader>>,
     /// The thread that forked `child` lives until this sender drops.
     alive: Option<Sender<()>>,
+    killed: &'static str,
 }
 
 type Open<'o> = &'o dyn Fn(u32) -> io::Result<OwnedFd>;
@@ -88,6 +91,7 @@ impl Started {
             handle,
             reader,
             alive: None,
+            killed: KILLED,
         })
     }
 }
@@ -358,10 +362,7 @@ fn stopped(
     }
     kill().map_err(|error| format!("SIGKILL is not sent to {name}: {error}; it may still run"))?;
     match process::exited_within(child, patience.kill, None).map_err(unread)? {
-        Some(_) => Ok(
-            "its supervisor ended behind the command's SIGKILL, so the supervisor's own stop of \
-             the step may be unfinished and the step may still run",
-        ),
+        Some(_) => Ok(KILLED),
         None => Err(format!(
             "{name} still runs {} s behind its SIGKILL",
             patience.kill.as_secs()
@@ -590,6 +591,10 @@ fn finished(
         let (term, kill) = (|| termed(handle), || process::killed_through(handle));
         let end = stopped(&mut started.child, &name, patience, &term, &kill)
             .map_err(|left| format!("{cause}; {left}"))?;
+        let end = match end == KILLED {
+            true => started.killed,
+            false => end,
+        };
         return Err(format!("{cause}; {end}"));
     };
     let output = match started.reader.take() {
@@ -615,7 +620,8 @@ pub(super) fn asked(
         Ok(())
     });
     let child = child.map_err(|error| format!("{name} does not start: {error}"))?;
-    let started = Started::of(child, name, patience)?;
+    let mut started = Started::of(child, name, patience)?;
+    started.killed = "it ended behind the command's SIGKILL";
     match finished(started, bound, interrupt, patience)? {
         (status, output) if status.success() => Ok(output),
         (status, _) => Err(format!("{name} ended with {status}")),

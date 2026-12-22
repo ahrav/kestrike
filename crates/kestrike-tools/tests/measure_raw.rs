@@ -67,8 +67,17 @@ const STAND_IN: &str = r#"#!/bin/bash
 dir=${0%/*}
 if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
+  readlink /proc/self/cwd > "$dir/asked.cwd"
+  if [ -f "$dir/litter" ]; then
+    (
+      cd "$dir" || exit 1
+      setsid sh -c 'echo $$ > "$1" && exec sleep "$2"' sh "$dir/litter.pid" \
+        "$(cat "$dir/litter")" < /dev/null > /dev/null 2>&1 &
+    )
+  fi
   if [ -f "$dir/mute" ]; then
     cd "$dir" || exit 1
+    [ -f "$dir/deaf" ] && trap '' TERM
     echo $$ > "$dir/mute.pid"
     exec sleep 600
   fi
@@ -156,10 +165,12 @@ echo swapped > "$dir/swapped"
 "#;
 
 const HOLDER: &str = "exec 9< \"$1\" && flock -x -n 9 && echo held && read -r _";
-const SECONDS_LEFT: [&str; 2] = [
+const SECONDS_LEFT: [&str; 4] = [
     " s at the admission's end, below the 1 s of the prefill and the 8 s of the workload's \
      timed sections together",
     "measure-raw: fio-run is not started: ",
+    "measure-raw: the admission did not return by the bound the command holds it to",
+    "the command left the call at its bound, ahead of the call's next step",
 ];
 const PREFLIGHT: Duration = Duration::from_secs(2);
 
@@ -303,6 +314,7 @@ impl Drop for Cell {
             "swap.pid",
             "clone.pid",
             "mute.pid",
+            "litter.pid",
         ] {
             if let Some(id) = recorded(&self.root, mark) {
                 let _ = ended(&self.root, id);
@@ -638,6 +650,11 @@ fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
     );
     assert_eq!(read("parent.stdin").trim_end(), "/dev/null");
     assert_eq!(read("cwd").trim_end(), cell.path("state"));
+    assert_eq!(
+        Path::new(read("asked.cwd").trim_end()),
+        std::env::current_dir().expect("the case's working directory reads"),
+        "the fio that states its release runs in the command's working directory"
+    );
     let words = read("parent.words");
     for word in [
         "fio-run",
@@ -1190,6 +1207,102 @@ fn a_fio_whose_release_does_not_read_is_refused_ahead_of_any_write() {
     );
 }
 
+fn exited(child: &mut Child) -> std::process::ExitStatus {
+    let begun = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the command's exit reads") {
+            return status;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(120),
+            "the command still runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_command_that_leaves_its_admission_exits_behind_the_end_of_the_fio_that_states_its_release() {
+    let rows: [(&str, Option<u64>, &str); 2] = [
+        (
+            "a signal to the command alone",
+            None,
+            "measure-raw: the admission did not return ahead of a recorded signal\n",
+        ),
+        (
+            "the admission's bound",
+            Some(RESERVE_S + NEED_S + 1),
+            "measure-raw: the admission did not return by the bound the command holds it to, \
+             and the command left the call running\n",
+        ),
+    ];
+    for (row, limit, reason) in rows {
+        let mut cell = Cell::new();
+        cell.mark("mute");
+        cell.mark("deaf");
+        if let Some(limit) = limit {
+            cell.set("KESTRIKE_CELL_LIMIT_S", &limit.to_string());
+        }
+        let mut child = cell.started(Stdio::null(), Stdio::piped());
+        cell.waited_for("mute.pid");
+        let id = recorded(&cell.root, "mute.pid").expect("the stand-in recorded its process");
+        if limit.is_none() {
+            signalled(&child);
+        }
+        let status = exited(&mut child);
+        assert_eq!(
+            shown(&cell.root, id).expect("the process's record reads"),
+            Shown::Gone,
+            "{row}: the fio that ignores SIGTERM is reaped ahead of the command's exit"
+        );
+        assert_eq!(status.code(), Some(1), "{row}");
+        let mut said = String::new();
+        let mut errors = child.stderr.take().expect("the command's standard error");
+        errors
+            .read_to_string(&mut said)
+            .expect("the command's standard error reads");
+        assert_eq!(said, reason, "{row}");
+        assert!(cell.state().is_empty() && !cell.started_fio(), "{row}");
+        assert_eq!(cell.version_starts(), 1, "{row}");
+    }
+}
+
+#[test]
+fn a_process_the_fio_that_states_its_release_leaves_is_waited_for_by_a_run_alone() {
+    let cell = Cell::new();
+    fs::write(cell.at("litter"), "4\n").expect("the mark is written");
+    let run = cell.run(&[]);
+    let id = recorded(&cell.root, "litter.pid").expect("the left process recorded itself");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Gone,
+        "no process of the run lives at the command's exit 0"
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let waited = "measure-raw: the command waited for the processes the run left behind its \
+                  steps, 1 in number, and none of them runs\n";
+    assert!(stderr(&run).contains(waited), "{}", stderr(&run));
+
+    let cell = Cell::new();
+    fs::write(cell.at("litter"), "600\n").expect("the mark is written");
+    fs::write(cell.at("release"), "fio-3.36\n").expect("the release is written");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("answers --version with \"fio-3.36\\n\""),
+        "{}",
+        stderr(&run)
+    );
+    cell.waited_for("litter.pid");
+    let id = recorded(&cell.root, "litter.pid").expect("the left process recorded itself");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Running,
+        "a refused admission sends the process that fio left no signal"
+    );
+    ended(&cell.root, id).expect("the case ends the process it made");
+}
+
 #[test]
 fn a_device_the_command_s_user_cannot_write_is_refused_ahead_of_fio_with_its_name_and_access() {
     for mode in [0o400, 0o200] {
@@ -1304,6 +1417,12 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
     fs::write(cell.at("report"), &newer).expect("the report is written");
     let run = cell.run(&[]);
     let record = refused(&cell, &run, "measure-raw: the judge ended with exit 1");
+    assert_eq!(
+        cell.version_starts(),
+        1,
+        "the program answered --version with the release the judge takes, and the output it \
+         wrote behind that answer states another"
+    );
     assert!(
         stderr(&run).contains("fio version is \"fio-3.33\""),
         "{}",

@@ -9,11 +9,11 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::NAME;
-use super::bounded::{Unfinished, Watch, unfinished, within};
+use super::bounded::{Unfinished, Watch, unfinished, until, within};
 use super::children::{self, Output, Patience, Starts, Step};
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
@@ -86,7 +86,9 @@ these variables, each UTF-8:
   KESTRIKE_CELL_FIO       the fio program, an absolute path: an executable regular file. The
                           judge takes the output of fio 3.32 alone, and the command reads
                           the release from the program's answer to --version, ahead of
-                          fio's writes
+                          fio's writes. fio-run starts the program by name later: the
+                          caller keeps that name bound to one program until the command
+                          exits
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
                           an executable regular file of at most 1 GiB that the command's
                           user may execute and that starts as an ELF program
@@ -146,12 +148,19 @@ behind the bytes the prefill wrote. The second above the three figures is the ad
 limit at the least value the bound admits runs fio where the command takes a second or less
 ahead of fio-run's start.
 The fio that states its release is a child of the command, which the admission's thread starts
-and waits for.
+in the command's working directory, where fio-run's fio runs in the state directory, and waits
+for. That thread starts it behind no recorded signal it reads.
 At its 10 seconds, at the admission's bound or at a recorded signal that thread sends it
 SIGTERM through a process descriptor, SIGKILL 2 seconds later to a child that still runs, waits
 up to 10 seconds more and refuses the run. A process that holds its standard output open 2
-seconds behind its exit refuses the run as well. Where the command exits ahead of that stop,
-as behind a recorded signal, that fio can run on: it is started with the word --version alone.
+seconds behind its exit refuses the run as well. A command that leaves the admission's thread
+at that stop waits up to 12 seconds for the thread to end it, so the command exits behind that
+fio's reap or says that it may still run. The admission reads the release of the program that
+stands at the name then: a program put at that name behind the answer is the one fio-run
+starts, and the judge's reading of the release in fio's output, behind the run, refuses a
+program of another release. A process that this fio leaves behind gets no signal: a run that
+goes on waits for it behind its steps as for each process of the run, and a refused admission
+does not wait for it.
 A state directory on a file system that refuses the flag of that rename is refused at the
 probe, ahead of fio's writes: in Linux 6.12 NFS and 9p refuse it, as do a FUSE file system
 whose server
@@ -218,7 +227,8 @@ supervisor only while the command lives, so the command's wait for every child, 
 waits for that thread to end.
 A step's exit 124 is its limit; 125 to 127 and 128 plus a signal's number can be the
 supervisor's own.
-The command holds each child it started to a bound of its own on the limit. At that bound, and
+The command holds each of its two supervisors to a bound of its own on the limit. At that
+bound, and
 when it records a signal, it sends the child SIGTERM through the process descriptor it opened
 at the child's start, waits up to 45 seconds, sends SIGKILL through the same descriptor to a
 child that still runs, and waits up to 10 seconds. Where the SIGTERM is not sent, the command
@@ -227,8 +237,9 @@ stopped its step, and while it lives it ends the step at the step's limit. Where
 behind the SIGTERM fails, the command has no reading of the child, sends no SIGKILL and says
 the same. lane-supervise stops its step at SIGTERM:
 SIGTERM to the step's process group, up to 30 seconds, SIGKILL. The command signals those two
-children and, in its admission, the fio that states its release, and no other process. Where
-the process descriptor of a child does not open at its start, the command
+children and, in its admission, the fio that states its release, with the waits its paragraph
+above states, and no other process. Where
+the process descriptor of a supervisor does not open at its start, the command
 stops that child by the process id its start returned, with SIGTERM, SIGKILL and the same
 waits, reaps it and refuses the run. SIGKILL to the command leaves its child to the child's own
 limit. A supervisor that ends behind the command's SIGKILL can leave its own stop of the step
@@ -677,18 +688,73 @@ pub(super) fn taken(fio: &str, output: &[u8]) -> Result<(), String> {
     }
 }
 
-fn released(fio: &str, watch: &Watch) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Probe {
+    #[default]
+    Idle,
+    Live,
+    Shut,
+}
+
+#[derive(Default)]
+pub(super) struct Asking(Mutex<Probe>);
+
+impl Asking {
+    fn begun(&self) -> bool {
+        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match *probe {
+            Probe::Shut => false,
+            Probe::Idle | Probe::Live => {
+                *probe = Probe::Live;
+                true
+            }
+        }
+    }
+
+    fn ended(&self) {
+        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *probe == Probe::Live {
+            *probe = Probe::Idle;
+        }
+    }
+
+    pub(super) fn shut_unless_live(&self) -> bool {
+        let mut probe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match *probe {
+            Probe::Live => false,
+            Probe::Idle | Probe::Shut => {
+                *probe = Probe::Shut;
+                true
+            }
+        }
+    }
+}
+
+pub(super) fn released(fio: &str, watch: &Watch, asking: &Asking) -> Result<(), String> {
     let name = "the fio that states its release";
     let named = |reason: String| format!("KESTRIKE_CELL_FIO {fio:?}: {reason}");
-    watch
-        .open()
-        .map_err(|error| named(format!("{name} is not started: {error}")))?;
-    let cutoff = watch.cutoff();
-    let own = Instant::now().checked_add(Duration::from_secs(RELEASE_S));
-    let bound = own.map_or(cutoff, |own| own.min(cutoff));
-    let output =
-        children::asked(fio, "--version", name, (bound, &INTERRUPT), &ASKED).map_err(named)?;
-    taken(fio, &output)
+    if !asking.begun() {
+        return Err(named(format!(
+            "{name} is not started: the command left the admission"
+        )));
+    }
+    let asked = || {
+        watch
+            .open()
+            .map_err(|error| format!("{name} is not started: {error}"))?;
+        if let Some(signal) = INTERRUPT.recorded() {
+            return Err(format!(
+                "{name} is not started: signal {signal} arrived ahead of its start"
+            ));
+        }
+        let cutoff = watch.cutoff();
+        let own = Instant::now().checked_add(Duration::from_secs(RELEASE_S));
+        let bound = own.map_or(cutoff, |own| own.min(cutoff));
+        children::asked(fio, "--version", name, (bound, &INTERRUPT), &ASKED)
+    };
+    let answered = asked();
+    asking.ended();
+    taken(fio, &answered.map_err(named)?)
 }
 
 fn held<T: Send + 'static>(
@@ -729,9 +795,29 @@ fn admitted(top: &Path, inputs: &Arc<Inputs>, begun: Instant) -> Result<Admitted
         .ok_or("the monotonic clock cannot hold KESTRIKE_CELL_LIMIT_S from the command's start")?;
     let (top, inputs) = (top.to_owned(), Arc::clone(inputs));
     let stop = || INTERRUPT.recorded().is_some();
-    held("the admission", cutoff, &stop, move |watch| {
-        surveyed(&top, &inputs, begun, watch)
-    })
+    let asking = Arc::new(Asking::default());
+    let probe = Arc::clone(&asking);
+    let admitted = held("the admission", cutoff, &stop, move |watch| {
+        surveyed(&top, &inputs, begun, watch, &probe)
+    });
+    admitted.map_err(|reason| settled(&asking, reason))
+}
+
+fn settled(asking: &Asking, reason: String) -> String {
+    let wait = ASKED.term.saturating_add(ASKED.kill);
+    let now = Instant::now();
+    let bound = now.checked_add(wait).unwrap_or(now);
+    let idle = until(bound, &|| false, || {
+        Ok(asking.shut_unless_live().then_some(()))
+    });
+    match idle {
+        Ok(Some(())) => reason,
+        _ => format!(
+            "{reason}; the fio that states its release may still run: the admission's thread \
+             did not end its stop within {} s",
+            wait.as_secs()
+        ),
+    }
 }
 
 fn surveyed(
@@ -739,6 +825,7 @@ fn surveyed(
     inputs: &Inputs,
     begun: Instant,
     watch: &Watch,
+    asking: &Asking,
 ) -> Result<Admitted, String> {
     let childless = children::childless()
         .map_err(|error| format!("the command's children cannot be read: {error}"))?;
@@ -787,7 +874,7 @@ fn surveyed(
         None => (None, fio::MEASURES.to_vec()),
     };
     writable(inputs.device())?;
-    released(inputs.fio(), watch)?;
+    released(inputs.fio(), watch, asking)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
     let state = State::admitted(Path::new(inputs.state()), &|| watch.open())?;

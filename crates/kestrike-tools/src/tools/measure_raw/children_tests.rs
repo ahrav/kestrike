@@ -445,6 +445,21 @@ fn an_asked_program_that_runs_at_its_bound_or_at_a_signal_is_stopped_and_refused
         reason,
         Err("signal 15 arrived while own ran; it ended behind SIGTERM".to_owned())
     );
+    let deaf = answering(&scratch, "trap '' TERM; echo line; exec sleep 600");
+    let brief = Patience {
+        term: Duration::from_millis(500),
+        ..PATIENT
+    };
+    let trapped = Instant::now() + Duration::from_secs(5);
+    let reason = asked(&deaf, "--word", "own", (trapped, &quiet), &brief);
+    assert_eq!(
+        reason,
+        Err(
+            "own passed the bound the command holds it to; it ended behind the command's \
+             SIGKILL"
+                .to_owned()
+        )
+    );
 }
 
 #[test]
