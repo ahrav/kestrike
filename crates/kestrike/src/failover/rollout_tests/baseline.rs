@@ -1265,10 +1265,10 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
     let halted = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&halted), TAKEOVER);
     let rows = [
-        ("a renewed authorization", 1, u64::MAX - 1),
-        ("another release id", 2, u64::MAX),
+        ("a renewed authorization", 1, u64::MAX - 1, vec![]),
+        ("another release id", 2, u64::MAX, vec![(1, 1)]),
     ];
-    for (name, id, until_us) in rows {
+    for (name, id, until_us, admitted) in rows {
         let mut world = world.clone();
         let mut reopened = Gate::succeeding(bounds(), &gate);
         reopened.rebuild([], [], [], None, 0).unwrap();
@@ -1284,8 +1284,9 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
             .collect();
         assert_eq!(
             (admitted_pairs(&installed), releases),
-            (vec![(1, 1)], vec![Some(id)]),
-            "{name}: the installed wave admits its release's first restart"
+            (admitted.clone(), vec![Some(id); admitted.len()]),
+            "{name}: the empty log abandoned release 1's canary, so release 1 admits no restart behind it and \
+             release 2 admits its first"
         );
     }
 }
@@ -1456,9 +1457,9 @@ fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_re
     );
 }
 
-/// `Resume` clears the reopened gate's `StoreRegression` halt, and the kept wave admits its release's first
-/// restart. A copy of the wave's `Rollback` behind the `Resume` returns `Accepted`, admits nothing and leaves a
-/// `Takeover` halt that latched meanwhile.
+/// `Resume` clears the reopened gate's `StoreRegression` halt, and the kept wave admits its release's next
+/// restart behind its canary's full evidence. A copy of the wave's `Rollback` behind the `Resume` returns
+/// `Accepted`, admits nothing and leaves a `Takeover` halt that latched meanwhile.
 #[test]
 fn a_resume_restarts_the_kept_wave_and_a_copy_of_its_rollback_installs_nothing_behind_it() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
@@ -1471,17 +1472,18 @@ fn a_resume_restarts_the_kept_wave_and_a_copy_of_its_rollback_installs_nothing_b
         let mut replaced = gate();
         let first = tick(&mut replaced, &mut world, vec![first_rollback()]);
         assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        let canary = first.admitted[0];
         world.later(1);
         world.inputs.store_alarm = true;
         let alarmed = tick(&mut replaced, &mut world, Vec::new());
         assert_eq!(read(&alarmed), standing, "{name}");
         world.inputs.store_alarm = false;
         let mut reopened = Gate::succeeding(bounds(), &replaced);
-        reopened.rebuild([], [], [], None, 0).unwrap();
+        reopened.rebuild([canary], [], [], None, 0).unwrap();
         assert_eq!(
-            reopened.unreleased().count(),
-            0,
-            "{name}: the rebuild drops the unreleased restart that its log leaves out"
+            unreleased_rows(&reopened),
+            [canary],
+            "{name}: the rebuild keeps the unreleased restart that its log holds"
         );
         world.later(1);
         let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
@@ -1490,16 +1492,17 @@ fn a_resume_restarts_the_kept_wave_and_a_copy_of_its_rollback_installs_nothing_b
             (standing, vec![Decision::Accepted], 0),
             "{name}: the copy installs nothing and leaves the kept halt"
         );
-        world.later(1);
+        world.later(20);
+        world.complete(&canary);
         let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
         assert_eq!(
             (read(&resumed), admitted_pairs(&resumed), resumed.decisions),
             (
                 (State::Admitting, None),
-                vec![(1, 1)],
+                vec![(1, 5)],
                 vec![Decision::Accepted]
             ),
-            "{name}: the resume ends the kept halt and the kept wave admits its release's first restart"
+            "{name}: the resume ends the kept halt and the kept wave admits its release's next restart"
         );
         assert_eq!(reopened.halt(), None, "{name}");
         if halted_again {
@@ -1555,11 +1558,12 @@ fn a_rollback_of_the_kept_release_id_under_another_descriptor_is_refused_on_the_
     for (name, rebound, halted_again) in rows {
         let mut world = world.clone();
         let mut reopened = Gate::succeeding(bounds(), &replaced);
-        reopened.rebuild([], [], [], None, 0).unwrap();
+        let log = unreleased_rows(&replaced);
+        reopened.rebuild(log, [], [], None, 0).unwrap();
         assert_eq!(
             (reopened.unreleased().count(), reopened.members()),
-            (0, replaced.members()),
-            "{name}: the rebuild from an empty log drops the unreleased restart and keeps the wave's members"
+            (1, replaced.members()),
+            "{name}: the rebuild keeps the unreleased restart that its log holds and the wave's members"
         );
         let refused = tick(
             &mut reopened,
@@ -1620,7 +1624,7 @@ fn a_rollback_of_the_kept_release_id_under_another_descriptor_is_refused_on_the_
         assert_eq!(
             kinds,
             [restart],
-            "{name}: the kept wave admitted its first restart behind the resume"
+            "{name}: the kept wave's first restart stands unreleased behind the resume"
         );
         let copy = tick(&mut reopened, &mut world, vec![first_rollback()]);
         assert_eq!(
@@ -1763,11 +1767,18 @@ fn a_later_rebuild_of_a_reopen_refuses_a_logged_restart_of_the_kept_release_towa
         (Ok(()), true, vec![kept]),
         "the first rebuild restores the row of the carried release toward its target"
     );
-    let own = replaced.members();
+    let abandoned = Canary {
+        action: unreleased_rows(&replaced)[0],
+        abandoned: true,
+    };
+    let own = replaced.members().map(|owed| Members {
+        canary: Some(abandoned),
+        ..owed
+    });
     assert_eq!(
         reopened.members(),
         own,
-        "the rebuild reads no handed record"
+        "the rebuild reads no handed record, and the canary that its log leaves out stands abandoned"
     );
     let second = reopened.rebuild([kept, carried(OLD)], [], [], None, world.now_us);
     assert_eq!(

@@ -130,7 +130,7 @@
   its whole life, a released or abandoned one included (`Gate::command` in `failover/rollout/gate.rs`), so a
   resend under that id refuses `unknown` again: send under a new id. A gate in a new process, and the gate of a reopen over a gate with no halt, rebuilt from the controller's
   log of the actions in flight, holds no row of a handoff that an earlier gate completed or abandoned, so no
-  such id is sent to it. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, but for an unreleased handoff that the log of its first successful rebuild leaves out: that rebuild ends the handoff's row, so no copy of that id is sent to it. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
+  such id is sent to it. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included: that rebuild ends the handoff as an `Abandon` ends it and keeps its row. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
   the action carries its stored admission time and target;
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs

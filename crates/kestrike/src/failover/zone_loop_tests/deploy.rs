@@ -6112,3 +6112,50 @@ fn a_reopen_over_a_latched_halt_admits_no_second_restart_under_an_identity_the_r
         "the installed wave admits no restart under the abandoned identity"
     );
 }
+
+/// A restart stands unreleased when the gate halts `ProgressUnverified`, and the log the controller hands the
+/// reopened phase leaves it out. The rebuild ends the restart as its `Abandon` would and keeps the row: the gate
+/// holds no unreleased action, a copy of that `Abandon` answers `Accepted` behind a renewed `Rollback`, the wave
+/// admits no second restart under the identity, and the loop sends no request. A rebuild that deletes the row
+/// answers the `Abandon` `Refused` with `unknown` and admits the restart again.
+#[test]
+fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves_out() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+    let sent = zone.requests().len();
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(
+        (zone.unreleased(), halt_of(&zone)),
+        (0, halted),
+        "the rebuild ends the restart that its log leaves out and keeps the halt"
+    );
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the identity that the log left out"
+    );
+    assert_eq!(zone.requests().len(), sent, "the loop sends no request");
+}
