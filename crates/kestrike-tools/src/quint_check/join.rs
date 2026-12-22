@@ -2,10 +2,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
 
 use super::coverage::{read, steps, verify};
 use super::dispatch::{Family, Module};
 use super::forms::setting;
+#[cfg(target_os = "linux")]
+use super::stepped::Stepped;
 use super::{
     Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
@@ -221,6 +225,37 @@ fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
 #[cfg(target_os = "linux")]
 pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
     row_of(case, PROJECTIONS).map(|row| row.module)
+}
+
+/// The cases each row's projection generates, under the row's name, generated once a process;
+/// a row whose projection is refused holds none, so that [`stepped`] states nothing of it.
+#[cfg(target_os = "linux")]
+static GENERATED: LazyLock<Vec<(&str, Vec<Case>)>> = LazyLock::new(|| {
+    let cases = |row: &Row| projection_cases("join", row.name, &projection(row));
+    let named = |row: &'static Row| (row.name, cases(row).unwrap_or_default());
+    PROJECTIONS.iter().map(named).collect()
+});
+
+/// `stepped` states what the projection of the search `case` scripts, from the row whose
+/// sources and reductions [`texts`] gives the case: the step the command passes is the case's
+/// own, the turns are the row's prefix, behind which the row's step runs from the projection's
+/// own `init`, and the inputs are reduced where the row rewrites a definition of a source, which
+/// the case's `mutations` do not name. A case that the row's projection does not generate
+/// states nothing, whatever its name.
+#[cfg(target_os = "linux")]
+pub(super) fn stepped(case: &Case) -> Option<Stepped> {
+    let row = row_of(case, PROJECTIONS).ok()?;
+    let (_, generated) = GENERATED.iter().find(|(name, _)| *name == row.name)?;
+    if !generated.contains(case) {
+        return None;
+    }
+    Some(Stepped {
+        step: case.fields().step.clone()?,
+        turns: steps(row.prefix),
+        action: row.step.into(),
+        model_init: true,
+        reduced: !row.reductions.is_empty(),
+    })
 }
 
 pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
