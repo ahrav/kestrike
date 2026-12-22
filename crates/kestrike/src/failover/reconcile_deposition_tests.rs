@@ -73,11 +73,15 @@ fn ended() -> (Shared, Steps, Deposition) {
             &first,
             Some(instance_of(owner)),
             &[],
-            &[],
+            &shown(),
         )
         .unwrap();
     let behind = witness(&mut steps, &store).unwrap();
     (store, steps, behind)
+}
+
+fn shown() -> [String; 1] {
+    [instance_of(c_host()).as_str().to_owned()]
 }
 
 fn owner_instance(store: &Shared) -> InstanceId {
@@ -585,7 +589,7 @@ fn end_refuses(edit: impl FnOnce(ShardRecord) -> ShardRecord, refusal: Reconcile
     rewrite(&store, edit);
     let owner = read.owner();
     let gate = StandbyGate::qualified();
-    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &[]);
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let live = volume_now(&store).live(owner).is_some();
     assert_eq!((ended, live), (Err(refusal), true));
 }
@@ -729,7 +733,7 @@ fn an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_writ
         .deposition(&gate, shard(), target, c_host(), &[])
         .unwrap();
     let owner = read.owner();
-    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &[]);
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let live = volume_now(&store).live(owner).is_some();
     assert_eq!((ended, live), (Err(ReconcileError::Stale), false));
 }
@@ -806,7 +810,7 @@ fn an_end_behind_a_standby_whose_attach_ended_after_the_deposition_ends_nothing(
     let before = volume_now(&store);
     assert!(before.records_pair_of(c_host()) && before.enrolled(c_host()).is_none());
     let gate = StandbyGate::qualified();
-    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &[]);
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let after = volume_now(&store);
     assert_eq!((ended, &after), (Err(ReconcileError::Stale), &before));
     assert!(after.live(owner).is_some());
@@ -849,7 +853,7 @@ fn the_mark_s_room_reads_the_owner_s_own_gone_entry_the_sequence_limit_and_the_c
     ];
     for (row, held, room) in rows {
         assert!(held.events.len() < MAX_EVENTS || held == &own_gone, "{row}");
-        let found = mark_room(held, owner, Some(own), &[], &[&shows]);
+        let found = mark_room(held, owner, Some(own), &[], &shows);
         assert_eq!(found, room, "{row}");
     }
 }
@@ -866,9 +870,50 @@ fn first_witness() -> (Shared, Steps, Deposition) {
 #[test]
 fn an_end_with_no_instance_to_bind_ends_nothing() {
     let (store, mut steps, read) = first_witness();
-    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, None, &[], &[]);
+    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, None, &[], &shown());
     let live = volume_now(&store).live(read.owner()).is_some();
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
+}
+
+/// `end_deposed` returns `Err(ReconcileError::Stale)` and leaves the volume unchanged when the listing is `UNREAD`
+/// or shows only the owner's instance from the owner and standby pair.
+#[test]
+fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
+    use crate::failover::reconcile::UNREAD;
+    let owner = shard_record().owner;
+    let own = instance_of(owner).as_str().to_owned();
+    let other = instance_of(d_host()).as_str().to_owned();
+    let alone = [own.clone()];
+    let beside = [own, other.clone()];
+    let rows: [(&str, &[String]); 3] = [
+        ("the owner alone", &alone),
+        ("the owner and another", &beside),
+        ("unread", UNREAD),
+    ];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let before = volume_now(&store);
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        let after = volume_now(&store);
+        assert_eq!(
+            (ended, &after),
+            (Err(ReconcileError::Stale), &before),
+            "{row}"
+        );
+        let shown = shown();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+    let rows: [(&str, &[String]); 2] = [("empty", &[]), ("another alone", &[other])];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
 }
 
 /// END-BINDS at the deposed end: the instance the caller's directory lists for the owner is the one C's attach
@@ -877,7 +922,7 @@ fn an_end_with_no_instance_to_bind_ends_nothing() {
 fn an_end_whose_lookup_another_attach_entry_binds_ends_nothing() {
     let (store, mut steps, read) = first_witness();
     let taken = Some(instance_of(c_host()));
-    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, taken, &[], &[]);
+    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, taken, &[], &shown());
     let live = volume_now(&store).live(read.owner()).is_some();
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
 }
@@ -897,7 +942,7 @@ fn an_end_under_a_witness_of_an_earlier_entry_ends_nothing() {
         &read,
         Some(instance_of(owner)),
         &[],
-        &[],
+        &shown(),
     );
     assert_eq!(
         (ended, volume_now(&store).live(owner)),
@@ -918,7 +963,7 @@ fn an_end_under_a_witness_read_behind_the_mark_refuses() {
         &behind,
         Some(instance_of(owner)),
         &[],
-        &[],
+        &shown(),
     );
     assert_eq!(ended, Err(ReconcileError::Conflict));
 }

@@ -47,7 +47,7 @@ fn listed(cell: &Cell, host: Host) -> bool {
     cell.listed(1).iter().any(|id| id == instance.as_str())
 }
 
-/// The fixture models shard 1's standby nomination as a report of a takeover attempt in `Running`.
+/// The fixture models shard 1's standby nomination as a report of a takeover attempt refused `Unfenced`.
 pub(super) fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
     nominating(&cell.shard(1), age_us)
 }
@@ -70,7 +70,8 @@ fn nominating_at(
         phase: Some(OwnerPhase::Standby),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
-            outcome: Some(RecoveryOutcome::Running),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(crate::failover::report::RecoveryCheck::Unfenced),
             attempts: Some(1),
             age_us,
             ..Recovery::UNAVAILABLE
@@ -202,6 +203,45 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     assert_eq!(cell.shard(1).owner, owner);
     assert_eq!(detach_calls(&cell, owner), 1);
     cell.clean();
+}
+
+/// Planning the owner's End requires the active volume's survey listing to include the nominated standby's
+/// instance. Until then, the owner stays attached whether live or lost; the End and the mark follow once the listing
+/// shows it.
+#[test]
+fn a_survey_listing_that_omits_the_standby_s_instance_plans_no_end_until_it_shows_it() {
+    for lost in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let row = format!("the owner lost {lost}");
+        if lost {
+            cell.lose(owner.get());
+        }
+        let seq = cell.volume(1).live(owner).unwrap();
+        let own = instance(standby.get()).as_str().to_owned();
+        attachments(&mut cell).retain(|id| *id != own);
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let (survey, seen) = nominated_tick(&mut cell, standby, FRESH_US);
+            assert!(!plans_end(&survey, owner), "{row}");
+            outcomes.extend(seen);
+            attachments(&mut cell).retain(|id| *id != own);
+        }
+        assert!(
+            !outcomes.iter().any(owner_step(owner)),
+            "{row}: {outcomes:?}"
+        );
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{row}");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+        attachments(&mut cell).push(own);
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let ended = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        assert!(ended.clone().any(advanced_end(owner)), "{row}: no End");
+        assert!(marked(&cell.volume(1), owner), "{row}: no mark");
+        cell.clean();
+    }
 }
 
 #[test]
@@ -894,12 +934,14 @@ fn a_refused_restart_in_the_standbys_report_starts_no_fence() {
 
 #[test]
 fn a_completed_takeover_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| entry.recovery.outcome = Some(RecoveryOutcome::Completed));
+    no_fence_on(|entry| {
+        (entry.recovery.outcome, entry.recovery.check) = (Some(RecoveryOutcome::Completed), None);
+    });
 }
 
 #[test]
 fn an_attempt_of_unknown_outcome_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| entry.recovery.outcome = None);
+    no_fence_on(|entry| (entry.recovery.outcome, entry.recovery.check) = (None, None));
 }
 
 #[test]
@@ -1246,7 +1288,7 @@ fn an_end_whose_record_fills_behind_a_survey_that_lists_the_only_shed_s_instance
 }
 
 /// The directory mapping binds the standby to X when its live entry lacks an instance binding, and the fence
-/// retains the gone entry on X even when the survey listing omits X. A full record at planning time caps the End;
+/// retains the gone entry on X. A full record at planning time blocks the End;
 /// if the record fills after planning, the owner stays live. A gone entry on an unmapped instance lets the fence
 /// reach its mark.
 #[test]
@@ -1279,7 +1321,6 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
             false => MAX_EVENTS,
         };
         fill_to(&cell, filler, before);
-        attachments(&mut cell).retain(|id| id != own.as_str());
         let entry = nomination(&cell, FRESH_US);
         let survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
@@ -1288,7 +1329,6 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
         fill(&cell, filler);
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
-        attachments(&mut cell).push(own.as_str().to_owned());
         let ended = outcomes.iter().any(advanced_end(owner));
         assert_eq!(ended, !looked_up, "{row}: {outcomes:?}");
         if looked_up {
@@ -1393,7 +1433,7 @@ fn an_unread_survey_listing_gives_the_fence_no_room_at_the_cap_until_it_reads_ag
             true => vec![entry],
             false => Vec::new(),
         });
-        assert_eq!(plans_end(&survey, owner), behind, "{row}");
+        assert!(!plans_end(&survey, owner), "{row}");
         fill(&cell, filler);
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
@@ -1736,7 +1776,7 @@ fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_m
 }
 
 #[test]
-fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
+fn only_a_takeover_attempt_refused_unfenced_starts_the_fence() {
     use crate::failover::report::RecoveryCheck;
     let attempts = [
         (RecoveryOutcome::Refused, Some(RecoveryCheck::Local), false),
@@ -1746,7 +1786,7 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
             Some(RecoveryCheck::Unfenced),
             true,
         ),
-        (RecoveryOutcome::Running, None, true),
+        (RecoveryOutcome::Running, None, false),
     ];
     for (outcome, check, fences) in attempts {
         let (mut cell, owner) = fenced_cell();
@@ -1774,8 +1814,7 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
     }
 }
 
-/// The owner stays live when the standby's wait reports `NO_ATTEMPT` or a `Stale` refusal.
-/// An `Unfenced` refusal, or a takeover attempt left `Running`, ends the owner's attach.
+/// Only a takeover attempt refused `Unfenced` counts as the standby's nomination.
 #[test]
 fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
     use crate::failover::poll::Holder;
@@ -1791,7 +1830,7 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
         (None, false),
         (Some(Some(refused(Check::Stale))), false),
         (Some(Some(refused(Check::Unfenced))), true),
-        (Some(None), true),
+        (Some(None), false),
     ];
     for (attempt, fences) in states {
         let (mut cell, owner) = fenced_cell();
@@ -1982,6 +2021,58 @@ fn a_delayed_report_of_a_boot_the_reader_has_not_kept_plans_no_end_through_the_l
     let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
     assert_eq!(gap_of(&next, standby), Some(tick_us));
     assert!(plans_end(&next, owner), "the live boot's next advance");
+    cell.clean();
+}
+
+/// The loop holds a measured nomination when a kept earlier boot reports a higher sequence. That report marks its
+/// boot risen and clears the gap. The survey resumes planning the End on the live boot's next measured advance.
+#[test]
+fn a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance()
+{
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.ends = false;
+    let period = core::num::NonZeroU64::new(super::config::REPORT_PERIOD_US).unwrap();
+    let key = super::directory::host_key(standby.get());
+    let mut other = crate::failover::report::Writer::new(standby, &key, period).unwrap();
+    let state = super::observe::host_state();
+    let entries = [nomination(&cell, FRESH_US)];
+    cell.silent.push(standby.get());
+    let first = other.seal(&state, &entries, 1, 0).unwrap();
+    cell.fixture.world.reports.insert(standby, first);
+    let (kept, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&kept, standby), None);
+    cell.silent.retain(|&number| number != standby.get());
+    let mut measured = None;
+    for _ in 0..4 {
+        let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+        if gap_of(&survey, standby) == Some(tick_us) {
+            measured = Some(survey);
+            break;
+        }
+    }
+    let measured = measured.expect("the live boot reaches a measured advance");
+    assert!(plans_end(&measured, owner), "the measured nomination");
+    cell.silent.push(standby.get());
+    let risen = other
+        .seal(&state, &entries, 1 + period.get(), period.get())
+        .unwrap();
+    cell.fixture.world.reports.insert(standby, risen);
+    let (rose, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(verdict_of(&rose, standby), HostEvidence::Live);
+    assert_eq!(gap_of(&rose, standby), None);
+    assert!(
+        !plans_end(&rose, owner),
+        "the held nomination behind the kept boot's return"
+    );
+    cell.silent.retain(|&number| number != standby.get());
+    let (promoted, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&promoted, standby), None);
+    assert!(!plans_end(&promoted, owner), "the live boot's promotion");
+    let (next, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(gap_of(&next, standby), Some(tick_us));
+    assert!(plans_end(&next, owner), "the measured advance behind it");
     cell.clean();
 }
 

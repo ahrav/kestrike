@@ -2470,6 +2470,42 @@ fn a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm() {
     assert_eq!(crate::storage::store_tests::stored(&store), before);
 }
 
+/// `standby_pair()` pins the standby host's ended entry; a different pair pins its later live attach. The owner's
+/// restart stops at Report #1 with `Check::RecordedHolder`, preserving the holder and the shard record.
+#[test]
+fn a_holder_whose_pair_pins_an_ended_entry_beside_its_host_s_live_attach_holds_the_lineage_arm() {
+    let mut two = with_standby();
+    let at = two.live(standby_host()).unwrap();
+    let entry = two.events.iter_mut().find(|event| event.seq == at);
+    entry.unwrap().kind = EventKind::Ended;
+    two.push(EventKind::Attach, standby_host(), ERA);
+    let again = Pair {
+        exhid: Exhid::new([0x6b; 16]).unwrap(),
+        key: two.attach_key(standby_host()).unwrap(),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits());
+    let two = two.enroll(standby_host(), again, &bounds).unwrap().unwrap();
+    assert_eq!(two.pinned(standby_host(), at), Some(standby_pair()));
+    assert!(two.live(standby_host()).is_some());
+    let store = self::store(shard_record(4), two);
+    let before = crate::storage::store_tests::stored(&store);
+    let mut card = Card::new();
+    card.entries = vec![
+        Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        },
+        holder(standby_pair(), 2),
+    ];
+    let held = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!((held.check, held.flip), (Check::RecordedHolder, None));
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(crate::storage::store_tests::stored(&store), before);
+}
+
 /// Runs the owner's restart over `volume` with `standby_pair()` holding at Report #1, and asserts that it takes the
 /// lineage arm, preempts that pair's key and reaches FB at the bumped tenure with the shard record bumped once.
 fn preempts_the_standby_through_the_arm(volume: VolumeRecord) {

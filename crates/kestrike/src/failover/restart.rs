@@ -940,8 +940,7 @@ impl Restart<'_> {
             .map_err(|_| Check::RecordedHolder)?;
             let named = preempt.preempted();
             let holder = volume.pairs.iter().find(|held| held.pair.key == named);
-            let fenced = |host| volume.live(host).is_some() || volume.deposed(host).is_some();
-            return match holder.is_some_and(|held| fenced(held.host)) {
+            return match holder.is_some_and(|held| volume.preemptable(held)) {
                 true => Ok(Some(preempt)),
                 false => Err(Check::RecordedHolder),
             };

@@ -2637,7 +2637,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike/src/failover/zone_loop/evidence.rs",
    "region": [],
-   "count": {"        HostEvidence::Lost if state != DirectoryState::Retired && answered_us <= rule.silent_us => {\n            HostEvidence::Unknown\n        }": 1, "        now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))": 1, "pub const LISTING_GAP_TICKS: u64 = 2;": 1, "        } else {\n            seen.boots[slot] = Some(Boot {\n                rose: true,\n                ..arrived\n            });\n            seen.unanswered_us = Some(now_us);\n        }\n        promoted": 1}},
+   "count": {"        HostEvidence::Lost if state != DirectoryState::Retired && answered_us <= rule.silent_us => {\n            HostEvidence::Unknown\n        }": 1, "        now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))": 1, "pub const LISTING_GAP_TICKS: u64 = 2;": 1, "        } else {\n            seen.boots[slot] = Some(Boot {\n                rose: true,\n                ..arrived\n            });\n            seen.unanswered_us = Some(now_us);\n            seen.gap_us = None;\n        }\n        promoted": 1}},
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike/src/failover/zone_loop/observe.rs",
    "region": [],

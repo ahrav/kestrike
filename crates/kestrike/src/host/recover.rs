@@ -825,9 +825,10 @@ where
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let attempt = recovery.takeover(now());
+            let read_us = now();
+            let attempt = recovery.takeover(read_us);
             let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
-            publisher.publish(standing, now());
+            publisher.publish(standing, read_us);
         }
         match read {
             Err(_) => {
