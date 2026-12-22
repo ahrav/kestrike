@@ -11,6 +11,7 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::spans;
+use crate::text::Text;
 
 const WORKSHEET_TEXT: &str = "{\n \"inputs\": {\n  \"shards_per_host\": {\"kind\": \"owner\", \"value\": null},\n  \"mutation_rate\": {\"kind\": \"owner\", \"value\": null}\n }\n}\n";
 
@@ -149,9 +150,17 @@ fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
     let held = acceptance(&sha(WORKSHEET_TEXT));
     let twice = held.replacen("\"sizing\":", "\"sizing\": \"\", \"sizing\":", 1);
     let unheld = held.replacen("\"sizing\":", "\"other\":", 1);
-    let rows: [(&str, Vec<u8>); 8] = [
+    let rows: [(&str, Vec<u8>); 10] = [
         ("a pin held twice", twice.into_bytes()),
         ("no pin", unheld.into_bytes()),
+        (
+            "a second closing brace behind the object",
+            format!("{}}}\n", held.trim_end()).into_bytes(),
+        ),
+        (
+            "a second value behind the object",
+            format!("{held}[]").into_bytes(),
+        ),
         (
             "an object that does not close",
             held.trim_end().trim_end_matches('}').as_bytes().to_vec(),
@@ -284,13 +293,40 @@ fn pinned_holds_for_the_entry_at_the_tree_s_worksheet_path_alone() {
     let linked = tree.0.join("linked.json");
     std::os::unix::fs::symlink(&own, &linked).expect("the link is made");
     assert_eq!(is_pinned(&linked), Ok(true), "a link to the entry");
+    let second = tree.0.join("second.json");
+    fs::hard_link(&own, &second).expect("the second name is made");
+    assert_eq!(is_pinned(&second), Ok(true), "a second name of the entry");
+    let labelled = |opened: &Path, label: &Path| {
+        let file = fs::File::open(opened).expect("the worksheet opens");
+        super::pinned(&file, label, &tree.0).map_err(|refusal| refusal.sentence().to_string())
+    };
+    assert_eq!(
+        labelled(&own, &other),
+        Ok(true),
+        "the opened entry under the draft's name"
+    );
+    assert_eq!(
+        labelled(&other, &own),
+        Ok(false),
+        "the opened draft under the entry's name"
+    );
+    let held = fs::File::open(&other).expect("the draft opens");
+    fs::remove_file(&other).expect("the draft's name is removed");
+    fs::hard_link(&own, &other).expect("the draft's name is given to the entry");
+    assert_eq!(
+        super::pinned(&held, &other, &tree.0).map_err(|refusal| refusal.sentence().to_string()),
+        Ok(false),
+        "the draft opened ahead of the change of its name"
+    );
+    assert_eq!(is_pinned(&other), Ok(true), "the name opened behind it");
     fs::remove_file(&own).expect("the entry is removed");
     std::os::unix::fs::symlink("sizing.json", &own).expect("the entry links to itself");
-    let refused = is_pinned(&other).expect_err("a path that does not resolve");
-    assert!(
-        refused.starts_with("sizing worksheet '") && refused.contains("' is unreadable: "),
-        "{refused}"
+    let refused = is_pinned(&second).expect_err("a path that does not resolve");
+    let named = format!(
+        "sizing worksheet {} is unreadable: ",
+        Text::from_os(own.as_os_str()).repr()
     );
+    assert!(refused.starts_with(&named), "{refused}");
 }
 
 #[test]

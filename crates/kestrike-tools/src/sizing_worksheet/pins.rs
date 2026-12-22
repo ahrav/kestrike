@@ -8,7 +8,7 @@ use std::path::Path;
 use super::WORKSHEET;
 use super::spans::members;
 use crate::hit_gate::{Form, Refusal, read_open};
-use crate::json::{Object, Value};
+use crate::json::{self, Object, Value};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -67,6 +67,10 @@ impl Record {
             ))
         };
         let text = String::from_utf8(data).map_err(|_| unpinned())?;
+        let document = text.strip_prefix(MARK).unwrap_or(&text);
+        if json::try_parse(document)?.is_err() {
+            return Err(unpinned());
+        }
         let pin = span(&text, owner, pin)?.ok_or_else(unpinned)?;
         Ok(Some(Self { text, pin }))
     }

@@ -2168,7 +2168,7 @@ inode. For any other `--worksheet` file it reads neither record and prints
 `staged` in the place of `pins`: `worksheet`, the path as the command line
 gave it, and `sha256`, the digest of that file's bytes, which is the digest
 `records.sizing` takes once the file stands at the checkout's path. A record with no
-entry at its path names no pin, and a record that holds its pin member other
+entry at its path names no pin, and a record that is no single JSON document or holds its pin member other
 than once is refused. Where the walk of a record's members, or of the
 worksheet's members for the lines of `evaluate`, finds no memory for a
 reservation, the command prints `sizing-worksheet: refused: ` on standard
