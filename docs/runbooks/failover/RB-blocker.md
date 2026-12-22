@@ -115,8 +115,12 @@ status), in either case built from the same process's recovery status for this v
   `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`, and, at `E > 0` while the owner's report is fresh,
   an owner entry at the record's tenure, `entries.tenure` `(g, 2E)`, that reads held, parked, hold `held` or
   metadata unloadable (`ShardState::class` in `zone_loop/status.rs`, `entry_class` in `report/status/build.rs`).
-  An owner entry with a null tenure or another tenure joins no shard, and its shard reads class `silent`; a held
-  restart's diagnostic entry is the one exception and reads `blocked` at `2E` and at `2E - 2`. A record at
+  An owner entry with a null tenure or another tenure joins no shard, and its shard reads class `silent`; the
+  diagnostic entry of a restart held on a bump whose reply is unknown is the one exception and reads `blocked`
+  at `2E` and at `2E - 2`. The diagnostic entry of a restart held on a bump that was not sent gives its shard no
+  class: the shard reads the class its state fixes, `fresh` for a lost owner, the class of a successor's entry,
+  or `silent`, and `hold-store` is its page
+  ([A restart held on a store error](#a-restart-held-on-a-store-error)). A record at
   `E = 0` reads class `fresh`, so a fresh acquisition that parked is shown by its report entry alone.
 - **Expected invariant:** one state and at most one blocker per shard (ONE-STATE).
 - **Timeout:** none for the reads; for every wait of this step for a next document, a row's or that of an alarm

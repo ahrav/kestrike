@@ -218,9 +218,11 @@ generations only rise across it. A shard record that names no checkpoint where t
   of both lists and of the shard records under the hold, and behind its record and deployment checks. A family fails in either direction: the procedure ends here with the current
   artifact in place. The gate refuses that artifact `incompatible` where the tick that takes the command reads,
   from a fresh report, a digest whose entry in the release fails the comparison against the target's entry: its
-  refusal follows the release's entries. It makes that check only for a command it would install: a repeat of
-  the installed release under the installed authorization, and a rollback of an earlier color of the installed
-  release, read `Accepted` ahead of it and change nothing (`Gate::start`). The format comparison record shows that those entries equal the
+  refusal follows the release's entries. It makes that check for every command that reaches its install checks,
+  ahead of `busy`, `store`, `order` and `inventory`. Two commands read `Accepted` ahead of it and change nothing:
+  an exact repeat of the installed release under the installed authorization, which reads so ahead of every
+  check, and a rollback of an earlier color of the installed release under a current authorization
+  (`Gate::start`). The format comparison record shows that those entries equal the
   sets the builds declare. A wave in flight goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
   The one exception is [the rehearsal](#rehearsal-game-day-gd-13), which goes on to step 2 to observe that
@@ -236,9 +238,11 @@ generations only rise across it. A shard record that names no checkpoint where t
   A color whose wave stands `Held` on a host that owns a shard of `Instance` or `Attached` reach does not read
   done, so the rollback ends there in part: the hosts the wave restarted run the earlier artifact, that host runs
   its own build, and a send for a later color is refused `order` (step 2's deviation).
-  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it
-  refuses it `no-standby`, and no input of the wave clears that refusal ([RB-wave](RB-wave.md) step 1's
-  Deviation): record the host and the shard row and escalate to `{escalation_owner}` before the send.
+  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, the
+  check ends in a refusal, `no-standby` where no earlier check of the candidate refuses (`Gate::check`), and no
+  input of the wave clears that refusal ([RB-wave](RB-wave.md) step 1's
+  Deviation): record the host and the shard row and escalate to `{escalation_owner}` before the send, whatever
+  reason the gate reports.
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
   stop. The second list's stop and the comparison in both directions still apply. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have

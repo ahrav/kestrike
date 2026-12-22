@@ -1042,8 +1042,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   handoff's shard record stands at the owner, the tenure and the standby its action was admitted at, the gate's
   record of that action shows its retry not admitted, a shard-record read issued after the read of the gate's
   record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
-  or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record that changed
-  between the two shard-record reads takes this step's `moved` path. Those reads show a possible blocker,
+  or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record whose owner,
+  `(g, E)` or standby differs between the two shard-record reads takes this step's `moved` path
+  (`Gate::retry`); a change of another field moves nothing, and a record that cannot be read is no proof of a
+  move. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
