@@ -3280,7 +3280,7 @@ fn a_wait_that_ends_behind_a_parked_answer_arms_nothing_and_an_unanswered_get_op
     a_parked_answer_then_an_unanswered_get();
 }
 
-/// The START frames in flight toward the driver: those the owner sent in the last round, which the driver's next turn receives.
+/// The START frames that stand on the link toward the driver. The count names no round that sent a frame and no turn that receives it.
 fn starts_in_flight(scene: &Scene<'_, '_>) -> usize {
     let mut starts = 0;
     scene.net.borrow_mut().retain(0, |bytes| {
